@@ -93,6 +93,22 @@ class ReleaseRecords:
     def pending(self) -> dict[str, Any] | None:
         return self._read(self.PENDING)
 
+    @staticmethod
+    def _store_moves_name(placement: str | None) -> str:
+        return f"store-move-{placement or 'unbound'}.json"
+
+    def store_move_interruptions(self, placement: str | None) -> int:
+        record = self._read(self._store_moves_name(placement))
+        if record is None:
+            return 0
+        count = record.get("interruptions")
+        if type(count) is not int or count < 0:
+            raise ValueError("could not read the interrupted store move count")
+        return count
+
+    def record_store_move_interruptions(self, placement: str | None, count: int) -> None:
+        self._write(self._store_moves_name(placement), {"interruptions": count})
+
     def begin(
         self, target: dict[str, Any], *, worker_pid: int, identity: dict[str, Any] | None = None,
         stop_attempt: str | None = None, worker_placement: str | None = None,
@@ -1079,13 +1095,18 @@ class Supervisor:
             return False
         return True
 
-    async def _store_default_declined(self, target: dict[str, Any]) -> dict[str, Any]:
-        """The outcome of a declined move: a vault that is in the store already did not stay in files."""
+    async def _store_default_kept(self, target: dict[str, Any], reason: str | None) -> dict[str, Any]:
+        """Read the mode even when an owner or the interruption limit turns the move down."""
         try:
             held = await self.runtime.store_default_outcome(target)
+            pages = held["pages"]
         except Exception as error:  # noqa: BLE001 - nothing moves either way; the record says what is unknown
-            return {"state": "unknown", "in_store": None, "reason": f"the move was declined; {error}"}
-        return {"state": "already-store" if held["pages"] else "declined", **_file_mode_collections(held)}
+            return {"state": "unknown", "in_store": None, "reason": f"{reason or 'the move was declined'}; {error}"}
+        if pages:
+            return {"state": "already-store"}
+        if reason is not None:
+            return {"state": "refused", "reason": reason, **_file_mode_collections(held)}
+        return {"state": "declined", **_file_mode_collections(held)}
 
     async def _store_default_left(self, target: dict[str, Any], error: Exception) -> dict[str, Any]:
         """The outcome of a store move that failed or ran out of time, read from the vault's own records.
@@ -1099,6 +1120,29 @@ class Supervisor:
         except Exception as unread:  # noqa: BLE001 - the worker starts either way; the record says what is unknown
             return {"state": "unknown", "in_store": None, "reason": f"{error}; what moved is unknown: {unread}"}
         return {"state": state, "in_store": left, "reason": str(error)}
+
+    async def _run_store_default_move(
+        self, target: dict[str, Any], placement: str | None, interruptions: int,
+    ) -> dict[str, Any]:
+        # Charge before the migrator starts. A killed supervisor cannot clear the attempt and
+        # accepting (or resuming) an upgrade does not clear this separate, per-placement record.
+        try:
+            self.records.record_store_move_interruptions(placement, interruptions + 1)
+        except (OSError, ValueError):
+            return await self._store_default_kept(target, _store_move_suspended("its attempt could not be recorded"))
+        try:
+            migration = await self.runtime.migrate_store_default(target, timeout=STORE_DEFAULT_MIGRATION_SECONDS)
+        except Exception as error:  # noqa: BLE001 - the vault serves in the mode it is in
+            outcome = await self._store_default_left(target, error)
+        else:
+            outcome = {"state": "migrated", "migration": migration}
+        # An ordinary refusal or a timeout reported by the running supervisor does not use up a crash attempt.
+        remaining = 0 if outcome["state"] == "migrated" else interruptions
+        try:
+            self.records.record_store_move_interruptions(placement, remaining)
+        except (OSError, ValueError):
+            log.warning("could not settle the recorded store move attempt")
+        return outcome
 
     def _collections_note(self, handoff: dict[str, Any]) -> None:
         """Record the collections step a target that declares one was given, or why it was not.
@@ -1683,8 +1727,20 @@ class Supervisor:
                 if store_default_declared:
                     # A move that a stop or a crash cut short can do it again, so a resume only restores service.
                     begun = resume and (self.records.pending() or {}).get("store_migration") is not None
-                    if getattr(self, "decline_store_migration", False):
-                        handoff["vault_store"] = await self._store_default_declined(target)
+                    declined = self.decline_store_migration
+                    interruptions, suspended = 0, None
+                    if not declined:
+                        try:
+                            interruptions = self.records.store_move_interruptions(expected_placement)
+                        except (OSError, ValueError):
+                            suspended = _store_move_suspended("its attempt record could not be read")
+                        else:
+                            if interruptions >= STORE_MOVE_INTERRUPTION_LIMIT:
+                                suspended = _store_move_suspended(
+                                    f"{STORE_MOVE_INTERRUPTION_LIMIT} attempts ended without a recorded outcome"
+                                )
+                    if declined or suspended:
+                        handoff["vault_store"] = await self._store_default_kept(target, suspended)
                     else:
                         try:
                             plan = await self.runtime.store_default_plan(target)
@@ -1734,16 +1790,9 @@ class Supervisor:
                                 # A stop failure is transition failure, not a migration refusal: nothing may
                                 # start beside the verified worker while its exit is unproven.
                                 await self.runtime.stop(timeout=replacement_budget)
-                                try:
-                                    migration = await self.runtime.migrate_store_default(
-                                        target, timeout=STORE_DEFAULT_MIGRATION_SECONDS
-                                    )
-                                except Exception as error:  # noqa: BLE001 - the vault serves in the mode it is in
-                                    handoff["vault_store"].update(await self._store_default_left(target, error))
-                                else:
-                                    handoff["vault_store"] = {
-                                        **handoff["vault_store"], "state": "migrated", "migration": migration,
-                                    }
+                                handoff["vault_store"].update(await self._run_store_default_move(
+                                    target, expected_placement, interruptions,
+                                ))
                                 self.records.phase("starting", worker_pid=0)
                                 client = await self.runtime.start(target, timeout=replacement_budget)
                 self.records.phase("ready", worker_pid=self.runtime.pid)
@@ -2022,6 +2071,14 @@ STORE_DEFAULT_MIGRATION_SECONDS = 3600.0
 STORE_PLAN_SECONDS = 60
 #: Why a resume leaves the vault where it is, after an earlier attempt of the same upgrade began the move.
 STORE_MOVE_NOT_REPEATED = "the move began in this upgrade and did not finish, and a resume does not repeat it"
+STORE_MOVE_INTERRUPTION_LIMIT = 3
+
+
+def _store_move_suspended(reason: str) -> str:
+    from .vault_store.default_migration import OWNER_MOVE_STEPS
+
+    return (f"VAULT_STORE_AUTOMATIC_MOVE_SUSPENDED: upgrades leave the move to the owner because {reason}. "
+            f"To try again, {OWNER_MOVE_STEPS}")
 
 
 class StoreMoveRefused(RuntimeError):

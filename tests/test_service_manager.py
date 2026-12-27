@@ -658,6 +658,40 @@ def test_a_resume_restores_service_and_does_not_repeat_a_move_that_began(tmp_pat
     asyncio.run(scenario())
 
 
+def test_repeated_supervisor_deaths_suspend_automatic_moves_across_upgrades(tmp_path):
+    async def dies(target, timeout):
+        raise asyncio.CancelledError
+
+    async def scenario():
+        for attempt in range(3):
+            manager, _, worker, target = _store_default_supervisor(tmp_path)
+            worker.migrate_store_default = dies
+            with pytest.raises(asyncio.CancelledError):
+                await manager.upgrade(target)
+
+            manager, _, worker, _ = _store_default_supervisor(tmp_path)
+            await manager.start()
+            resumed = await manager.upgrade(None, resume=True)
+            assert resumed["ok"] and "store-migrate" not in worker.events
+            assert manager.records.pending() is None
+            if attempt == 0:
+                # A normally reported refusal neither consumes a crash attempt nor forgets the earlier crash.
+                manager, _, worker, target = _store_default_supervisor(
+                    tmp_path, migration_error=RuntimeError("the backup target refused the move"),
+                )
+                refused = await manager.upgrade(target)
+                assert refused["ok"] and "store-migrate" in worker.events
+
+        manager, _, worker, target = _store_default_supervisor(tmp_path)
+        result = await manager.upgrade(target)
+        assert result["ok"] and worker.events.count("stop") == 1
+        record = result["handoff"]["vault_store"]
+        assert record["state"] == "refused"
+        assert "stop the service" in record["reason"] and "store-mode migrate --apply" in record["reason"]
+
+    asyncio.run(scenario())
+
+
 def test_a_downtime_estimate_refusal_does_not_stop_or_replace_the_verified_worker(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _store_default_supervisor(

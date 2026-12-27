@@ -1483,6 +1483,11 @@ After a failure or a timeout, the supervisor reads the vault's records again.
 many collections are. The state is `migrated` when the pages are in the store,
 whatever the migrator reported, and `unknown` when the records could not be read.
 
+After three moves end without a recorded outcome, later upgrades leave the pages in files.
+The count survives a supervisor restart and a resumed upgrade. A refusal or timeout the
+supervisor reports does not use up an attempt. To try again, stop the service, run
+`evermatter backup run`, then run `evermatter store-mode migrate --apply --why 'the owner moves this vault'`.
+
 When the move fails after its store is in place, its process waits for at most one
 lease time-to-live and tries the collections step once more. When that fails too,
 or the time limit stops that step, `in_store.collections_unfinished` is true.

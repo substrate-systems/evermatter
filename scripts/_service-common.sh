@@ -1272,8 +1272,8 @@ elif state == "declined":
           "The next upgrade moves it, unless you decline again or the service environment sets "
           "EVERMATTER_KEEP_VAULT_IN_FILES=1.{}".format(stored))
 elif state == "refused":
-    # An owner who went back or said no keeps the files, so for them no later upgrade tries.
-    settled = reason.startswith(("VAULT_STORE_ROLLED_BACK", "VAULT_STORE_KEPT_IN_FILES"))
+    # These outcomes leave the move to the owner.
+    settled = reason.startswith(("VAULT_STORE_ROLLED_BACK", "VAULT_STORE_KEPT_IN_FILES", "VAULT_STORE_AUTOMATIC_MOVE_SUSPENDED"))
     again = "" if settled else (" The next upgrade tries again, unless the service environment sets "
                                 "EVERMATTER_KEEP_VAULT_IN_FILES=1.")
     print("{} Reason: {}.{}{}".format(partial or "The vault stays in files.", reason or "not recorded", stored, again))

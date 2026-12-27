@@ -1146,12 +1146,17 @@ From the release that makes store mode the default, a managed upgrade SHALL migr
 - **AND** the vault stays in file mode
 
 ### Requirement: A managed upgrade does not move a vault against its owner or without end
-A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit.
+A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit. After three moves for the same vault and state directory end without a recorded outcome, further managed upgrades SHALL leave the pages in files and give the owner the offline move command.
 
 #### Scenario: A move that ends its supervisor every time does not keep the service down
 - **WHEN** the supervisor died during a move that had not committed, and the operator resumes the upgrade
 - **THEN** the release serves the vault from files, without a second attempt at the move
 - **AND** the record says that the move began and was not repeated
+
+#### Scenario: An interrupted move reaches its attempt limit across upgrades
+- **WHEN** three supervisors are interrupted during the move before it commits, and each upgrade resumes in file mode
+- **THEN** a fresh upgrade leaves the verified worker running in file mode after its first start and gives the owner the backup and offline move commands
+- **AND** a refusal or timeout that the supervisor reports does not use up an attempt
 
 #### Scenario: An owner says no once
 - **WHEN** the service environment sets `EVERMATTER_KEEP_VAULT_IN_FILES` to anything but an empty or off value
