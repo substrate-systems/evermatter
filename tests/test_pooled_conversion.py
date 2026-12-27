@@ -62,6 +62,20 @@ def _read(vault: Path, original: str) -> bytes:
     return (vault / original).read_bytes() if shared is None else shared.local_path.read_bytes()
 
 
+def test_a_conversion_leaves_and_counts_no_original_of_a_closed_folder(vault, supported):
+    """The report counted a filing of a folder that the owner closed, and moved its bytes to shared storage."""
+    first, _page = _file(vault, "receipts", "receipt.png", RECEIPT)
+    second, _page = _file(vault, "expenses", "receipt-copy.png", RECEIPT)
+    closed = Path(second).parent.relative_to("Knowledge Base").as_posix()
+    (vault / "Knowledge Base" / "_access.yaml").write_text(f"excluded:\n  - {closed}\n", encoding="utf-8")
+
+    preview = _convert(vault)
+    report = _convert(vault, dry_run=False, plan_id=preview["plan_id"])
+
+    assert (preview["would_convert"], report["converted"]) == (1, 1)
+    assert not (vault / first).exists() and (vault / second).read_bytes() == RECEIPT
+
+
 def test_a_conversion_keeps_identical_filings_as_one_shared_object_and_their_pages_unchanged(vault, supported):
     """Catches a conversion that leaves a second copy, rewrites a page, or retires a file without a shared copy."""
     first, first_page = _file(vault, "receipts", "receipt.png", RECEIPT)

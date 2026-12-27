@@ -178,16 +178,13 @@ def _keep_pass(kept: _Pass) -> None:
         _KEPT_PASSES[kept.key[0]] = kept
 
 
-def _history_kept(root: Path, spec: Any) -> bool:
-    """False when the registry has no history directory: nothing was ever kept, so nothing is owed.
+def _history_kept(directory: Path) -> bool:
+    """Whether the history path might contain saved versions.
 
-    One stat spares a registry that was never saved the governed check, which walks the path twice.
-    It only withholds rows: a directory that exists still passes `history_refusal` for the caller.
+    Only absence skips the governed checks. Other errors still go through them.
     """
-    from . import registry_history
-
     try:
-        registry_history.history_dir(root, spec.stem).lstat()
+        directory.lstat()
     except FileNotFoundError:
         return False
     except OSError:
@@ -208,21 +205,28 @@ def _additions(
     follows its audience, declared purpose, authorization session and the policy, so rows read for
     one caller are not another's.
     """
-    from .registry_history import HistoryAdmissionRefused
+    from . import registry_history
     from .vocabulary import bootstrap, contract
 
+    if not admitted:
+        return []
+    request_budget.checkpoint()
+    history = registry_history.history_dir(root, "")
+    # One fresh miss covers every registry. Present history still needs per-registry admission.
+    if not _history_kept(history):
+        return []
     policy, tombstones = plane
     since = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=bootstrap.NEW_WINDOW_DAYS)
     found: dict[tuple[str, str], tuple[str, Any]] = {}
     for spec, snapshot in admitted:
         request_budget.checkpoint()
-        if not _history_kept(root, spec):
+        if not _history_kept(history / spec.stem):
             continue
         if contract.history_refusal(root, spec, policy=policy, tombstones=tombstones) is not None:
             continue
         try:
             rows = bootstrap.added_entries(root, spec, snapshot, since=since, after=after)
-        except HistoryAdmissionRefused:
+        except registry_history.HistoryAdmissionRefused:
             continue
         for stamp, key in rows:
             held = found.get((spec.name, key))

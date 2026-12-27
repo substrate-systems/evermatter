@@ -130,7 +130,7 @@ import unicodedata
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
 from pathlib import Path, PurePosixPath
@@ -404,6 +404,9 @@ class AuditFinding:
     #: composer instead of forming a second opinion about what it means. Only
     #: `unreflected_outcomes` sets it; see `unreflected_component`.
     component: dict | None = None
+    #: Server-internal too: `meta` repeats words of the page at `path`. They stay as written, also where they name a
+    #: page of a closed folder, as they do for a page that is gone.
+    quotes: bool = False
 
     def as_dict(self) -> dict:
         out: dict = {
@@ -689,6 +692,7 @@ def audit(
     role_state = None
     backfill_cursors: dict[str, str] = {}
     completed: list[str] = []
+    pending = set(selected)
 
     @contextmanager
     def stage(names):
@@ -696,6 +700,7 @@ def audit(
         if not names:
             yield False
             return
+        pending.difference_update(names)
         runnable = corpus_complete
         if runnable:
             try:
@@ -714,8 +719,16 @@ def audit(
         previous_metadata = dict(metadata)
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
+        # A check may use half of the time left while others wait, so a slow one ends as unfinished and they still run.
+        allowance = request_budget.current() if budget is not None and pending else None
+        reserve = allowance.remaining() / 2 if allowance else 0.0
         try:
-            yield True
+            with (
+                request_budget.leaving(reserve) if allowance else nullcontext(),
+                request_budget.checking(request_budget.nearest_checkpoint()) if allowance else nullcontext(),
+            ):
+                yield True
+            # A check that finished counts while the request itself has time, also after its own share.
             request_budget.checkpoint()
         except request_budget.ReadBudgetExhausted:
             del findings[before:]
@@ -1069,7 +1082,8 @@ def audit(
 def _without_replaced_sources(
     findings: list[AuditFinding], replaced: source_corrections.Silence,
 ) -> list[AuditFinding]:
-    """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced.
+    """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced, or on
+    a page in a closed folder.
 
     A group keeps its other members, and goes when fewer than two are left. A list in `meta` keeps its other entries
     too. A finding whose words or whose one named page would still be the replaced page goes.
@@ -1082,7 +1096,8 @@ def _without_replaced_sources(
         if replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2):
             continue
         left_out: set[str] = set()
-        meta = _meta_without(finding.meta, replaced, left_out)
+        judge = replace(replaced, opened=None) if finding.quotes else replaced
+        meta = _meta_without(finding.meta, judge, left_out)
         if meta is _REPLACED_PAGE or any(path in finding.detail for path in left_out):
             continue
         unchanged = members == finding.paths and not left_out
@@ -1095,9 +1110,9 @@ _REPLACED_PAGE = object()
 
 
 def _meta_without(value: Any, replaced: source_corrections.Silence, left_out: set[str]) -> Any:
-    """`value` with each list entry that names a replaced page left out, and those pages added to `left_out`."""
+    """`value` with each list entry that names such a page left out, and those pages added to `left_out`."""
     if isinstance(value, str):
-        if not value.endswith(".md") or not replaced.covers(value):
+        if not replaced.names(value):
             return value
         left_out.add(value)
         return _REPLACED_PAGE
@@ -1512,6 +1527,8 @@ def _check_outside_name_advice(vault_root: Path) -> list[AuditFinding]:
             seen.add(identity)
             if not name_advice.still_needed(vault_root, view, advice):
                 continue
+            if kind == "folder" and not access.is_indexable(vault_root, suggested):
+                continue  # The advice would name a closed folder.
             if kind == "folder":
                 parent = PurePosixPath(path).parent.as_posix()
                 detail = (
@@ -3520,7 +3537,13 @@ def _check_wikilinks(
     names_to_paths: dict[str, list[str]] = {}  # bare filename (no ext) → vault-rel paths
     titles_to_paths: dict[str, list[str]] = {}  # title_key(frontmatter title) → paths
     from . import find_corpus
+    from .governance import egress
 
+    # A page that the caller may not see, or that lies in an `excluded` folder, is no target: a link to it is a link
+    # to a page that does not exist.
+    visible = access.outside_excluded(vault_root, (
+        egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
+    ))
     for source in find_corpus.corpus_sources(
         vault_root, "vault", lambda **walk: vault_module.walk_vault_md(vault_root, **walk)
     ):
@@ -3529,6 +3552,8 @@ def _check_wikilinks(
         try:
             rel = md_path.relative_to(vault_root).as_posix()
         except ValueError:
+            continue
+        if visible is not None and not visible(rel):
             continue
         no_ext = rel.removesuffix(".md")
         full_paths.add(no_ext)
@@ -3545,15 +3570,7 @@ def _check_wikilinks(
         if isinstance(title, str) and title.strip():
             titles_to_paths.setdefault(vault_module.title_key(title), []).append(no_ext)
 
-    from .governance import egress
-
-    # A path that a moved page left resolves to that page, as the resolver's own step decides,
-    # among the pages the caller may see.
-    visible = (
-        egress.restricted_release_filter(vault_root)
-        if egress.caller_restricted(vault_root)
-        else None
-    )
+    # A path that a moved page left resolves to that page, as the resolver's own step decides.
     resolver: vault_module.WikilinkResolver | None = None
 
     def prior_claimants(target: str) -> list[str]:
@@ -3743,6 +3760,7 @@ def _check_unresolved_source_citations(
                     "citation. Do not reconstruct an original from this derivative."
                 ),
                 meta=details,
+                quotes=True,
             )
         )
     return findings
@@ -3769,6 +3787,7 @@ def _has_non_markdown_collision(vault_root: Path, vault_relative: str, kb_relati
                 and "/" not in sibling.relative_path
                 and Path(sibling.relative_path).stem == candidate.name
                 and Path(sibling.relative_path).suffix.lower() != ".md"
+                and access.is_indexable(vault_root, f"{parent_rel}/{sibling.relative_path}".removeprefix("./"))
             ):
                 return True
     return False
@@ -8998,9 +9017,10 @@ def _entity_recurrence_resolution_entries(
 
     for md_path in _walk_vault_md(vault_root):
         try:
-            entries[find_corpus.page_relative_path(md_path, vault_root)] = None
+            rel_path = find_corpus.page_relative_path(md_path, vault_root)
         except (OSError, ValueError):
             continue
+        entries[rel_path] = None
     for rel_path, title in titles:
         entries[str(rel_path)] = title
     return entries

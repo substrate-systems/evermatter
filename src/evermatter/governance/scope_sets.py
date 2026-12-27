@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .. import find_corpus, layout, state_paths
 from ..find_types import ParsedPage
+from ..kbdir import managed_join
 from ..vault_store import sensitivity_lineage
 from . import connector_boundary, membership, page_admission, policy, raw_protection, trusted_views
 
@@ -416,6 +417,19 @@ def named_exception_paths(conn: sqlite3.Connection) -> frozenset[str]:
     }
     sql = _NAMED_EXCEPTIONS.format(**sources)
     return frozenset(path for (path,) in conn.execute(sql, (page_admission.FACTS_VERSION,)))
+
+
+def owner_only_paths(conn: sqlite3.Connection) -> frozenset[str]:
+    """The stored pages that only the owner may know of, whatever their rows say, at `conn`'s snapshot: the import reports.
+
+    The name alone decides them (`raw_protection.owner_only`), so a restricted caller's view asks nothing more of them.
+    """
+    folder = managed_join("_Adoption/")
+    reports = conn.execute(
+        f"SELECT path FROM {trusted_views.source(conn, 'store_pages')} WHERE path >= ? AND path < ?",  # noqa: S608
+        (folder, folder[:-1] + chr(ord("/") + 1)),
+    )
+    return frozenset(path for (path,) in reports if raw_protection.owner_only(path))
 
 
 def unresolved_paths(conn: sqlite3.Connection) -> frozenset[str]:

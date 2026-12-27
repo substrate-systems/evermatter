@@ -137,7 +137,7 @@ def test_an_earlier_revision_that_is_saved_can_be_superseded(harbour):
 
 
 def test_a_new_project_reuses_the_spelling_of_a_stored_folder(harbour):
-    names = project_keys.child_folder_names(harbour, harbour / f"{KB}/Notes/Insights")
+    names = project_keys.child_folder_names(harbour, harbour / f"{KB}/Notes/Insights", ["harbour"])
     assert [name for name in names if name.casefold() == "harbour"] == ["Harbour"]
 
 

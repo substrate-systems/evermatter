@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
@@ -390,7 +391,7 @@ def test_the_owner_is_told_why_a_page_in_a_readonly_tree_cannot_be_edited(vault:
     answer = cli_ops.error_dict(refused.value)
     assert answer["code"] == "WRITE_REFUSED"
     assert "`readonly` tree (_access.yaml)" in answer["message"]
-    assert "Edit the page in the vault directly" in answer["remediation"]
+    assert "A person can edit the page in the vault directly" in answer["remediation"]
     assert "The completed round." not in (vault / _STABLE_ID_PAGE).read_text(encoding="utf-8")
 
 
@@ -428,6 +429,44 @@ def test_each_way_to_write_a_folder_hides_it(vault: Path, text: str) -> None:
     assert access.unread_rules(vault) is None
 
 
+@pytest.mark.parametrize("name", ["private", "PRIVATE/Inner", "Private/inner", "loose/shut.md"])
+def test_an_entry_in_another_letter_case_is_reported(vault: Path, name: str) -> None:
+    """Catches an entry that closes nothing without a word. The report names no folder, because each reply carries it."""
+    for folder in ("Knowledge Base/Private/Inner", "Loose"):
+        (vault / folder).mkdir(parents=True, exist_ok=True)
+    (vault / "Loose/shut.md").write_text("Shut.", encoding="utf-8")
+    config = _write_cfg(vault, f"readonly:\n  - Notes\nexcluded:\n  - Nowhere\n  - {name}\n")
+    warning = access.unread_rules(vault)
+    assert warning and "Entry 2 under `excluded:`" in warning and "capital letters" in warning
+    assert not [part for part in name.split("/") if part in warning]
+    right = {"private": "Private", "loose/shut.md": "Loose/shut.md"}.get(name, "Private/Inner")
+    config.write_text(f"excluded:\n  - Nowhere\n  - {right}\n", encoding="utf-8")
+    assert access.unread_rules(vault) is None
+
+
+def test_a_report_loses_each_entry_that_names_a_closed_file_and_nothing_else(vault: Path) -> None:
+    closed, opened = "Knowledge Base/Private/a.md", "Knowledge Base/Notes/b.md"
+    report = {"pages": [closed, opened], "links": [{"from": opened, "to": closed}, {"from": opened, "to": opened}],
+              closed: 1, "copied": closed, "kept": {"deep": [[opened, closed]]}, "count": 2}
+    _write_cfg(vault, "readonly: []\nexcluded: []\n")
+    assert access.without_excluded(vault, report) is report and not access.names_excluded(vault, report)
+    _write_cfg(vault, "excluded:\n  - Private\n")
+    assert access.without_excluded(vault, report) == {
+        "pages": [opened], "links": [{"from": opened, "to": opened}], "kept": {"deep": [[opened]]}, "count": 2}
+    assert access.names_excluded(vault, report["kept"]) and not access.names_excluded(vault, {"a": [opened, "Private"]})
+
+
+def test_a_stored_row_that_names_a_closed_file_is_left_out(vault: Path) -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE edges (source TEXT, target TEXT)")
+    conn.executemany("INSERT INTO edges VALUES (?, ?)", [("Notes/a.md", "Private/b.md"), ("Private/b.md", None), ("Notes/a.md", None)])
+    _write_cfg(vault, "excluded: []\n")
+    assert access.open_rows(conn, vault, "source", "target") == ""  # Such a vault pays nothing.
+    _write_cfg(vault, "excluded:\n  - Private\n")
+    kept = conn.execute(f"SELECT source, target FROM edges WHERE {access.open_rows(conn, vault, 'source', 'target')}").fetchall()
+    assert kept == [("Notes/a.md", None)]
+
+
 @pytest.mark.parametrize("name", ["No", "2024", "2024-01-02", "1.10", "010", "~x"])
 def test_a_folder_name_that_yaml_reads_as_another_type_stays_its_text(vault: Path, name: str) -> None:
     """Catches a folder called `No` or `1.10` that YAML turns into False or 1.1, so that no page matches it."""
@@ -461,11 +500,19 @@ FAULTY = {
     "a label in front of the name": ("excluded:\n  - path: Private\n", ("Private",)),
     "no space after the dash": ("excluded:\n  -Private\n", ()),
     "a fault in the other tier": ("readonly:\n  - [Other]\nexcluded:\n  - Private\n", ("Private",)),
+    "a tag for a truth value": ("excluded:\n  - !!bool Private\n", ("Private",)),
+    "a tag for a time": ("excluded:\n  - !!timestamp Private\n", ("Private",)),
+    "a tag for nothing": ("excluded:\n  - !!null Private\n", ("Private",)),
+    "a tag in place of a list": ("excluded: !!null Private\n", ("Private",)),
+    "a tagged list behind a name": ("excluded:\n  Private: !!bool [Diary]\n", ("Private",)),
+    "half a character": ('excluded:\n  - Private\n  - "\\ud800"\n', ("Private",)),
+    "lists far inside each other": (f"excluded: {'[' * 2000}Private{']' * 2000}\n", ()),
 }
 
 
 @pytest.mark.parametrize("text", [
     "excluded:\n  Private:\n  Health:\n", "excluded:\n  - Private: true\n  - Health\n", "excluded:\n  - ./Private\n",
+    "excluded: !!null [Private]\n", "!!null {excluded: [Private]}\n",
 ])
 def test_names_with_a_colon_or_a_dot_in_front_count_like_a_list(vault: Path, text: str) -> None:
     """Catches an upgrade that opens a folder that an earlier release hid."""
@@ -478,6 +525,15 @@ def test_a_name_that_is_no_real_date_fails_no_call(vault: Path) -> None:
     """Catches a folder name that YAML tries to turn into a date and cannot."""
     _write_cfg(vault, "excluded:\n  - 2024-31-12\n")
     assert access.access_tier(vault, "Knowledge Base/2024-31-12/secret.md") == access.TIER_EXCLUDED
+
+
+def test_a_name_that_is_a_number_too_long_to_print_fails_no_call(vault: Path) -> None:
+    """Catches a folder name that YAML turns into a number that Python does not turn back into text."""
+    name = f"0x{'F' * 5000}"
+    _write_cfg(vault, f"excluded:\n  - {name}\n  - Private\n")
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    assert access.access_tier(vault, f"Knowledge Base/{name}/secret.md") == access.TIER_EXCLUDED
+    assert access.unread_rules(vault) is None
 
 
 @pytest.mark.parametrize("text", [text for text, _closed in FAULTY.values()], ids=FAULTY)
@@ -523,6 +579,19 @@ def test_a_restart_beside_a_broken_file_keeps_the_last_rules(vault: Path) -> Non
     assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_READ_WRITE
     assert access.policy_fingerprint(vault) == access.publication_policy_snapshot(vault).fingerprint == good
     assert "in force before" in access.unread_rules(vault)
+
+
+def test_a_restart_keeps_the_rules_beside_half_a_character(vault: Path) -> None:
+    """Catches rules that are in force and that the next process does not learn."""
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    config = _write_cfg(vault, 'excluded:\n  - Private\n  - "\\ud800"\n')
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
+    config.write_text("excluded: [\n", encoding="utf-8")
+    _restart()
+
+    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
 
 
 @pytest.mark.parametrize("folder", ["Notes/Cafe\u0301", "Notes/\uff23afe"])

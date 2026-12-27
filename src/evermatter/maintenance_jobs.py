@@ -45,7 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import foreground_priority, request_budget, reserved_paths, state_paths
+from . import access, foreground_priority, request_budget, reserved_paths, state_paths
 from .cli_ops import OpError
 
 #: A job's state is one of these; a job is terminal once it leaves ``RUNNING``.
@@ -531,13 +531,19 @@ BODY_NAMES_KEY = "body_names_key"  # a page whose body names the key that the pl
 NOT_RECORDED_PAGE = "not_recorded"  # a page that a rollback cannot tell was rewritten here
 
 
-def _totals(conn: sqlite3.Connection, run_id: str | None = None) -> dict[str, dict[str, int]]:
+def _in_open_folders(conn: sqlite3.Connection, vault_root: Path) -> str:
+    """The rest of a WHERE clause that keeps the entries of open folders; a run purges the rows of closed pages too."""
+    kept = access.open_rows(conn, vault_root, "path", "value")
+    return kept and f" AND {kept}"
+
+
+def _totals(conn: sqlite3.Connection, vault_root: Path, run_id: str | None = None) -> dict[str, dict[str, int]]:
     """Entry counts per job and kind, in one query."""
     rows = conn.execute(
         "SELECT run_id, kind, COUNT(*) AS n FROM entries "
         + ("WHERE run_id = ? " if run_id is not None
            else "WHERE run_id IN (SELECT run_id FROM jobs WHERE mode != ?) ")
-        + "GROUP BY run_id, kind",
+        + _in_open_folders(conn, vault_root) + " GROUP BY run_id, kind",
         (run_id,) if run_id is not None else (_SOURCE_PREVIEW,),
     ).fetchall()
     totals: dict[str, dict[str, int]] = {}
@@ -575,7 +581,7 @@ def _job_metadata(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _view(
-    conn: sqlite3.Connection, row: sqlite3.Row, counts: Mapping[str, int], *, full: bool
+    conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, counts: Mapping[str, int], *, full: bool
 ) -> dict[str, Any]:
     view = _job_metadata(row)
     state = view["state"]
@@ -594,19 +600,23 @@ def _view(
             **totals,
             # A preview's entries sit in chunk 0 and belong to no write chunk; a write's chunks count from 1.
             "chunks": conn.execute(
-                "SELECT COUNT(DISTINCT chunk) FROM entries WHERE run_id = ? AND chunk > 0", (row["run_id"],)
+                "SELECT COUNT(DISTINCT chunk) FROM entries WHERE run_id = ? AND chunk > 0"
+                + _in_open_folders(conn, vault_root), (row["run_id"],)
             ).fetchone()[0],
-            "notes": json.loads(row["notes"]) if row["notes"] else {},
-            "result": stored.get("result"),
-            "error": stored.get("error"),
+            **access.without_excluded(vault_root, {
+                "notes": json.loads(row["notes"]) if row["notes"] else {},
+                "result": stored.get("result"),
+                "error": stored.get("error"),
+            }),
             # The paths and minted IDs are not in this read; pass this as `cursor` to read them.
             "next_cursor": "0" if entries else None,
         }
     return view
 
 
-def _job_view(conn: sqlite3.Connection, row: sqlite3.Row, *, full: bool) -> dict[str, Any]:
-    return _view(conn, row, _totals(conn, row["run_id"]).get(row["run_id"], {}), full=full)
+def _job_view(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, *, full: bool) -> dict[str, Any]:
+    counts = _totals(conn, vault_root, row["run_id"]).get(row["run_id"], {})
+    return _view(conn, vault_root, row, counts, full=full)
 
 
 def _not_found() -> OpError:
@@ -629,8 +639,8 @@ def _read_job(vault_root: Path, run_id: str) -> Iterator[tuple[sqlite3.Connectio
 def job_status(vault_root: Path, run_id: str, cursor: str | None = None) -> dict[str, Any]:
     """One job's state, or with a `cursor` one page of the paths its receipt lists."""
     with _read_job(vault_root, run_id) as (conn, row):
-        view = _job_view(conn, row, full=cursor is None)
-        return view if cursor is None else _page(conn, view, cursor)
+        view = _job_view(conn, vault_root, row, full=cursor is None)
+        return view if cursor is None else _page(conn, view, cursor, only=_in_open_folders(conn, vault_root))
 
 
 def operator_job_status(
@@ -664,8 +674,9 @@ def _entry_payload(kind: str, path: str, value: str | None, *, chunk: int | None
 
 def _page(
     conn: sqlite3.Connection, view: Mapping[str, Any], cursor: str, *, source_preview: bool = False,
+    only: str = "",
 ) -> dict[str, Any]:
-    """The entries of a finished job after `cursor`, as many as fit in half the response bound."""
+    """The entries of a finished job after `cursor` that `only` keeps, as many as fit in half the response bound."""
     from . import query_data
 
     if view["state"] == RUNNING:
@@ -690,7 +701,7 @@ def _page(
     size = 0
     last = after
     more = False
-    statement = "SELECT seq, chunk, kind, path, value FROM entries WHERE run_id = ? AND seq > ? ORDER BY seq"
+    statement = f"SELECT seq, chunk, kind, path, value FROM entries WHERE run_id = ? AND seq > ?{only} ORDER BY seq"
     run_id = view["run_id"]
     ordinal_base = 0
     params = (run_id, after)
@@ -738,8 +749,8 @@ def job_list(vault_root: Path) -> dict[str, Any]:
             rows = conn.execute(
                 "SELECT * FROM jobs WHERE mode != ? ORDER BY started_at DESC, seq DESC", (_SOURCE_PREVIEW,),
             ).fetchall()
-            totals = _totals(conn)
-            return {"jobs": [_view(conn, row, totals.get(row["run_id"], {}), full=False) for row in rows]}
+            totals = _totals(conn, vault_root)
+            return {"jobs": [_view(conn, vault_root, row, totals.get(row["run_id"], {}), full=False) for row in rows]}
     except FileNotFoundError:
         return {"jobs": []}
 
@@ -774,7 +785,7 @@ def request_cancel(vault_root: Path, run_id: str, why: str) -> dict[str, Any]:
                     live.reason = live.reason or CANCEL_CODE
                     live.stop.set()
                 row = conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
-                return _job_view(conn, row, full=True)
+                return _job_view(conn, vault_root, row, full=True)
         except FileNotFoundError:
             raise _not_found() from None
 
