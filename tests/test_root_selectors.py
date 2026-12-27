@@ -235,7 +235,8 @@ def test_a_registry_save_that_adds_an_area_moves_every_identity_that_stored_stat
     _write(root_vault, "_access.yaml", "excluded:\n  - Notes/Playbooks\n")
     _withhold(root_vault, paths=f'["{KB}/Notes/Playbooks/**"]')
     before = _what_stored_state_follows(root_vault)
-    assert access.access_tier(root_vault, "Playbooks/restart.md") != access.TIER_EXCLUDED
+    # The entry closes the folder before an area has its name too (`layout.entry_places`).
+    assert access.access_tier(root_vault, "Playbooks/restart.md") == access.TIER_EXCLUDED
 
     _add_the_playbooks_area(root_vault)
     after = _what_stored_state_follows(root_vault)

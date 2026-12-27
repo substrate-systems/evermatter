@@ -2176,10 +2176,8 @@ def read_generic_bytes(
     A reserved or unsafe spelling is refused first, on either path.
     """
 
-    stored = _read_stored_generic(vault_root, value, physical=physical)
+    stored = _read_stored_generic(vault_root, value, physical=physical, max_bytes=max_bytes)
     if stored is not None:
-        if max_bytes is not None and len(stored.data) > max_bytes:
-            raise ReservedPathLeafError("INPUT_TOO_LARGE")
         return stored
     for attempt in range(max(0, retries) + 1):
         try:
@@ -2198,18 +2196,24 @@ def read_generic_bytes(
 
 
 def _read_stored_generic(
-    vault_root: Path, value: object, *, physical: bool
+    vault_root: Path, value: object, *, physical: bool, max_bytes: int | None = None
 ) -> GenericFileSnapshot | None:
     """The stored page as a snapshot when the store serves ``value``, else None: read the file.
 
-    A page that the store serves but lacks fails as a missing file does.
+    A page that the store serves but lacks fails as a missing file does. A page over ``max_bytes`` is refused by
+    its recorded size, before its body is read.
     """
+    from .vault import PathGuardError
     from .vault_store import read
 
     try:
-        page = read.owned_page(Path(vault_root), _generic_page_key(value, physical=physical))
+        page = read.owned_page(Path(vault_root), _generic_page_key(value, physical=physical), max_bytes=max_bytes)
     except FileNotFoundError as error:
         raise ReservedPathLeafError("MISSING") from error
+    except PathGuardError as error:
+        if max_bytes is None:
+            raise
+        raise ReservedPathLeafError("INPUT_TOO_LARGE") from error
     if page is None:
         return None
     return GenericFileSnapshot(page.body, None, page.meta.mtime)
@@ -2597,7 +2601,9 @@ def revalidate_held_binary(copied: GenericFileCopy) -> Iterator[GenericFileCopy]
 
 
 def ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    """Whether a direct attachment link names a retained ordinary file."""
+    """Whether a direct attachment link names a retained ordinary file. A file in an `excluded` folder is none."""
+    from . import access
+
     try:
         rel = candidate.relative_to(vault_root).as_posix()
         # A compatibility fold can introduce a forbidden character. Only a unique physical spelling may open then.
@@ -2606,7 +2612,7 @@ def ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
             inspect_generic_file(vault_root, rel, physical=True)
         else:
             inspect_generic_file(vault_root, rel)
-        return True
+        return access.is_indexable(vault_root, rel)
     except (OSError, ValueError, ReservedPathLeafError):
         return False
 

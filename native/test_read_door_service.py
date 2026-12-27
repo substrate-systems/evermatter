@@ -892,12 +892,14 @@ def test_a_connected_collection_gets_the_workers_coverage(service):
                     more = {**more, "more": reply["continuation"]}
         return found
 
+    start = time.time()
     through_the_door = replies("served")
     service.running()
     by_the_worker = replies(None)
+    observed = start, time.time()
     assert list(through_the_door) == list(by_the_worker) and ("twice", "rows", "later") in by_the_worker
     for case, reply in by_the_worker.items():
-        mine, its = (json.dumps(reply_volatile.normalise({"reply": one})["reply"], ensure_ascii=False)
+        mine, its = (json.dumps(reply_volatile.normalise({"reply": one}, observed=observed)["reply"], ensure_ascii=False)
                      for one in (through_the_door[case], reply))
         assert mine == its, case
         assert (reply["coverage"] == source_refresh.ON_FIRST_PAGE) is (case[2] == "later")

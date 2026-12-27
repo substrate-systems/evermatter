@@ -205,15 +205,22 @@ reads the refreshed catalog as it is, so no rebuild step is necessary. A vault
 that is not enrolled in governance has no governed catalog, and a downgrade
 does not affect it.
 
-### Committed inbox items: downgrading below this release
+### Committed inbox items and finished items: downgrading below this release
 
-The release that accepts a promise in the inbox saves a plan item with
-`horizon: inbox` and `commitment: committed`, without a parent. It accepts such
-an item from any caller, from its first day. An older release refuses the item
-when it reads it, so every query and every write of that plan fails there. Other
-plans still work.
+This release saves two kinds of plan item that an older release refuses:
 
-Do not downgrade the service below this release when a plan holds such an item.
+- a promise in the inbox: `horizon: inbox` and `commitment: committed`, without
+  a parent;
+- a finished item that keeps any commitment and horizon: `status: completed`
+  with a commitment other than `committed`, or with `horizon: inbox`.
+
+It accepts both from any caller, from its first day. An older release refuses
+such an item when it reads it. Every query of that plan fails there, and so does
+every edit of that item. In a plan kept as files, every other write of the plan
+fails too. Other plans still work.
+
+Do not downgrade the service below this release when a plan holds an item of
+either kind. A plan in which somebody finished an inbox item usually does.
 If an older release runs, upgrade the service to this release or a later one.
 The plan then answers again. The stored items are unharmed, and nobody has to
 change one.
@@ -601,9 +608,10 @@ The engine runs only once the service's owner has switched it on. That takes two
   EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
   EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
   EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
+  EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST=shadow
   ```
 
-  The last four are for page reads, records queries, searches and recalls. A command without its line is off. The launcher
+  The last five are for page reads, records queries, searches, recalls and recalls over REST. A command without its line is off. The launcher
   and the worker must both be of a release that has the command's setting.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
@@ -635,6 +643,25 @@ recalls over REST that the hook of a coding agent makes (`activate_context_rest`
 command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
 limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
 `move-the-evermatter-core-to-rust` names what else to look at first, such as the memory of the door.
+
+Use `this_release` for one command and the current `judge`. Wait for the ingress to send any
+`not_yet_counted` losses with its next copy. A gap across a restart leaves that interval unproven.
+Keep the canary separate. `answers` counts what the engine answered in shadow and every selected sample. A read
+that it handed back is no answer, because Python answers its caller. The count says nothing about requests that
+bypassed the door or served replies outside the sample.
+
+Require at least 1,000 full comparisons of at least 100 different requests, with no blocking difference.
+Check `same.count * 1000 >= (same.count + differs.count) * 999`. The share beside it, `not_wholly_compared.share`, is of the
+`answers`. It includes lost samples, unproven titles and replies with even one unchecked part, and stays at or
+under one in ten. Look at its reasons before a switch: nobody knows whether those answers were right. A
+replay on a copy that nothing changes asks the same requests without them. A successful retry gives no extra
+match and leaves the original timing in place.
+
+When reading the store directly, select the same release, command and judge in both `reads` and
+`judged_tallies`. Count original rows (`retry_of IS NULL`) and the tally counts where `class = ''`.
+Exclude canaries, non-owner requests, non-reads and requests the worker never dispatched. Earlier rows and
+the old `tallies` table remain readable. They give a new judge no credit. Keep a rare command with Python
+until its own evidence meets the rule. A replay can supply missing cases only under D10's conditions.
 
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
    `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status

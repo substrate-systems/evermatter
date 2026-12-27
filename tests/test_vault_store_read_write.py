@@ -33,6 +33,7 @@ from test_vault_store_migration import (  # noqa: F401
 from evermatter import (
     commands,
     epistemic_graph,
+    media_store,
     reserved_paths,
     semantic_contract,
     state_migration,
@@ -654,6 +655,12 @@ def test_a_bounded_store_read_refuses_an_oversize_page_before_selecting_its_body
         try:
             with pytest.raises(vault_module.PathGuardError, match="over the .* read limit"):
                 vault_module.read_bounded_guarded_bytes(stored, ALPHA, limit=len(EDITED))
+            with pytest.raises(reserved_paths.ReservedPathLeafError) as refused:
+                reserved_paths.read_generic_bytes(stored, ALPHA, max_bytes=len(EDITED))
+            assert refused.value.code == "INPUT_TOO_LARGE"
+            with pytest.raises(reserved_paths.ReservedPathLeafError) as refused:
+                media_store.read_original_bytes(stored, ALPHA, max_bytes=len(EDITED))
+            assert refused.value.code == "TOO_LARGE"
         finally:
             view.connection.set_authorizer(None)
 

@@ -299,6 +299,29 @@ def test_the_door_takes_half_of_the_hooks_limit_at_most():
     assert longest / 1000 < read_door_process.FINISH_SECONDS == (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
 
 
+@pytest.mark.parametrize(("begins", "longest"), [(False, 400), (True, 490)], ids=["silent", "it has begun to answer"])
+def test_the_hook_waits_no_longer_for_a_door_than_its_own_limits_say(hooks, begins, longest):
+    """Catches a hook that waits as long as another command does, so its caller gives up before the worker's reply."""
+    class Never(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await out_of_time()
+            yield b""
+
+    async def door(_request):
+        if not begins:
+            await out_of_time()
+        return httpx.Response(200, headers=[(read_door.OUTCOME_HEADER, read_door.SERVED)], stream=Never())
+
+    async def scenario():
+        async with hooks:
+            asks(hooks, httpx.MockTransport(door))
+            assert await hooks.read(path=HOOK, gets=PACKET) == "door_silent"
+            assert asyncio.get_running_loop().time() == pytest.approx(longest / 1000)
+
+    with asyncio.Runner(loop_factory=Leaps) as runner:
+        runner.run(scenario())
+
+
 def test_one_late_door_is_enough_for_the_hook(hooks, monkeypatch):
     """Catches a hook that meets two slow doors in a row, after which it asks for no context for a while, and a door that
     every other command loses because it was silent for the short time of this one."""
@@ -844,6 +867,24 @@ def test_a_wrong_reply_that_the_door_served_is_found_after_the_caller_has_it(on,
     assert "Monday" not in str(said) and "Hidden" not in str(said)
 
 
+def test_a_wrong_reply_stays_counted_when_the_door_hands_the_second_look_back(on):
+    """Catches a served reply that was wrong and that no count holds any more, because the second look ended otherwise."""
+    async def scenario():
+        async with on:
+            def engine(attempt):
+                if len(on.in_door) == 1:
+                    return leaves(WRONG)(attempt)
+                attempt.reason, attempt.kept_back = "withheld", {"withheld:x": "withheld $.links[]"}
+
+            on.engine = engine
+            assert await on.read(gets=WRONG) == "served"
+            return await on.compared()
+
+    found = asyncio.run(scenario())
+    assert (found["sampled"], found["differs"]["count"], found["only_the_door_kept_back"]) == (1, 1, 0), found
+    assert "truth" in found["blocks_a_switch"]
+
+
 def test_a_launcher_that_compares_nothing_is_served_nothing_and_told_so(on, command, monkeypatch):
     """Catches a new door behind the ingress of an older launcher, which serves every read while nobody compares one and
     the status reads as on a healthy first day. An upgrade replaces the door, and not the launcher."""
@@ -898,7 +939,7 @@ def test_equal_replies_count_as_same_and_only_the_doors_own_read_is_recorded(on)
 
 
 @pytest.mark.parametrize(("commits", "engine", "counts", "asked"), [
-    (1, "right", {"same": 1}, 2),
+    (1, "right", {"store_moved": 1}, 2),
     (2, "right", {"store_moved": 1}, 2),
     (1, "wrong", {"differs": 1}, 2),
     (1, "shows a hidden page", {"differs": 1}, 2),
@@ -1175,6 +1216,28 @@ def test_a_page_that_the_door_did_not_let_go_takes_the_recall_from_it_whatever_t
     assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
 
 
+def test_a_part_that_only_the_door_kept_back_counts_beside_a_page_that_it_let_go(on, monkeypatch):
+    """Catches a line that only the door's filter took out, which a busy store excuses because a page went meanwhile."""
+    commits = itertools.count()
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"recall_context": "activate_context"}))
+
+    def in_door(attempt):
+        attempt.command, attempt.lets_go = read_door.RECALL, {MOORINGS, FOG}.__contains__
+        attempt.kept_back = {read_door.mark({"kind": read_door.FILTERED, "line": "A hidden line", "copy": 1}): "filtered $.map"}
+        return mcp(LATER)
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = in_door, lambda: mcp(mapped(MOORINGS))
+            assert await on.read("recall_context", gets=LATER) == "served"
+            await on.compared(read_door.RECALL)
+
+    asyncio.run(scenario())
+    assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
+
+
 def test_a_page_that_the_door_wrongly_let_go_takes_the_recall_from_it_at_the_first_still_second_read(on, recalls, monkeypatch):
     """Catches a door whose own release check is wrong, and that shows a hidden page for as long as nobody can say that it
     did not just go. Beside a commit it may have, so the reads count and the recall stays. A still store explains nothing."""
@@ -1226,6 +1289,33 @@ def test_a_login_that_ends_between_the_two_reads_is_no_fault_of_the_door(on, the
     assert len(on.in_door) == len(on.in_worker) == 2
 
 
+@pytest.mark.parametrize(("then", "counts", "withdrawn"), [
+    (REPLY, {"differs": 1}, ["read_memory"]), (401, {"login_ended": 1}, []),
+], ids=["the door lets it in again", "the door refuses it then as well"])
+@pytest.mark.parametrize("statuses", [(401, 403), (403, 401)], ids=["401 first", "403 first"])
+def test_a_caller_whom_the_worker_refuses_in_two_ways_was_let_in_by_neither(on, statuses, then, counts, withdrawn):
+    """Catches a door that serves a stranger twice and keeps the command, because the worker's second refusal had another
+    status and so looked like a login that had ended in between."""
+    def in_door(attempt):
+        reply = REPLY if len(on.in_door) == 1 else then
+        attempt.owners = isinstance(reply, dict)
+        return mcp(reply) if attempt.owners else reply
+
+    async def scenario():
+        async with on:
+            left = list(statuses)
+            on.engine, on.worker = in_door, lambda: left.pop(0)
+            assert await on.read() == "served"
+            found = await on.compared()
+            assert left == []
+            return found
+
+    found = asyncio.run(scenario())
+    got = {**found["not_compared"], **{verdict: found[verdict]["count"] for verdict in ("same", "differs")}}
+    assert {verdict: count for verdict, count in got.items() if count} == counts, found
+    assert list(DOOR.status()["withdrawn"]) == withdrawn
+
+
 def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_compared(on, recalls):
     """Catches a difference that counts, or one that is forgotten, while nobody knows which of the two is right."""
     assert recalls(LATER, EARLIER, EARLIER) == {"worker_behind": 1, "same": 0, "differs": 0}
@@ -1237,10 +1327,11 @@ def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_c
     (LATER, EARLIER, {"worker_behind": 1, "same": 0, "differs": 0}),
     (mapped(FOG), mapped(MOORINGS), {"same": 0, "differs": 1}),
 ], ids=["a right reply", "a wrong reply"])
-def test_a_login_that_ends_before_the_second_answer_confirms_nothing(on, recalls, path, engine, first, counts):
+def test_a_login_that_ends_before_the_second_answer_confirms_nothing(on, recalls, caplog, path, engine, first, counts):
     """Catches a right engine that loses its recall for the rest of a release because a login ended while the worker was
-    asked again, and a wrong reply that such an end takes out of the count."""
+    asked again, a wrong reply that such an end takes out of the count, and a refusal that the log calls another reply."""
     assert recalls(engine, first, 401, path=path) == counts
+    assert caplog.text.count("read_door_served_another_reply") == counts["differs"], "a refusal is no other reply"
     assert DOOR.status()["withdrawn"] == {}
 
 
@@ -1320,7 +1411,7 @@ def test_a_notice_of_failed_saves_hides_no_fault_beside_an_earlier_map(on, recal
 
 
 @pytest.mark.parametrize(("engine", "worker", "later", "counts", "asked"), [
-    (LATER, (told(EARLIER), told(LATER)), told(LATER), {"same": 1, "differs": 0}, 2),
+    (LATER, (told(EARLIER), told(LATER)), told(LATER), {"notice_differed": 1, "same": 0, "differs": 0}, 2),
     (LATER, (told(EARLIER), told(LATER)), LATER, {"same": 0, "differs": 1}, 2),
     (LATER, (EARLIER, told(LATER)), told(LATER), {"worker_behind": 1, "same": 0, "differs": 0}, 1),
 ], ids=["in time the second time", "never told", "a save failed since"])
@@ -1488,7 +1579,7 @@ def test_a_page_too_many_that_nobody_decided_keeps_a_withdrawn_command_in_the_sh
             await on.compared()
         found = door.status()
         assert found["withdrawn"]["read_memory"]["blocks_a_switch"] == [
-            "governance differences that no second read decided: 1"]
+            "governance differences that no second read confirmed: 1"]
         assert found["shadow"]["read_memory"]["this_release"]["blocks_a_switch"] == [], "control: nothing else is left"
         assert found["on_unproven"] == {}, "the status says it in one line"
 
@@ -1693,7 +1784,11 @@ def test_the_sample_rests_with_the_shadow_when_memory_is_short_or_the_door_is_la
             assert on.door.status()["shadow"]["resting"]["reason"] == "memory"
             on.door._shadow_rests["read_memory"].until = 0.0
             assert await on.read() == "served"
-            assert (await on.compared())["same"]["count"] == 1 and on.door._shadow_rests["read_memory"].reason is None
+            counted = await on.compared()
+            assert counted["same"]["count"] == 1 and on.door._shadow_rests["read_memory"].reason is None
+            assert counted["sampled"] == counted["answers"] == 2
+            assert counted["not_wholly_compared"] == {"count": 1, "share": 0.5}
+            assert not counted["handed_back"] and not DOOR.shadow.handed_back()
 
             async def silent(*_):
                 await out_of_time()
@@ -1723,9 +1818,13 @@ def test_a_worker_that_does_not_answer_and_a_door_that_forgot_the_reply_end_the_
             assert await on.read() == "served"
             assert (await on.compared())["not_compared"] == {"worker_unfinished": 1}
             on.worker = lambda: mcp(REPLY)
-            monkeypatch.setattr(DOOR, "held", lambda _copy: None)  # another door than the one that served it
+            with monkeypatch.context() as lost:
+                lost.setattr(DOOR, "held", lambda _copy: None)  # another door than the one that served it
+                assert await on.read() == "served"
+                assert (await on.compared())["sampled"] == 1
             assert await on.read() == "served"
-            assert (await on.compared())["sampled"] == 1
+            found = await on.compared()
+            assert found["sampled"] == found["answers"] == 3 and found["not_wholly_compared"]["count"] == 2
 
     asyncio.run(scenario())
-    assert on.door.status()["samples"] == {"door_not_ready": 1, "kept": 1}
+    assert on.door.status()["samples"] == {"door_not_ready": 1, "kept": 2}

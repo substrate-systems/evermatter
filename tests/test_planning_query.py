@@ -198,6 +198,21 @@ def test_planning_saved_views_refuse_conflicting_filters_or_lifecycle(tmp_path: 
         query(tmp_path, collection, view="inbox", lifecycle="archived")
 
 
+def test_a_finished_or_cancelled_item_leaves_the_inbox_view_at_once(tmp_path: Path) -> None:
+    """Defect: an item closed by its status alone came back in every later look at the inbox."""
+    from evermatter.planning import add, create_collection, query
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
+    collection = "Knowledge Base/Planning/Work/_collection.md"
+    create_collection(tmp_path, collection, _manifest(), why="create planning collection")
+    for title, status in (("Open", "candidate"), ("Finished", "completed"), ("Dropped", "cancelled")):
+        add(tmp_path, collection, item={"title": title, "status": status}, why="capture intent")
+
+    assert [row["title"] for row in query(tmp_path, collection, view="inbox")["rows"]] == ["Open"]
+    assert query(tmp_path, collection)["total_matched"] == 3
+
+
 def test_planning_hierarchy_caps_roots_as_well_as_expanded_nodes(tmp_path: Path) -> None:
     from evermatter.planning import add, create_collection, query
 

@@ -438,7 +438,9 @@ def issues(vault_root: Path) -> list[dict[str, object]]:
         lambda conn: conn.execute(
             f"SELECT p.prior_path, p.path, i.status FROM {trusted_views.source(conn, 'prior_paths')} p "  # noqa: S608
             f"LEFT JOIN {trusted_views.source(conn, 'identities')} i ON i.path = p.prior_path "
-            "ORDER BY p.prior_path, p.path"
+            # A page of an `excluded` folder claims nothing and occupies nothing.
+            + (f"AND {kept} WHERE {kept.replace('i.path', 'p.path')} " if (kept := access.open_rows(conn, root, "i.path")) else "")
+            + "ORDER BY p.prior_path, p.path"
         ).fetchall(),
     ) or []
     claimants: dict[str, list[str]] = {}

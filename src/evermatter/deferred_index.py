@@ -2888,11 +2888,13 @@ def _status(vault_root: Path | None, *, table: str) -> dict[str, Any]:
     try:
         conn = _connect(vault_root, create=False)
         try:
-            count = int(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+            kept = access.open_rows(conn, vault_root, "rel_path")
+            kept = kept and f"WHERE {kept}"
+            count = int(conn.execute(f"SELECT count(*) FROM {table} {kept}").fetchone()[0])
             paths = [
                 str(row[0])
                 for row in conn.execute(
-                    f"SELECT rel_path FROM {table} ORDER BY rel_path LIMIT 50"
+                    f"SELECT rel_path FROM {table} {kept} ORDER BY rel_path LIMIT 50"
                 ).fetchall()
             ]
         finally:

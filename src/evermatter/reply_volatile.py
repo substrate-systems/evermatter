@@ -10,9 +10,12 @@ diff or a case ordering to fix, not noise.
 from __future__ import annotations
 
 import datetime as dt
+import json
+import re
 from typing import Any
 
 Path = tuple[str, ...]
+Window = tuple[float, float]  # the start and end of this answer, in Unix seconds
 
 COLLAPSED = "[]"
 
@@ -35,10 +38,6 @@ _COVERAGE = _at("reply", "coverage")
 # A reply is compared under "reply", the recorded write intents under "intents".
 VOLATILE: dict[Path, str] = {
     _at("reply", "served_context_id"): "minted fresh for every recall turn; the recall receipt stores it",
-    _at("reply", "disk_warning"): "states the host's free disk space at the moment of the call",
-    _at("reply", "records", "entries", COLLAPSED, "read_at"): "the wall-clock second the collection was read",
-    (*_COVERAGE, "computed_at"): "the wall-clock second in which the coverage was computed",
-    (*_COVERAGE, "last_success_age_seconds"): "the seconds from `last_success`, which is compared, to `computed_at`",
     # Served-context rows (recall): one row per served turn, keyed and stamped by the writer.
     _at("intents", "state:.served-context.sqlite", COLLAPSED, "insert", "id"): "the served-context id, minted per turn",
     _at("intents", "state:.served-context.sqlite", COLLAPSED, "insert", "timestamp"): "the write's wall-clock stamp",
@@ -76,11 +75,6 @@ DOOR_OWNED_SINKS: dict[str, str] = {
 }
 
 
-def _minute(stamp: str) -> str:
-    """The `HH:MM` of an ISO stamp, as a summary sentence writes it."""
-    return stamp[11:16]
-
-
 def _declared(path: Path) -> bool:
     """Whether ``path`` is declared volatile; a sink in a per-instance, per-month directory counts as its kind."""
     if len(path) > 1 and path[0] == "intents":
@@ -89,40 +83,125 @@ def _declared(path: Path) -> bool:
 
 
 def _instant(stamp: Any) -> dt.datetime | None:
-    """The UTC second that a coverage stamp names, or None for any other value."""
-    try:
-        return dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
-    except (TypeError, ValueError):
+    """Only the fixed-width UTC seconds that the two readers write."""
+    if not isinstance(stamp, str) or len(stamp) != 20:
         return None
+    try:
+        when = dt.datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    return when if when.strftime("%Y-%m-%dT%H:%M:%SZ") == stamp else None
 
 
-def _age_follows(coverage: dict[str, Any]) -> bool:
-    """Whether the age in a coverage is the time from its last success to the second that it was computed in. Without
-    a last success only an unknown age follows."""
-    computed, succeeded = _instant(coverage.get("computed_at")), _instant(coverage.get("last_success"))
-    age = coverage.get("last_success_age_seconds")
-    if computed is None or succeeded is None:
-        return computed is not None and age == "unknown"
-    return type(age) is int and age == (computed - succeeded).total_seconds()
+def _observed(stamp: Any, window: Window | None) -> bool:
+    when = _instant(stamp)
+    return window is not None and when is not None and int(window[0]) <= when.timestamp() <= int(window[1])
 
 
-def _strip(value: Any, path: Path) -> Any:
+def _age_follows(coverage: dict[str, Any], window: Window | None) -> bool:
+    computed = coverage.get("computed_at")
+    if not _observed(computed, window):
+        return False
+    last, age = coverage.get("last_success"), coverage.get("last_success_age_seconds")
+    if last == "unknown":
+        return age == "unknown"
+    succeeded = _instant(last)
+    return succeeded is not None and type(age) is int and age == (_instant(computed) - succeeded).total_seconds()
+
+
+def _rendered(text: str, window: Window | None) -> str | list[str]:
+    """Only the header written by record_formats._render_query. Keep all other bytes, even another stamp."""
+    if window is None:
+        return text
+    if text.startswith("{"):
+        try:
+            view = json.loads(text)
+        except ValueError:
+            return text
+        if view.get("derived") is not True or not {"collection_id", "snapshot", "query", "source_hashes", "rows"} <= view.keys():
+            return text
+        # A re-serialisation must lose nothing, including duplicate keys and presentation order.
+        if json.dumps(view, ensure_ascii=False, separators=(",", ":")) != text:
+            return text
+        stamp = view.get("generated_at")
+    else:
+        lines = text.split("\n", 8)
+        markdown = lines[0] == "---"
+        header = lines[1:] if markdown else lines
+        prefix = "" if markdown else "# "
+        if len(header) < 6 or header[5] != prefix + "derived: true" or markdown and header[6:7] != ["---"]:
+            return text
+        if not all(line.startswith(prefix + key + ": ") for line, key in zip(
+                header[:5], ("collection_id", "snapshot", "source_hashes", "query", "generated_at"), strict=True)):
+            return text
+        stamp = header[4].removeprefix(prefix + "generated_at: ")
+    if not isinstance(stamp, str) or not stamp.endswith("Z"):
+        return text
+    try:
+        when = dt.datetime.fromisoformat(stamp)
+    except ValueError:
+        return text
+    if when.isoformat().replace("+00:00", "Z") != stamp or not window[0] <= when.timestamp() <= window[1]:
+        return text
+    if text.startswith("{"):
+        view["generated_at"] = None
+        return [json.dumps(view, ensure_ascii=False, separators=(",", ":"))]
+    lines[4 + int(markdown)] = prefix + "generated_at: "
+    return ["\n".join(lines)]
+
+
+def align_warnings(left: Any, right: Any, windows: tuple[Window | None, Window | None]) -> None:
+    """Align the two readings of disk_report.warning on the comparison copies. Keep every cause and threshold."""
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return
+    one, two = left.get("disk_warning"), right.get("disk_warning")
+    if not isinstance(one, str) or not isinstance(two, str) or one == two:
+        return
+    free = re.compile(r"^Evermatter's disk has (?:under 0[.]1|[0-9]+(?:[.][0-9])?) GiB free")  # nosemgrep: ep-word-regex -- disk_report format
+    if free.match(one) and free.match(two):
+        one, two = free.sub("", one), free.sub("", two)
+    age = re.compile(r"(?:^| )A queued save has waited ([0-9]+) minutes[.]\Z")  # nosemgrep: ep-word-regex -- disk_report format
+    first, second = windows
+    if first and second and (a := age.search(one)) and (b := age.search(two)):
+        # A whole-minute age implies a range of possible enqueue times. The ranges must overlap.
+        delta = (int(b[1]) - int(a[1])) * 60
+        if second[0] - first[1] - 60 < delta < second[1] - first[0] + 60:
+            one, two = one[:a.start(1)], two[:b.start(1)]
+    if one == two:
+        right["disk_warning"] = left["disk_warning"]
+
+
+def _strip(value: Any, path: Path, window: Window | None) -> Any:
     if isinstance(value, dict):
-        # A clock field that is wrong, missing or of another type stays in, so that it is a difference.
-        whole = path == _COVERAGE and not _age_follows(value)
-        stripped = {key: _strip(item, (*path, key)) for key, item in value.items()
-                    if whole or not _declared((*path, key))}
-        read_at, summary = value.get("read_at"), value.get("summary")
-        if isinstance(read_at, str) and isinstance(summary, str) and _minute(read_at) in summary:
-            # A records entry's summary says "read at HH:MM UTC": the sibling `read_at` names that minute.
-            stripped["summary"] = summary.replace(_minute(read_at), "<read minute>")
+        stripped = {key: _strip(item, (*path, key), window) for key, item in value.items()
+                    if not _declared((*path, key))}
+        # Keep presence. Tag literal values separately so no malformed value can stand for a valid clock.
+        if path == _COVERAGE:
+            valid = _age_follows(value, window)
+            for key in ("computed_at", "last_success_age_seconds"):
+                if key in value:
+                    stripped[key] = [] if valid else [value[key]]
+        if path == ("reply", "records", "entries", COLLAPSED) and "read_at" in value:
+            stamp, summary = value["read_at"], value.get("summary")
+            valid = _observed(stamp, window)
+            stripped["read_at"] = [] if valid else [stamp]
+            if "summary" in value and not isinstance(summary, str):
+                stripped["summary"] = {"literal": summary}
+            if valid and isinstance(summary, str):
+                phrase = f", read at {stamp[11:16]} UTC"
+                if summary.count(phrase) == 1:
+                    stripped["summary"] = summary.split(phrase)
+        if path == ("reply",):
+            if "rendered" in value:
+                text = value["rendered"]
+                stripped["rendered"] = _rendered(text, window) if isinstance(text, str) else {"literal": text}
         return stripped
     if isinstance(value, list):
-        return [_strip(item, (*path, COLLAPSED)) for item in value]
+        return [_strip(item, (*path, COLLAPSED), window) for item in value]
     return value
 
 
-def normalise(view: dict[str, Any]) -> dict[str, Any]:
-    """A case's comparable view with every declared volatile field and door-owned sink removed."""
+def normalise(view: dict[str, Any], *, observed: Window | None = None) -> dict[str, Any]:
+    """Without an observation interval there is no evidence that unequal stamps came from the clock."""
     intents = {sink: rows for sink, rows in (view.get("intents") or {}).items() if sink not in DOOR_OWNED_SINKS}
-    return _strip({**view, "intents": intents}, ())
+    return _strip({**view, "intents": intents}, (), observed)
