@@ -137,13 +137,13 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   34. `ambiguity`;
   35. `turn_slice`;
   36. in the shortest status, the first lead, which then does not go at 31
-- **AND** the entries of `records` with a row found by its name do not go at 17 but after 28, and the collection of the first one with the call that reads the row goes after all other parts
+- **AND** the entries of `records` with a row found by its name do not go at 17 but after 28, one collection at a time from the end, and the collection of the first one with the call that reads the row goes after all other parts
 
 #### Scenario: A short reply holds the turn's material
 
 - **WHEN** a reply of 2,500 characters cannot hold everything
 - **THEN** the skills list and the map are cut and the policy is shortened, and the named pages and the rules in force stay
-- **AND** a line of the stance's first half is missing only when it does not fit in the room of the positions, the rows, the leads after the second, the owed profile entries and the key `durable`, or when the reply has the shortest status and that room goes to a find or to a short block of rows, as "The shortest status gives its room to a find" says
+- **AND** a line of the stance's first half is missing only when it does not fit in the room of the positions, the rows not found by their name, the leads after the second, the owed profile entries and the key `durable`, or when the reply has the shortest status and that room goes to a find or to a short block of rows, as "The shortest status gives its room to a find" says
 
 #### Scenario: A large block leaves room
 
@@ -249,7 +249,7 @@ Where a cut reply would lack an owed line, its agenda rows for `today` and `over
 
 ### Requirement: Owed lines arrive before the later leads
 
-A default reply SHALL hold the owed stance and profile entries whole when they fit beside its status, the day's agenda rows, the rules block with every rule or with none, the first two leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`; all but the stance's first half also beside the key `durable`, and the other stance lines beside the third lead. Only in the shortest status MAY a find or a short block of rows come before them. An owed line SHALL NOT count as a find.
+A default reply SHALL hold the owed stance and profile entries whole when they fit beside its status, the day's agenda rows, the rules block with every rule or none, rows found by name, the first two leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`; all but the stance's first half also beside the key `durable`, and other stance lines beside the third lead. Only the shortest status MAY put a find or short block of rows first. An owed line SHALL NOT count as a find.
 
 #### Scenario: A stance beside many leads
 

@@ -188,6 +188,45 @@ The save notice SHALL stop counting and naming a failed or kept save seven days 
 - **WHEN** a login holds one failed save two days old and one eight days old, and its recall takes the short sentence on old failures
 - **THEN** the sentence counts one save and says "in 7 days"
 
+### Requirement: Every owner reply carries a save notice
+
+An owner command's reply object from the serving process SHALL carry `save_notice` for unresolved saves that failed within seven days (see "A failure stops being announced a week after it failed"), a full kept cap or unreadable counts. Closed schemas, MCP replies with a separate text projection, authorization refusals before dispatch and exact receipt replies SHALL keep their wire shape. It SHALL count its registration's saves only, unknown outcomes apart, record no delivery and name saves only as `name-every-failed-save` says. Delegated sessions, stdio, CLI and disabled Cloud get none.
+
+#### Scenario: A read carries the notice
+
+- **WHEN** a login's save failed after its call answered "Not confirmed yet"
+- **AND** the login has a connector restriction
+- **THEN** that login's next `search_memory` reply carries "1 save failed; see review."
+- **AND** the notice names no title, reference or argument
+
+#### Scenario: An unrestricted login's read names its failed save
+
+- **WHEN** a login's save failed after its call answered "Not confirmed yet"
+- **AND** the login has no connector restriction
+- **THEN** that login's next `search_memory` reply carries the count line and names the failed save
+
+#### Scenario: Another registration's failure stays off a read
+
+- **WHEN** a save of one client registration failed
+- **AND** a login of another client registration of the owner searches
+- **THEN** its reply carries no `save_notice` for that save
+
+#### Scenario: Saves not confirmed are counted apart
+
+- **WHEN** a scope holds two failed rows and one row marked outcome unknown
+- **THEN** each eligible owner reply carries "2 saves failed, 1 save not confirmed; see review."
+
+#### Scenario: A reply that does not arrive loses no notice
+
+- **WHEN** a reply that carries the notice times out before it reaches the caller
+- **THEN** the caller's next reply carries the same notice
+
+#### Scenario: Failed rows from an earlier release count
+
+- **WHEN** a scope holds three failed rows written by an earlier release, each failed within seven days
+- **THEN** each eligible owner reply, except a cut recall with the short sentence on old failures, carries "3 saves failed; see review." until the owner dismisses them or they pass seven days
+- **AND** that short sentence gives the same number, as "Old failures take one short sentence in a cut recall" says
+
 ## ADDED Requirements
 
 ### Requirement: Old failures take one short sentence in a cut recall
