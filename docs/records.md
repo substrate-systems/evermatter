@@ -91,10 +91,12 @@ claim from an outside source, the agent adds the field in the same call that wri
 the row that the collection does not declare, including a field that a held candidate carries
 when the call resumes it with `held`. Under `silent` the server adds each one, typed
 from its value (a whole number and a decimal are both a number), leaves the earlier rows
-without a value for it, and reports `added_fields` in the reply. Under `advisory` or `off`, or
-when an automatic collection would pass 12 fields, the call is refused with a proposal and the
-confirmed `revise` that makes the change: under `advisory` the agent proposes it first, and
-under `off` it makes it only if you asked. Renaming, retyping or removing a field is never
+without a value for it, and reports `added_fields` in the reply. In a collection store the
+fields and the row commit together, so a refused save adds no field. A collection kept in files
+adds the fields first, so a save that only the write of its row refuses can leave them. Under
+`advisory` or `off`, or when an automatic collection would pass 12 fields, the call is refused
+with a proposal and the confirmed `revise` that makes the change: under `advisory` the agent
+proposes it first, and under `off` it makes it only if you asked. Renaming, retyping or removing a field is never
 automatic.
 
 An automatic creation, whether through `new_collection` or `records.create` with

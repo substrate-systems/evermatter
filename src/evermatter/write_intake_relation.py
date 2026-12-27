@@ -39,7 +39,8 @@ def _explicit(vault_root: Path, leaf: Mapping[str, Any]) -> dict[str, Any] | Non
     ref, path = leaf.get("ref"), leaf.get("path")
     if not isinstance(ref, str):
         return None
-    path = page_names.resolve_page(vault_root, path, field="path") if path else None
+    path = (page_names.resolve_page(vault_root, path, field="path") if path
+            else review_ids.suggestion_page(vault_root, ref))
     candidate = relation_queue.resolve_candidate(vault_root, ref, source_path=path)
     resolved = {**leaf, "ref": candidate.ref, "path": candidate.candidate["from"]}
     content_hash = leaf.get("expected_hash")
