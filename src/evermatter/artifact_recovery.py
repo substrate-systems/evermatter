@@ -28,7 +28,6 @@ from . import (
     request_budget,
     reserved_paths,
     source_corrections,
-    source_custody,
     upload_tokens,
     vault,
 )
@@ -167,7 +166,7 @@ def set_remaining_lifetimes(deliveries: dict) -> None:
 def _companion(root: Path, path: str) -> tuple[str, dict]:
     try:
         found = originals.bound_companion(root, path)
-    except vault.FRONTMATTER_PARSE_ERRORS as error:
+    except vault.MALFORMED_FRONTMATTER_ERRORS as error:
         raise RecoveryUnavailable from error
     if found is None:
         raise reserved_paths.ReservedPathLeafError("MISSING")
@@ -195,10 +194,7 @@ def _resolve(root: Path, selected: str) -> tuple[str, dict]:
 def _page_original(root: Path, page: str, *, max_bytes: int | None = None) -> tuple[str, dict]:
     """The original that `page` names and that names `page` as its own."""
     raw = reserved_paths.read_generic_bytes(root, page, max_bytes=max_bytes).data
-    try:
-        metadata, _, marker = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)
-    except vault.FRONTMATTER_PARSE_ERRORS as error:
-        raise RecoveryUnavailable from error
+    metadata, _, marker = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)
     descriptor = metadata.get("governance_companion", {})
     artifact = descriptor.get("artifact_path") if isinstance(descriptor, dict) else None
     artifact = artifact or metadata.get("data_file") or metadata.get("evidence_file")
@@ -227,7 +223,7 @@ def _named(root: Path, selected: str) -> tuple[str, dict]:
             held = _page_original(root, selected, max_bytes=_MAX_NAMED_PAGE_BYTES)
             if full_release_filter(root)(selected):
                 return held
-        except (RecoveryUnavailable, reserved_paths.ReservedPathLeafError, *vault.FRONTMATTER_PARSE_ERRORS):
+        except (RecoveryUnavailable, reserved_paths.ReservedPathLeafError, *vault.MALFORMED_FRONTMATTER_ERRORS):
             pass  # This page holds no file, so it can only be a stored Markdown original.
     return selected, _companion(root, selected)[1]
 
@@ -467,8 +463,6 @@ def stage(
     `restore=media_store.RESTORE_BACKGROUND` holds an evicted original as a media read does: it raises
     `media_restore.MediaRestoring` at once while a background thread restores it, never restoring in the request.
     """
-    from .cli_ops import OpError
-
     if not who.resolved:
         raise RecoveryUnavailable
     if not _SLOTS.acquire(blocking=False):
@@ -559,10 +553,6 @@ def stage(
                     )
             except media_restore.MediaRestoring:
                 raise  # Only a background hold raises it, and its caller answers "retry later", not "unavailable".
-            except OpError as error:
-                if error.code != source_custody.RETIRED:
-                    raise
-                raise RecoveryUnavailable from error  # An erased Source holds no file any more.
             except (
                 reserved_paths.ReservedPathLeafError,
                 media_store.MediaStoreError,

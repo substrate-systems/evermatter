@@ -305,9 +305,13 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
     # One drawing at a time bounds the memory, as it does for a picture.
     if not _DECODE.acquire(timeout=max(0, deadline - time.monotonic())):
         raise artifact_recovery.RecoveryBusy
+    # The wait can leave less than a whole drawing's time. A drawing that then runs out of it can succeed on a retry.
+    late = deadline - time.monotonic() < DECODE_SECONDS
     try:
         return _decode(held.held.stream, "pdf", Path(held.relative_path).suffix, inline_bytes, deadline), None
     except subprocess.CalledProcessError as error:
+        if late and error.returncode == -signal.SIGALRM:
+            raise artifact_recovery.RecoveryBusy from error
         return None, {
             PdfFailure.NO_RENDERER: "This server cannot draw PDFs.",
             PdfFailure.ENCRYPTED: "The PDF is encrypted.",
@@ -316,11 +320,15 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
             PdfFailure.TOO_LARGE: "The PDF is too large to render within the preview limits.",
             -signal.SIGALRM: "The PDF took too long to render.",
         }.get(error.returncode, "The PDF renderer stopped before producing a preview.")
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        if late:
+            raise artifact_recovery.RecoveryBusy from error
         return None, "The PDF took too long to render."
     except OSError:
         return None, "This server cannot draw PDFs right now."
-    except ValueError:
+    except ValueError as error:
+        if time.monotonic() >= deadline:
+            raise artifact_recovery.RecoveryBusy from error
         return None, "The PDF could not be rendered within the preview limits."
     finally:
         _DECODE.release()
