@@ -1,16 +1,16 @@
 ## 1. Index
 
-- [ ] 1.1 Add the key rule with a shared table of cases: case, accents, apostrophes, marks, leading stopwords, unspaced text, scripts without capitals, digits, signs, long titles, and a change of the stopwords.
-- [ ] 1.2 Add the index file with its own states, the count for each value, and a seek by row. Register it with the derived files and the reserved paths. Keep it current with a pass that only the lease holder runs.
-- [ ] 1.3 Test an upgrade, a downgrade, a changed manifest, the switch off and on again with changes between, a value that a sixth row takes, and a renamed, deleted and restored row.
+- [x] 1.1 Add the key rule with a shared table of cases: case, accents, apostrophes, marks, leading stopwords, unspaced text, scripts without capitals, digits, signs, long titles, and a change of the stopwords.
+- [x] 1.2 Add the index file with its own states, the count for each value, and a seek by row. Register it with the derived files and the reserved paths. Keep it current with a pass that only the lease holder runs.
+- [x] 1.3 Test an upgrade, a downgrade, a changed manifest, the switch off and on again with changes between, a value that a sixth row takes, and a renamed, deleted and restored row.
 
 ## 2. Answers
 
-- [ ] 2.1 Serve rows found by name in `records`, with the order, the bounds, the check of the current value and the limits of the spec.
-- [ ] 2.2 Keep the collection's title and its call in a reply without room for the rows, and name the call as the next step.
-- [ ] 2.3 Answer the unrestricted owner's titles from the index, with order, continuation and recheck, and never word a partial check as an absence.
-- [ ] 2.4 Let the Rust engine form the same keys and hand over as design 6 says, also all title lookups of the unrestricted owner. Test each case through both engines.
-- [ ] 2.5 Test that a restricted caller's replies do not change.
+- [x] 2.1 Serve rows found by name in `records`, with the order, the bounds, the check of the current value and the limits of the spec.
+- [x] 2.2 Keep the collection's title and its call in a reply without room for the rows, and name the call as the next step.
+- [x] 2.3 Answer the unrestricted owner's titles from the index, with order, continuation and recheck, and never word a partial check as an absence.
+- [x] 2.4 Let the Rust engine form the same keys and hand over as design 6 says, also all title lookups of the unrestricted owner. Test each case through both engines.
+- [x] 2.5 Test that a restricted caller's replies do not change.
 
 ## 3. Proof
 
