@@ -11137,14 +11137,23 @@ def recall_resolver_snapshot(
                 page = _CACHE.get(path, root)
                 if page is not None:
                     entries.append((page.rel_path, page.title))
-        resolver = WikilinkResolver.from_entries(root, entries)
+        resident = _RECALL_RESOLVER_CACHE.get(root)
+        resolver = _resident_build(resident, entries)
+        if resolver is not None:
+            with request_budget.locked(_RESOLVER_LOCK):
+                # Each patch, publication and eviction replaces the entry, so the same entry held the maps throughout.
+                if _RECALL_RESOLVER_CACHE.get(root) is not resident:
+                    resolver = None
+        if resolver is None:
+            resolver = WikilinkResolver.from_entries(root, entries)
         with request_budget.locked(_RESOLVER_LOCK):
             # The supplied freshness key names this immutable resolver snapshot.
             # A later caller with changed disk/policy identity cannot reuse it;
             # graph rebuild performs its stronger direct before/after proof
             # around sidecar publication.
             if _RECALL_RESOLVER_GENERATIONS.get(root) == generation:
-                resolver.publication = object()
+                if resolver.publication is None:
+                    resolver.publication = object()
                 _RECALL_RESOLVER_CACHE[root] = (identity, resolver, resolver.publication)
                 if checkpoint is not None:
                     _RECALL_RESOLVER_CHECKPOINTS[root] = checkpoint
@@ -11162,6 +11171,26 @@ def recall_resolver_snapshot(
             if done is not None:
                 done.set()
     return forked
+
+
+def _resident_build(resident: tuple[tuple, Any, object] | None, entries: list[tuple[str, str | None]]):
+    """A copy of the `resident` resolver when a build from `entries` would give its maps, else None.
+
+    A registry batch moves the store's checkpoint and no page's name, so the next reader misses on the checkpoint and
+    reads entries that the resident maps already hold. The copy keeps the maps' token, and with it what a reader
+    derived from the maps alone, such as the names that pages share. It is a copy because a reader at the older
+    checkpoint may still hold the resident resolver, and it leaves behind what that resolver read beside its maps.
+    The caller must check that `resident` is still the published entry, because a patch changes the maps in place.
+    """
+    if resident is None:
+        return None
+    _identity, resolver, publication = resident
+    if publication is None or resolver.bound_claims is not None or not resolver.holds_build_of(entries):
+        return None
+    copy = resolver.fork()
+    copy.drop_kept_reads()
+    # A resolver that something patched since its publication holds no token, and then neither does its copy.
+    return copy if copy.publication is publication else None
 
 
 def publish_proved_recall_resolver(
@@ -11655,6 +11684,18 @@ def on_resolver_files_changed(
                 _evict_recall_resolver(root)
 
 
+def recall_resolver_stands_at(vault_root: Path) -> tuple[int, int, str] | None:
+    """The store triple that the vault's resident recall resolver holds the names of, or None without one."""
+    from .vault_store.read import STORE_CHECKPOINT
+
+    resolved = Path(vault_root).resolve()
+    # Without the resolver lock, which this thread may hold: the patch checks the checkpoint again under it.
+    for key, checkpoint in list(_RECALL_RESOLVER_CHECKPOINTS.items()):
+        if checkpoint.instance_id == STORE_CHECKPOINT and key.resolve() == resolved:
+            return checkpoint.triple
+    return None
+
+
 def on_store_commit(
     vault_root: Path,
     before: tuple[int, int, str],
@@ -11682,6 +11723,15 @@ def on_store_commit(
         _advance_recall_resolver(root, before, after, list(entries), list(deleted))
     except Exception:  # noqa: BLE001 - the commit has landed; a resolver left behind is rebuilt by its next reader.
         log.debug("recall resolver left behind by a store commit", exc_info=True)
+    advance_corpus(root, before[1], after[1], paths)
+
+
+def advance_corpus(root: Path, before: int, after: int, paths: Iterable[str]) -> None:
+    """Move the resident corpus context over the commits from revision ``before`` to ``after``, which name ``paths``.
+
+    It asks for a build where the context cannot follow. A context that falls more than a page delta behind holds
+    every page save until that build ends, so each commit has to come here, whether a resolver follows it or not.
+    """
     try:
         from . import semantic_contract
         from .collection_store import runtime
@@ -11689,9 +11739,7 @@ def on_store_commit(
         # Its own span: the ledger shows what the corpus half costs a save, apart from the resolver's.
         with call_spans.span("store.cache_advance.corpus"):
             if not runtime.worker_writes_enabled():
-                semantic_contract.advance_corpus_for_store_commit(
-                    root, before[1], after[1], list(paths)
-                )
+                semantic_contract.advance_corpus_for_store_commit(root, before, after, list(paths))
             else:
                 advanced = False
                 paths = tuple(paths)
