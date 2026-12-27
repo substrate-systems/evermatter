@@ -12,8 +12,12 @@ Only recall gets this. A write must report what it committed, and the other read
 
 The budget's request, which every child budget shares, gets one lock and two marks: `left` and `releasing`.
 
-- The middleware asks to leave. When the leaf is already releasing, it waits for the leaf, which has only short local work left, for at most three more seconds. Otherwise the call is marked as left.
-- The leaf asks to release before it gives out anything that is given once: the notices of upkeep and of new vocabulary, and the record of what the packet served. When the caller has left, it stops there with `ReadBudgetExhausted`.
+- The middleware asks to leave. When the call is already releasing, it waits for at most three more seconds. Otherwise the call is marked as left. A client that disconnects marks it too.
+- The call asks to release once, at the MCP seam (`command_surface`), after the dispatcher has returned: the terminal filter, the fresh proofs and the disclosure receipt are then done, and what is left is to fit the reply. When the caller has left, it stops there with `ReadBudgetExhausted`.
+
+Today the things that are given once are spent in different places, some of them while the packet is compiled. The seam already holds back the record of the vocabulary notice for a compact recall (`vocabulary_delta.held`). That hold becomes the one queue for every MCP recall, compact or full, by either engine: the upkeep item, the vocabulary notice, the advice to save the conversation, the record of what the packet served, and the outcome in the activation log. The seam runs the queue after the release, in today's order, on the packet that it then fits. The update notice and the notice of failed saves are read after that already. A door without the seam gives them out where it does today.
+
+When a releasing call needs more than the three seconds, its caller gets the late reply, and what that one recall gave out is lost for the conversation: an upkeep item, a notice or an advice, never stored content. The alternative is a recall that hangs.
 
 The leaf's cooperative checks see a spent budget, so the work ends at its next check. The task keeps its worker thread until then, as it does today. The server holds the task, reads its outcome and logs a failure once.
 
@@ -21,15 +25,16 @@ The disclosure receipt of a recall that was left is still written when the leaf 
 
 ## 3. What the late reply says
 
-It is an ordinary abstained packet, built without a read of the vault:
+It is an abstained packet, built without a read of the vault, of saves, of policy or of notices:
 
 - `abstained` with the reason `unavailable`, and `request_budget` with the stage `recall` as truncated;
-- `user_summary`: memory was not checked in time, so it is not known what it holds on this;
-- `limits`: nothing was checked in full;
-- `next_action`: `search_memory` with the turn's own subject for the first cut. The reply does not advise to send the same recall at once, because the first one may still run;
+- `user_summary` and `limits` with fixed words of their own: memory was not checked in time, and it is not known what it holds. The usual words for a cut recall say that a part was not searched, which would suggest that the rest was;
+- `next_action`: one `search_memory` call with the names or key words of the message. The reply does not advise the same recall, because the first one may still run. The search keeps its own deadline by the usual means. An empty turn has nothing to search for and gets no next step;
 - `continuity`: the caller's token as it came.
 
-It takes the usual path to the compact form, so its shape is that of every other recall.
+`recall_summary.project` gives it the shape of every other recall. It does not pass `fitted_recall`, which reads more. The call trace records it as an abstained recall that the budget cut.
+
+The check that authorization makes after a call uses the same worker threads that stuck recalls hold. For a late reply it gets threads of its own, so that it cannot wait for them.
 
 ## 4. The record of an overrun
 
@@ -45,9 +50,9 @@ The watch is one daemon thread that starts with the first recall and sleeps unti
 
 ## 6. The order on an empty turn
 
-On an empty turn the profiles run before the listing. They cost little, because an empty turn selects nothing and reads only the pages of the subjects that the caller named. With words in the turn the order stays: the listing does not depend on the turn, so it must not wait for stages that do.
+On an empty turn the profiles run before the listing. They cost little, because an empty turn selects nothing and reads only the pages of the subjects that the caller named. It reaches no task page either, so no position is lost by the order. With words in the turn the order stays: the listing does not depend on the turn, so it must not wait for stages that do.
 
-The registers compile after the guard. Every stage asks for one full second before it starts, and the registers come last, so a recall that served a profile late never served its register. They cost a small part of that second. They now start when a quarter of a second is left, or a twentieth of a smaller budget. No other stage may start in that last second, so nothing takes it from them.
+The registers compile after the guard. Every stage asks for one full second before it starts, and the registers come last among the stages, so a recall that served a profile late never served its register. They cost a small part of that second. They now start when half a second is left, or a twelfth of a smaller budget. The rest stays for the terminal filter, which comes after them and refuses pages of the store once the deadline has passed.
 
 ## 7. Way back
 

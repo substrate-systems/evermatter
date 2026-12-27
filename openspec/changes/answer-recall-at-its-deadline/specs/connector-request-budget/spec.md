@@ -2,7 +2,7 @@
 
 ### Requirement: An MCP recall answers at its deadline
 
-An MCP recall SHALL answer at the latest five seconds after its request deadline, also when a stage neither ends nor looks at the clock. The late reply SHALL be an abstained recall that says that memory was not checked in time, gives a next step other than the same recall, and returns the caller's continuity token. It SHALL NOT say or suggest that memory holds nothing. A recall that ends before the deadline, and every other tool, SHALL answer as without this rule.
+An MCP recall SHALL answer at most five seconds after its deadline, also when a stage never looks at the clock. The late reply SHALL be an abstained recall that says that memory was not checked in time, returns the caller's continuity token and, when the turn has words, names a next step other than the same recall. It SHALL NOT suggest that memory holds nothing, or that a part of it was checked. Other recalls and tools SHALL answer as without this rule.
 
 #### Scenario: A stage waits for a lock that stays held
 
@@ -22,7 +22,7 @@ An MCP recall SHALL answer at the latest five seconds after its request deadline
 
 ### Requirement: A recall that its caller left gives out nothing that is given once
 
-When the caller was answered before the recall ended, the remaining work SHALL stop at its next check and SHALL NOT deliver a once-only notice or record its packet as served. When the recall has begun to deliver them, the caller SHALL receive that recall if it ends within the five seconds. A failure of the remaining work SHALL reach no other request.
+An MCP recall SHALL give out once-only notices and record its packet as served only after its release is proved and its disclosure receipt is written. When its caller was answered before that, the remaining work SHALL stop and do neither. When it has begun to, the caller SHALL receive that recall if it ends within the five seconds. A failure of the remaining work SHALL reach no other request.
 
 #### Scenario: A notice was due
 
@@ -47,3 +47,14 @@ In a managed service, a recall on any door that still runs five seconds after it
 
 - **WHEN** ten recalls overrun within one minute
 - **THEN** one pair of dumps is written
+
+## MODIFIED Requirements
+
+### Requirement: Positions follow task context
+
+On a turn with words, recall SHALL build positions directly after task context and before topic profiles and the turn's part of the skills catalogue. An empty turn reaches no task page, and there the profiles SHALL come first.
+
+#### Scenario: Profiles run out of time
+
+- **WHEN** topic profiles exhaust the request budget
+- **THEN** positions were already built and are served
