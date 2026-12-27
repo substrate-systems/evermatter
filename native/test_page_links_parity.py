@@ -7,6 +7,7 @@ author did. ``PYTHONPATH=tests pytest -p conftest native/test_page_links_parity.
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import sqlite3
 from contextlib import closing
@@ -33,6 +34,7 @@ from test_read_page_parity import (  # noqa: F401
 from evermatter import read_engine_client, vault
 from evermatter import server as server_module
 from evermatter.collection_store import connection
+from evermatter.governance import policy
 from evermatter.vault_store import derivation, projector, rederive
 from evermatter.vault_store import media as store_media
 
@@ -164,6 +166,94 @@ def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypa
                 await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/tide-table.md", page("# Heading", title="Ebb table"))
                 assert underived(vault_root, f"{INSIGHTS}/tide-table.md")
                 await refused("beside", "derivation_behind")
+
+    asyncio.run(scenario())
+
+
+#: How a line can name a page: by its name, its path with and without the managed root, a part of it, another page's name.
+LINKED_FROM = {
+    "log": page("Low water at [[tide-table]].\n\n- [[tide-table#Low water|then]] and [[tide-table]] again\n\nSee [[log]]."),
+    "a-first": page(f"By path [[{INSIGHTS}/tide-table]], [[Notes/Insights/tide-table.md]] and [[Tide table]]. Itself: [[a-first]]."),
+    "coded": page("In code `[[tide-table]]`.\n\n```\n[[tide-table]]\n```"),
+    "Harbour/log": page("Another log. [[twin]] [[Harbour/twin]] [[Notes/Insights/Harbour/twin]]"),
+    "alone": page("No page links this one, and it links none."),
+}
+
+
+def test_the_links_of_a_page_are_the_ones_that_python_names(vault_root, engine, monkeypatch):  # noqa: F811
+    """A link that the reply leaves out lets an agent move or delete a page that others still name."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    pages = {**TARGETS, **LINKING, **LINKED_FROM, **{f"scrap-{seed}": page(scrap(seed)) for seed in range(12)}}
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+
+            async def engine_reply(name: str, frame: dict, **extra):
+                args = {"page": f"{INSIGHTS}/{name}.md", **extra, "options": {"links": True, **extra.get("options", {})}}
+                return args, await asyncio.to_thread(engine_read, engine_client, vault_root, args, **frame)
+
+            async def alike(name: str, **extra) -> dict:
+                args, served = await engine_reply(name, {}, **extra)
+                oracle = await python_read(client, args, current=vault_root)
+                same_reply(oracle, served, name)
+                assert json.dumps(served.reply["links"]) == json.dumps(oracle["links"]), "each link has Python's order"
+                # The door decides the release of each page that the reply shows a line of.
+                assert {link["path"] for link in oracle["links"]["inbound"]} <= {record["path"] for record in served.records}
+                return oracle["links"]
+
+            async def refused(name: str, reason: str, **frame) -> None:
+                _, reply = await engine_reply(name, frame)
+                assert (reply.status, reply.reason, reply.reply) == ("not_served", reason, None), name
+
+            # A file that the store holds no page of links a page too, once the watcher has indexed it.
+            loose = vault_root / "Outside" / "loose-note.md"
+            loose.parent.mkdir()
+            loose.write_text(page("Outside, see [[tide-table]]."), encoding="utf-8")
+            writes = [vault.PlannedWrite(path=vault_root / INSIGHTS / f"{name}.md", content=text) for name, text in pages.items()]
+            await asyncio.to_thread(
+                store_media.on_store_thread, vault_root, lambda: vault.batch_atomic_write(writes, vault_root=vault_root))
+            for name in pages:
+                await derived(vault_root, f"{INSIGHTS}/{name}.md")
+            await asyncio.to_thread(index, vault_root, "Outside/loose-note.md")
+            async with asyncio.timeout(60):
+                while await asyncio.to_thread(underived, vault_root, "Outside/loose-note.md"):
+                    await asyncio.sleep(0.05)
+            found = {}
+            for name, text in pages.items():
+                if any("`" in link[1] for link in vault.find_body_wikilinks(text)):
+                    await refused(name, "page_unported")
+                else:
+                    found[name] = await alike(name)
+            table = [(link["path"], link["raw_target"]) for link in found["tide-table"]["inbound"]]
+            assert table == sorted(table, key=lambda link: link[0]) and len(table) > 10, table
+            assert (f"{INSIGHTS}/log.md", "tide-table#Low water") in table, table
+            assert ("Outside/loose-note.md", "tide-table") in table, table
+            assert [path for path, _ in table].count(f"{INSIGHTS}/coded.md") == 2, "the rows hold a link in code too"
+            assert found["coded"]["outbound"] == [], "and the page's own text does not count one"
+            assert found["log"]["outbound"] == ["tide-table", "log"], "each target once, in the text's order"
+            assert not found["log"]["inbound"], "two pages have the name"
+            assert found["a-first"]["outbound"][-1] == "a-first"
+            assert not found["a-first"]["inbound"], "a page's link to itself counts nowhere"
+            assert found["alone"] == {"inbound": [], "outbound": []}
+            assert [link["raw_target"] for link in found["Harbour/twin"]["inbound"]] == ["Notes/Insights/Harbour/twin"]
+            await alike("tide-table", part="units")
+            await alike("rules", options={"include_raw": True})
+
+            await refused("rules", "not_owner", principal=lambda who: {**who, "is_owner": False})
+            await refused("rules", "derivation_behind", state=lambda state: {"read": {
+                **state["read"], "store": {**state["read"]["store"], "link_rows": 10_000}}})
+            # A page that waits for its rows can hold a link that they do not show yet.
+            with monkeypatch.context() as parked:
+                parked.setattr(derivation, "drain", lambda *_a, **_k: None)
+                await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/alone.md", page("Now it links [[moon]]."))
+                assert underived(vault_root, f"{INSIGHTS}/alone.md")
+                await refused("kept", "derivation_behind")
+            rules = policy.governance_root(vault_root) / "Audiences.yaml"
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text("audiences: []\n", encoding="utf-8")
+            await refused("rules", "governance")
 
     asyncio.run(scenario())
 
