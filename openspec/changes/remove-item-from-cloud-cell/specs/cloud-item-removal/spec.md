@@ -37,33 +37,28 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 - **THEN** the plan lists and marks that copy, the owner approves it, and the run removes it
 - **AND** no reply of the service names it
 
-### Requirement: One definition decides what copied text is
+### Requirement: The owner answers for every place that shares text with the item
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. A phrase SHALL count nowhere only when a version that is not a copy of the item held it before the item was first saved. Without a date that the product's own record proves, it SHALL count until the owner says that it is their own earlier text.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. The plan SHALL list every place outside the item that holds one, with the words. No rule and no date SHALL leave a place out. The owner SHALL answer for each: it goes, it is their own text and stays, or they keep the quote and the plan refuses.
 
 #### Scenario: The item quotes an older page of the owner
 
-- **WHEN** the item holds eight words that the page already held before the item was saved
-- **THEN** that page and its history stay, and the plan does not name them as copies
+- **WHEN** the owner says that the words on that page are their own
+- **THEN** the page and its history stay, and the plan and the message name the place
 
 #### Scenario: The owner pasted a quote into an older page
 
-- **WHEN** a page from last year gets a paragraph of the item after the item was saved
-- **THEN** the plan names that page as a blocker, with the words
+- **WHEN** a page from last year holds a paragraph of the item
+- **THEN** the plan lists that page with the words, whatever dates the store knows
 
-#### Scenario: No record proves when a page got the words
+#### Scenario: A line has no answer
 
-- **WHEN** the owner says that the words are their own earlier text
-- **THEN** the page stays, the plan records the place, and the message names it
-
-#### Scenario: The item was deleted once and saved again
-
-- **WHEN** a Trash copy of the item is older than the live item
-- **THEN** its phrases still count, and the Trash copy goes with the item
+- **WHEN** the owner answered for all places but one
+- **THEN** apply does not start
 
 ### Requirement: The owner can free an item that a page cites
 
-The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item after the owner approved it in the plan: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. A record version is not such a copy. When the owner wants to keep a copied quote, the plan SHALL refuse.
+The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. A record version is not such a copy.
 
 #### Scenario: An old Source has provenance and a plain link
 
@@ -73,17 +68,17 @@ The plan SHALL list every blocking citation and the edit that frees the item. A 
 #### Scenario: The owner deletes the page that quotes the item
 
 - **WHEN** that page is in Trash and holds the quote
-- **THEN** the plan lists the Trash copy with its date, and it goes with the item once approved
+- **THEN** the plan lists the Trash copy, and it goes with the item when the owner says so
 
 #### Scenario: The owner edits a quote out of a page
 
 - **WHEN** the kept history of that page still holds the quote
-- **THEN** the next plan lists the history entry as going, and the item can be removed
+- **THEN** the next plan lists the history entry, the owner lets it go, and the item can be removed
 - **AND** the page and its other history entries stay readable
 
 ### Requirement: A record that only refers to the item stays
 
-A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds a searched phrase SHALL block the plan.
+A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds a searched phrase SHALL block the plan, unless the owner says that the words are their own.
 
 #### Scenario: A record names the Source it came from
 
@@ -92,7 +87,7 @@ A record version or receipt that only refers to the item SHALL stay. The plan SH
 
 #### Scenario: A record holds a sentence of the Source
 
-- **WHEN** an earlier version of a record holds a searched phrase of the Source's text
+- **WHEN** an earlier version of a record holds a searched phrase of the Source's text, and the owner does not claim the words
 - **THEN** the plan refuses and names the record and the version
 
 ### Requirement: Live removal preserves all other items
@@ -104,9 +99,9 @@ The Job SHALL refuse a busy cell, pause an idle one and verify a fresh rollback 
 - **WHEN** the post-removal check finds an unplanned change
 - **THEN** the Job restores the rollback point and stops before retiring history
 
-### Requirement: The new state comes from a closed list
+### Requirement: The state registry decides what is carried
 
-The Job SHALL build the new state from a closed list of carried state without the item, and drop and rebuild all other state. State on no list SHALL stop the plan. A setting or consent of the account SHALL survive the run.
+The Job SHALL carry every canonical family and every family that the state registry marks as not rebuildable, without the item. It SHALL drop only rebuildable or temporary state. State that the registry does not know SHALL stop the plan. A setting or consent of the account SHALL survive the run.
 
 #### Scenario: The account has face search on
 
@@ -116,12 +111,12 @@ The Job SHALL build the new state from a closed list of carried state without th
 
 #### Scenario: The item is a recording and the account knows voices
 
-- **WHEN** a voice profile changed after the recording was saved
-- **THEN** the plan lists the profile, and the owner drops it or keeps it knowing that it may contain a share of the recording
+- **WHEN** the owner removes a recording
+- **THEN** the plan lists every voice profile, and the owner drops it or keeps it knowing that it may contain a share of the recording
 
-#### Scenario: A file is on no list
+#### Scenario: A file is unknown
 
-- **WHEN** the cell holds a state file that neither list names
+- **WHEN** the cell holds a state file that the registry does not name
 - **THEN** the plan refuses and names the file's family
 
 ### Requirement: Earlier recovery points are retired
@@ -140,7 +135,7 @@ After verifying the clean backup, the Job SHALL forget all other snapshots, incl
 
 ### Requirement: The account holder hears what is gone and what is not
 
-Acceptance SHALL be the time at which the approved digest is recorded. The account holder SHALL hear what is gone, where the item's name or earlier text stays readable, which voice profiles were kept, that earlier restore points are gone, and the latest expiry date. The case SHALL close only after verified absence.
+Acceptance SHALL be the time at which the approved digest is recorded. The account holder SHALL hear what is gone, where the item's name or shared words stay readable, which voice profiles were kept, that earlier restore points are gone, and the latest expiry date. The case SHALL close only after verified absence.
 
 #### Scenario: A record still names the item
 
