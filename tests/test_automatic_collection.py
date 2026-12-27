@@ -550,7 +550,8 @@ def test_each_inventory_names_the_reshape_of_its_own_kind_of_list(file_vault):
 
     assert (records["tool"], records["arguments"]) == ("record_memory", {"action": "restructure"})
     assert (plans["tool"], plans["arguments"]) == ("plan_memory", {"action": "restructure"})
-    assert "merge_into" in records["say"] and "rekey" in records["say"]
+    assert "merge_into" in records["say"] and "merge_into" in plans["say"]
+    assert "occurrence_by" in records["say"] and "add_record" not in plans["say"]
 
 
 @pytest.mark.parametrize("disposition, said", [

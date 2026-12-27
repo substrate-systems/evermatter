@@ -78,10 +78,14 @@ SUMMARY_PHRASES: Mapping[str, str] = {
 #: what a session reads before it writes a row, and a session that never loads bootstrap learns it nowhere else.
 RESHAPE_CUE = (
     "A list that stops fitting is reshaped in one lossless, undoable call with {collection, why, steps}: merge_into "
-    "joins two lists of one kind (steps: [{step: merge_into, target: the list that stays}]), "
-    "split_out moves part of one into a list of its own, and add_field keeps a new detail. A further "
-    "occurrence of an item needs no reshape: add_record with occurrence_by keeps it beside the earlier row. Lists of one kind need not hold the same details: a merge keeps the details of both, and "
-    "refuses when a shared item's values disagree, so try it instead of asking whether it fits. "
+    "joins two lists of one kind (steps: [{step: merge_into, target: the list that stays}]), split_out moves part of "
+    "one into a list of its own, and add_field keeps a new detail. Lists of one kind need not hold the same details: "
+    "a merge keeps the details of both, and refuses when a shared item's values disagree, so try it instead of asking "
+    "whether it fits. "
+)
+#: What the Records inventory adds: only a Records row can occur again.
+_OCCURRENCE_CUE = (
+    "A further occurrence of an item needs no reshape: add_record with occurrence_by keeps it beside the earlier row. "
 )
 #: How the cue ends, by the capture setting in force, so that the agent does not have to look the setting up.
 _RESHAPE_ACT: Mapping[str, str] = {
@@ -94,9 +98,9 @@ _RESHAPE_ACT: Mapping[str, str] = {
 }
 
 
-def reshape_cue() -> str:
-    """`RESHAPE_CUE`, ended for the `proactive_capture` in force."""
-    return RESHAPE_CUE + _RESHAPE_ACT[envelope.active()["proactive_capture"]]
+def reshape_cue(*, records: bool) -> str:
+    """`RESHAPE_CUE` for a Records or a Planning inventory, ended for the `proactive_capture` in force."""
+    return RESHAPE_CUE + (_OCCURRENCE_CUE if records else "") + _RESHAPE_ACT[envelope.active()["proactive_capture"]]
 
 
 # nosemgrep: ep-word-set -- the step kinds that change nothing the person sees: a subset of this module's closed step set, which the step schema fixes.
