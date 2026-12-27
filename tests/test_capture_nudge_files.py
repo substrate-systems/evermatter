@@ -13,6 +13,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1320,6 +1321,60 @@ def test_a_drive_that_does_not_answer_costs_no_reported_file(session: Session, s
     session.monkeypatch.setattr(capture, "_OWN_LOOK_ENDS", 60.0)
     session.monkeypatch.setattr(capture, "_OWN_LOOK_RESTS", 0.0)
     assert '"own.md"' in session.stop()
+
+
+def _slow_folder(session: Session, slow: Callable[[str], bool]) -> threading.Event:
+    """Let each question whether a path is a folder wait for the returned event where `slow` says so."""
+    answers, is_folder = threading.Event(), os.path.isdir
+
+    def ask(path: str) -> bool:
+        if slow(str(path)):
+            answers.wait(20)
+        return is_folder(path)
+
+    session.monkeypatch.setattr(capture.os.path, "isdir", ask)
+    session.monkeypatch.setattr(capture, "_OWN_LOOK_ENDS", 1.0)
+    return answers
+
+
+def test_a_look_that_was_given_up_saves_nothing_when_its_step_answers_late(session: Session) -> None:
+    _names(session, "Bash", command=f"cat > {session.work}/slow/own.md <<'EOF'\nMore is in {session.work}/slow/far.\nEOF")
+    session.file("slow/own.md")
+    session.file("study/REPORT.md")
+    answers, before = _slow_folder(session, lambda path: path.endswith("/slow/far")), {*threading.enumerate()}
+    try:
+        assert '"REPORT.md"' in session.stop(f"The result is in `{session.work}/study/REPORT.md`.")
+        written = session.list.read_bytes()
+    finally:
+        answers.set()
+    for thread in {*threading.enumerate()} - before:
+        thread.join(20)
+        assert not thread.is_alive()
+    assert session.list.read_bytes() == written
+    assert session.listed()["REPORT.md"]["named"] == 1
+
+
+def test_a_look_that_was_given_up_keeps_the_steps_that_ended(session: Session) -> None:
+    """Every look asks about two folders and then waits too long for the third. The next one goes on from there."""
+    folders = " ".join(f"{session.work}/{name}" for name in "abcdef")
+    _names(session, "Bash", command=f"cat > {session.work}/result.md && ls {folders}")
+    session.file("result.md")
+    asked: list[str] = []
+    session.monkeypatch.setattr(capture, "_OWN_LOOK_RESTS", 0.0)
+
+    def slow(path: str) -> bool:
+        if path.startswith(str(session.work)):
+            asked.append(path)
+        return len(asked) == 3
+
+    answers, stops = _slow_folder(session, slow), []
+    try:
+        while not (stops and stops[-1]) and len(stops) < 6:
+            asked.clear()
+            stops.append(session.stop())
+    finally:
+        answers.set()
+    assert 1 < len(stops) and '"result.md"' in stops[-1]
 
 
 def test_a_large_transcript_with_own_calls_ends_in_time_and_goes_on(session: Session) -> None:

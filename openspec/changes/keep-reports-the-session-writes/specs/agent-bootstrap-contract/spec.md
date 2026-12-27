@@ -79,6 +79,7 @@ When no other reminder continues the turn, an own document SHALL wait one cooldo
 - **WHEN** a look-up for an own document does not come back in time, and the reply names a new file
 - **THEN** the reminder at that Stop names the file of the reply
 - **AND** the next Stops do not wait for that drive again for ten minutes
+- **AND** the next look goes on after the look-ups that came back, and an answer that comes late changes nothing in the list
 
 #### Scenario: A data file beside many notes
 

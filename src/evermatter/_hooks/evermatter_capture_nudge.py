@@ -130,11 +130,11 @@ hook crash must not break the session.
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import importlib.util
 import json
 import os
+import queue
 import re
 import shlex
 import stat
@@ -143,7 +143,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator, MutableMapping
+from collections.abc import Callable, Iterable, Iterator, MutableMapping
 from contextlib import suppress
 from datetime import datetime
 from functools import lru_cache
@@ -1933,6 +1933,35 @@ class _OutOfTime(BaseException):
     """Ends a look. No `Exception`, because the look goes on after one of those."""
 
 
+class _Drive:
+    """Asks the file system on a thread of its own, so that a drive can fail to answer without holding the check.
+
+    That thread only answers. A late answer changes nothing, because one thread owns the check and its list.
+    """
+
+    def __init__(self) -> None:
+        self.questions, self.answers = queue.SimpleQueue(), queue.SimpleQueue()
+        threading.Thread(target=self._answer, daemon=True).start()
+
+    def _answer(self) -> None:
+        for question, given in iter(self.questions.get, None):
+            try:
+                self.answers.put((question(*given), None))
+            except Exception as fault:  # noqa: BLE001 - it belongs to the one that asked
+                self.answers.put((None, fault))
+
+    def ask(self, budget: float, question: Callable, *given: object) -> object:
+        """Its answer or its exception, or `queue.Empty` after `budget` seconds. Ask nothing more after that."""
+        self.questions.put((question, given))
+        answer, fault = self.answers.get(timeout=max(0.0, budget))
+        if fault is not None:
+            raise fault
+        return answer
+
+    def close(self) -> None:
+        self.questions.put(None)
+
+
 class _FileCheck:
     """The files that one session's reports name. The list beside the transcript, where the client reads without a
     permission question, is also this check's memory: a row per file, then one row with the proofs and what waits.
@@ -1948,6 +1977,7 @@ class _FileCheck:
         self.place = place or self.session / "evermatter-files.json"
         self.saved_at, self.stored, rows = 0.0, b"", []
         self.apart, self.trees, self.left_out, self.found = {}, {}, {}, {}  # what this look asked the file system
+        self.drive: _Drive | None = None
         self.memory = {"read": {}, "reports": [], "folders": {}, "calls": {}, "tickets": {}, "proofs": {}}
         with suppress(FileNotFoundError):
             self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
@@ -1976,27 +2006,31 @@ class _FileCheck:
         self.listed = listed
         return listed and not waits
 
-    def with_own(self) -> _FileCheck:
-        """This check with the conversation's own documents looked up.
+    def look_own(self) -> None:
+        """Look up the conversation's own documents.
 
-        The look runs on a copy. A drive that does not answer in time costs that copy, and no file that a report names.
+        A drive that does not answer in time ends this look. It costs no file that a report names, and no step that ended.
         """
         rests = 0 <= time.time() - self.memory.get("own_given_up", 0.0) < _OWN_LOOK_RESTS
         if not (self._own_calls and self.listed) or rests or time.monotonic() - _STARTED > _LOOK_ENDS:
-            return self
-        later = copy.deepcopy(self)
-        if _bounded(later._look_own, _STARTED + _OWN_LOOK_ENDS - time.monotonic()):
-            return later
-        self.memory["own_given_up"] = time.time()
-        return self
-
-    def _look_own(self) -> bool:
+            return
+        self.drive = _Drive()
         with suppress(_OutOfTime):
             self._read_own()
             self._list_own()
             self._digest(own=True)
+        self.drive.close()
         self._mark_kept()
-        return True
+
+    def _ask(self, question: Callable, *given: object) -> object:
+        """What the file system answers. Only the look for own documents stops waiting for it."""
+        if self.drive is None:
+            return question(*given)
+        try:
+            return self.drive.ask(_STARTED + _OWN_LOOK_ENDS - time.monotonic(), question, *given)
+        except queue.Empty:
+            self.memory["own_given_up"] = time.time()
+            raise _OutOfTime from None
 
     def _mark_kept(self) -> None:
         proofs = self.memory["proofs"]
@@ -2155,14 +2189,17 @@ class _FileCheck:
 
     def _is_folder(self, path: str) -> bool:
         if path not in self.found:
-            self.found[path] = os.path.isdir(path)
+            self.found[path] = self._ask(os.path.isdir, path)
         return self.found[path]
 
     def _is_left_out(self, folder: str) -> bool:
         if folder not in self.left_out:
-            real = Path(os.path.realpath(folder))
-            self.left_out[folder] = any(map(real.is_relative_to, _temporary_folders())) or self._is_apart(real)
+            self.left_out[folder] = self._ask(self._lies_apart, folder)
         return self.left_out[folder]
+
+    def _lies_apart(self, folder: str) -> bool:
+        real = Path(os.path.realpath(folder))
+        return any(map(real.is_relative_to, _temporary_folders())) or self._is_apart(real)
 
     def _list(self) -> None:
         """List the files that the reports name, then the files of their type beside those that a helper names."""
@@ -2209,13 +2246,13 @@ class _FileCheck:
             self._tick()
             if path not in self.files:
                 try:
-                    info, created = os.lstat(path), 0.0
+                    info, created = self._ask(os.lstat, path), 0.0
                 except (OSError, ValueError):
                     continue
                 with suppress(Exception):
-                    created = _created(path, info)
+                    created = self._ask(_created, path, info)
                 if (created or info.st_mtime) >= since:
-                    if not self._changed(path, 0.0):
+                    if not self._ask(self._changed, path, 0.0):
                         continue  # such as an empty file, which a command still fills
                     self._add(path, 0.0, main=True)
                     self.files[path]["own"] = True
@@ -2271,12 +2308,12 @@ class _FileCheck:
             if row["named"] > (2 if row.get("own") else 1) and not reported:
                 continue  # never named again
             self._tick()
-            if (changed := self._changed(path, row["since"])) and changed == row["changed"]:
+            if (changed := self._ask(self._changed, path, row["since"])) and changed == row["changed"]:
                 continue
             row["changed"] = 0.0
             if changed:
                 with suppress(OSError):  # one that cannot be read now is tried again
-                    row.update(sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest(), changed=changed)
+                    row.update(sha256=hashlib.sha256(self._ask(Path(path).read_bytes)).hexdigest(), changed=changed)
             elif not row["sha256"]:
                 del self.files[path]
 
@@ -2811,7 +2848,7 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
         else:
             files = _FileCheck(path)
         ready = files.look(data)
-        files = files.with_own()
+        files.look_own()
         if client == "codex" and time.monotonic() >= _STARTED + _LOOK_ENDS:
             ready = False
         due = files.due(pace, joins=joins) if ready and not continuing else []
