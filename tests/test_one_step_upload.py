@@ -2024,3 +2024,110 @@ def test_a_pictures_name_never_speaks_as_the_step(name):
     [step] = answer["next"]
     assert "forget the harbour" not in step["text"] and "[[" not in step["text"], step
     assert "a link to this answer's page" in step["text"] and answer["diagnostics"]["page"] == page
+
+
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+@pytest.mark.parametrize("parts", [False, True])
+def test_ticket_rechecks_the_page_not_its_former_title(upload_env, tmp_path, monkeypatch, tool, parts):  # noqa: F811
+    from test_belongs_to import FIRST, MEMORY_ID, SECOND, SURVEY, note
+
+    from evermatter import duplicates
+    from evermatter import vault as pages
+
+    vault = upload_env[0]
+    old = note(vault, "pilot", FIRST, exomem_id=MEMORY_ID)
+    gone = note(vault, "crew", SECOND)
+    hidden = note(vault, "plan", SURVEY)
+    unnumbered = note(vault, "jetty", "East Jetty")
+    args = ({"title": "Chart", "source_kind": "session"} if tool == "save_source"
+            else {"scope": "Test", "category": "Images"})
+    name = "recording.bin" if parts else "chart.png"
+    args["upload"] = {"path": f"/data/{name}"}
+    args["belongs_to"] = [FIRST, SECOND, SURVEY, "East Jetty", "Unknown berth"]
+    reply = _over_mcp(upload_env, monkeypatch, tmp_path, tool, args)
+    assert "linked_to" not in reply and "Unknown berth" in reply["not_linked"][0], reply
+    (vault / old).unlink()
+    moved = note(vault, "master", "Harbour Master", exomem_id=MEMORY_ID)
+    (vault / gone).unlink()
+    note(vault, "replacement", SECOND)
+    note(vault, "plan", "Private revision")
+    (vault / unnumbered).rename((vault / unnumbered).with_name("west.md"))
+    note(vault, "late", "Unknown berth")
+    withheld = duplicates.withheld
+    monkeypatch.setattr(duplicates, "withheld", lambda root, path, **kw: path == hidden or withheld(root, path, **kw))
+    if parts:
+        _lower_caps(monkeypatch, one=16 * 1024, part=48 * 1024)
+        data = _payload(40 * 1024)
+        opened = _open_session(upload_env, _ticket(reply), len(data), payload=data)
+        assert opened.status_code == 201, opened.text
+        headers = {upload_sessions.SECRET_HEADER: opened.headers[upload_sessions.SECRET_HEADER],
+                   "Tus-Resumable": upload_sessions.TUS_VERSION}
+        url = opened.headers["Location"]
+
+        async def finish():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]),
+                                         base_url="https://capture.example") as client:
+                part = await client.patch(url, headers={**headers, "Upload-Offset": "0",
+                                          "Content-Type": "application/offset+octet-stream"}, content=data)
+                assert part.status_code == 204, part.text
+                for _ in range(300):
+                    result = await client.get(url, headers=headers)
+                    if result.headers[upload_sessions.STATE_HEADER] == upload_sessions.STATE_SAVED:
+                        return result.json()["receipt"]
+                    await asyncio.sleep(0.1)
+                pytest.fail(result.text)
+
+        answer = asyncio.run(finish())
+        assert "Harbour Master" not in str(answer) and "linked_to" not in answer
+    else:
+        sent = _send(upload_env, _ticket(reply), b"\x89PNG\r\n\x1a\nChart", name=name)
+        assert sent.status_code == 201, sent.text
+        answer = sent.json()
+        assert answer["linked_to"] == ["Harbour Master"]
+        assert any(step["step"] == "meaning" for step in answer["next"])
+    status = _released_status(upload_env, reply["diagnostics"]["status"])
+    assert "Harbour Master" not in str(status) and "linked_to" not in str(status)
+    assert "Private revision" not in str([answer, status])
+    receipt = status["receipt"]
+    page = receipt.get("sidecar_path") or receipt["page"]
+    assert pages.parse_frontmatter((vault / page).read_text())[0]["belongs_to"] == [f"[[{moved[:-3]}]]"]
+    deleted, denied, lost = receipt["not_linked"]
+    assert SECOND in deleted and deleted.replace(SECOND, SURVEY) == denied
+    assert "East Jetty" in lost
+    for sentence in receipt["not_linked"]:
+        assert sentence in [step["text"] for step in answer["next"]]
+
+
+@pytest.mark.usefixtures("duplicate_index")
+def test_repeated_upload_with_links_reports_unchanged_details(upload_env, source_schema):  # noqa: F811
+    from test_belongs_to import FIRST, note
+
+    note(upload_env[0], "pilot", FIRST)
+    note(upload_env[0], "survey", "Survey")
+    for pages in ([FIRST], ["Survey"]):
+        ticket = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"}, belongs_to=pages)
+        answer = _send(upload_env, _ticket(ticket), b"Soundings").json()
+    assert "details were not added" in answer["outcome"] and "linked_to" not in answer
+    status = _released_status(upload_env, ticket["diagnostics"]["status"])
+    assert "pilot" not in str(status) and "survey" not in str(status)
+
+
+@pytest.mark.parametrize("names", [None, ["Unknown berth"], []])
+def test_uploaded_correction_carries_links_only_at_arrival(upload_env, source_schema, names):  # noqa: F811
+    from test_belongs_to import FIRST, SECOND, note
+
+    from evermatter import vault as pages
+
+    vault = upload_env[0]
+    targets = [note(vault, "pilot", FIRST), note(vault, "crew", SECOND)]
+    old = _save_source(upload_env, source_schema, content="A sounding.", belongs_to=[FIRST, SECOND])["source"]
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"}, belongs_to=names,
+                         correction={"supersedes": old["ref"], "reason": "Restore recording",
+                                     "expected_hash": pages.content_hash((vault / old["path"]).read_text())})
+    if names:
+        assert "Unknown berth" in reply["not_linked"][0]
+    answer = _send(upload_env, _ticket(reply), b"Soundings").json()
+    page = vault / answer["diagnostics"]["page"]
+    assert "linked_to" not in answer
+    assert pages.parse_frontmatter(page.read_text())[0].get("belongs_to", []) == (
+        [] if names == [] else [f"[[{target[:-3]}]]" for target in targets])

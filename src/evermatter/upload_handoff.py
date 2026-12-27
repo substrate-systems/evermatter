@@ -645,11 +645,21 @@ def _replayed(record: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, bool
     return None, committed, uncertain, unreadable
 
 
+def saved_file_row(row: Mapping[str, Any]) -> dict:
+    """A later status check admits the file alone. Omit comparisons that name other pages."""
+    from .file_belonging import FIELD
+
+    receipt = dict(row)
+    if isinstance(differences := row.get("fields_not_applied"), list):
+        receipt["fields_not_applied"] = [entry for entry in differences if entry.get("field") != FIELD]
+    return receipt
+
+
 def _first_row(terminal: Mapping[str, Any]) -> dict:
     """The first file row of a stored result, without the held file's id, or {} when it names none."""
     leaf = terminal["leaf_result"]
     rows = leaf.get("files") if isinstance(leaf, Mapping) else None
-    receipt = dict(rows[0]) if isinstance(rows, list) and rows and isinstance(rows[0], Mapping) else {}
+    receipt = saved_file_row(rows[0]) if isinstance(rows, list) and rows and isinstance(rows[0], Mapping) else {}
     receipt.pop("file_id", None)
     return receipt
 

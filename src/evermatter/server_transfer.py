@@ -905,6 +905,8 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
             retryable=True)
+    # A session caches the whole answer. It can recheck the file later, but not the targets.
+    saved.pop("linked_to", None)
     recovered = _record_send_outcome(vault_root, status, 201, saved)
     return _held_session_recovery(vault_root, target, recovered) if recovered else saved
 
@@ -1733,8 +1735,12 @@ def _saved_answer(body: Mapping[str, Any]) -> dict:
     if isinstance(receipt, Mapping) and reused_copy(receipt):
         # Only a reuse is told apart: its page is an earlier save's. The sender reads these flat fields alone.
         kept["state"] = upload_sessions.STATE_ALREADY_SAVED
-    then = _picture_step(kept.get("page"))
-    return {"outcome": body.get("outcome"), **({"next": [then]} if then else {}),
+    then = _picture_step(kept.get("page") or (receipt.get("sidecar_path") if isinstance(receipt, Mapping) else None))
+    steps = [then] if then else []
+    if isinstance(receipt, Mapping):
+        steps.extend({"step": "link", "text": sentence} for sentence in receipt.get("not_linked", ()))
+    return {"outcome": body.get("outcome"), **({"next": steps} if steps else {}),
+            **({"linked_to": body["linked_to"]} if body.get("linked_to") else {}),
             "diagnostics": {"status": diagnostics.get("status"), **kept}}
 
 
@@ -2121,6 +2127,12 @@ def _arrival_invoke(
         return invoke_command(command, *injected, **control, **call)
 
 
+def _arrival_row(result: Mapping, row: Mapping) -> dict:
+    from .file_belonging import REPLY_FIELDS
+
+    return {**upload_handoff.saved_file_row(row), **{key: result[key] for key in REPLY_FIELDS if key in result}}
+
+
 def _save_on_arrival(
     vault_root: Path, held: dict, destination: dict, *, key: str,
     remember: Callable[[str, str, float], None] | None = None,
@@ -2160,14 +2172,14 @@ def _save_on_arrival(
             result = preserve(
                 scope=destination["scope"], category=destination["category"],
                 files=[handle], description=destination.get("description"),
-                **{key: destination[key] for key in ("sensitivity", "raw_protection", "title", "domain")
+                **{key: destination[key] for key in ("sensitivity", "raw_protection", "title", "domain", "belongs_to")
                    if destination.get(key) is not None},
             )
         except (OpError, ValueError, OSError) as exc:
             return _save_failure(exc)
         rows = result.get("files") if isinstance(result, Mapping) else None
         if isinstance(rows, list) and rows and isinstance(rows[0], Mapping):
-            return dict(rows[0])
+            return _arrival_row(result, rows[0])
         # The recovery of a committed save runs outside the save's own error handling, so an error
         # the recovery raises cannot report the committed save as failed.
         recovered = _committed_reply_receipt(
@@ -2266,7 +2278,7 @@ def _save_source_on_arrival(
                 if isinstance(result, Mapping) else [])
         row = rows[0] if rows else {}
         if (row.get("outcome") or row.get("state")) in ("stored", "replayed", "already_stored"):
-            return row
+            return _arrival_row(result, row)
         if (isinstance(result, Mapping) and result.get("committed") is True
                 and isinstance(result.get("withheld"), Mapping)):
             # The save committed and its hold is spent. No lookup can name where it filed: every
@@ -2355,7 +2367,10 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
                 extra["next"] = upload_handoff.redeem_step(held["lane"])
         return {"outcome": upload_handoff.outcome_sentence(outcome),
                 "diagnostics": {"save": refusal, "status": name, **extra}}
+    # Keep target titles on the live reply only. The status store takes the nested receipt.
+    linked = row.pop("linked_to", None)
     return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
+            **({"linked_to": linked} if linked else {}),
             "diagnostics": {"receipt": row, "status": name}}
 
 
