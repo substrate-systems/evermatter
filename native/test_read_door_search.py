@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+from pathlib import Path
 
 import pytest
 import test_read_door_service as pages
@@ -452,6 +454,18 @@ def test_a_search_by_person_checks_each_hit_at_release(tmp_path, built_engine): 
         with service.meanwhile(moves):
             deleted, way = pages.in_time(service, ask)
             assert way == "withheld" and original not in deleted.text
+
+        def held() -> list[str]:
+            """The face files that the engine keeps open, removed ones too."""
+            entries = Path(f"/proc/{service.pid('engine')}/fd").iterdir()
+            return [name for name in (os.readlink(entry) for entry in entries if entry.is_symlink()) if "/faces/" in name]
+
+        again, way = pages.in_time(service, ask)
+        assert way == "served" and held(), (way, again.text)
+        removed = service.post_mcp("manage_memory", {"operation": "faces.delete", "arguments": {}}, service.owner)
+        body = result_of(removed)["structuredContent"]
+        assert body.get("result", body)["deletion"] == "deleted", removed.text
+        assert held() == []
 
 
 def test_a_unicode_question_releases_a_link_by_its_record(service):
