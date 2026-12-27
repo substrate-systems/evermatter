@@ -364,6 +364,7 @@ def test_a_restricted_reader_sees_no_piece_of_a_hidden_link(vault, monkeypatch):
         assert told(seen.values()) == [] and not any("ox fee" in shown for shown in seen.values()), (given, seen)
         if given is phrase:
             assert "…ox fee …" in owner["start-16.md"], "the compact cut falls into the link"
+            assert seen["start-16.md"].endswith("v [unavailable] …"), "the caller's cut keeps the whole mark"
         with monkeypatch.context() as patched:
             patched.setattr(excerpts, "whole_links_for_caller", lambda root: False)
             patched.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
