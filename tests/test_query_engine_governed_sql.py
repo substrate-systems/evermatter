@@ -1862,3 +1862,70 @@ def test_a_checked_total_keeps_the_callers_names_and_bounds(runs):
     assert "__is_number" in refused(runs, "SELECT __is_number(minutes) FROM Runs")["message"]
     # With the check around each total, this statement is longer than the bound that the caller's own text meets.
     assert sql(runs, f"SELECT {', '.join(['sum(minutes)'] * 1000)} FROM Runs")["rows"] == [[135.5] * 1000]
+
+
+@pytest.fixture
+def odd_names(store):
+    """A collection whose title reads like a total, with text lengths of which one is no number."""
+    store.create_collection("Knowledge Base/Records/Kilometres/_collection.md",
+                            manifest(fields={"id": "{type: string, required: true}", "length": "{type: string}",
+                                             "minutes": "{type: number}"},
+                                     summary=False, cid=CID, title="Running total (km)"),
+                            why="invented fixture", scaffold=False)
+    for key, name, length, minutes in ((W1, "a", "12", 90), (W2, "b", "unknown", 45), (W3, "c", "7", 0.5)):
+        store.append_record(CID, item={"id": name, "length": length, "minutes": minutes}, item_key=key, why="record")
+    return store
+
+
+@pytest.mark.parametrize(("statement", "columns", "rows"), [
+    ('SELECT id, minutes FROM "Running total (km)" ORDER BY id', ["id", "minutes"], [["a", 90], ["b", 45], ["c", 0.5]]),
+    ('SELECT total(minutes) FROM "Running total (km)" AS r', ["total(minutes)"], [[135.5]]),
+    ('SELECT r.id FROM (SELECT id, sum(minutes) FROM "Running total (km)" GROUP BY id) r ORDER BY r."SUM(minutes)"',
+     ["id"], [["c"], ["b"], ["a"]]),
+    ("""SELECT id, sum(minutes) AS 'Total (min)' FROM "Running total (km)" GROUP BY id ORDER BY "Total (min)" DESC""",
+     ["id", "Total (min)"], [["a", 90], ["b", 45], ["c", 0.5]]),
+    ("""SELECT id, sum(minutes) AS 'Sum(minutes)' FROM "Running total (km)" GROUP BY id ORDER BY "sum(minutes)" DESC""",
+     ["id", "Sum(minutes)"], [["a", 90], ["b", 45], ["c", 0.5]]),
+    ('SELECT id, avg(minutes) AS "sum(minutes)" FROM "Running total (km)" GROUP BY id HAVING sum(minutes) > 1 '
+     'ORDER BY "sum(minutes)"', ["id", "sum(minutes)"], [["b", 45], ["a", 90]]),
+], ids=["title", "title-and-total", "implied-name", "alias", "alias-as-the-total", "alias-of-another-total"])
+def test_a_name_that_reads_like_a_total_is_still_only_a_name(odd_names, statement, columns, rows):
+    """Defect: every quoted name that read like a total was rewritten, so a title or an alias was no longer found."""
+    found = sql(odd_names, statement)
+    assert ([column["name"] for column in found["columns"]], found["rows"]) == (columns, rows)
+
+
+def test_a_window_total_reads_only_the_rows_that_its_own_filter_keeps(odd_names):
+    """Defect: SQLite computes a window total's argument for each row, so text that the FILTER leaves out was refused."""
+    ref = f'"ref:{CID}"'
+    call = "sum(length) FILTER (WHERE length <> 'unknown') OVER (ORDER BY id)"
+    found = sql(odd_names, f"SELECT id, {call} FROM {ref}")
+    assert ([column["name"] for column in found["columns"]], found["rows"]) == (["id", call],
+                                                                              [["a", 12.0], ["b", 12.0], ["c", 19.0]])
+    error = refused(odd_names, f"SELECT id, sum(length) FILTER (WHERE id <> 'a') OVER (ORDER BY id) FROM {ref}")
+    assert error["code"] == "QUERY_SQL_INVALID" and "text that is not a number" in error["expected"]
+
+
+@pytest.mark.parametrize("alias", ["[" * 1500 + "(", "__is_number" + "_" * 250, "total (km)"],
+                         ids=["brackets", "underscores", "a-total"])
+def test_no_name_of_the_caller_ends_the_request_or_shows_the_check(odd_names, alias):
+    """Defect: one alias ran the rewriting out of stack, one made the check's name too long for SQLite, and a common
+    table expression named like a total showed the check in the plan."""
+    statement = f'WITH "{alias}" AS (SELECT id, sum(minutes) FROM "ref:{CID}" GROUP BY id) ' \
+                f'SELECT r.id, k."sum(minutes)" AS "{alias}" FROM "ref:{CID}" r ' \
+                f'JOIN "{alias}" k ON k."sum(minutes)" = r.minutes ORDER BY r.id'
+    found = sql(odd_names, statement)
+    assert ([column["name"] for column in found["columns"]], found["rows"]) == (["id", alias],
+                                                                              [["a", 90], ["b", 45], ["c", 0.5]])
+    plan = json.dumps(sql(odd_names, statement, mode="explain")["plan"])
+    assert "/*__is_number" not in plan and "sum( " not in plan and "total( " not in plan
+
+
+def test_a_blank_text_is_no_part_of_a_sum_and_is_refused_in_an_average(odd_names):
+    """A person leaves a cell blank: a sum skips it, and an average that counted it as 0 would be too low."""
+    cells = f"""(SELECT CASE id WHEN 'a' THEN '' WHEN 'b' THEN '  ' ELSE '4' END AS cell FROM "ref:{CID}")"""
+    assert sql(odd_names, f"SELECT sum(cell), total(cell) FROM {cells}")["rows"] == [[4.0, 4.0]]
+    # A blank read as 0.0 would turn the exact integer sum into a rounded one.
+    exact = f"""SELECT sum(v) FROM (SELECT 9007199254740993 AS v UNION ALL SELECT '' FROM "ref:{CID}")"""
+    assert sql(odd_names, exact)["rows"] == [[9007199254740993]]
+    assert "blank" in refused(odd_names, f"SELECT avg(cell) FROM {cells}")["expected"]

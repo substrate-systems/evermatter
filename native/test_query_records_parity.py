@@ -991,7 +991,7 @@ def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
     async def scenario(client, asker):
         await collection(client, WORKS, HARBOR, [*VESSELS, *(
             {"vessel": f"Skiff {n}", "tons": 0.1 * n, "rig": "ketch", "note": f"~{n},5 m"} for n in range(8)), *(
-            {"vessel": f"Yawl {n}", "note": note} for n, note in enumerate(("1:30:00", "0:45 run", "oak", "5: late")))])
+            {"vessel": f"Yawl {n}", "note": note} for n, note in enumerate(("1:30:00", "0:45 run", "oak", "5: late", "<5", "1,234", "2,5")))])
         by_field = [f"{function}:{field}" for function in ("sum", "avg", "min", "max", "distinct", "group")
                     for field in ("tons", "crew", "note", "vessel", "rig", "afloat", "built")]
         for aggregate in ("count", " count ", " sum : tons ", *by_field):

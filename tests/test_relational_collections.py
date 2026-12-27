@@ -221,9 +221,9 @@ def test_a_total_that_did_not_read_every_value_whole_reaches_the_caller_with_its
     for function in ("sum", "avg"):
         found = asked(served, cid, aggregate=f"{function}:kind")["aggregate"]
         assert (found[function], found["n"]) == (45.0, 1)
-        assert found["note"].endswith("0 left out, 1 counted by the number at their start alone")
+        assert "0 left out, 1 read only in part" in found["note"]
     assert asked(served, cid, aggregate="max:kind")["aggregate"] == {"max": 45.0, "n": 1}
-    assert "1 counted" in asked(served, cid, aggregate="profile")["aggregate"]["dataset_card"]
+    assert "1 read only in part" in asked(served, cid, aggregate="profile")["aggregate"]["dataset_card"]
 
 
 def test_a_typed_query_names_the_unit_of_its_rows_and_its_totals_and_not_its_counts(served):

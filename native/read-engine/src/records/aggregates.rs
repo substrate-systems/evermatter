@@ -127,8 +127,8 @@ pub(super) fn serve(
             let note = match value {
                 None => Some(format!("no numeric values in '{column}'")),
                 Some(_) if left_out + in_part > 0 => Some(format!(
-                    "not every value in '{column}' is a number: {left_out} left out, \
-                     {in_part} counted by the number at their start alone"
+                    "not every value in '{column}' is a plain number: {left_out} left out, {in_part} read only \
+                     in part, as 5 from '<5', 45 from '45 min' or 1.234 from '1,234'"
                 )),
                 Some(_) => None,
             };

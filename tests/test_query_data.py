@@ -609,6 +609,8 @@ def test_raw_data_files_are_never_embeddable() -> None:
 
 
 LENGTHS = ["1:30:00", "45 min", "abc", "<5,0", "", None, 30, "15", True]
+NOTE = ("not every value in 'length' is a plain number: {} left out, {} read only in part, as 5 from '<5', "
+        "45 from '45 min' or 1.234 from '1,234'")
 
 
 @pytest.mark.parametrize("func, value", [("sum", 95.0), ("avg", 23.75)])
@@ -616,14 +618,23 @@ def test_a_total_says_which_values_it_did_not_read_whole(func: str, value: float
     """A clock time must not count as its first number, and no value may go missing without a word."""
     result = qd.evaluate_rows([{"length": length} for length in LENGTHS], path="rows", format="json",
                               aggregate=f"{func}:length")
-    assert result.aggregate == {func: value, "n": 4, "note": (
-        "not every value in 'length' is a number: 3 left out, 1 counted by the number at their start alone")}
+    assert result.aggregate == {func: value, "n": 4, "note": NOTE.format(3, 2)}
+
+
+@pytest.mark.parametrize(("value", "number"), [
+    ("<5", 5.0), (">= 2.5", 2.5), ("~7", 7.0), ("1,234", 1.234), ("-12,500", -12.5), ("1,234,567", 1.234),
+    ("1,234.5", 1.234), ("1,234 kg", 1.234),
+])
+def test_an_operator_or_a_comma_that_may_group_thousands_is_told(value: str, number: float) -> None:
+    """Defect: a bound counted as an amount, and 1,234 as little more than 1, without a word."""
+    result = qd.evaluate_rows([{"length": value}], path="rows", format="json", aggregate="sum:length")
+    assert result.aggregate == {"sum": number, "n": 1, "note": NOTE.format(0, 1)}
 
 
 def test_a_total_over_whole_numbers_carries_no_note() -> None:
-    rows = [{"value": value} for value in ("<5,0", ">= 2.5", " 7 ", "", None, 1)]
+    rows = [{"value": value} for value in ("5,0", "2,50", " 7 ", "1234,567", "0.125", "-3", "", None, 1)]
     result = qd.evaluate_rows(rows, path="rows", format="json", aggregate="sum:value")
-    assert result.aggregate == {"sum": 15.5, "n": 4}
+    assert result.aggregate == {"sum": pytest.approx(1247.192), "n": 7}
 
 
 def test_a_total_over_clock_times_alone_is_no_number() -> None:

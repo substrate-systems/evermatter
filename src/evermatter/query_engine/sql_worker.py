@@ -456,31 +456,33 @@ class _Run:
         self.tables: dict[str, list[str]] = job["tables"]
         self.unread = {tuple(pair) for pair in job["unread"]}
         views = job["views"]
-        self.guard = guard = sql_totals.Guard([job["statement"], *(body for _name, body in views)],
-                                              {column for columns in job["catalogue"].values() for column in columns})
-        self.statement = guard.around(job["statement"])
-        self.views = [(name, guard.around(body)) for name, body in views]
+        held = {*job["names"], *job["catalogue"], *(column for columns in job["catalogue"].values() for column in columns)}
+        self.guard = guard = sql_totals.Guard([job["statement"], *(body for _name, body in views)], held)
+        self.statement, *bodies = guard.sent
+        self.views = [(name, body) for (name, _), body in zip(views, bodies, strict=True)]
         # The check's own text and nesting come on top of the caller's bounds.
         grown = max(len(self.statement) - len(job["statement"]),
                     *(len(sent) - len(body) for (_, sent), (_, body) in zip(self.views, views, strict=True)), 0)
-        room = {sqlite3.SQLITE_LIMIT_SQL_LENGTH: grown, sqlite3.SQLITE_LIMIT_EXPR_DEPTH: guard.calls}
+        room = {sqlite3.SQLITE_LIMIT_SQL_LENGTH: grown, sqlite3.SQLITE_LIMIT_EXPR_DEPTH: 2 * guard.calls}
         self.limits = tuple((category, value + room.get(category, 0)) for category, value in policy.SANDBOX_LIMITS)
         #: The refusal of a value that the statement totals, once `_checked` met one.
         self.stopped: dict | None = None
         if guard.calls:
-            conn.create_function(guard.name, 1, self._checked, deterministic=True)
+            conn.create_function(guard.name, -1, self._checked, deterministic=True)
 
-    def _checked(self, value):
+    def _checked(self, value, blank_too=0):
         """A value that the statement totals, or the end of the statement when it is no number."""
-        if sql_totals.is_number(value):
-            return value
-        self.stopped = _invalid(
-            "QUERY_SQL_INVALID",
-            "sum, avg or total read text that is not a number, such as a time or an amount with its unit",
-            "Write the conversion of that text in the statement, for example hours and minutes into minutes, or leave "
-            "those rows out with WHERE and tell the user how many. CAST is no conversion: it keeps the number that the "
-            "text starts with and drops the rest.")
-        raise ValueError("a total over text")
+        try:
+            return sql_totals.checked(value, bool(blank_too))
+        except ValueError:
+            self.stopped = _invalid(
+                "QUERY_SQL_INVALID",
+                "sum, avg or total read text that is not a number, such as a time, an amount with its unit or, in avg, "
+                "a blank text",
+                "Write the conversion of that text in the statement, for example hours and minutes into minutes, or "
+                "leave those rows out with WHERE and tell the user how many. CAST is no conversion: it keeps the number "
+                "that the text starts with and drops the rest.")
+            raise
 
     def answer(self) -> dict:
         conn, statement = self.conn, self.statement
@@ -513,8 +515,9 @@ class _Run:
             except sqlite3.Error as error:
                 # It compiled on the catalogue, so it reads a column that neither the authorizer nor the program scan
                 # traced, and the copy left out; refused rather than read as NULL.
+                found = self.guard.label(str(error))
                 raise _Refused(_invalid(
-                    "QUERY_UNSUPPORTED", f"the statement reads a column in a way the SQL mode cannot trace ({error})",
+                    "QUERY_UNSUPPORTED", f"the statement reads a column in a way the SQL mode cannot trace ({found})",
                     "Name each column you read directly, in the select list, WHERE or an ON clause.")) from error
         with closing(compiled):
             # A row marker exists only because SQLite needs one column. It supplies no field value.
@@ -529,7 +532,8 @@ class _Run:
         try:
             if self.job["mode"] == "explain":
                 plan = conn.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
-                return {"answer": {"plan": [{"id": row[0], "parent": row[1], "detail": row[3]} for row in plan]}}
+                return {"answer": {"plan": [{"id": row[0], "parent": row[1], "detail": self.guard.label(row[3])}
+                                            for row in plan]}}
             return {"answer": self._rows(statement)}
         except MemoryError:
             raise
@@ -567,9 +571,9 @@ class _Run:
 
     def _refusal(self, error: sqlite3.Error) -> dict:
         """The refusal of a statement that failed in the sandbox."""
-        code = getattr(error, "sqlite_errorcode", 0) & 255
+        code, message = getattr(error, "sqlite_errorcode", 0) & 255, self.guard.label(str(error))
         if self.denied:
-            return {"kind": "unsupported", "what": self.denied[0]}
+            return {"kind": "unsupported", "what": self.guard.label(self.denied[0])}
         if self.stopped is not None:
             return self.stopped
         if code == sqlite3.SQLITE_INTERRUPT or self.clock.expired():
@@ -578,11 +582,11 @@ class _Run:
         if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_TOOBIG, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_IOERR):
             return _cost("the statement passed the sandbox's byte cap")
         # SQLite reports an over-long pattern as a statement error; the prefix check names the cap to change.
-        if str(error).startswith("LIKE or GLOB pattern too complex"):
-            return _invalid("QUERY_SQL_INVALID", str(error),
+        if message.startswith("LIKE or GLOB pattern too complex"):
+            return _invalid("QUERY_SQL_INVALID", message,
                             f"Use a LIKE or GLOB pattern of at most {policy.LIKE_PATTERN_BYTES} bytes.")
         # The statement compiled against the catalogue and failed on the caller's own admitted values.
-        return _invalid("QUERY_SQL_INVALID", str(error), "Revise the statement; SQLite stopped it on a value it holds.")
+        return _invalid("QUERY_SQL_INVALID", message, "Revise the statement; SQLite stopped it on a value it holds.")
 
 
 def serve(requests, replies) -> None:

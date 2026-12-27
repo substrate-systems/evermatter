@@ -75,22 +75,28 @@ def get_field(row: Any, dotted: str) -> Any:
     return cur
 
 
-def _read_number(value: Any) -> tuple[float, str] | None:
-    """The number that a value holds or starts with, and the text that follows it."""
+#: Digits that a comma cuts as thousands are cut: 1,234 can mean 1.234 or 1234.
+_GROUPED = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+")
+
+
+def _read_number(value: Any) -> tuple[float, str, bool] | None:
+    """The number that a value holds or starts with, the text that follows it, and whether it is all of the value."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value), ""
+        return float(value), "", True
     if not isinstance(value, str):
         return None
-    text = _NUM_PREFIX.sub("", value.strip())
+    whole = value.strip()
+    text = _NUM_PREFIX.sub("", whole)
     if not text or DATE_LIKE.match(text) or _UUID.fullmatch(text):
         return None
     matched = _LEADING_NUM.match(text)
     if not matched:
         return None
+    found = matched.group(0)
     try:
-        return float(matched.group(0).replace(",", ".")), text[matched.end():]
+        return float(found.replace(",", ".")), text[matched.end():], found == whole and not _GROUPED.fullmatch(found)
     except ValueError:
         return None
 
@@ -107,7 +113,7 @@ class Totalled:
 
     #: Values that are no number and no part of the total. An empty value is not one of them.
     left_out: int = 0
-    #: Values of which the total takes only the number that they start with.
+    #: Values that say more than the number that the total takes: a unit, a bound, or digits that a comma groups.
     in_part: int = 0
 
     def numbers(self, values: Iterable[Any]) -> Iterator[float]:
@@ -117,15 +123,15 @@ class Totalled:
             if read is None or (read[1][:1] == ":" and read[1][1:2].isdecimal()):
                 self.left_out += value is not None and (not isinstance(value, str) or bool(value.strip()))
                 continue
-            self.in_part += bool(read[1])
+            self.in_part += not read[2]
             yield read[0]
 
     def note(self, column: str) -> str | None:
         """What the reply says beside the total, or None when the total read every value whole."""
         if not self.left_out and not self.in_part:
             return None
-        return (f"not every value in {column!r} is a number: {self.left_out} left out, "
-                f"{self.in_part} counted by the number at their start alone")
+        return (f"not every value in {column!r} is a plain number: {self.left_out} left out, {self.in_part} read only "
+                "in part, as 5 from '<5', 45 from '45 min' or 1.234 from '1,234'")
 
 
 def match(row: dict, filt: dict, *, as_string: bool = False) -> bool:
