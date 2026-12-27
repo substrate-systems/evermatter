@@ -286,8 +286,12 @@ def record_memory(
         item_id = collection_refs.row_reference(item_id, profile="records")
         # A reader guards no write, so the id names its row at any version. The store holds an update to the version
         # that a stale id names (`record_inputs.named_row`).
-        bound = preview.bind_row(
-            vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+        try:
+            bound = preview.bind_row(
+                vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+        except CollectionError as error:
+            raise OpError(error.code, error.reason, collection_remediation(error),
+                          details=_json_safe_details(error.details)) from error
         if bound is not None and action == "update":
             named_row = record_inputs.named_row(bound["item_key"], item_id)
         bound = bound or collection_refs.bind_item(
