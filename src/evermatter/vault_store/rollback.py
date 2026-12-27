@@ -50,8 +50,9 @@ from . import (
 )
 from .write import Origin
 
-#: The store-mode tables a rollback keeps: the mode row that it sets back to file, and the audit trail, which is append-only history.
-_KEPT_TABLES = ("store_mode", "store_audit")  # nosemgrep: ep-word-set -- Table names that schema 15 fixes.
+#: The store-mode tables a rollback keeps: the mode row that it sets back to file, the audit trail, which is append-only
+#: history, and the record of removed Sources, which the next migration asks.
+_KEPT_TABLES = ("store_mode", "store_audit", *schema.REMOVAL_TABLES)  # nosemgrep: ep-word-set -- Table names that the schema fixes.
 _EMPTIED_TABLES = tuple(table for table in schema.VAULT_STORE_TABLES if table not in _KEPT_TABLES)
 #: The lineage debt rows describe the store's derived rows, which the rollback drops; the retired names, what left
 #: them and the owner's assessments are durable store data and stay, as the audit trail does

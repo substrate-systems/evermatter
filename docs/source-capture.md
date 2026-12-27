@@ -151,10 +151,91 @@ Current admitted matrices can serve resident scoring. Cold, lagging or capacity-
 Reader-held matrices retain their charge after replacement or eviction.
 The [passage reference](../benchmarks/passage-evidence/README.md) records the measured configuration and its limits.
 
+## Removal
+
+`sources.remove` removes one saved Source for good. `sources.erase`, in the next section, stays the operation of service callers.
+It works only on a personal server that you run yourself, with the vault store switched on, a web address of its own and an owner sign-in. It does not work on Evermatter Cloud or in a vault of plain files.
+Where one of these is missing, the operation does not appear in the list of operations, and a call names what is missing.
+
+### Remove a Source
+
+1. Call `inspect_memory` operation `sources.remove` with `{"source": "<reference or path>"}`. The call changes nothing.
+2. Read the plan to the owner, and give them the link in `confirm.url`.
+3. The owner opens the link, signs in and checks the list on the page.
+4. The owner chooses "Remove this Source". The page then shows the first result.
+5. Call the operation again with the same `source` while `state` is `cleaning`. It ends as `removed`, or as `copies_remain` when something stays. With a backup configured it always ends as `copies_remain`. While the access file closes a folder and nothing stays outside it, it ends as `removed_outside_closed_folders`.
+
+Only the owner can ask for the plan and confirm it. An agent cannot confirm: the operation takes no confirmation, and only the owner's sign-in opens the page.
+The link works once and ends after 24 hours. If the Source or the list changed after the page showed it, the page refuses, removes nothing and shows the new list.
+
+If an imported text has no memory reference, preview `maintenance.backfill_ids` with `inspect_memory`. Apply its plan with `manage_memory`, then ask for removal again. The plan covers every page that lacks a reference.
+
+### What goes and what stays
+
+The plan and the page count every entry and show the first ten of a long list.
+
+- **Goes:** the Source's page, its originals, the further parts of a long text, the pages that only it owns, such as a discussion page, and every earlier version of these.
+- **Goes:** the text of a save that waits, failed or is kept and brings the Source again, an upload of the same file, and a fetch of the same link. This holds for each one that began before the removal. The save stays in the list of failed saves, and its error says that the Source was removed.
+- **Stays, without the copied text:** a recording that copied its text from the removed Source.
+- **Stays:** a page that cites the Source. It can still quote the Source, so the reply lists it.
+- **Goes:** the staged copy in the folder of an import whose files were all filed.
+- **Stays:** the content and replicas of an original that another Source also keeps. The plan names that Source. After the last Source goes, each replica stays listed until the service confirms deletion.
+- **Stays:** the staged copy in the folder of an import that is not filed to the end, also after that import ends. The plan names the folder. Delete the copy there yourself.
+- **Stays:** a loose copy in the staging area and a finished import's copy whose original another Source keeps.
+- **Stays:** Records rows that cite the Source, as they are written. The plan names the collection and counts its rows. A link field that only names a path or title, or only links from an earlier row version, does not count. A row that named the Source as its source in an earlier version still counts.
+- **Stays:** the service's logs and temporary files, and the copies in "Copies that the service cannot remove".
+
+The commit writes down what stays in one list. The plan, the page and each reply read that list. An entry leaves it only when a check finds nothing there.
+
+Removal goes past the trash. No operation brings the Source back.
+
+### What the reply says
+
+The first sentence of `user_summary` has one of three forms:
+
+1. The Source is removed. This form appears only when the list is empty and every step is done.
+2. The Source is removed from Evermatter, but the named places keep some of it or can still hold a copy.
+3. The Source is gone from reading and search, but the named places still hold it or could not be checked.
+
+While the access file closes a folder, each form speaks only for the open folders.
+
+`left` gives each place that is not clean: `remaining` is something that stays, and `unknown` is a place that could not be checked. Backups are always `unknown`.
+`name_stays` lists the places that can keep the Source's name, such as the history of changes.
+The work continues after a restart. `sources.remove` with the old reference always reports how far it is.
+
+Scraps of the Source's text can remain inside Evermatter's database files and in later backups. No read or search reaches them. The plan, the page and each reply say this.
+
+### Copies that the service cannot remove
+
+- **Backups.** The reply says that backups can still hold a copy, also when that day has passed or the backup settings are gone. It gives the day by which the keep rules drop the last such backup if backups run, and says that this was not checked. A restored backup brings the Source back.
+- **A replica store whose key cannot delete.** The reply names the store. Delete the object there.
+- **A replica store that is away.** The work waits for it. The owner can open a new link and stop waiting, and the copy there then stays on the list.
+- **A copy of the whole store in the state folder.** The reply names it. Each backup takes an exported copy along, so delete that copy first.
+- **A folder that a rollback exported to, and a portable export.** They lie outside the places that the service can see, so the reply does not name them. Delete the files there yourself.
+- **The original in an ordinary folder that an import copied from, and an export file that holds more than this Source.** The service looks for whole files by their content, and for staged files only in `_Imports`. The reply does not name these copies.
+
+### When the file comes back
+
+A file with the same bytes or the removed page's own memory ID is refused, also at a new path or after an edit. A note that only cites the Source is adopted. The reply says that a file came back, and the owner chooses on the page to delete it or to keep it as a new Source.
+A save that waited through the removal is refused and keeps no text. A new save of the same file or address after the removal succeeds.
+Filing refuses removed content from an import that began before the removal, whoever asks. An import begun afterwards can file the same bytes.
+
+The record of a removal lies in the vault's store. Two copies do not have it:
+
+- a portable export from before the removal: the vault that imports it holds the Source again;
+- the synced copy of the collections, `_Collections/collections.sqlite`: a store that is rebuilt from it alone adopts a file that comes back.
+
+In both cases, remove the Source again.
+
+### Before a downgrade
+
+An earlier release does not know the record of removals. Run `sources.remove` for each removed Source, and wait while `state` is `cleaning`, before you install one.
+While the earlier release runs, a file that comes back is adopted, and a queued save or an older replica can bring the Source back. Unfinished work waits until this release runs again.
+
 ## Erasure
 
 A service caller erases one captured Source incarnation with `manage_memory` operation `sources.erase`.
-Agents do not see this operation. It runs only in the service tier and requires the `captured_source_erasure` capability.
+Agents do not see this operation. It runs only in the service tier and requires the `captured_source_erasure` capability. It works in file mode and in store mode.
 The arguments are `operation_id`, `source_identity`, `expected_source_ref` and `expected_source_hash`.
 
 Evermatter erases per incarnation, not per identity. Each revision and each capture after an earlier erase is its own incarnation.
@@ -177,7 +258,6 @@ A later capture with the same identity creates a new Source reference.
 The call refuses with a code that names what to change:
 
 - `SOURCE_ERASURE_DISABLED`: the host policy does not enable the identity system.
-- `SOURCE_ERASURE_MODE_UNSUPPORTED`: the vault runs in store mode. Store-mode erasure is not available yet.
 - `SOURCE_ERASURE_NOT_ENROLLED`: the Source was captured outside erasure custody.
 - `SOURCE_ERASURE_STALE` or `SOURCE_ERASURE_TARGET_MISMATCH`: the incarnation changed. Read the inventory again.
 - `SOURCE_ERASURE_DEPENDENT`: another page cites or links the Source. Remove that dependency first.
@@ -187,6 +267,9 @@ Before its cutoff, the call answers `unknown` with a `failure.code` when Evermat
 The codes are `custody_missing`, `coverage_incomplete`, `dependency_uncertain`, `canonical_page_unavailable`, `canonical_page_invalid` and `inbound_references_unavailable`.
 `canonical_page_invalid` means the Source page's front matter no longer parses, so Evermatter cannot confirm which Source it holds. Nothing is erased.
 An `unknown` component names its `reason`. A reason that a repeat can clear, such as a store that could not be read this time (`page_unreadable`, `heat_unreadable`, `copy_unreadable`, `native_ledger_unreadable`, `generation_unwritable`, `journal_unwritable`, `identity_log_unwritable`), leaves the answer unsettled, so the caller repeats. Any other reason settles the answer until something outside the call changes.
+In a store-mode vault, one commit removes the page. The service then clears the other places by itself, and the call reports `pending` with a `retry_after_ms` of one second until it has finished. The answer covers the places that Evermatter manages on its host. A backup made earlier can still hold the Source until it expires.
+If copies stay, `copies_stay` gives the kinds and counts, for example `{"staged": 1, "replica": 1}`. The counts include closed folders. This field gives no names, paths or object locators. A completed erasure can still report kept copies, including on Cloud.
+There, `SOURCE_ERASURE_DEPENDENT` also covers a correction of the Source, its saved comments, a page that copied its text, and another Source that files the same original.
 Without content-private logging, `host_logs` stays `unknown` with reason `logs_not_content_private`, because process logs can name the page.
 With the graph index disabled (`EVERMATTER_DISABLE_GRAPH_INDEX`), `derived` and `caches` stay `unknown` with reason `graph_index_disabled`, because the disabled index keeps its stored rows. Re-enable the index and repeat the call to finish the erase.
 

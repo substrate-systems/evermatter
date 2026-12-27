@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import private_state, reserved_paths, state_paths
+from . import private_state, reserved_paths, sidecar_store, state_paths
 
 log = logging.getLogger(__name__)
 
@@ -164,7 +164,7 @@ def _open(path: Path, schema: str, *, synchronous: str, create: bool, shared: bo
     target, uri = (path, False) if create else (path.as_uri() + "?mode=rw", True)
     connection = sqlite3.connect(target, uri=uri, timeout=BUSY_TIMEOUT_MS / 1000, check_same_thread=not shared)
     try:
-        connection.execute("PRAGMA secure_delete=ON")
+        sidecar_store.overwrite_deleted(connection)
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         connection.execute("PRAGMA journal_mode=WAL")

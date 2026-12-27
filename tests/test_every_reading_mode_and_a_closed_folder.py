@@ -253,6 +253,7 @@ UNMOVED = {
     **_all("it needs a part that no test machine has: a signing key, vectors, a store of originals or a model of faces",
            "transfer_artifact operation=download", "review_memory mode=contradiction", "manage_faces action=status",
            *_of("maintain_memory", "mode", "convert-originals", "markdown-originals")),
+    "remove_source": "it needs the sign-in of the owner, which these vaults lack; test_source_removal.py closes a folder of its set",
     "record_memory action=find_title": "it looks up only a collection that indexes its titles",
 }
 #: The same for a vault with a store.

@@ -71,6 +71,7 @@ def _connect(root: Path) -> sqlite3.Connection:
     new = not path.exists()
     connection = sqlite3.connect(path, timeout=TIMEOUT_SECONDS)
     try:
+        sidecar_store.overwrite_deleted(connection)
         if new:
             connection.execute("PRAGMA journal_mode=WAL")
         # A watermark lost on power loss reads as a first read; a read never waits on a FULL fsync.

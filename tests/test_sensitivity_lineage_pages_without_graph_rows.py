@@ -585,7 +585,7 @@ def test_files_that_cannot_be_read_hold_nothing_back_and_the_owner_sees_them(ser
         tx.executemany(f"INSERT INTO {sensitivity_lineage.OWED}(key) VALUES (?)", [(path,) for path in files])
     tried = []
     read_file = read.file_source
-    monkeypatch.setattr(read, "file_source", lambda root, path: (tried.append(path), read_file(root, path))[1])
+    monkeypatch.setattr(read, "file_source", lambda reader, root, path: (tried.append(path), read_file(reader, root, path))[1])
 
     def tick():
         """One batch whose time is over from the start; the files that it tried."""

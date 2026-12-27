@@ -3923,7 +3923,8 @@ class WorkingSetIndex:
         per pass (`INLINE_VECTOR_ENCODE_LIMIT`), so a request thread never loads
         a model and never pays for a whole catalogue.
         """
-        return self._write(full=True, freshness_stamp=freshness_stamp, load_encoder=load_encoder)
+        return sidecar_store.indexing(self.vault_root, lambda: self._write(
+            full=True, freshness_stamp=freshness_stamp, load_encoder=load_encoder))
 
     def update(self, *, freshness_stamp: str | None = None, load_encoder: bool = False) -> dict[str, Any]:
         """Bring the catalogue to the current vault state, bumping only on change.
@@ -3940,7 +3941,8 @@ class WorkingSetIndex:
         In store mode an update that finds nothing it reads has moved reads nothing again and only
         records the new freshness key (`_carry_unchanged`).
         """
-        return self._write(full=False, freshness_stamp=freshness_stamp, load_encoder=load_encoder)
+        return sidecar_store.indexing(self.vault_root, lambda: self._write(
+            full=False, freshness_stamp=freshness_stamp, load_encoder=load_encoder))
 
     def _write(
         self, *, full: bool, freshness_stamp: str | None = None, load_encoder: bool = False
@@ -3991,6 +3993,7 @@ class WorkingSetIndex:
             # resident, changed, or caught up on a bounded inline pass.
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                sidecar_store.require_unchanged()
                 current = sidecar_store.read_meta_token(conn) == base.token
                 self._apply_vectors(conn, plan, base=plan.stored if current else None)
                 _record_state(conn, freshness_stamp, log_entry)
@@ -4003,6 +4006,10 @@ class WorkingSetIndex:
                 self._forget_build()
                 log.warning("activation index vector write failed", exc_info=True)
                 return {"anchors": base.anchor_count, "generation": 0, "unavailable": True}
+            except BaseException:
+                conn.rollback()
+                self._forget_build()
+                raise
             if current:
                 # Only the vectors moved, so the catalogue rows are the ones diffed against.
                 self._keep_applied(replace(base, token=vector_token))
@@ -4020,6 +4027,7 @@ class WorkingSetIndex:
             return report
         try:
             conn.execute("BEGIN IMMEDIATE")
+            sidecar_store.require_unchanged()
             current = sidecar_store.read_meta_token(conn) == base.token
             if not current:
                 # Another writer committed since the rows were read: diff
@@ -4056,6 +4064,10 @@ class WorkingSetIndex:
             self._forget_build()
             log.warning("activation index write failed", exc_info=True)
             return {"anchors": 0, "generation": 0, "unavailable": True}
+        except BaseException:
+            conn.rollback()
+            self._forget_build()
+            raise
         self._keep_applied(build.applied(written_token, len(candidates), fts_rowids))
         self._remember_build(written_token, observed, plan, candidates)
         with _CACHE_LOCK:
