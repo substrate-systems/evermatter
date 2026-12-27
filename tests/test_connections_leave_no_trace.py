@@ -125,15 +125,18 @@ def _pointers(said: Mapping) -> list[str]:
     return [pointer["title"] for pointer in said["anchors"]["pointers"] if pointer["role"] == "connections"]
 
 
-def _settled(served: Served, monkeypatch) -> None:  # noqa: F811 - the parameter is that fixture's value
-    """A served vault with the withheld page, its index and its graph current, and no background pass from here on."""
+def _settled(served: Served, monkeypatch, *withheld: str) -> None:  # noqa: F811 - the parameter is that fixture's value
+    """A served vault with the withheld page, its index and its graph current, and no background pass from here on.
+
+    `withheld` names the places of further pages that its reader may not see.
+    """
     root = served.root
     if served.writer is None:
         _write(root, QUARRY, _text(QUARRY_PAGE))
     else:
         fields, body = QUARRY_PAGE
         served.run("manage_memory_file", operation="create", path=QUARRY, content=body, frontmatter=fields)
-    _withhold(root, QUARRY, NEW, MOVED, ceiling=0)
+    _withhold(root, QUARRY, NEW, MOVED, *withheld, ceiling=0)
     _reset_caches()  # this empties the registry of changes too, so the watcher starts after it
     if served.writer is None:
         _watched(root)
