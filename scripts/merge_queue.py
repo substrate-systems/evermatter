@@ -15,10 +15,9 @@ queue's whole state, and main's branch protection requires it:
    branch, and dispatches ci.yml on it with `queue` naming the members.
 2. ci.yml runs the jobs that a push to main runs. Its `merge queue verdict` job
    calls `verdict`. A failure first reruns the failed jobs once, so a flaky test
-   fails nothing. On success, each member's status names the tested tree, and
-   auto-merge lands the members. A batch that still fails sends each member to
-   a retest alone, so one breaking change holds only itself. A run that ends
-   without a verdict has its failed jobs rerun too.
+   fails nothing. If the tested batch is still intact, success lets the members
+   land. A batch that still fails sends each member to a solo retest or to a
+   smaller batch on the same main. A run without a verdict is rerun too.
 3. `tested` runs in a push to main. It reports whether the merged pull
    request's queue run passed on the same tree, so main's run can skip the core
    and harness shards that would repeat those tests on the same files.
@@ -71,7 +70,7 @@ TITLE_CHECK = "Conventional Commit title"
 WORKFLOWS = ".github/workflows/"
 #: merge-queue.yml sets this to "true" when the queue pushes with its App token, which may write workflow files.
 PUSHES_WORKFLOWS = "MERGE_QUEUE_PUSHES_WORKFLOWS"
-#: A batch's cap. A failed batch costs one retest per member.
+#: A batch's cap. A failed batch can cost a solo retest per member and a retest of each smaller batch.
 BATCH_LIMIT = 4
 #: A queue run takes about 25 minutes. A testing status older than this lost its run.
 TESTING_TIMEOUT = timedelta(minutes=120)
@@ -415,7 +414,13 @@ def fixes_main(pull: PullRequest, failing: frozenset[tuple[str, str]]) -> bool:
     return FIX_LABEL in pull.labels
 
 
-def plan(pulls: list[PullRequest], now: datetime, red: frozenset[tuple[str, str]] | None = None) -> Plan:
+def marked_batch(description: str) -> tuple[int, str]:
+    _, _, details = description.partition("; ")
+    size, _, base = details.partition(" on ")
+    return (int(size), base) if size.isdecimal() and base else (0, "")
+
+
+def plan(pulls: list[PullRequest], now: datetime, red: frozenset[tuple[str, str]] | None = None, *, main: str = "") -> Plan:
     """What the queue does next, from the pull requests' state alone.
 
     Main moves only between batches, so a queue run always tests the tree main
@@ -454,7 +459,17 @@ def plan(pulls: list[PullRequest], now: datetime, red: frozenset[tuple[str, str]
         return Plan(kind="batch", members=members, held_back=held_back)
     retests = [pull for pull in queued if _is(pull.queue, "pending", RETEST)]
     if retests:
-        return Plan(kind="retest", members=(retests[0],))
+        first = retests[0]
+        status = first.queue
+        size, base = marked_batch(status.description)
+        if base and base == main and status.target_url:
+            members = tuple(
+                pull for pull in retests
+                if pull.queue.target_url == status.target_url and pull.queue.description == status.description
+            )
+            if 1 < len(members) < size:
+                return Plan(kind="batch", members=members)
+        return Plan(kind="retest", members=(first,))
     if not queued:
         return Plan(wait="no pull request is queued")
     return Plan(kind="batch", members=tuple(queued[:BATCH_LIMIT]))
@@ -692,8 +707,10 @@ def main_state(pulls: list[PullRequest], main: str, now: datetime) -> tuple[bool
             unknown.setdefault(pull.queue.target_url, []).append(pull)
     resolved = False
     for url, members in unknown.items():
-        base = members[0].queue.description.split()[-1]  # the description's last token is the held base
-        on_main = main_failures(api(f"commits/{base}")["sha"])
+        description = members[0].queue.description
+        base = description.split()[-1]  # the description's last token is the held base
+        sha = api(f"commits/{base}")["sha"]
+        on_main = main_failures(sha)
         if on_main is None:
             # main's CI at the held base may never report; a hold must not wait forever.
             if not main.startswith(base) or now - members[0].queue.created >= TESTING_TIMEOUT:
@@ -704,8 +721,9 @@ def main_state(pulls: list[PullRequest], main: str, now: datetime) -> tuple[bool
         identifier = run_id(url)
         failures = run_failures(identifier, api(f"actions/runs/{identifier}")["run_attempt"])
         cause = MAIN if failures and on_main and failures <= on_main else ""
-        kind = "batch" if len(members) > 1 else "retest"
-        outcome = verdicts(kind, [(pull.number, pull.head) for pull in members], "failure", 2, "", base, "", cause)
+        size, _ = marked_batch(description)
+        # A legacy mark cannot prove that the one member still waiting was tested alone.
+        outcome = verdicts("batch", [(pull.number, pull.head) for pull in members], "failure", 2, "", sha, "", cause, batch_size=size)
         for head, state, description in outcome:
             set_status(head, state, description, url)
         resolved = True
@@ -794,7 +812,7 @@ def advance() -> int:
             print(f"Could not fetch the queued pull requests: {error.stderr}", file=sys.stderr)
             return 0
 
-    decision = plan(pulls, now, red)
+    decision = plan(pulls, now, red, main=main)
     for pull in decision.held_back:
         if pull.queue is None or pull.queue.state in ("failure", "error"):
             set_status(pull.head, "pending", f"{WAITING}; a fix goes first. A fix that changes no test file: label it {FIX_LABEL}")
@@ -886,20 +904,21 @@ def verdicts(
     base: str,
     main: str,
     cause: str = "",
+    *,
+    batch_size: int | None = None,
 ) -> list[tuple[str, str, str]]:
     """The (head, state, description) each member gets from a finished queue run attempt.
 
     A pass holds only while main is still the base the run tested: otherwise the
     members would land on a tree no run tested, so they are tested again. A
     first failure reruns the failed jobs, so a flaky test fails nothing. A batch
-    that fails again sends every member to a retest alone, so one breaking
-    change holds only itself. A pull request that fails again alone has failed.
+    that fails again marks each member for retest. A failure alone fails the member.
 
     Unless `cause` says otherwise. `cause` MAIN means the second failure is only
     main's own tests: the members hold pending — never failed, never retested —
     until main is green again. `cause` MAIN_UNKNOWN means main's own result is
     not known yet: the members hold until it reports and advance() resolves the
-    hold. Both statuses read the base back from the description's last token.
+    hold using the size and base in its mark.
     """
     if result == "success" and not main.startswith(base):
         return [(head, "pending", f"{QUEUED}: main moved during the queue run") for _, head in members]
@@ -912,10 +931,12 @@ def verdicts(
         return [(head, "pending", f"{TESTING} on main {base[:7]} {label}: {RERUN}") for _, head in members]
     if cause == MAIN:
         return [(head, "pending", f"{HELD} {base[:12]} fails the same tests") for _, head in members]
+    size = len(members) if batch_size is None else batch_size
     if cause == MAIN_UNKNOWN:
-        return [(head, "pending", f"{HELD_UNKNOWN} on {base[:12]}") for _, head in members]
-    if kind == "batch" and len(members) > 1:
-        return [(head, "pending", f"{RETEST}: the batch failed twice") for _, head in members]
+        return [(head, "pending", f"{HELD_UNKNOWN}; {size} on {base[:12]}") for _, head in members]
+    if kind == "batch" and size != 1:
+        details = f"; {size} on {base}" if size else ""
+        return [(head, "pending", f"{RETEST}: the batch failed twice{details}") for _, head in members]
     return [(head, "failure", f"{FAILED}: the queue run failed twice") for _, head in members]
 
 
@@ -930,12 +951,20 @@ def verdict() -> int:
     attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
     url = f"{os.environ['GITHUB_SERVER_URL']}/{repository()}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     main = api("git/ref/heads/main")["object"]["sha"]
+    result = os.environ["RESULT"]
+    left = False
+    if result == "success" and len(members) > 1:
+        # A failed read fails this job, and advance() reruns a run that ended without its verdict.
+        _, pulls = open_pulls()
+        landing = {(pull.number, pull.head) for pull in pulls if not pull.draft and pull.checks_passed and armed_on_head(pull)}
+        left = not landing.issuperset(members)
     cause = ""
-    if os.environ["RESULT"] == "failure" and attempt >= 2:
+    if result == "failure" and attempt >= 2:
         try:
+            base = api(f"commits/{base}")["sha"]
             failures = run_failures(os.environ["GITHUB_RUN_ID"], attempt)
             if failures:
-                on_main = main_failures(api(f"commits/{base}")["sha"])
+                on_main = main_failures(base)
                 if on_main is None:
                     cause = MAIN_UNKNOWN
                 elif failures <= on_main:
@@ -943,7 +972,11 @@ def verdict() -> int:
         except (subprocess.CalledProcessError, KeyError, ValueError, zipfile.BadZipFile, ElementTree.ParseError) as error:
             # Unknown keeps the retest-and-fail path; classification must never crash the verdict.
             print(f"Could not tell whether the failures are main's own: {error}", file=sys.stderr)
-    outcome = verdicts(kind, members, os.environ["RESULT"], attempt, tree, base, main, cause)
+    outcome = verdicts(kind, members, result, attempt, tree, base, main, cause)
+    if left:
+        # The others would land on a tree that no run tested. The one that left goes back too: its "testing" status would
+        # keep the queue busy.
+        outcome = [(head, "pending", f"{QUEUED}: a member left during the run") for _, head in members]
     for head, state, description in outcome:
         # Only a member the controller put into this kind of run can get its verdict.
         statuses = api(f"commits/{head}/statuses")
