@@ -527,12 +527,22 @@ def test_failed_worker_status_block_on_session_start_only(
     monkeypatch.setattr(
         dreamer,
         "failure",
-        lambda: {"since": "2026-09-20T08:00:00Z"},
+        lambda: {"status": "failed", "since": "2026-09-20T08:00:00Z"},
     )
     first = _carry(missing)
     assert first["upkeep"] == {"status": "failed", "since": "2026-09-20T08:00:00Z"}
     clock.advance(5 * MINUTE)
     assert "upkeep" not in _carry(missing)
+
+
+def test_worker_held_by_a_gate_is_late_at_session_start(
+    tmp_path: Path, clock: _Clock, serving: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault = fx.build(tmp_path)
+    monkeypatch.setattr(dreamer, "stalled_since", lambda: 1.0)
+    first = _carry(vault)
+    assert first["upkeep"] == {"status": "late", "since": "1970-01-01T00:00:01Z"}
+    assert "upkeep" not in _carry(vault)
 
 
 def test_activation_with_upkeep_never_touches_the_due_state_ledger(
