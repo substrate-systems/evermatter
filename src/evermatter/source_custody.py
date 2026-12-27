@@ -27,8 +27,6 @@ from .cli_ops import OpError
 
 DESCRIPTOR_ID = "source-custody"
 OWNER = "source_custody"
-#: The code of a Source that `sources.erase` has retired.
-RETIRED = "SOURCE_RETIRED"
 # These are bounded metadata I/O and work limits, not a content vocabulary.
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_OWNER_FAMILIES = 32
@@ -275,7 +273,7 @@ def require_publishable(root: Path, reference: str) -> None:
         return
     manifest, _ = read_manifest(root, reference)
     if manifest is not None and manifest.retirement is not None:
-        raise OpError(RETIRED, "the Source incarnation is retired")
+        raise OpError("SOURCE_RETIRED", "the Source incarnation is retired")
 
 
 def bind_originals(root: Path, *, reference: str, source_hash: str,
@@ -584,7 +582,7 @@ def reserve_dependencies(root: Path, references: Sequence[str], *, producer: Own
         if manifest is None:
             continue
         if manifest.retirement is not None:
-            raise OpError(RETIRED, "the Source incarnation is retired")
+            raise OpError("SOURCE_RETIRED", "the Source incarnation is retired")
         previous = manifest.dependency_epochs.get(producer.owner)
         if previous is not None and previous.producer != producer:
             raise OpError("SOURCE_CUSTODY_TARGET_CHANGED", "dependency recovery belongs to another producer scope")
@@ -615,7 +613,7 @@ def require_dependencies(root: Path, admissions: Sequence[DependencyAdmission]) 
         if manifest is None:
             raise OpError("SOURCE_CUSTODY_UNAVAILABLE", "issued dependency custody is unavailable")
         if manifest.retirement is not None:
-            raise OpError(RETIRED, "the Source incarnation is retired")
+            raise OpError("SOURCE_RETIRED", "the Source incarnation is retired")
         epoch = manifest.dependency_epochs.get(admission.producer.owner)
         if (epoch is None or epoch.state != "open" or epoch.epoch_id != admission.epoch_id
                 or epoch.producer != admission.producer):

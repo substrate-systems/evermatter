@@ -12,11 +12,10 @@ _BINARY = frozenset([*range(0x00, 0x09), 0x0B, *range(0x0E, 0x1B), *range(0x1C, 
 
 
 def is_text(data: bytes) -> bool:
-    """Whether the first bytes of `data` are text: a byte-order mark, UTF-8 without a zero byte, or no binary data byte.
+    """Whether the first bytes of `data` are text: a byte-order mark, UTF-8, or no binary data byte.
 
     A body in a compressed format is not text, and its first bytes say so in every such format, also one that has
-    no signature of its own. The bytes of an archive can be valid UTF-8, but its header holds zero bytes. A page in
-    UTF-8 keeps its text when another control character strayed into it.
+    no signature of its own.
     """
     head = data[:HEAD_BYTES]
     if head.startswith(_MARKS):
@@ -25,7 +24,7 @@ def is_text(data: bytes) -> bool:
         codecs.getincrementaldecoder("utf-8")().decode(head)  # a character that the cut splits is no error
     except UnicodeDecodeError:
         return _BINARY.isdisjoint(head)
-    return 0 not in head
+    return True
 
 
 def decode(html: bytes) -> str:
