@@ -40,6 +40,39 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 - **THEN** the reply names the held candidate and its resume
 - **AND** the intake holds no row for the call
 
+### Requirement: A queued save lands on the page its caller named
+
+At the start of a call, before any wait, the intake SHALL read within its own bounded time which page each page field names, without a vault scan. A replay SHALL write to that page wherever it moved, or to its successor when a replace retired it and the name left it. When that page is gone or withheld, the replay SHALL refuse, write nothing and retain the input. A field with no known identity, and a row of an earlier release, SHALL use ordinary replay.
+
+#### Scenario: Another page takes the name of the intended page
+
+- **WHEN** a queued save names a page by title or path
+- **AND** that page moves and another page takes its name before the replay
+- **THEN** the save lands on the moved page
+- **AND** the page that took the name is unchanged
+
+#### Scenario: The page is renamed while the save waits to be accepted
+
+- **WHEN** a save waits for a busy boundary and its page loses the name to another page during the wait
+- **THEN** the accepted save lands on the page that held the name when the call started
+
+#### Scenario: The call has spent its time before the save is accepted
+
+- **WHEN** a save queues because its call has no time left
+- **THEN** the save is still bound to the page that its call named
+
+#### Scenario: A queued replace of the page runs first
+
+- **WHEN** a queued replace gives a page a successor with the same title
+- **AND** an edit queued behind it names the page by that title
+- **THEN** the edit lands on the successor
+
+#### Scenario: The intended page is gone
+
+- **WHEN** the page of a queued save is deleted or withheld before the replay
+- **THEN** the save is refused with its unchanged input and writes nothing
+- **AND** the refusal is the same whether another page, a withheld page or no page holds the name
+
 ### Requirement: One writer records each exit of a covered save
 
 The write-intake seam SHALL record every synchronous outcome of a covered save, because only it knows whether the save queued, whether authority refused it, whether it runs as a replay and whether the caller still waits. It SHALL write no row for a busy refusal that the absorb loop retries, for a save that the drainer owns, or for any exit of an intake replay. A covered call that leaves with a proven full apply SHALL write no row.
