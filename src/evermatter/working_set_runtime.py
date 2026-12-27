@@ -2949,6 +2949,24 @@ def prefer_named_task_notes(
     candidates.sort(key=precedence)
 
 
+def _title_units(title: str):
+    """The different units of a title. Of the parts that apostrophes join, only the longest counts.
+
+    An apostrophe joins an ending or an article to a word ("Sam's", "l'histoire"). Counted as a word of its own, it
+    would let one word of the turn name a title by itself. Hyphens join separate words, as in the turn.
+    """
+    from . import bm25 as bm25_module
+
+    if "'" not in working_set_index.normalize(title):
+        return tuple(dict.fromkeys(bm25_module.token_units(title, query=True)))
+    # Of two parts of one length the later one counts, as in `record_words`.
+    words = (
+        max(reversed(word.split("'")), key=len)
+        for token in working_set_index.tokens_of(title) for word in token.split("-")
+    )
+    return tuple(dict.fromkeys(unit for word in words if word for unit in bm25_module.token_units(word, query=True)))
+
+
 def _names_title(
     sentences,
     title: str,
@@ -2959,10 +2977,9 @@ def _names_title(
 
     With `counted`, a turn unit contacts a title only through those stems; without it, every stem counts.
     """
-    from . import bm25 as bm25_module
     from . import lexstore
 
-    title_units = tuple(dict.fromkeys(bm25_module.token_units(title, query=True)))
+    title_units = _title_units(title)
     if len(title_units) < 2:
         return False
     # The catalogue's unit compiler owns strict-majority run matching.
