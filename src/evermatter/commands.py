@@ -8397,7 +8397,6 @@ def op_activate_context(
                             agenda_block = agenda_module.prepare(vault_root, requested_chars)
                         agenda_reserve = agenda_module.reserve(agenda_block)
                         carrier_room = requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
-                        vocabulary_told = None
                         capture_policy = capture_carrier_module.current(continuity, room=carrier_room)
                         policy_reserve = capture_policy.reserve if capture_policy else 0
                         # Beside the policy, under its own digest: the domains the owner has quieted.
@@ -8527,8 +8526,8 @@ def op_activate_context(
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
                             with activation_span(vocabulary_delta_module.STAGE):
-                                vocabulary_told = vocabulary_delta_module.for_packet(
-                                    vault_root, packet, session=session, after_release=deliveries, continuity=continuity,
+                                vocabulary_delta_module.for_packet(
+                                    vault_root, packet, session=session, after_release=deliveries,
                                 )
                         # A store-mode vault serves its rows while a registry pass re-derives them,
                         # or while the rows of recent saves are still being derived: the packet says
@@ -8544,7 +8543,6 @@ def op_activate_context(
                     # Last among the paths that set the token: the token names the policy its holder holds.
                     capture_carrier_module.stamp(packet, capture_policy)
                     capture_carrier_module.stamp(packet, capture_scopes, capture_carrier_module.SCOPES_KEY)
-                    vocabulary_delta_module.attest(packet, vocabulary_told, session=session, continuity=continuity)
                     _withhold_vault_generation(vault_root, packet)
                     if intent_resolution is not None:
                         packet["trigger"] = trigger

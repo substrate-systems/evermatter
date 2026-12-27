@@ -2199,8 +2199,6 @@ def fitted_recall(
         deliver(fitted.packet)
     if "vocabulary_delta" not in fitted.packet:
         reply.pop("vocabulary_delta", None)
-        if "continuity" in reply and "continuity" in fitted.packet:
-            reply["continuity"] = fitted.packet["continuity"]
     if fitted.cut:
         served_context.restate(vault_root, row, fitted.packet)
         left_out(whole, reply)
