@@ -918,17 +918,16 @@ def test_filing_a_folder_fits_a_low_open_file_limit(importing, monkeypatch, held
     resource = pytest.importorskip("resource")
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     vault, manager = importing
-    keep = [os.open(os.devnull, os.O_RDONLY) for _ in range(held)]
-    limit = max(map(int, os.listdir("/dev/fd"))) + 200
+    limit = len(os.listdir("/dev/fd")) + held + 200
     if soft != resource.RLIM_INFINITY and soft < limit:
-        for descriptor in keep:
-            os.close(descriptor)
         pytest.skip(f"test needs a soft limit of at least {limit}")
     files = {f"log{number}.txt": f"The harbour log names entry {number}.\n".encode() for number in range(100)}
     # Keep the time budget from splitting the batch before the file limit can.
     monkeypatch.setattr(adoption_run._ApplyPacer, "_cost", lambda self, chunk: 0.01)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+    keep: list[int] = []
     try:
+        keep.extend(os.open(os.devnull, os.O_RDONLY) for _ in range(held))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
         _file_folder(vault, manager, files)
     finally:
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
