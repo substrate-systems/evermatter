@@ -8,8 +8,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from test_governance_egress import EXTERNAL, _clear_governance_caches, write_rule, write_scope  # noqa: F401
 
 from evermatter import extraction_parts, media_processing, originals, preserve, video_speech
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 VIDEO = "Knowledge Base/Sources/talk.mp4"
 TALK = (
@@ -86,3 +89,13 @@ def test_a_missing_part_is_named(vault: Path) -> None:
     page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 400 for n in range(0, 3_000, 5)))
     extraction_parts.part_path(page, 2).unlink()
     assert video_speech.in_window(vault, VIDEO, 2_900.0, 2_930.0) == {"spoken_unavailable": "unreadable"}
+
+
+@pytest.mark.parametrize("text", [TALK, ""], ids=["with a transcript", "without one"])
+@pytest.mark.parametrize("ceiling", [egress.LEVEL_NONE, egress.LEVEL_EXCERPT])
+def test_a_reader_below_full_release_cannot_tell_whether_there_are_words(vault: Path, ceiling: int, text: str) -> None:
+    _saved(vault, text)
+    write_scope(vault, paths="Knowledge Base/Sources/**", name="Sources")
+    write_rule(vault, ceiling=ceiling)
+    with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
+        assert video_speech.in_window(vault, VIDEO, 735.0, 765.0) == {}

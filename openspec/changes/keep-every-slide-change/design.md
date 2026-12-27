@@ -95,7 +95,8 @@ Three facts follow for an exact-v4 vault:
   - a window without speech returns `spoken: []`;
   - a transcript without timed lines returns `spoken_unavailable: "untimed"`;
   - a page whose processing has not completed returns its processing state, as `media_store.processing_status` reads it, such as `pending` or `failed`;
-  - a page whose processing completed without a transcript returns `"no_transcript"`.
+  - a page whose processing completed without a transcript returns `"no_transcript"`;
+  - a transcript with a missing part page returns `"unreadable"`, and the pictures still come.
 - A reader below full release gets neither field, whatever the page holds. The answer then does not show whether a transcript exists.
 - **Why here.** The read concerns one item: the video and its page. It needs no rule about a frame page that inherits its video's release.
 - **Cost.** The read adds a page read, one read per part page it needs, and a line scan. Task 2.5 measures the call before and after. Until then the cost is unmeasured.
