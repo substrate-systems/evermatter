@@ -258,9 +258,7 @@ gateway-signed, single-use `read_page` grant, which names the tenant by a digest
 6. Wait until cellctl renders the cell in its upgrade window. Expect the cell to restart once with
    `EVERMATTER_CLOUD_PAGE_READS` and its tools to include `read_public_page`.
 7. Read one public page from that cell. Expect "You have used 1 of 500 reads this month."
-8. To open the fleet, set `artifactBroker.pageReads.allCells=true` and `artifactBroker.pageReads.limits.accounts` to the
-   number of accounts that have the tool. `artifactBroker.allCells` must be true. Without `accounts`, the ceiling of a
-   day for all accounts stays at 2,000 reads.
+8. To open the fleet, set `artifactBroker.pageReads.allCells=true`. `artifactBroker.allCells` must be true.
 
 `artifactBroker.pageReads.limits` replaces a limit of D6 by its name in `page_read_spending.Limits`. The broker reads
 its settings file again each minute, so a changed limit or a removed cell takes effect without a restart, soon after

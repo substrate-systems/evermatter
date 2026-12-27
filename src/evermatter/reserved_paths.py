@@ -762,6 +762,9 @@ FACE_INDEX_NAMES = _sqlite_family(FACE_INDEX_PATH)
 # already holds in their place. The folder and suffix are `original_fixity.STORE_DIRNAME` and its kept-copy suffix;
 # tests/test_cell_original_offer.py pins both. cellctl keeps a mirror, as it does for the face index.
 ORIGINAL_KEPT_COPY_NAMES = ("original-fixity/*.kept",)
+# Pages of other sites that the owner read, kept for some hours (`public_pages.REPLIES`). A backup would hold them for
+# weeks. cellctl keeps a mirror; tests/test_page_read_broker.py pins the folder.
+PAGE_REPLY_NAMES = ("public-page-replies/*",)
 
 
 _REGISTRY = (

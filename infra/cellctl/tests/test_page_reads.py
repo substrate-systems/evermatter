@@ -89,10 +89,10 @@ def test_the_chart_adds_nothing_while_no_cell_is_listed() -> None:
 
 @needs_helm
 def test_the_broker_gets_the_settings_a_kept_volume_and_the_key_by_reference() -> None:
-    documents = _helm_template(*READS, "--set", "artifactBroker.pageReads.limits.accounts=3")
+    documents = _helm_template(*READS, "--set", "artifactBroker.pageReads.limits.month_credits=3")
     settings = _find(documents, "ConfigMap", "exomem-artifact-broker-page-reads")
     assert json.loads(settings["data"]["settings.json"]) == {
-        "cell_ids": [READER], "all_cells": False, "limits": {"accounts": 3}}
+        "cell_ids": [READER], "all_cells": False, "limits": {"month_credits": 3}}
     claim = _find(documents, "PersistentVolumeClaim", "exomem-artifact-broker-page-reads")
     assert claim["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
     assert claim["spec"]["storageClassName"] == "encrypted"
@@ -135,7 +135,7 @@ def test_the_admission_policy_admits_the_cell_setting_with_one_value_only() -> N
     ((*ARTIFACT_BROKER_ARGS, *STORAGE, "--set-json", f'artifactBroker.pageReads.cellIds=["{OTHER}"]'), "artifactBroker.cellIds does not"),
     ((*READS, "--set", "artifactBroker.pageReads.allCells=true"), "needs artifactBroker.allCells"),
     ((*READS, "--set-string", "artifactBroker.pageReads.state.storageClassName="), "no default class"),
-    ((*READS, "--set-string", "artifactBroker.pageReads.limits.accounts=many"), "want integer"),
+    ((*READS, "--set-string", "artifactBroker.pageReads.limits.month_credits=many"), "want integer"),
     ((*READS, "--set-string", "artifactBroker.pageReads.apiKey=x"), "apiKey"),
 ])
 def test_the_chart_refuses_a_selection_that_cannot_work(arguments, message) -> None:

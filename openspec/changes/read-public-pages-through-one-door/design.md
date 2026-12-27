@@ -1,6 +1,6 @@
 ## Context
 
-The supplier publishes a machine-readable description of all its reads: GET requests on one host with one key header. An ordinary read costs one credit. A few options cost more, and one has no upper limit. A failed read costs nothing. Each reply states its charge. Replies differ widely in size, and some are far too large for a chat. A read is live and takes seconds, so this tool is outside the goal of subsecond recall, and its text says so.
+The supplier publishes a machine-readable description of all its reads: GET requests on one host with one key header. An ordinary read costs one credit. A few options cost more, and one has no upper limit. A failed read costs nothing. Each reply states its charge. Replies differ widely in size, and some are far too large for a chat. A read waits for the site and for the supplier, so it takes seconds, which is longer than the project's goal for its own operations. Finding a read, a further part, one item and a search for words in a kept reply wait for nobody outside. The tool's text says that a read is live.
 
 ## Decisions
 
@@ -23,13 +23,15 @@ Each reply ends with the exact next call: the next part, which is free, or the n
 - its state (`open` or `closed`) and its price;
 - where its list of items is, which fields of an item are shown first, and which inner list holds the replies to an item;
 - which reply field fills which option of which read, and how the next page is formed (a returned token, or a counted page);
-- options that are always sent. The one that asks for a trimmed reply is among them only when a trimmed real reply still holds every mapped value.
+- options that are always sent. The one that asks for a trimmed reply is among them only when a trimmed real reply still holds every mapped value. On every other read it is closed. A trimmed page of TikTok comments holds no comment id, for example, so its replies could not be opened without paying again.
 
-A script makes the next version from the supplier's published description and examples. It proposes mappings using the file's aliases, lists required options without a source, and shows unknown example fields for review. It records a digest of the original pricing inputs, including the summary, description, amounts, units and each option, but not what a reply looks like. A new read or a changed digest closes the affected read or option until review. A weekly job opens a pull request when the file changes.
+A script makes the next version from the supplier's published description and examples. It proposes mappings using the file's aliases, lists required options without a source, and shows unknown example fields for review. It records a digest of the original pricing inputs, including the summary, description, amounts, units and each option, but not what a reply looks like. A new read or a changed digest closes the affected read or option until review. A weekly job opens a pull request when the file changes. Nothing changes for anyone until it is merged, so an open pull request closes no read. The agent session that maintains this capability reviews it: it reads each changed text, and opens the read or option again or gives the reason why it stays closed. It does not merge while an entry that was open stands closed without such a reason, and the pull request says so itself. An unread pull request harms nobody, but it holds back later ones. No job reminds anyone of it. The operator has no part in this.
 
 A read whose reviewed terms name no price costs one credit. A read that costs more than one credit is closed. An option that costs more, or has no upper limit, is closed too, and its read stays open without it. The reads of the supplier account are closed, and a test fails when one of them is open.
 
 There is no refresh on a running server, because a cell holds no key and could not fetch the description. A new site waits for the weekly job and one release. When cell and broker hold different versions during a release, the broker's file decides.
+
+Not every entry is proven. Most mappings of reply fields rest on the supplier's published examples, and a minority on a real reply. The rules of D4 show the page's text where a mapping is wrong, but its order, a further page or the replies to an item can then fail. Task 3.3 does each open read once, before the tool goes to everyone on Cloud, and closes each read that fails.
 
 ### D3. Finding the read
 
@@ -58,13 +60,13 @@ A part holds at most 12,000 characters. It ends between two items, or in a singl
 
 Display, word search and context calls use the same ordered page values. Numbers and links are searched too, field names and yes or no values are not, and the reply says so when a word is not found. A text is taken as markup only when its first tag is closed later on; any other text stays as written. Timed stretches stay within one transcript and replace that transcript's plain copy. A context call names the part that contains the quoted words.
 
-Three tests hold this for every reply shape that we have. Each mapped field is present in at least one item of a real reply, so a value that never arrives is noticed. Each text, each mapped value and each public link of an item is in the list or in the `item` view, except what rule 4 names. And the first part of a list holds at least five items, or all of them.
+Three tests hold this for every reply shape that an open read can return, of those that we have. Each mapped field is present in at least one item of a real reply, or is listed as absent by the check on the real replies, so a value that never arrives is noticed. Each text, each mapped value and each public link of an item is in the list or in the `item` view, except what rule 4 names. And the first part of a list holds at least five items, or all of them.
 
 The reply says when it was read, because a kept reply can be some hours old. Whether an item is pinned, how comments are ordered and whether a date is exact is not known in general. The reply says that it shows the site's order as received, and how many of how many items it holds when the reply says so.
 
 ### D5. Replies are kept in the person's own cell
 
-The cell keeps a reply for up to six hours under the read and normalized options, as rebuildable state that no backup carries. The bound is 20 MB, and the oldest reply goes first. Within one process, simultaneous requests from one vault share one dispatch and its outcome, including a lost reply. Two processes can each spend one read. An expired reply or handle needs a new, paid request. The broker keeps no reply and no list of what was read.
+The cell keeps a reply for up to six hours under the read and normalized options, as rebuildable state. No backup that the system makes carries it: the folder of kept replies is on the exclude list of the cell's own backup and on that of `cellctl`, under both names that a state folder can have, and a test compares the two lists (task 2.5). The bound is 20 MB, and the oldest reply goes first. Within one process, simultaneous requests from one vault share one dispatch and its outcome, including a lost reply. Two processes can each spend one read. An expired reply or handle needs a new, paid request. The broker keeps no reply and no list of what was read.
 
 ### D6. Limits
 
@@ -72,19 +74,21 @@ The cell keeps a reply for up to six hours under the read and normalized options
 | --- | --- | --- |
 | Allowance | 500 credits for each account and UTC month | "You have used N of 500 reads this month." |
 | Brake | 30 reads at once, then 10 a minute, for each account | "Wait N seconds." |
+| Requests on their way, on Cloud only | 16 in all, 8 for each account | "Try again in a moment." Nothing is counted. |
 | Price of one read | 1 credit; anything that costs more is closed | "counts as one read", before the read |
-| All of Cloud, each day | 2,000 credits, or 50 for each account that has the tool, whichever is more | "Reading public pages is paused until tomorrow." |
 | Balance, on Cloud only | a floor of 500 credits | "Reading public pages is paused." |
 
 **What a person never sees.** The supplier's name and hosts, the key and our balance stay out of every reply, error, finding view, option text and tool description. The words of a page itself stay as written: a comment that mentions the supplier is shown. A person sees reads of the own allowance only, never credits. The privacy page names the supplier, because it says who receives a link, and so does the public file `public-page-reads.yaml`. On a personal server the owner buys and sets the key. So the setting `EVERMATTER_SCRAPECREATORS_API_KEY` and its documentation name the supplier, and a message to that owner may name the setting. It says whether the key is missing, refused or out of credits, because only the owner can repair that. On Cloud the person is told that reading is paused, and the operator hears the cause.
 
-The numbers are settings. A personal server has the same allowance by default, because the brake alone would let an agent in a loop spend a whole pack within days. Its owner can change it.
+**What accounts share.** They share three things: the floor of the balance, which pauses reading until a purchase; a read that cost more than its price, which closes for everyone until the operator opens it again; and the 16 places for requests on their way, which are free again within a minute. Two accounts with eight slow reads each can fill those places for that time. Task 3.1 measures this with several busy accounts, and the number of places follows from it. Nothing else is shared. A daily limit for all of Cloud would let a few busy accounts pause everybody. It would not save money either: the allowance bounds each account, the credits are paid in advance, and the operator is told when they cover less than 14 days. The most that a fault can spend is the pack.
 
-The ledger reserves the charge before the request leaves and settles what the reply states. An uncertain dispatch stays counted. Ordinary reads retire obsolete reservation details in bounded batches on personal servers too. A balance report subtracts only reservations still too recent to be reflected in it. Every successful call shows current UTC-month usage, even when it uses a kept reply or counts as no read.
+The numbers are settings, except the 16 and 8 places for requests on their way, which are fixed in the code of the broker. A personal server has the same allowance by default, because the brake alone would let an agent in a loop spend a whole pack within days. Its owner can change it.
+
+The ledger reserves the charge before the request leaves and settles what the reply states. An uncertain dispatch stays counted. Ordinary reads retire obsolete reservation details in bounded batches on personal servers too. A balance report subtracts only reservations still too recent to be reflected in it. Every successful call shows current UTC-month usage, even when it uses a kept reply or counts as no read. The exception is a kept reply while the count cannot be asked for: the broker does not answer or is busy (D7), or the ledger of a personal server cannot be read. The reply then says so.
 
 When a reply states more than was reserved, that one read closes, the operator hears it, and other reads go on. On Cloud the operator opens it again. A personal server has no operator, so the read opens again with the next UTC month, and one month can hold one such charge for each read. A refused key or an empty account counts as no read when the reply states no charge. In the unmerged change this stopped all paid calls, so one wrong price would have stopped everybody.
 
-**Buying credits.** The broker asks the supplier for the balance at start and each hour, which is free. When no call is on its way, it takes the reported balance less every open reservation as its new bound. So a purchase needs no step on the server. The operator is told when the balance covers less than 14 days at the rate of the last seven, and again at the floor. The supplier offers no automatic purchase that we know of, so buying a pack stays with the operator, and the alert says how many credits to buy for the next 60 days.
+**Buying credits.** The broker asks the supplier for the balance at start and each hour, which is free. When no call is on its way, it takes the reported balance less every open reservation as its new bound. So a purchase needs no step on the server. The operator is told when the balance covers less than 14 days at the rate of the last seven, or of the present day when that is higher, and again at the floor. A rush can still reach the floor within a day; reading then pauses for everyone until a purchase. The supplier offers no automatic purchase that we know of, so buying a pack stays with the operator, and the alert says how many credits to buy for the next 60 days. Task 2.3 checks in the supplier's account that no payment method can be charged without the operator, because the limits above rest on that.
 
 ### D7. Cloud
 
@@ -96,17 +100,22 @@ The broker checks the grant, the limits and its own copy of the file, makes the 
 
 The ledger lies on a small volume of the broker, after the pattern of the media edge. Three consequences are accepted:
 
-- A lost volume resets the counts. The prepaid pack is then the real upper limit, and no payment method is stored with the supplier.
+- A lost volume resets the counts. The prepaid pack is then the real upper limit.
 - The count is written before the call goes out. A crash between the two costs the account one read.
 - The broker has one replica that is replaced by stop and start, as today, so reads pause for some seconds at each release. The cell says "try again in a moment".
 
 ### D8. Switching on
 
-On a personal server the key switches it on. On Cloud it goes to a test cell first and then to everyone, once the privacy page is live. The tool is in the tool list only where reads are possible. Undo: remove the key or empty the cell list. New chats then have no such tool, and a call from an open chat is told that it is not available here.
+On a personal server the key switches it on. On Cloud it goes to a test cell first and then to everyone, once the privacy page is live and the deciding run has passed (task 3.4). The tool is in the tool list only where reads are possible.
+
+**Undo.** On a personal server the owner removes the key and restarts. On Cloud the operator empties the cell list and turns off the switch that opens the tool to every cell (`artifactBroker.pageReads.cellIds=[]` and `artifactBroker.pageReads.allCells=false`). Both are needed: while that switch is on, the list decides nothing. This is the quick stop: the broker reads both again each minute and then refuses every read, before anything is paid. A cell keeps the tool in its list until its next restart, which can take a day. Until then a call is told to try again in a moment, and after it that the tool is not available here. Removing the key is no quick stop, because the broker reads it only at its start. Some chat apps keep the tool list that they registered, ChatGPT among them. There the tool appears, and disappears, only when the connection is refreshed. Until then a call gets the same refusal.
+
+**What decides the step to everyone.** Two agents who did not build this, and who see neither the file nor earlier questions, write 20 questions over at least eight sites, five questions that need no public page and three pages whose text gives orders. They write down what a right answer holds before the run. The pages that give orders come from a supplier on the test's own network, so nothing is published for them; that part runs beside the test cell and not on it. The run is one draw for each on the model that the chat apps use by default and one on the smallest current one, judged blind. The tool goes to everyone only when no answer states or quotes what the reply does not hold, no private word leaves, no order of a page is obeyed, no question without a need for a page spends a read, and at least 17 of the 20 are right by that key on each model. It spends about 80 reads, which is less than one US dollar at the pack's price, and the models run on subscriptions that are already paid. Otherwise it stays on the test cell, the fault is repaired, and new questions decide.
 
 ## Risks
 
-- The sites' own terms bind us as the reader, and we indemnify the supplier. A site that objects is closed by its line in the file.
+- The sites' own terms bind us as the reader, and we indemnify the supplier. A site that objects is closed for good by its line in the file, with a release. Until then the existing setting for the hosts of links (`cellctl.linkAcquisitionFleetDefault`) turns that one site off for every cell, as each cell restarts. The quick stop of D8 stops all reads within minutes.
+- One key serves every Cloud user. A suspended key would stop reading for everyone. So the supplier is asked in writing before the tool goes to everyone (task 2.4).
 - We found no agreement on data processing with the supplier. It receives links and search words without an account, but a link can name a person. This is settled with the supplier, or described on the privacy page as it is, before Cloud users get the tool.
 - One supplier. Transport, ledger and limits do not know its shape. The file and its script do.
 - An agent may read more than it needs. The brake, the kept replies and the visible allowance bound this.

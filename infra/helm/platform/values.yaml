@@ -589,9 +589,8 @@ artifactBroker:
   # read-public-pages-through-one-door D6 and D7: the reads of public pages. Off while no cell is listed here.
   # `cellIds` lists the cells that may ask, such as one test cell; `allCells` lets every cell of the broker ask.
   # A listed cell must have the broker. `limits` replaces the limits of D6 by their names in
-  # `page_read_spending.Limits`. Set `accounts` with `allCells`: the number of accounts that have the tool, for the
-  # ceiling of a day. Create the Secret with the supplier key first (docs/runbooks/cloud-artifact-transport.md);
-  # without it the reads pause and the rest of the broker works.
+  # `page_read_spending.Limits`. Create the Secret with the supplier key first
+  # (docs/runbooks/cloud-artifact-transport.md); without it the reads pause and the rest of the broker works.
   pageReads:
     cellIds: []
     allCells: false

@@ -83,7 +83,7 @@ class Settings:
             raise ValueError("cell_ids is a list of names and all_cells is true or false")
         if not isinstance(limits, dict) or None in limits.values() or set(limits) - set(Limits.__dataclass_fields__):
             raise ValueError("limits holds a whole number for each limit that it names")
-        return cls(frozenset(cells), every, Limits(**{"accounts": len(set(cells)), **limits}))
+        return cls(frozenset(cells), every, Limits(**limits))
 
 
 class PageReadBroker:

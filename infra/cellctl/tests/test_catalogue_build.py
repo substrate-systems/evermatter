@@ -24,6 +24,7 @@ from cellctl.manifests import (
     JOB_KIND_CATALOGUE_BUILD,
     JOB_KIND_LABEL,
     ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES,
+    PAGE_REPLY_BACKUP_EXCLUDES,
     STATE_BACKUP_EXCLUDES,
     CellManifestSpec,
     ResourceSettings,
@@ -183,7 +184,8 @@ def test_every_backup_excludes_only_state_catalogue_families_and_sidecars(read_o
     legacy_build = tuple(
         pattern.replace("/data/host/.local/state/exomem/", home, 1)
         for home in ("/data/host/.local/state/evermatter/", "/data/host/.local/state/exomem/")
-        for pattern in (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES)
+        for pattern in (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES,
+                        *PAGE_REPLY_BACKUP_EXCLUDES)
     )
     assert excludes == list(legacy_build)
     for name in (".lexical-staged-" + "a" * 16 + ".sqlite", ".lexical.sqlite.rebuild-" + "b" * 32 + ".tmp"):

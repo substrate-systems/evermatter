@@ -7,6 +7,7 @@ serves. The supplier is a loopback server and every page, tenant and key here is
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import hashlib
 import json
 import logging
@@ -29,10 +30,12 @@ from test_public_pages import COMMENTS, POST, TOKEN, Site, comments, leaked, nex
 
 from evermatter import artifact_broker as broker_module
 from evermatter import (
+    cell_backup,
     cloud_artifact_transport,
     page_read_broker,
     public_page_reads,
     public_pages,
+    state_paths,
 )
 from evermatter.cloud_artifact_transport import GRANT_HEADER, READ_PAGE_PATH
 from evermatter.page_read_spending import REFUSALS
@@ -326,7 +329,7 @@ def test_a_cell_that_leaves_the_file_stops_without_a_restart(broker, settings, s
     settings.write_text(json.dumps({"cell_ids": [SECOND]}))
     broker.page_reads.refresh()
     assert (ask(broker, grant()).status_code, ask(broker, grant(SECOND)).status_code) == (403, 200)
-    settings.write_text(json.dumps({"all_cells": True, "limits": {"accounts": 5}}))
+    settings.write_text(json.dumps({"all_cells": True, "limits": {"month_credits": 5}}))
     broker.page_reads.refresh()
     assert ask(broker, grant("cccccccccccccccc")).status_code == 200
 
@@ -428,6 +431,15 @@ def test_a_cell_reads_a_page_with_its_handles_and_words_and_never_has_the_key(va
     assert [options.get("cursor") for _path, options in site.asked] == [None, TOKEN]
     assert leaked([first, whole, second]) == []
     assert POST not in caplog.text and "lamp notes" not in caplog.text
+
+
+def test_the_page_that_a_cell_keeps_is_on_the_list_that_a_backup_leaves_out(vault, cell):
+    """Defect: a renamed folder puts pages that a person read into backups, which stay for weeks."""
+    cell.token = grant()
+    comments(vault)
+    state = state_paths.vault_state_dir(vault)
+    kept = [path.relative_to(state).as_posix() for path in (state / public_pages.REPLIES).iterdir()]
+    assert kept and all(any(fnmatch.fnmatchcase(path, name) for name in cell_backup.STATE_EXCLUDES) for path in kept)
 
 
 def test_a_cell_words_each_refusal_for_a_person(vault, cell, broker, site):

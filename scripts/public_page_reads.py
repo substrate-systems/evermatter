@@ -449,7 +449,8 @@ def _updated_options(name: str, operation: Mapping, reviewed: Mapping, inputs: M
         else:
             proposed.update({field: was[field] for field in ("type", "minimum", "maximum", "closed", "price_note") if field in was})
             if inputs["options"][key] != prior.get(key):
-                proposed["closed"] = PRICE_CHANGED
+                # A reviewer who sees no new price still has to see why the option was closed before.
+                proposed["closed"] = "; ".join(dict.fromkeys([*was.get("closed", PRICE_CHANGED).split("; "), PRICE_CHANGED]))
                 proposed.pop("price_note", None)
                 notes.append(f"price input changed, closed: option `{key}` of `{name}`")
         options[key] = proposed

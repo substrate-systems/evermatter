@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -33,7 +34,8 @@ _SCHEMA = (
 #: account and the day keep the count; only the balance stops subtracting it a second time.
 _REFLECTED_SECONDS = 86_400
 _RETIRE_BATCH = 64
-#: How long a transaction waits for another process that has the file, such as the operator's command.
+#: How long a caller waits in all: behind the other threads, then for another process that has the file, such as the
+#: operator's command.
 _WAIT_SECONDS = 30.0
 
 
@@ -45,7 +47,7 @@ class CreditLedgerUnavailable(RuntimeError):
 class Reservation:
     """The credits held for one read, or the name of the limit that refused it."""
 
-    #: `read_closed`, `allowance`, `day`, or `paused` by the balance; None when the credits are held.
+    #: `read_closed`, `allowance`, or `paused` by the balance; None when the credits are held.
     refused: str | None
     #: What the account used this month, with these credits when they are held.
     used: int
@@ -64,6 +66,8 @@ class LedgerView:
     taken_at: float | None
     #: Credits a day over the full days asked for, or since the first day that the ledger knows. None without a day.
     credits_a_day: float | None
+    #: Credits of the present day so far. A rush shows here before it shows in the average.
+    credits_today: int
     #: Each closed read with the charge that closed it.
     closed_reads: Mapping[str, int]
 
@@ -97,10 +101,21 @@ class SupplierCreditLedger:
         self._turn = threading.Lock()
 
     @contextmanager
+    def _connection(self, database: str | Path, **options: object) -> Iterator[sqlite3.Connection]:
+        until = time.monotonic() + _WAIT_SECONDS
+        if not self._turn.acquire(timeout=_WAIT_SECONDS):
+            raise sqlite3.OperationalError("the ledger is busy")
+        try:
+            with closing(sqlite3.connect(database, timeout=max(0, until - time.monotonic()), **options)) as conn:
+                yield conn
+        finally:
+            self._turn.release()
+
+    @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._turn, closing(sqlite3.connect(self._path, isolation_level=None, timeout=_WAIT_SECONDS)) as conn:
+            with self._connection(self._path, isolation_level=None) as conn:
                 conn.execute("PRAGMA synchronous=FULL")
                 conn.execute("BEGIN IMMEDIATE")
                 for statement in _SCHEMA:
@@ -111,8 +126,8 @@ class SupplierCreditLedger:
             raise CreditLedgerUnavailable("the ledger of paid reads is unavailable") from None
 
     def reserve(
-        self, account: str, read: str, credits: int, *, month_cap: int, day_cap: int | None,
-        balance_floor: int | None, now: float, closed_for_month: bool = False,
+        self, account: str, read: str, credits: int, *, month_cap: int, balance_floor: int | None, now: float,
+        closed_for_month: bool = False,
     ) -> Reservation:
         """Hold `credits` for one read of `account`, or name the limit that refuses it. None is no limit.
 
@@ -125,7 +140,6 @@ class SupplierCreditLedger:
         with self._transaction() as conn:
             self._retire(conn, now)
             used = _used(conn, account, day)
-            day_used = _number(conn, "SELECT used FROM day WHERE day = ?", day) or 0
             available = _number(conn, "SELECT available FROM balance")
             refused = None
             if _number(conn, "SELECT charged FROM closed_read WHERE read = ? AND (month = ? OR NOT ?)",
@@ -133,8 +147,6 @@ class SupplierCreditLedger:
                 refused = "read_closed"
             elif used + credits > month_cap:
                 refused = "allowance"
-            elif day_cap is not None and day_used + credits > day_cap:
-                refused = "day"
             elif balance_floor is not None and (available is None or available - credits < balance_floor):
                 refused = "paused"
             if refused is not None:
@@ -165,7 +177,7 @@ class SupplierCreditLedger:
         try:
             if not self._path.exists():
                 return 0
-            with self._turn, closing(sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True, timeout=_WAIT_SECONDS)) as conn:
+            with self._connection(f"{self._path.resolve().as_uri()}?mode=ro", uri=True) as conn:
                 return _used(conn, account, _day(now).isoformat())
         except (OSError, sqlite3.Error):
             raise CreditLedgerUnavailable("the usage of paid reads is unavailable") from None
@@ -199,7 +211,7 @@ class SupplierCreditLedger:
             conn.execute("INSERT OR REPLACE INTO balance VALUES (1, ?, ?)", (reported - lost, now))
 
     def view(self, *, days: int, now: float) -> LedgerView:
-        """The balance, the closed reads and the average use of the last `days` full days."""
+        """The balance, the closed reads, today's use and the average use of the last `days` full days."""
         today = _day(now)
         with self._transaction() as conn:
             available, taken_at = conn.execute("SELECT available, taken_at FROM balance").fetchone() or (None, None)
@@ -213,5 +225,6 @@ class SupplierCreditLedger:
                     conn, "SELECT coalesce(sum(used), 0) FROM day WHERE day >= ? AND day < ?",
                     start.isoformat(), end.isoformat())
                 rate = used / (end - start).days
+            spent = _number(conn, "SELECT used FROM day WHERE day = ?", today.isoformat()) or 0
             closed = dict(conn.execute("SELECT read, charged FROM closed_read ORDER BY read"))
-        return LedgerView(available, taken_at, rate, closed)
+        return LedgerView(available, taken_at, rate, spent, closed)

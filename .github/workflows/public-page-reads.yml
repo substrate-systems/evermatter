@@ -70,7 +70,7 @@ jobs:
           gh auth setup-git
           git push --force origin "$BRANCH"
           {
-            echo 'The published description of the page reads changed. Review each line, and open a read by hand in the file.'
+            echo 'The published description of the page reads changed. Review each line, and open a read by hand in the file. Do not merge while a read or an option that was open stands closed here without a reason: people would lose it.'
             echo
             cat "$RUNNER_TEMP/summary.md"
             echo
