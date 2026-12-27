@@ -14,9 +14,28 @@ The platform SHALL admit only a hand-started operator Job with production permis
 - **WHEN** a connector or serving cell attempts to start the Job
 - **THEN** it cannot plan or apply a removal
 
+### Requirement: The request and the answers lie in the account
+
+The account holder SHALL name the item, the recipients and the answers in a note of their own account. The operator SHALL get the reference of that note and no title, path or word of the item. The approval SHALL be the digest of the plan with its answers, sent from the mail address of the account.
+
+#### Scenario: Somebody holds only the mailbox
+
+- **WHEN** a request comes from the account's mail address and the account has no request note
+- **THEN** the plan stops, and nothing about the account is answered
+
+#### Scenario: An assistant writes the note
+
+- **WHEN** a request note exists and no approval came from the account's mail address
+- **THEN** apply does not start
+
+#### Scenario: The item changed between two plans
+
+- **WHEN** a place has other content than in the earlier plan
+- **THEN** it has a new line id, and no earlier answer counts for it
+
 ### Requirement: Only the account holder can read the words of the plan
 
-The titles, paths and words of the plan SHALL be encrypted inside the pod to recipients that the account holder supplied, and only to those. The operator SHALL get line ids, kinds, counts, codes, digests and dates. The request, the pod logs and the termination message SHALL hold no title, path or word of the account.
+The titles, paths and words of the plan SHALL be encrypted inside the pod to the recipients in the request note, and only to those. The operator SHALL get line ids, kinds, counts, codes, digests and dates. The request, the pod logs and the termination message SHALL hold no title, path or word of the account.
 
 #### Scenario: The operator opens everything that a plan leaves
 
@@ -25,8 +44,8 @@ The titles, paths and words of the plan SHALL be encrypted inside the pod to rec
 
 #### Scenario: The account holder supplied no recipient
 
-- **WHEN** a plan is started without one
-- **THEN** it stops before it reads the cell
+- **WHEN** the request note has none
+- **THEN** the plan stops before it reads anything else
 
 #### Scenario: The owner answers a line
 
@@ -172,12 +191,22 @@ A record version, a receipt or a page that nobody can edit SHALL stay when it on
 
 ### Requirement: Live removal preserves all other items
 
-The Job SHALL refuse a busy cell, pause an idle one and verify a fresh rollback backup. Before forgetting any snapshot, it SHALL compare all other pages and originals, verify absence in live and retired state, and verify a clean backup. A failure before forget SHALL restore the rollback point if data changed.
+The run SHALL build the state without the item on a new volume and only read the old one. It SHALL compare all other pages and originals, prove the absence of the item, and prove it again on the started cell before the owner can save. A failure before that SHALL start the cell on the old volume. The old volume SHALL be destroyed after a clean backup has restored.
+
+#### Scenario: Remains on the disk
+
+- **WHEN** the run is over and somebody reads every block of the serving volume
+- **THEN** no byte of the item is there, because it was never written to that volume
+
+#### Scenario: A large cell
+
+- **WHEN** the plan computes that the cell would be away for longer than the limit
+- **THEN** it refuses and tells the owner's part and the operator the time
 
 #### Scenario: A purge changes an unrelated original
 
 - **WHEN** the post-removal check finds an unplanned change
-- **THEN** the Job restores the rollback point and stops before retiring history
+- **THEN** the cell starts on the old volume, and no history is retired
 
 ### Requirement: The state registry decides what is carried
 
@@ -215,8 +244,8 @@ After verifying the clean backup, the Job SHALL forget all other snapshots, incl
 
 #### Scenario: Prune times out after forget starts
 
-- **WHEN** the clean tree and its backup are verified
-- **THEN** the cell can reopen within the hold budget with recovery fenced while the operator finishes prune
+- **WHEN** the cell serves from the new volume
+- **THEN** it goes on serving, and a recovery starts from the clean backup or a later one while the operator finishes prune
 
 ### Requirement: Every copy that the run makes has an end
 
@@ -229,9 +258,8 @@ The run SHALL name each copy that it makes, delete it at a named step and verify
 
 #### Scenario: A run stops in the middle
 
-- **WHEN** a step fails after the account was restored to scratch for a comparison
-- **THEN** that restore and every list that the run wrote are deleted
-- **AND** the rollback point stays until the cell is verified, and then goes too
+- **WHEN** a step fails before the cell serves from the new volume
+- **THEN** the new volume and every list that the run wrote are deleted, and the cell serves from the old one
 
 #### Scenario: A scratch copy is left
 

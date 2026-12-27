@@ -1,13 +1,14 @@
 ## Why
 
-Cloud operators need to remove a single saved item at the account holder's request. Ordinary Trash keeps the item recoverable. The existing Source removal engine covers a personal store and leaves older Cloud recovery points intact.
+Cloud operators need to remove a single saved item at the account holder's request. Ordinary Trash keeps the item recoverable. The Source removal of a personal server needs the store and a confirmation page, and leaves older recovery points intact. The Cloud cells of today keep their pages in files, and the gateway has no such page yet. An account holder can ask for a removal at any time, so a run by the operator comes first. The page later replaces the owner's steps and keeps the rest.
 
 ## What Changes
 
 - Add `evermatter cell-remove plan` and `apply` as a manually started platform Job for one account and one Cloud cell.
 - Cover one note, Source or evidence file in either storage mode, with the pages that the product made from it and its Trash copies, including saves made before this release.
-- Encrypt the readable part of the plan to the account holder. The operator works with line ids, counts and digests.
-- Verify that other items survived, make a clean backup, retire earlier snapshots and check when managed copies expire.
+- Take the request and the answers from a note in the account, and the approval from the account holder's mail address. Encrypt the readable part of the plan to the account holder. The operator gets references, line ids, counts and digests, and no title, path or word.
+- Build the state without the item on a new volume, prove it there and destroy the old volume.
+- Make a clean backup, retire earlier snapshots and check when managed copies expire.
 - Replay recorded removals before any managed restore serves.
 
 ## Capabilities
@@ -22,11 +23,11 @@ None.
 
 ## Impact
 
-The Job can stop one cell. The normal restore history starts at the clean backup after a successful run. Launch on each storage mode depends on a disposable rehearsal. Production runs require permission for that run.
+The run stops one cell, and the plan says for how long. The normal restore history starts at the clean backup after a successful run. Launch on each storage mode depends on a disposable rehearsal. Production runs require permission for that run.
 
 ## Out of scope
 
-- Cloud owner page. The operator handles the written request in this release.
+- A page in the account that shows the plan and takes the answers. Until then the account holder needs an age key, and the runbook gives the steps.
 - Third-party notices. They need a separate decision and response process.
 - Blocking access while retaining the item. That keeps the underlying bytes.
 - Result events. The operator gives the account holder the result.
