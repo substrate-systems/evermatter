@@ -544,7 +544,8 @@ def _shared_match(session, index, scope, key, name, n, room):
     cid = scope.manifest.collection_id
     spellings = []
     for value, in index.db.execute(
-            "SELECT DISTINCT spelling FROM names WHERE key=? AND collection=? AND field=?", (key, cid, name)):
+            "SELECT DISTINCT spelling FROM names WHERE key=? AND collection=? AND field=? ORDER BY spelling",
+            (key, cid, name)):
         session.check()
         room -= runtime.wire_bytes(value)
         if room < 0:
@@ -698,7 +699,8 @@ def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
             cid, = error.args
             omitted.add(cid)
             shared_by_id.pop(cid, None)
-    unchecked.update(dict.fromkeys(omitted, "incomplete"))
+    for cid in omitted:
+        unchecked.setdefault(cid, "incomplete")  # One that is behind as well is still told to be catching up.
     if matches:
         summary = "Found matching Records rows."
     elif shared:

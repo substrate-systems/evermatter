@@ -430,7 +430,7 @@ enum By {
 struct Scope {
     collection: Collection,
     title: String,
-    /// The natural key without its lists and objects, then the details that the manifest declares.
+    /// The natural key, then the details that the manifest declares.
     details: Vec<String>,
     by: By,
 }
@@ -566,17 +566,17 @@ struct Group<'a> {
 }
 
 /// `title_lookup._name_groups`: the fields whose rows are few enough to show, or that hold titles, and what the reply
-/// says of a value that more rows share.
+/// says of a value that more rows share, with the place of its collection. The values of a collection stand together.
 fn groups<'a>(
     page: &Page, scopes: &[Scope], keys: &'a [String], index: &Connection,
-) -> Result<(Vec<Group<'a>>, Vec<J>, Vec<usize>), Reason> {
+) -> Result<(Vec<Group<'a>>, Vec<(usize, J)>), Reason> {
     let lost = |_: rusqlite::Error| page.query.control.refusal(Reason::TitleNames);
     let mut counted =
         index.prepare_cached("SELECT collection,field,flags,n FROM counts WHERE key=?").map_err(lost)?;
     let mut spelled = index
         .prepare_cached("SELECT DISTINCT spelling FROM names WHERE key=? AND collection=? AND field=? ORDER BY spelling")
         .map_err(lost)?;
-    let (mut groups, mut shared, mut sharing) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut groups, mut shared) = (Vec::new(), Vec::<(usize, J)>::new());
     let mut seen = HashSet::new();
     // A title that starts with a common word is looked for as it is typed first.
     for key in keys {
@@ -607,26 +607,28 @@ fn groups<'a>(
                 }
                 spellings.push(spelling);
             }
-            sharing.push(at);
-            shared.push(J::obj([
+            let value = J::obj([
                 ("collection", page.collection(&scope.collection, &scope.title)),
                 ("field", J::str(field.as_str())),
                 ("rows", J::Int(rows)),
                 ("filters", J::Arr(vec![J::obj([
                     ("column", J::str(field.as_str())), ("op", J::str("in")), ("value", J::Arr(spellings)),
                 ])])),
-            ]));
+            ]);
+            let place = shared.iter().rposition(|(other, _)| *other == at).map_or(shared.len(), |last| last + 1);
+            shared.insert(place, (at, value));
         }
     }
-    Ok((groups, shared, sharing))
+    Ok((groups, shared))
 }
 
 /// Where a row stands in the answer: a row that spells the title otherwise comes after those that spell it alike, and
 /// each part goes by collection and row.
 type Position = (bool, usize, i64);
 
-/// `title_lookup._name_hits`: the first rows of each group. A row that spells the title alike in any field is found only
-/// as such.
+/// `title_lookup._ranked_hits`: the first `limit` rows of each group, one more than the page holds. A row that spells the
+/// title alike in any field is found only as such. Other spellings are read only while the page may still have room, for
+/// a value that very many rows share takes long to look through.
 fn named(
     query: &Query, scopes: &[Scope], groups: &[Group], index: &Connection, title: &str, limit: usize,
     hits: &mut BTreeMap<Position, String>,
@@ -645,24 +647,34 @@ fn named(
              AND e.spelling=?4 AND e.field IN (SELECT value FROM json_each(?6))) ORDER BY row_id LIMIT ?5",
         )
         .map_err(lost)?;
+    // The first field that holds the name is the one that the reply gives.
     for group in groups {
-        let (id, limit) = (&scopes[group.scope].collection.id, limit as i64);
+        let id = &scopes[group.scope].collection.id;
         let exact = alike
-            .query_map(params![group.key, id, group.field, title, limit], |row| row.get::<_, i64>(0))
+            .query_map(params![group.key, id, group.field, title, limit as i64], |row| row.get::<_, i64>(0))
             .and_then(Iterator::collect::<Result<Vec<_>, _>>)
             .map_err(lost)?;
+        for row_id in exact {
+            hits.entry((false, group.scope, row_id)).or_insert_with(|| group.field.clone());
+        }
+    }
+    // Beside a page that the alike rows fill exactly, any other row says that the answer goes on.
+    let each = if hits.len() + 1 == limit { 1 } else { limit as i64 };
+    for group in groups {
+        // One row more than the page holds is enough to leave the search to Python.
+        if hits.len() >= limit {
+            break;
+        }
+        let id = &scopes[group.scope].collection.id;
         let fields: Vec<&str> =
             groups.iter().filter(|other| other.scope == group.scope).map(|other| other.field.as_str()).collect();
         let fields = serde_json::to_string(&fields).map_err(|_| Reason::TitleNames)?;
         let other = otherwise
-            .query_map(params![group.key, id, group.field, title, limit, fields], |row| row.get::<_, i64>(0))
+            .query_map(params![group.key, id, group.field, title, each, fields], |row| row.get::<_, i64>(0))
             .and_then(Iterator::collect::<Result<Vec<_>, _>>)
             .map_err(lost)?;
-        for (different, rows) in [(false, exact), (true, other)] {
-            for row_id in rows {
-                // The first field that holds the name is the one that the reply gives.
-                hits.entry((different, group.scope, row_id)).or_insert_with(|| group.field.clone());
-            }
+        for row_id in other {
+            hits.entry((true, group.scope, row_id)).or_insert_with(|| group.field.clone());
         }
     }
     Ok(())
@@ -721,7 +733,8 @@ fn by_names(
     }
 
     let mut page = Page { query, lookup, matches: Vec::new(), records: Vec::new(), size: 0 };
-    let (groups, shared, sharing) = groups(&page, &scopes, &keys, index)?;
+    let (groups, shared) = groups(&page, &scopes, &keys, index)?;
+    let (sharing, shared): (Vec<usize>, Vec<J>) = shared.into_iter().unzip();
     let shared = J::Arr(shared);
     page.size = wire_bytes(&shared);
     if page.size > lookup.page_bytes {

@@ -18,6 +18,7 @@ import json
 import random
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -1212,6 +1213,31 @@ def test_a_value_that_many_rows_share_is_counted_and_a_part_of_their_key_lists_t
         await read_names(vault_root)
         found = await asker.compare({"title": "torn"}, "five rows")
         assert len(found["matches"]) == 6 and "shared" not in found, found
+
+    ask(scenario)
+
+
+def test_shared_values_of_a_collection_stand_together_under_every_key_of_the_title(ask, vault_root, names_at_rest):  # noqa: F811
+    """A title that starts with an article has two keys, and each of them can find a value that many rows share."""
+    async def scenario(client, asker):
+        wide = CHARTS.replace("    remark: {type: string}\n", "    remark: {type: string}\n    aside: {type: string}\n")
+        assert wide != CHARTS
+        await collection(client, CHARTED_AT, wide, [
+            {"edition": f"{n}", "name": f"Chart {n}", "remark": "The Long Night", "aside": "Long Night"} for n in range(6)])
+        await collection(client, SIGNALLED_AT, SIGNALS, [
+            {"edition": f"{n}", "name": f"Signal {n}", "remark": "The Long Night"} for n in range(6)])
+        # Only the second key finds this one, so it comes last whatever its id is.
+        third = SIGNALLED_AT.replace("Signals", "Buoys")
+        assert third != SIGNALLED_AT
+        await collection(client, third, SIGNALS.replace(SIGNALLED, str(uuid.UUID(int=1))).replace("title: Signals", "title: Buoys"), [
+            {"edition": f"{n}", "name": f"Buoy {n}", "remark": "Long Night"} for n in range(6)])
+        await published(vault_root)
+        await read_names(vault_root)
+        found = await asker.compare({"title": "The Long Night"}, "two keys")
+        where = [item["collection"]["title"] for item in found["shared"]]
+        assert sorted(where) == ["Buoys", "Charts", "Charts", "Signals"] and where[-1] == "Buoys", found
+        assert abs(where.index("Charts") - (len(where) - 1 - where[::-1].index("Charts"))) == 1, found
+        await asker.compare({"title": "Long Night"}, "one key")
 
     ask(scenario)
 
