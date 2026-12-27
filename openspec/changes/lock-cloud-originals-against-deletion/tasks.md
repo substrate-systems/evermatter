@@ -19,13 +19,14 @@
 - [ ] 4.1 Chart: admit the second item of the collector volume for a backup Job and the new Secret key, with enforced pod templates and without. Test that a Job of the release before is still admitted, and that no other Job may name the key. Ship it before 4.2 renders the item.
 - [ ] 4.2 `cellctl`: let every cell with a store collect, and replace `collectCells` with the switch `collect`, in the chart's checks too. Update the runbook's steps for collection and for turning the edge off. Make the stamped set from the existing listing, write it to the cell's Secret, read the result line, and raise the two alerts. Read an older cell's missing line as no check. Test the size limit and a failed listing.
 - [ ] 4.3 Collector: compare the pairs that its own manifest and the set's snapshot both reference, before the collection. Test hidden, replaced, deleted, never stored, uploaded since the listing, a failed prune between the two snapshots, an unknown manifest, a snapshot that is gone and an unreadable set.
-- [ ] 4.4 Stopped cells: list once a day against the first listing after the last backup. Test that the hides of the last collection raise nothing.
+- [ ] 4.4 Stopped cells: list once a day, and alert on a hide or second upload later than the last backup plus the Job's deadline. Test that the hides of the last collection raise nothing.
 - [ ] 4.5 Write the runbook for a hidden, a replaced and a gone version, and rehearse the first two on the disposable bucket.
 
-## 5. Eviction per cell
+## 5. Eviction after a check
 
-- [ ] 5.1 Apply `eviction_settle_seconds` on Cloud cells, in everyday eviction and in eviction on demand. Record the time when the store confirmed an original. Test an original that nobody has read, before and after the wait. Test one from before this release.
-- [ ] 5.2 `cellctl`: add `evictCells`, and render `eviction_enabled` for a cell only after its own zero. Keep that result across a restart of `cellctl`. Test a new cell, a stopped cell, an older release, a count above zero, a later zero, and that no change restarts a cell.
+- [ ] 5.1 Cell: record the time when the store confirmed an original. Evict only originals from before `evict_stored_before`, in everyday eviction and in eviction on demand, and evict nothing without that key on a Cloud cell. Count the waiting bytes with the job-pinned bytes. Test an original that nobody has read, before and after the checked time, one from before this release, and a sender that waits.
+- [ ] 5.2 `cellctl`: write the checked time after a zero, leave it after an unknown result, remove it after a count above zero, and keep it for a cell whose store is off. Add `evictCells` and `evictAllCells`. Keep the time across a restart of `cellctl`. Test each case, and that a new time restarts no cell.
+- [ ] 5.3 Test that a cell drains with a missing original and without a checked time.
 
 ## 6. Texts, before the lock goes on
 

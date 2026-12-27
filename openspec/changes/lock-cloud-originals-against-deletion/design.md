@@ -12,7 +12,7 @@
 
 **Goals**
 - No key, the account owner's included, can destroy a stored original within the margin M of the last extension.
-- An operator learns within two days that the bucket no longer shows an original as its cell references it. The word comes from a listing that the edge does not touch.
+- An operator learns within two backups that the bucket no longer shows an original as its cell references it. The word comes from a listing that the edge does not touch.
 - Cell deletion and the release of single originals still complete without an operator step.
 
 **Not covered**
@@ -76,30 +76,30 @@ A leaked extender key cannot delete anything. It can set a lock far ahead, also 
 - The watcher already counts hides outside deleted cells. It now also counts versions that a newer upload under the same name replaced, in the same window and against the same budget.
 - The pinned settings of the media bucket gain the lock and its default retention. A key that weakens the default then raises the settings alert.
 
-### D4. A daily check of references against a listing that the edge does not touch
+### D4. Each backup checks its references against a listing that the edge does not touch
 
 A slow attacker stays below the watcher's budget. The edge itself is the attacker to plan for, because it holds the only key that writes. So the check must not ask the edge.
 
 Two facts are needed: what the bucket shows, and what the cell references. `cellctl` knows the first, and the backup Job knows the second.
 
-**Every media cell collects.** The check needs the manifest and the pruning backup of the collection. So every cell that holds a store collects, and one switch, `mediaEdge.collect`, replaces the list of collecting cells. It is on by default. Turning it off stops all collection and all eviction, and it is the step before the edge is turned off, as emptying the list was. A media cell that did not collect would also keep released originals for ever.
+**Every media cell collects.** The check needs the manifest that a collecting cell's backup writes. So every cell that holds a store collects, and one switch, `mediaEdge.collect`, replaces the list of collecting cells. It is on by default. Turning it off stops all collection and every check. An operator who turns the edge off drains every cell first, then turns `collect` off, then the edge. A media cell that did not collect would also keep released originals for ever.
 
 **The set.**
 - `cellctl` already lists the cell's prefix after each backup. From that listing it now also makes one digest of 8 bytes for the name and version of each **current** upload.
 - The set carries the ID of the snapshot whose backup it followed. A failed listing removes the set.
 - The set is one more key in the cell's Secret, beside the collector's credential. Only the backup Job mounts it, through the volume that it already has. A change of that key restarts no cell.
 - The admission policy allows that volume exactly one item today. It must allow this second item, for a backup Job only, and list the key among the backup's media keys. The policy ships before `cellctl` renders the item, because a refused Job is a missing backup.
-- A set holds at most 100,000 originals, which is 800 kB of the 1 MiB that a Secret may hold. Above that the result is unknown and eviction is off for that cell. The log says so.
+- A set holds at most 100,000 originals, which is 800 kB of the 1 MiB that a Secret may hold. Above that the result is unknown, and the log says so.
 
-**The comparison.** It runs once a day, in the pruning backup, before the collection.
+**The comparison.** It runs in every backup, before a collection. The Job writes its own manifest each time, so the check adds one read of an older manifest.
 - The Job reads the manifest of the snapshot that the set names. It takes the pairs that both this manifest and its own manifest reference. Those uploads are older than the listing, so the listing must show them.
 - It counts the pairs whose digest is not in the set. Such an original is hidden, replaced, deleted or was never stored. The Job reports the count in its own result line, without a name.
 - `cellctl` raises an alert when the count is above zero. A failed check never fails a backup.
 - When the set, either manifest or the result line is missing, or the set names a snapshot that is gone, the result is unknown. Three unknown results in a row raise their own alert.
 
-**A stopped cell** makes no backups and hides nothing once its last collection has ended. `cellctl` keeps the first listing after the last backup as the baseline and lists once a day. A hide or a second upload that the baseline does not hold raises the same alert. After a restart of `cellctl` the baseline is new, so a hide from before it goes to the watcher's count alone.
+**A stopped cell** makes no backups. Its last collection ends no later than the deadline of its last backup Job. `cellctl` lists its prefix once a day and raises the same alert for a hide or a second upload that is later than that. The markers and uploads carry their own time, so the rule needs no stored state.
 
-A hide right after one check is found by the next, and the listing is up to one backup old. So the alert comes within two days.
+The listing is up to one backup old, so the alert comes at the second backup after a hide, at the latest. That is two to three hours on a cell with hourly backups, and two days on a cell with one backup a day.
 
 **Bringing an original back.** M is the time to react. While the lock holds, the cell still reads the version by its ID, so its owner sees no difference.
 - *Hidden name.* The operator removes the hide marker with the rescue key (`collect-released-media` D4). The version is current again under the same ID, so every snapshot stays right.
@@ -113,23 +113,36 @@ Rejected:
 - **A list key in the cell.** A bucket key cannot be limited to one cell without a key per cell, and it would show every cell's names.
 - **A ConfigMap for the set.** `cellctl` may write ConfigMaps only by fixed name in its own namespace, and that rule would have to open for every cell namespace.
 
-### D5. Eviction per cell, after that cell's own check
+### D5. A cell evicts only what a check has covered
 
-**Eviction is on for a cell only after its own check.** `cellctl` renders the store policy for each cell. It turns eviction on for a cell when the policy asks for it, collection is on and the cell's last known check counted zero. A new cell, a stopped cell and a cell on an older release have no such result, so none of them evicts, and none of them holds back another cell. A count above zero turns eviction off for that cell until a later check counts zero. The policy file is not part of the render digest, so neither change restarts a cell.
+**The checked time.** When a check counts zero, `cellctl` writes the capture time of the set's snapshot into the cell's store policy, as `evict_stored_before`. The cell evicts an original only if its store confirmed it before that time. Every such original was in the manifest that the check compared.
+- Without that key a Cloud cell evicts nothing. So a new cell, a stopped cell, a cell with an unknown result and a cell on an older release need no rule of their own. None of them holds back another cell.
+- An unknown result leaves the time where it is, so nothing newer leaves the volume.
+- A count above zero removes the time until a later check counts zero.
+- A cell whose store is turned off keeps its last time, because it stores nothing new. `eviction_enabled` stays as the operator set it. The drain needs it on (`add-cloud-media-store` D12), and an operator wants the drain most after an attack.
 
-**An original waits after its upload.** The minimum idle age counts from the last owner read. An original that nobody has opened has none and can leave the volume at once. The policy key `eviction_settle_seconds` holds an original back for a time after it was stored, but the code applies it only on a personal install. It must also apply on a Cloud cell, to everyday eviction and to eviction on demand. The personal wait reads the publication time in the ledger of copies. A Cloud cell needs the same time for its one store. An original without a recorded time counts as stored when the cell first sees it with this release. Its value is at least four days, so that a check has covered the original before it leaves the volume. An import larger than the volume then waits for that time between windows.
+The cell records when its store confirmed each original. An original from before this release has no such time and counts as confirmed when the cell first starts on this release.
 
-**The values.** Eviction needs the six keys of `docs/runbooks/cloud-media-edge.md` and this wait. One cell, named in the configuration, evicts first. The hydration records of that cell confirm or change the values before the others follow.
+This wait also covers what the minimum idle age does not. That age counts from the last owner read, and an original that nobody has opened has none.
+
+**Imports in windows.** An original that waits for its check cannot make room yet. The cell reports its bytes with the job-pinned bytes (`add-cloud-media-store` D12), so the sender waits and does not stop. One window therefore takes at least the time of two backups. With hourly backups and windows of about 5.5 GiB on a 20 GiB volume, 100 GB takes about two days.
+
+**Which cells.** `evictCells` lists the cells that evict, and `evictAllCells` selects every cell. The list is empty and the switch is off by default, so no cell evicts. One cell evicts first. Its hydration records confirm or change the values before the others follow.
 
 | Key | First value |
 | --- | --- |
-| `eviction_enabled` | `true`, for the named cell first |
+| `eviction_enabled` | `true` for the selected cells |
 | `eviction_target` | 0.7 |
 | `eviction_margin` | 0.1 |
 | `minimum_idle_seconds` | 1,209,600 (14 days) |
-| `eviction_settle_seconds` | 345,600 (4 days) |
-| `max_temporary_bytes` | twice the largest original with its encryption overhead |
-| `max_hydrations` | 2 |
+| `max_temporary_bytes` | 5,637,144,576 (5.25 GiB), as confirmed in `add-cloud-media-store` |
+| `max_hydrations` | 1, as confirmed there |
+
+These six values are part of the render digest, so setting or changing one restarts each selected cell once, in its window. The checked time is not part of the digest. It moves with each backup and restarts no cell.
+
+Rejected:
+- **A fixed wait of some days after the upload.** Unknown results could outlast it, and an import would wait days for each window.
+- **`cellctl` switches `eviction_enabled` by the last result.** An unknown result would leave eviction on, and a count above zero would stop the drain.
 
 ### D6. Order
 
@@ -138,12 +151,12 @@ Rejected:
 3. The runbooks and the deletion texts state the new dates.
 4. The API call turns the lock on. Terraform then sets the default retention and creates the two keys. The watcher gets its new key and pins in the same step.
 5. The media extender completes one run. A complete watch shows no unknown, missing or short lock.
-6. The release with D4 and the wait of D5 runs. Each media cell's check starts to report.
-7. The policy turns eviction on for one named cell, and later for all. D5 then decides for each cell.
+6. The release with D4 and D5 runs. Each media cell's check starts to report.
+7. The policy turns eviction on for one named cell, and later for all.
 
 Storing originals does not wait for this order. While eviction is off, every original also stays on its volume. So the fleet switch of `add-cloud-media-store` task 6.3 may come at any point, with eviction off. Imports larger than the volume wait for step 7, because they need eviction to make room (`add-cloud-media-store` D12).
 
-**Going back.** Object Lock cannot be turned off again. Before step 7, going back means leaving the lock in place. After it, `eviction_enabled: false` stops further eviction, and reads bring evicted originals back to stay. For a cell that stores more than its volume holds, this is a one-way door: its originals do not fit any more, and only a larger volume brings them all back.
+**Going back.** Object Lock cannot be turned off again. Before step 7, going back means leaving the lock in place. After it, taking a cell off the selection stops further eviction, and reads bring evicted originals back to stay. A cell whose store is turned off keeps `eviction_enabled` until it has drained. For a cell that stores more than its volume holds, this is a one-way door: its originals do not fit any more, and only a larger volume brings them all back.
 
 ## Risks / Trade-offs
 
@@ -157,7 +170,7 @@ Storing originals does not wait for this order. While eviction is off, every ori
 
 ## Migration Plan
 
-The order of D6. An older cell release ignores the lock and needs no change for it. Its backups give no result line for the check. `cellctl` reads that as "no check", which is no finding and keeps eviction off for that cell.
+The order of D6. An older cell release ignores the lock and needs no change for it. Its backups give no result line for the check. `cellctl` reads that as "no check", which is no finding and gives that cell no checked time.
 
 ## Open Questions
 

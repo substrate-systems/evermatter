@@ -38,14 +38,14 @@ The key watcher SHALL report a current media version whose lock is missing, shor
 - **WHEN** the bucket's settings differ from the pinned ones
 - **THEN** the watcher raises its settings alert
 
-### Requirement: A daily check compares references with a listing that the edge does not touch
+### Requirement: Each backup compares its references with a listing that the edge does not touch
 
-`cellctl` SHALL give each media cell's backup Job the set of current versions from its own listing of the bucket, with the snapshot that the listing followed. Once a day the Job SHALL count the references that both its own manifest and that snapshot's manifest hold and that the set does not contain. `cellctl` SHALL raise an alert when the count is above zero. Every media cell SHALL collect released media.
+`cellctl` SHALL give each media cell's backup Job the set of current versions from its own listing of the bucket, with the snapshot that the listing followed. The Job SHALL count the references that both its own manifest and that snapshot's manifest hold and that the set does not contain. `cellctl` SHALL raise an alert when the count is above zero. Every media cell SHALL collect released media.
 
 #### Scenario: A compromised edge hides a referenced name
 
 - **WHEN** the name of a referenced original is hidden, and the edge reports it as stored
-- **THEN** the alert is raised within two days
+- **THEN** the alert is raised at the second backup after the hide, at the latest
 
 #### Scenario: An original was never stored
 
@@ -55,15 +55,15 @@ The key watcher SHALL report a current media version whose lock is missing, shor
 #### Scenario: An original was stored after the listing
 
 - **WHEN** the newest manifest references a version that the manifest of the set's snapshot does not
-- **THEN** the check leaves it to the next day
+- **THEN** the check leaves it to the next backup
 
 ### Requirement: A stopped cell's originals stay under watch
 
-For a cell that makes no backups, `cellctl` SHALL list the prefix once a day and compare it with the first listing after the cell's last backup. A hide or a second upload that this first listing does not hold SHALL raise the same alert.
+For a cell that makes no backups, `cellctl` SHALL list the prefix once a day. A hide or a second upload that is later than the cell's last backup plus the deadline of its Job SHALL raise the same alert.
 
 #### Scenario: The last collection hid released names
 
-- **WHEN** the cell's last backup hid names before the first listing
+- **WHEN** the collection of the cell's last backup hid names within the Job's deadline
 - **THEN** those hides raise no alert
 
 #### Scenario: A name is hidden while the cell is stopped
@@ -96,28 +96,38 @@ A released original and a deleted cell's originals SHALL be hidden as before, an
 
 ### Requirement: Eviction waits for the protection
 
-The operator SHALL keep eviction off until the lock, one complete extender run and a complete watch without an unknown, missing or short lock are in place. `cellctl` SHALL then turn eviction on for a cell only while it collects and its last known check counted zero. Storing originals SHALL NOT wait for these.
+The operator SHALL keep eviction off until the lock, one complete extender run and a complete watch without an unknown, missing or short lock are in place. Storing originals SHALL NOT wait for these. No cell SHALL evict by default.
 
 #### Scenario: The extender has not completed a run
 
 - **WHEN** the extender has no complete run for the media bucket
 - **THEN** the release procedure keeps eviction off
 
-#### Scenario: A cell has no result yet
+### Requirement: A cell evicts only originals that a check has covered
 
-- **WHEN** a cell is new, is stopped or runs an older release
-- **THEN** it evicts nothing, and other cells are not held back
-
-#### Scenario: A check finds a missing original
-
-- **WHEN** a cell's check counts above zero
-- **THEN** eviction is off for that cell until a later check counts zero, and the cell does not restart
-
-### Requirement: An original waits on the volume after its upload
-
-A Cloud cell SHALL keep an original on its volume until a configured time has passed since the original was stored, whether or not an owner has read it. The time SHALL be longer than the time in which the check finds a missing version. Eviction on demand SHALL keep the same wait.
+When a check counts zero, `cellctl` SHALL give the cell the capture time of the set's snapshot. A Cloud cell SHALL evict an original only when its store confirmed it before that time, whether or not an owner has read it, and SHALL evict nothing without that time. An unknown result SHALL leave the time unchanged. A count above zero SHALL remove it, except from a cell whose store is turned off. A changed time SHALL restart no cell.
 
 #### Scenario: Nobody has opened a fresh original
 
-- **WHEN** an original was stored within the configured time, and no owner has read it
-- **THEN** no eviction removes its local copy
+- **WHEN** an original was stored after the checked time, and volume use is above the target
+- **THEN** eviction skips it, also when no owner has read it
+
+#### Scenario: A cell has no result yet
+
+- **WHEN** a cell is new, is stopped or runs an older release
+- **THEN** it has no checked time or keeps its last one, and other cells are not held back
+
+#### Scenario: A check finds a missing original
+
+- **WHEN** a serving cell's check counts above zero
+- **THEN** the cell evicts nothing until a later check counts zero
+
+#### Scenario: A cell drains after an attack
+
+- **WHEN** the operator turns the store off for a cell whose check counted above zero
+- **THEN** the cell drains as `add-cloud-media-store` states
+
+#### Scenario: An import waits for a check
+
+- **WHEN** an import series needs room that only unchecked originals hold
+- **THEN** the cell reports their bytes with the job-pinned bytes, and the sender waits
