@@ -2,7 +2,7 @@
 
 ### Requirement: A Cloud download reply carries fetch values
 
-For each file that it finds, a Cloud `download_files` reply SHALL carry `fetch` with `url`, `ticket`, `valid_for_seconds` and `use`, beside `link`, when the request carries a usable ticket key. `use` SHALL be one fixed text that names the place of the fetch step, says when to give the `link`, and holds no command. The values SHALL follow this change's design, "Wire contract". The ticket SHALL open only that file, for the login that asked, for at most 900 seconds. No text value of the reply SHALL repeat the ticket, and no log or stored state SHALL hold it. The `link` and the `outcome` SHALL NOT depend on `fetch`.
+For each file that it finds, a Cloud `download_files` reply SHALL carry `fetch` with `url`, `ticket`, `valid_for_seconds` and `use`, beside `link`, when the request carries a usable ticket key. `use` SHALL be one fixed text that names the place of the fetch step, says when to give the `link`, and holds no command. The values SHALL follow this change's design, "Wire contract". The `link` and the `outcome` SHALL NOT depend on `fetch`.
 
 #### Scenario: A file on a cell behind the new gateway
 
@@ -19,6 +19,20 @@ For each file that it finds, a Cloud `download_files` reply SHALL carry `fetch` 
 
 - **WHEN** one of two pages cannot be found
 - **THEN** the other file still carries `fetch`, and the refused page carries none
+
+### Requirement: A download ticket opens one file for one login
+
+A download ticket SHALL open only its own file, only for the login that asked, for at most 900 seconds. No text value of the reply SHALL repeat the ticket. No log and no stored state SHALL hold it.
+
+#### Scenario: The ticket is used for another file
+
+- **WHEN** a ticket arrives with the address of another file
+- **THEN** the gateway refuses it
+
+#### Scenario: The login is disconnected
+
+- **WHEN** the person disconnects the app before the ticket's life ends
+- **THEN** the next request with that ticket is refused
 
 ### Requirement: A reply without a usable key or address carries no fetch
 
@@ -41,7 +55,7 @@ A cell SHALL omit `fetch` when the ticket key is absent, malformed, expired or f
 
 ### Requirement: The packaged block fetches a Cloud original
 
-The packaged block SHALL fetch one file when its command carries the fixed fetch word, and only then. No value of a reply SHALL make the fetch command send a file. It SHALL send the ticket only in the `Authorization` header of one `GET`, and SHALL follow no redirect. It SHALL keep the file only when its SHA-256 equals the digest that the agent took from the reply, and SHALL delete every other result. A download SHALL keep no record, take no lock and send no part: the requirements on those cover uploads only.
+The packaged block SHALL fetch one file when its command carries the fixed fetch word, and only then. It SHALL send the ticket only in the `Authorization` header of one `GET`, and SHALL follow no redirect. It SHALL keep the file only when its SHA-256 equals the digest that the agent took from the reply, and SHALL delete every other result. A download SHALL keep no record, take no lock and send no part.
 
 #### Scenario: A good download
 

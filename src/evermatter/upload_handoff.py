@@ -1025,10 +1025,10 @@ def _destination_steps(has_page: bool) -> list[dict]:
     return steps
 
 
-#: The way out for an agent whose client has no Evermatter skill: a text file needs no send at all.
-_NO_SKILL = (" No Evermatter skill in this client? Pass a text file's exact text in `content` of save_source with a "
-             "title instead. For any other file, tell the person that it is not saved, and that sending it from disk "
-             "needs the Evermatter plugin.")
+#: The way out for an agent whose client has no Evermatter skill: a short text file needs no send.
+_NO_SKILL = (" No Evermatter skill in this client? For a short text file whose whole text you have already read, pass "
+             "that text unchanged in `content` of save_source with a title instead. For any other file, tell the "
+             "person that it is not saved, and that sending it from disk needs the Evermatter plugin.")
 
 
 def _file_steps(lane: str) -> list[dict]:

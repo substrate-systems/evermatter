@@ -15,9 +15,9 @@ A skill that looks for `send.shell` is out of date: the plugin needs an update.
 ## Set up once
 
 1. Make a private folder: `mkdir -p "$HOME/.evermatter" && chmod 700 "$HOME/.evermatter"`
-2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-da559c055e6b.sh`. When
+2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-a1be35a3e73a.sh`. When
    this file is on your disk, copy it with your shell from this file's own path, so that no file tool has to ask:
-   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-da559c055e6b.sh"`.
+   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-a1be35a3e73a.sh"`.
    Otherwise write it with your file tool.
 3. Run the command under "Run it" with the values of the reply. To fetch a file, run the command under
    "Fetch a saved file".
@@ -39,7 +39,7 @@ Check every value that you copy from the reply before you run anything. Do not r
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block-da559c055e6b.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; da559c055e6b98a5c373984020845eba20f1cc68bab337706bca29ce68ee2059*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-a1be35a3e73a.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; a1be35a3e73a9724188a3e21034e58ae07e685829f80a66effd9a1e504101c24*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -89,7 +89,7 @@ Each file of a `download_files` reply from Evermatter Cloud can hold `fetch` bes
 network and `curl`, run this command for each file with `fetch` that you need, one file after another:
 
 ```sh
-( f="$HOME/.evermatter/upload-block-da559c055e6b.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; da559c055e6b98a5c373984020845eba20f1cc68bab337706bca29ce68ee2059*) T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-a1be35a3e73a.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; a1be35a3e73a9724188a3e21034e58ae07e685829f80a66effd9a1e504101c24*) T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are that file's `fetch.url` and `fetch.ticket`, and `SHA256` is its `artifact.sha256`, exactly as
@@ -150,6 +150,7 @@ An import into Evermatter Cloud runs this pinned command on the person's machine
 # moved, 3 could not reach Evermatter, 4 the server refused every route the ticket has: this server cannot take a file
 # this large yet.
 u=$1 f=$2 lane=$3 name=$4
+unset t sec w
 t=${T-}
 unset T
 ONE=104857600

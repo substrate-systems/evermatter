@@ -381,7 +381,8 @@ def test_a_folder_that_is_not_the_users_own_is_not_used(tmp_path, shell, folder)
 
 
 @pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="the process listing is read from /proc")
-def test_the_ticket_never_reaches_a_process_listing_or_the_tools_environment(tmp_path):
+def test_the_ticket_never_reaches_a_process_listing_or_the_tools_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("t", "a name that the caller already exports stays exported in a shell")
     arguments, listing, environment, header = (tmp_path / name for name in ("arguments", "listing", "environment", "header"))
     spy = curl_wrapper(tmp_path / "tools", (
         f'printf "%s\\n" "$@" >> "{arguments}"\n'

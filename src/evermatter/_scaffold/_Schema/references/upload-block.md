@@ -150,6 +150,7 @@ An import into Evermatter Cloud runs this pinned command on the person's machine
 # moved, 3 could not reach Evermatter, 4 the server refused every route the ticket has: this server cannot take a file
 # this large yet.
 u=$1 f=$2 lane=$3 name=$4
+unset t sec w
 t=${T-}
 unset T
 ONE=@@ONE_REQUEST_BYTES@@
