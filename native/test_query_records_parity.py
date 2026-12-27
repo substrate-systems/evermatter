@@ -1280,8 +1280,9 @@ def test_a_title_search_shows_no_cells_that_are_not_the_row_s_own(ask, vault_roo
             assert titles_of(await asker.compare({"title": title}, "sound")) == [title]
 
         async def refused(title: str) -> None:
+            # Python leaves out the damaged collection, says so, and still searches the other one.
             oracle = await asker.left({"title": title}, "title_names")
-            assert (oracle["coverage"], oracle["matches"]) == ("unavailable", []), oracle
+            assert (oracle["coverage"], oracle["matches"]) == ("partial", []), oracle
 
         change_unindexed(vault_root, "Fulmar", "Gannet")
         await refused("Fulmar")
