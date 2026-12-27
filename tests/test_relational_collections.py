@@ -110,7 +110,7 @@ def test_each_health_unit_and_its_spellings_resolve_to_the_same_symbol():
         "nmol/L": ("nmol/l",), "pmol/L": ("pmol/l",),
         "g/L": ("g/l",), "g/dL": ("g/dl",), "mg/L": ("mg/l",), "mg/dL": ("mg/dl",), "mg/mL": ("mg/ml",),
         "µg/L": ("µg/l", "ug/L", "ug/l", "mcg/L", "mcg/l", "μg/L"), "ng/mL": ("ng/ml",),
-        "mmol/mol": (), "IU": (), "IU/L": ("IU/l",), "mIU/L": ("mIU/l",),
+        "mmol/mol": (), "IU": (), "mIU": (), "IU/L": ("IU/l",), "mIU/L": ("mIU/l",),
         "U/L": ("U/l",), "kg/m²": ("kg/m2",),
     }
 
@@ -118,6 +118,36 @@ def test_each_health_unit_and_its_spellings_resolve_to_the_same_symbol():
         (symbol, written): measurement_units.resolve(None, written).symbol
         for symbol, variants in spellings.items() for written in (symbol, *variants)
     } == {(symbol, written): symbol for symbol, variants in spellings.items() for written in (symbol, *variants)}
+
+
+def test_a_vaults_own_concentration_scale_never_converts_with_the_shipped_one(file_vault):
+    # The vault named the quantity before the pack did, with mg/dL as its reference: 1 mg/mL is 100 of it, never 1.
+    overlay(file_vault, {"mg-dl": vault_unit("mg/dL", quantity="mass-concentration")})
+    manifest = manifest_text().replace("    count: {type: integer}\n", "    level: {type: number, unit: mg-dl}\n")
+    commands.op_record_memory(file_vault, "create", manifest_path=manifest_path(), manifest_text=manifest, why=WHY)
+
+    def add(title, unit):
+        return commands.op_record_memory(file_vault, "append", collection="Work", why=WHY,
+                                         item={"title": title, "level": {"value": "1.00", "unit": unit}})
+
+    add("own", "mg/dL")
+    with pytest.raises(OpError) as refused:
+        add("shipped", "mg/mL")
+
+    assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
+    answer = commands.op_record_memory(file_vault, "query", collection="Work")
+    assert {row["title"]: row["level"] for row in answer["rows"]} == {"own": 1}
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_a_concentration_the_vocabulary_lacks_is_never_sent_as_its_amount_alone(tmp_path, own):
+    if own:
+        overlay(tmp_path, {"unit-of-activity": vault_unit("IU", quantity="activity")})
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(tmp_path, "IU/mL")
+
+    assert "send the unit IU" not in refused.value.reason
+    assert "measurement-units.yaml" in refused.value.reason
 
 
 def test_mass_and_amount_of_substance_in_a_volume_do_not_convert():
@@ -626,9 +656,10 @@ def test_a_sign_names_its_currency_beside_a_vault_unit_of_the_same_quantity(tmp_
         measurement_units.resolve(tmp_path, "€/month")
 
 
-def test_an_unknown_unit_with_a_slash_says_how_to_add_it_and_how_to_write_money():
+@pytest.mark.parametrize("written", ["dollars/month", "dollars per month"])
+def test_an_unknown_unit_for_each_of_something_says_how_to_add_it_and_how_to_write_money(written):
     with pytest.raises(measurement_units.UnitError) as refused:
-        measurement_units.resolve(None, "dollars/month")
+        measurement_units.resolve(None, written)
 
     assert refused.value.code == "UNIT_UNKNOWN"
     assert "three-letter code" in refused.value.reason and "price_per_month" in refused.value.reason
