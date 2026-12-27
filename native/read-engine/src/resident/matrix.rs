@@ -466,6 +466,30 @@ pub fn product(blob: &[u8], query: &[f32]) -> Option<f32> {
         .then(|| values.iter().zip(query).map(|(a, b)| f64::from(f32::from_le_bytes(*a)) * f64::from(*b)).sum::<f64>() as f32)
 }
 
+/// A malformed row must invalidate the whole scan, even if its page would not win.
+pub fn checked_product(blob: &[u8], query: &[f32]) -> Result<f32, Reason> {
+    let (values, rest) = blob.as_chunks::<4>();
+    if values.len() != query.len() || !rest.is_empty() {
+        return Err(Reason::VectorLane);
+    }
+    let mut square = 0.0;
+    let mut dot = 0.0;
+    for (bytes, other) in values.iter().zip(query) {
+        let value = f64::from(f32::from_le_bytes(*bytes));
+        square += value * value;
+        dot += value * f64::from(*other);
+    }
+    if (square - 1.0).abs() <= f64::from(UNIT) && dot.is_finite() {
+        Ok(dot as f32)
+    } else {
+        Err(Reason::VectorLane)
+    }
+}
+
+pub fn unit(query: &[f32]) -> bool {
+    (query.iter().map(|value| value * value).sum::<f32>() - 1.0).abs() <= UNIT
+}
+
 /// Values that one instruction converts.
 const LANES: usize = 8;
 

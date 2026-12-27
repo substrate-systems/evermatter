@@ -25,6 +25,32 @@ Until Python's core paths retire, Python MAY hand the core facts of its own proc
 - **WHEN** the core lists the owner's collections, and Python hands it the count of notes that wait for a row
 - **THEN** the core reads and orders the collections itself, and the release step decides on the finished reply
 
+#### Scenario: The worker missed a save notification
+
+- **WHEN** a caller requests all collections and only the worker knows whether its count is complete
+- **THEN** the worker answers the whole request and keeps an unknown count distinct from zero
+
+### Requirement: A cell can rank by meaning within its passage budget
+
+With the cell block size set under `service-v1`, the core SHALL use the worker's single text encoder and SHALL compare passage vectors in blocks bounded by that setting. It MUST return the worker's order and words or return the whole request to Python. The setting SHALL have no effect outside that policy.
+
+#### Scenario: A search has a hidden match
+
+- **WHEN** a hidden passage outranks a visible one in another block
+- **THEN** the caller receives the same visible hits in the same order as from Python, with the same excerpts
+- **AND** the core retains no passage matrix
+
+#### Scenario: A recall has semantic evidence
+
+- **WHEN** the worker can compare the turn with activation anchors but has no resident page scorer
+- **THEN** the core uses the same turn vector and evidence for the packet or hands back the whole recall
+
+#### Scenario: A read cannot establish the ranking
+
+- **WHEN** the model is cold, busy or late, a save crosses the read, coverage is uncertain or a stored vector is malformed
+- **THEN** Python answers the whole request
+- **AND** the core never silently substitutes a search by words alone
+
 ### Requirement: The worker names what is due until the core can
 
 Until Python's core paths retire, `recall_context` MAY take the rows of `relevant_due_refs` from the read door, which answers from its copy of the worker's list. A recall MUST NOT ask the worker for them. When the rows come late, or do not cover the recall's store snapshot, the core MUST refuse the whole request by name. It MUST NOT leave the block out for that reason.

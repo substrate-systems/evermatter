@@ -170,6 +170,7 @@ pub struct Basis<'a> {
     pub claims: &'a Claims,
     /// None when the worker ranks without vectors.
     pub meaning: Option<&'a Meaning<'a>>,
+    pub anchor_query: Option<(&'a str, &'a [f32])>,
     pub conversation: &'a Conversation,
     /// The pages that changed since the anchors were read, if any did.
     pub trail: Option<&'a Trail>,
@@ -467,8 +468,10 @@ impl Basis<'_> {
     /// `signature_evidence`: the anchors whose own words lie nearer to the turn than chance brings them.
     fn near(&self) -> Result<(HashSet<String>, &'static str), Reason> {
         let none = HashSet::new;
-        let Some(meaning) = self.meaning else {
-            return Ok((none(), "disabled"));
+        let fingerprint = match (self.anchor_query, self.meaning) {
+            (Some((fingerprint, _)), _) => fingerprint,
+            (_, Some(meaning)) => meaning.named.fingerprint(),
+            _ => return Ok((none(), "disabled")),
         };
         let fail = self.reader.fail(Reason::StoreError);
         let stored: Option<String> = self
@@ -476,7 +479,10 @@ impl Basis<'_> {
             .prepare_cached("SELECT value FROM index_meta WHERE key = 'activation_encoder_fingerprint'")
             .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
             .map_err(&fail)?;
-        if stored.as_deref() != Some(meaning.named.fingerprint()) {
+        if stored.as_deref() != Some(fingerprint) {
+            if self.anchor_query.is_some() {
+                return Err(Reason::VectorsBehind);
+            }
             return Ok((none(), "absent"));
         }
         // Too few anchors say nothing about chance, and the worker does not encode the turn for them.
@@ -487,6 +493,9 @@ impl Basis<'_> {
             .and_then(|mut statement| statement.query_row([least], |row| row.get(0)))
             .map_err(&fail)?;
         if held == 0 {
+            if self.anchor_query.is_some() {
+                return Err(Reason::VectorsBehind);
+            }
             return Ok((none(), "absent"));
         }
         if held < least {
@@ -501,7 +510,10 @@ impl Basis<'_> {
         while let Some(row) = rows.next().map_err(&fail)? {
             let bytes = row.get_ref(1).and_then(|value| Ok(value.as_blob()?)).map_err(&fail)?;
             // Python keeps the rows as wide as the first one and compares nothing when the turn's is not.
-            let score = product(bytes, meaning.vector()?).ok_or(Reason::VectorLane)?;
+            let score = match self.anchor_query {
+                Some((_, query)) => crate::resident::matrix::checked_product(bytes, query)?,
+                None => product(bytes, self.meaning.ok_or(Reason::VectorLane)?.vector()?).ok_or(Reason::VectorLane)?,
+            };
             let length = length(bytes).max(1e-12);
             ids.push(row.get::<_, String>(0).map_err(&fail)?);
             scores.push((f64::from(score) / length) as f32);
