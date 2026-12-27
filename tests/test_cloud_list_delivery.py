@@ -123,7 +123,7 @@ def test_the_broker_sends_a_granted_list_once_and_returns_the_link(start, gatewa
     {"extra": 1}, {"drop": "jti"}, {"drop": "list_sha256"}, {"drop": "issued_ms"}, {"jti": "one"}, {"jti": 7},
     {"jti": "{" + str(uuid.uuid4()) + "}"}, {"list_sha256": "0" * 64}, {"cell": OTHER}, {"issued_ms": "now"},
     {"key": Ed25519PrivateKey.generate()},
-], ids=str)
+], ids=",".join)  # by name: a value here can be random, and parallel workers must collect the same ids
 def test_the_broker_refuses_any_other_grant(start, gateway, origin, change):
     response = post(start(), gateway.grant(**change))
 
