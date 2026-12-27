@@ -123,10 +123,12 @@ def match(row: dict, filt: dict, *, as_string: bool = False) -> bool:
         else:
             equal = ("" if actual is None else str(actual)) == ("" if value is None else str(value))
         return equal if op == "eq" else not equal
+    if actual in (None, ""):
+        return False  # An empty value has no order: a row without a date is not due by any date.
     if left_number is not None and right_number is not None:
         left, right = left_number, right_number
     elif left_number is None and right_number is None:
-        left = "" if actual is None else str(actual)
+        left = str(actual)
         right = "" if value is None else str(value)
     else:
         return False

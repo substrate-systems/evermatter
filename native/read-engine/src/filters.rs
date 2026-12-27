@@ -90,6 +90,8 @@ impl Filter {
             Op::Startswith => lower(&shown(actual)?)?.starts_with(&self.lowered),
             Op::Eq => self.equals(actual)?,
             Op::Ne => !self.equals(actual)?,
+            // An empty value has no order: a row without a date is not due by any date.
+            Op::Gt | Op::Gte | Op::Lt | Op::Lte if empty => false,
             Op::Gt | Op::Gte | Op::Lt | Op::Lte => {
                 let left = if self.as_string { None } else { number(actual)? };
                 let ordering = match (left, self.number) {
@@ -240,6 +242,16 @@ mod tests {
             Filter::new("c".into(), Op::Eq, &text("007"), true).unwrap().matches(&text("7")),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn an_empty_value_has_no_order() {
+        for op in [Op::Gt, Op::Gte, Op::Lt, Op::Lte] {
+            for bound in [J::str("2026-01-02"), J::Int(5), J::str("")] {
+                assert_eq!(matches(op, bound.clone(), J::Null), Ok(false));
+                assert_eq!(matches(op, bound, J::str("")), Ok(false));
+            }
+        }
     }
 
     #[test]

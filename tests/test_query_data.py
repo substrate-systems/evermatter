@@ -135,6 +135,19 @@ def test_csv_numeric_gt(vault: Path) -> None:
     assert r.total_matched == 1 and r.rows[0]["value"] == "276"
 
 
+def test_a_row_without_a_value_is_not_before_any_bound(vault: Path) -> None:
+    """Defect: an empty value compared as empty text, so asking what is due by a date returned every undated row."""
+    rel = _write(vault, "Knowledge Base/Evidence/Test/due.csv", "name,due\npaint,2026-03-01\nsand,\nprime,2026-05-01\n")
+
+    def names(**args):
+        return [row["name"] for row in qd.query_data(vault, path=rel, **args).rows]
+
+    for op, expected in (("lt", []), ("lte", ["paint"]), ("gt", ["prime"]), ("gte", ["paint", "prime"])):
+        assert names(filters=[{"column": "due", "op": op, "value": "2026-03-01"}]) == expected, op
+    assert names(date_column="due", date_to="2026-04-01") == ["paint"]
+    assert names(filters=[{"column": "due", "op": "missing"}]) == ["sand"]
+
+
 def test_csv_date_range(vault: Path) -> None:
     rel = _write(vault, "Knowledge Base/Evidence/Test/labs.csv", CSV)
     r = qd.query_data(vault, path=rel, date_from="2024-01", date_to="2024-12")
