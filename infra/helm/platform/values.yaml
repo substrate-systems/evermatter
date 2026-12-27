@@ -212,8 +212,23 @@ cellctl:
   # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
   # None of these values restarts a cell. The canary cells, e.g. ["<cell id>"]:
   storeMigrationCellIds: []
-  # true admits every cell, including a cell created later. The chart schema and cellctl refuse true until
-  # make-vault-store-canonical task 7.5 stops re-admitting a cell whose last attempt failed.
+  # Check the store in each backup and restore on images that support the check. The chart refuses a listed
+  # migration cell or creation image without it.
+  storeBackupChecks: false
+  # A nonempty list lets the first start of a new cell create a store. Include only qualified, digest-pinned images.
+  # Keep it empty until a release says that its cell image can create a store; an older image comes up on files.
+  # A paused rollout needs a qualified last-good image or the new cell waits. A new cell that came up on files is not
+  # ready and reports STORE_CREATION_WRONG_MODE. An empty list accepts it on files, and starts a new cell on files
+  # that still waits for its first pod. A new cell whose first pod already exists waits until its image is listed again.
+  storeCreationImages: []
+  # Map each admitted cell ID to {pages: <count>, millisecondsPerPage: <budget>}.
+  # Keep the estimate in place through the hold. The rebuild deadline remains the absolute cap.
+  storeMigrationEstimates: {}
+  # After repair, map a listed cell ID to the retry reference of its last attempt. cellctl logs the reference
+  # when it holds the cell back. Remove the entry after the attempt. It grants no other retry, and after a success
+  # cellctl ignores it.
+  storeMigrationRetryAfter: {}
+  # Keep the fleet default off. Only named cells can change mode.
   storeMigrationFleetDefault: false
   # Cells to roll back to file mode in their next upgrade hold. A listed cell never migrates while listed.
   storeMigrationRollbackCellIds: []

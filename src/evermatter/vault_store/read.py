@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, TypeVar, overload
 
 from rpds import HashTrieMap, HashTrieSet
 
-from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
+from .. import access, find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
 from ..kbdir import managed_state
@@ -877,15 +877,16 @@ def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
         return bool(derivation.pending_paths(view.connection, list(paths)))
 
 
-def request_held_back_files(vault_root: Path, file_name: str) -> frozenset[str]:
-    """The pages named ``file_name`` among the writes that this request left behind when it stopped waiting for
-    derivation (``request_held_back``), so those pages' rows may not show them yet."""
+def request_held_back_file(vault_root: Path, file_name: str, seen: Callable[[str], bool] | None = None) -> bool:
+    """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
+    left behind (``request_held_back``), so that page's rows may not show it yet. With ``seen``, only a page that it
+    admits counts."""
     from . import derivation
 
     scope = _REQUEST.get()
     if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
-        return frozenset()
-    return derivation.held_back_files(scope.view.connection, scope.view.revision, file_name)
+        return False
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name, seen)
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -1303,6 +1304,58 @@ def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, 
 
 def _stamped_triple(count: int, revision: int, rows: str | None) -> tuple[int, int, str]:
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
+
+
+def recorded_revision(key: str) -> int | None:
+    """The store revision that a recorded freshness key names (`_stamped_triple`). None for a key of a vault in files."""
+    revision = key.partition("'store:")[2].partition(":")[0]
+    return int(revision) if revision.isdecimal() else None
+
+
+#: One entry of the store's change log as a text. The read engine makes the same one (`recall/trail.rs`).
+_LOG_ENTRY = "seq || ' ' || at || ' ' || operation || ' ' || COALESCE(sha256, '') || ' ' || COALESCE(path, '')"
+
+
+def log_entry_at(vault_root: Path, key: str | None) -> str:
+    """The newest entry of the change log at the revision that a freshness key names; "" for a vault in files.
+
+    A revision is a count. A store that was put back from a copy counts on from that copy, so one number can name two
+    states. The entry tells them apart: a build records it beside its key, and a store that went another way has
+    another entry there.
+    """
+    revision = recorded_revision(key or "")
+    if revision is None:
+        return ""
+    try:
+        with snapshot(vault_root) as view:
+            row = view.connection.execute(
+                f"SELECT {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1", (revision,)
+            ).fetchone()
+    except (connection.CollectionStoreError, sqlite3.Error):
+        return ""  # the rows are served to a reader that compares pages, and to none that trusts the log alone
+    return row[0] if row is not None else ""
+
+
+def pages_changed_after(vault_root: Path, key: str, entry: str | None = None) -> frozenset[str] | None:
+    """The pages that commits changed since the state that a freshness key names, both paths of a move.
+
+    `entry` is the log's entry that a build recorded beside its key (`log_entry_at`); None is for a key that this
+    request read itself. None when the log cannot name the pages, or when the store went another way since. A build
+    can land while a request reads its own snapshot. The log is then read from the older of the two states on, as it
+    is now.
+    """
+    revision = recorded_revision(key)
+    if revision is None:
+        return None
+    newest = f"SELECT seq, {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1"
+    with snapshot(vault_root) as asked, snapshot(vault_root, join_request=False) as now:
+        found = now.connection.execute(newest, (revision,)).fetchone()
+        if found is None or revision > now.revision or entry not in (None, found[1]):
+            return None
+        if asked.revision < revision:
+            found = now.connection.execute(newest, (asked.revision,)).fetchone()
+        named = None if found is None else now.pages_changed_since(found[0])
+    return None if named is None else named[1]
 
 
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
@@ -1896,7 +1949,7 @@ def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpEr
         return None
     if twin.endswith("/"):
         rel = "/".join(rel.split("/")[: len(twin.rstrip("/").split("/"))]) + "/"
-    return case_check.refusal(rel, twin)
+    return case_check.refusal(rel, twin, vault_root)
 
 
 def serves_many(vault_root: Path, rels: Iterable[str]) -> dict[str, bool]:
@@ -2070,17 +2123,19 @@ def link_target_exists(reader: Connection, vault_root: Path, rel: str) -> bool:
     """Whether a typed link to ``rel`` lands on a page, as a commit derives the graph rows: for a
     page path, whether ``reader``'s snapshot holds the page; for any other path, the file.
 
+    A target that the access file excludes is none either.
+
     A page path that the store holds no row for is no target, as every reader treats it: its file
     may be one that a commit just removed and the projector has not yet deleted, and nothing
     re-derives the linking page when the file goes. A graph reader that re-derives a page's links
     asks here, so they land as its rows did.
     """
     if ownership.classify(rel) is ownership.Ownership.PAGE:
-        return (
-            reader.execute(f"SELECT 1 FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)).fetchone()
-            is not None
-        )
-    return (_as_path(vault_root) / rel).exists()
+        held = reader.execute(f"SELECT 1 FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)).fetchone()
+        exists = held is not None
+    else:
+        exists = (_as_path(vault_root) / rel).exists()
+    return exists and access.is_indexable(_as_path(vault_root), rel)
 
 
 def served_lookup(vault_root: Path) -> Callable[[str], bool | None]:

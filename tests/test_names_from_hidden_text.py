@@ -45,7 +45,9 @@ from test_structured_file_migration import FIRST_ID, _seed, _update_title
 from evermatter import (
     adoption_proposals,
     adoption_run,
+    attention,
     curation,
+    due_state,
     find,
     note,
     note_types,
@@ -444,13 +446,37 @@ def _planned_edit(root: Path) -> tuple[str, dict]:
             "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}]})
 
 
+def test_a_plan_on_a_withheld_page_answers_as_one_on_a_page_that_is_gone(root_vault: Path, hidden_by: str) -> None:
+    """The preview told them apart by the health of the plan, and the run by its code. Neither refusal ends the run."""
+    with library_scope():
+        page, plan = _planned_edit(root_vault)
+    find.clear_cache()
+    _withhold_from_external(root_vault, "Insights/**")
+
+    def asked() -> tuple[object, str]:
+        with request_scope(RESTRICTED_WRITER):
+            shown = _curate(root_vault, "preview", run_id=plan["run_id"])
+            with pytest.raises((OpError, ValueError)) as refused:
+                _apply(root_vault, plan)
+        return shown, str(refused.value)
+
+    withheld, text = asked(), (root_vault / page).read_bytes()
+    (root_vault / page).unlink()
+    assert withheld == asked()
+    assert withheld[0]["binding_health"] == "stale"
+    (root_vault / page).write_bytes(text)
+    if hidden_by == "rule":
+        with library_scope():
+            assert _apply(root_vault, plan)["phase"] == "completed"
+
+
 NAME = ("zebra", "quorum", "lantern")
 TEXT = ("runbook", "restart", "stop order", "order changed")
 
 
 @pytest.mark.parametrize("held", ["withheld", "absent", "namesake"])
 def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
-    root_vault: Path, held: str, monkeypatch: pytest.MonkeyPatch
+    root_vault: Path, hidden_by: str, held: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker. The
     preview repeated that path in the plan's title, and the text that the plan holds of the page. A visible page with
@@ -474,7 +500,8 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
         about.setattr(store, "identities", lambda self, run_id: sealed)
         about.setattr(curation, "_validate_entity_candidate_plan", Mock(side_effect=stale))
         with library_scope():
-            assert "Zebra restart lantern" in str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+            owned = str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+        assert ("Zebra restart lantern" in owned) is (hidden_by == "rule")  # A closed folder is closed to the owner too.
         with request_scope(RESTRICTED_WRITER):
             shown = _curate(root_vault, "preview", run_id=plan["run_id"])
 
@@ -534,9 +561,41 @@ def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_
     assert "zebra" in str(sealed["binding_manifest"])
 
 
-def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path, hidden_by: str) -> None:
-    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back. A page that the
-    access file excludes is gone for a plan, so the undo is refused as when the page was deleted."""
+def test_a_stored_plan_names_no_page_of_a_folder_that_closed_after_it_was_sealed(root_vault: Path) -> None:
+    """The owner too: a closed page is absent for everybody, and a plan can wait for months."""
+    with library_scope():
+        shut = _write(root_vault, "Quay runbook", note_type="insight")
+        opened = _write(root_vault, "Harbour budget", note_type="insight")
+        plan = curation.propose(root_vault, {"version": 1, "title": "Rename the quay runbook", "steps": [
+            {"step_id": "shut", "kind": "move", "args": {"old_path": shut, "new_path": "Insights/Quay handbook.md"}},
+            {"step_id": "open", "kind": "move", "args": {"old_path": opened, "new_path": "Insights/Pier budget.md"}}]})
+        whole = curation.preview(root_vault, run_id=plan["run_id"])
+        (root_vault / "_access.yaml").write_text(f"excluded:\n  - {shut}\n", encoding="utf-8")
+        find.clear_cache()
+        shown = curation.preview(root_vault, run_id=plan["run_id"])
+    assert "uay" in str(whole) and "uay" not in str(shown), shown
+    assert shown["binding_health"] == "stale" and shown["title"] == egress.UNAVAILABLE_REFERENCE
+    assert [step["args"] for step in shown["actions"]] == [egress.UNAVAILABLE_REFERENCE, whole["actions"][1]["args"]]
+
+
+def test_a_review_item_of_a_folder_that_closed_after_the_check_is_gone_for_the_owner(
+    root_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with library_scope():
+        page = _write(root_vault, "Quay runbook", note_type="insight")
+        asked = []
+        monkeypatch.setattr(due_state, "stored_identity", lambda _root, _ref: ("print", "stale_review", page))
+        monkeypatch.setattr(due_state, "recheck_page", lambda _root, _category, path, **_when: asked.append(path) or [])
+        attention._item_from_projection(root_vault, "ref", None)
+        assert asked == [page]
+        (root_vault / "_access.yaml").write_text(f"excluded:\n  - {page}\n", encoding="utf-8")
+        assert attention._item_from_projection(root_vault, "ref", None) is None
+    assert asked == [page]
+
+
+def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path) -> None:
+    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back. A page that is hidden
+    from the caller is gone for a plan, so the undo is refused as when the page was deleted."""
     with library_scope():
         moved = _write(root_vault, "Quay runbook", note_type="insight")
         with (root_vault / _write(root_vault, "Harbour budget", note_type="insight")).open("a", encoding="utf-8") as page:
@@ -552,29 +611,29 @@ def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(roo
             done = curation.resume(root_vault, run_id=plan["run_id"], plan_id=plan["plan_id"])
         whole = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     find.clear_cache()
-    _withhold_from_external(root_vault, HIDDEN)
-    if hidden_by != "rule":
-        def refusal() -> str:
-            with request_scope(RESTRICTED_WRITER), pytest.raises(curation.CurationError) as refused:
-                writer_lease.invoke_command(
-                    MAINTAIN, root_vault, mode="curation", curation_action="propose-compensation", run_id=plan["run_id"])
-            return str(refused.value)
-
-        excluded = refusal()
-        assert excluded.startswith("CURATION_BINDING_STALE") and "Harbour" not in excluded
-        (root_vault / "Insights/Harbour budget.md").unlink()
-        find.clear_cache()
-        assert refusal() == excluded
-        return
-
+    _withhold_from_external(root_vault, "Insights/Another page.md")
     # The dispatcher's own check leaves out most of it too, so ask the module that builds the answer.
     with request_scope(RESTRICTED_WRITER):
         undo = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     assert "zebra lantern" in str(whole["steps"])
     assert "zebra lantern" not in str([undo["steps"], undo["binding_manifest"]])
-    # The moved page is readable, but the owner can have opened it because the plan took a line out.
+    # Both pages are readable, but the owner can have opened them because the plan took a line out.
     assert [(step["kind"], step["args"]) for step in undo["steps"]] == [
         ("unrepoint-links", egress.UNAVAILABLE_REFERENCE), ("unmove", egress.UNAVAILABLE_REFERENCE)]
+
+    def refusal() -> str:
+        with request_scope(RESTRICTED_WRITER), pytest.raises(curation.CurationError) as refused:
+            writer_lease.invoke_command(
+                MAINTAIN, root_vault, mode="curation", curation_action="propose-compensation", run_id=plan["run_id"])
+        return str(refused.value)
+
+    _withhold_from_external(root_vault, HIDDEN)
+    find.clear_cache()
+    hidden = refusal()
+    assert hidden.startswith("CURATION_BINDING_STALE") and "Harbour" not in hidden
+    (root_vault / HIDDEN).unlink()
+    find.clear_cache()
+    assert refusal() == hidden
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])

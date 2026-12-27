@@ -7,9 +7,10 @@ Only the worker writes the vault's state, so the door asks and tells over this s
   whichever side ended, the worker ends the lease and the door exits, so no door outlives the worker that let it in.
   A door that leaves between two receipts says goodbye. After any other end, and before it lets the next door in, the
   worker counts the receipt that a killed door may have left half recorded (``receipts.close_exit_gap``).
-- **intents.** What a served request leaves to record (its log rows, its ledger row), sent after the reply left. The
-  door keeps at most ``QUEUE`` of them and counts what it drops; a lost one loses a log row, never a reply. A door that
-  ends hands over what is left first, for as long as its end may take.
+- **intents.** What a served request leaves to record (its log rows, its ledger row), and the older state that a recall
+  was answered from, sent after the reply left. The door keeps at most ``QUEUE`` of them and counts what it drops; a
+  lost one loses a log row, never a reply. A door that ends hands over what is left first, for as long as its end may
+  take.
 - **state.** What a recall reads of the worker's memory, sent before the door needs it (``read_door_state``). Only a door
   that answers recalls opens it. Each lease answer names the number that the door has to hold.
 - **marks.** For a shadowed read, the door asks what the worker's own read left to record (``read_door.marks_of``).
@@ -37,6 +38,8 @@ from . import __version__, read_door, read_door_state, read_gate
 log = logging.getLogger(__name__)
 
 RENEW_SECONDS = 1.0
+#: A renewal that takes longer says in the log which of its steps took the time.
+SLOW_SECONDS = 1.0
 QUEUE = 256
 #: How long the door waits for the worker's answer on a link.
 REPLY_SECONDS = 5.0
@@ -129,6 +132,23 @@ def _count_half_recorded(vault_root: Callable[[], Path]) -> None:
         log.warning("the receipts were not checked after a read door's end", exc_info=True)
 
 
+class _Renewal:
+    """How long each step of one renewal took. The door's lease runs out while it waits too long for the answer."""
+
+    def __init__(self) -> None:
+        self._steps: dict[str, float] = {}
+        self._since = time.monotonic()
+
+    def did(self, step: str) -> None:
+        now = time.monotonic()
+        self._steps[step], self._since = now - self._since, now
+
+    def end(self) -> None:
+        if sum(self._steps.values()) > SLOW_SECONDS:
+            log.warning("event=read_door_lease_slow %s",
+                        " ".join(f"{step}={seconds:.2f}s" for step, seconds in self._steps.items()))
+
+
 def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Callable[[], Path]) -> None:
     from . import read_engine_client
 
@@ -141,14 +161,20 @@ def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Call
             if asked.get("goodbye"):
                 left_well = True
                 return
+            renewal = _Renewal()
             granted = manager.door_lease(read_door.SLOTS)
+            renewal.did("door_lease")
             if held is not None:
                 held.end()
             held = granted
+            renewal.did("last_lease")
             if granted is not None:
                 granted.report(asked.get("oldest_window"))
+                renewal.did("report")
                 # The engine starts closed, and one that restarted is closed again.
                 read_engine_client.open_store()
+                renewal.did("open_store")
+            renewal.end()
             lease = None if granted is None else granted.lease
             _send(sock, {"lease": None if lease is None else [lease.slots, lease.expires, lease.fencing_token],
                          "state": read_door_state.newest()})
@@ -168,7 +194,9 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
         query_log,
         runtime_readiness,
         served_context,
+        server_rest,
         working_set_heat,
+        working_set_runtime,
     )
     from .governance import principal
 
@@ -192,6 +220,8 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 served_context.amend(root, **intent)
             elif kind == "recalled":
                 read_door_state.recalled(intent)
+            elif kind == "lagging":
+                working_set_runtime.follow_lag(root, **intent)
             elif kind == "heat":
                 label = working_set_heat.client_label(str(client or "").strip().casefold())
                 working_set_heat.note_selection(
@@ -200,6 +230,9 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 row = intent["row"]
                 call_ledger.record_call(**row, facts=intent["facts"])
                 latency_watch.observe(**intent["watch"])
+                if intent["watch"]["surface"] == "rest":
+                    server_rest._log_rest_success(tool=row["tool"], duration_ms=round(row["duration_ms"], 2))  # noqa: SLF001
+                    return
                 command_surface._log_tool_success(tool=row["tool"], duration_ms=row["duration_ms"])  # noqa: SLF001
                 runtime_readiness.get_silent_traffic_monitor().record_successful_tool_call()
     except Exception:  # noqa: BLE001 - a log row never breaks the link that carries the next one
@@ -221,7 +254,8 @@ class Link:
         self._intents_sock = self._connect("intents")
         self._marks_sock = self._connect("marks")
         #: Only a door that serves recalls costs the worker this.
-        self._state_sock = self._connect("state") if read_door.switch(read_door.RECALL) != "off" else None
+        self._state_sock = self._connect("state") if any(
+            read_door.command_of(name) == read_door.RECALL for name in read_door.commands_in("on", "shadow")) else None
         #: None once a question went unanswered.
         self._marks_lines: Any = self._marks_sock.makefile("rb")
         self._marks_lock = threading.Lock()

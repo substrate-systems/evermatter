@@ -23,6 +23,7 @@ from .vault import (
     in_append_only_tree,
     in_curated_tree,
     kept_name_refusal,
+    log_failed_write,
     plan_log_writes,
     read_guarded_text,
     resolve_under_vault,
@@ -293,8 +294,7 @@ def append_to_file(
                     ),
                 ) from error
             except Exception as error:
-                log.exception("append_to_file write failed for %s", rel_path)
-                warnings.append(f"partial write — reconcile on desktop: {error}")
+                log_failed_write(log, "append_to_file", error)
                 raise
 
     return AppendResult(

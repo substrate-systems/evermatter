@@ -564,11 +564,15 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
-def held_back_files(conn: Connection, revision: int, file_name: str) -> frozenset[str]:
-    """The pages named ``file_name`` with an intent at or below ``revision`` that is still pending, failed or not.
+def holds_back_file(
+    conn: Connection, revision: int, file_name: str, seen: Callable[[str], bool] | None = None,
+) -> bool:
+    """Whether an intent at or below ``revision`` for a page named ``file_name`` is still pending, failed or not.
+
+    ``seen``, when given, leaves out each page that it refuses.
 
     A failed one counts: its page's rows are as missing as a waiting one's. The queue is scanned, which a reader
-    pays only after it stopped waiting for derivation (``read.request_held_back_files``); a request that waited for
+    pays only after it stopped waiting for derivation (``read.request_held_back_file``); a request that waited for
     nothing never runs it, so a failed derivation alone leaves the listing ``ready`` until its retry folds the page.
     """
     suffix = "/" + file_name
@@ -577,7 +581,7 @@ def held_back_files(conn: Connection, revision: int, file_name: str) -> frozense
         "SELECT path FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?)",
         (revision, file_name, len(suffix), suffix),
     )
-    return frozenset(path for path, in rows or ())
+    return any(seen is None or seen(path) for (path,) in rows or ())
 
 
 def caught_up(

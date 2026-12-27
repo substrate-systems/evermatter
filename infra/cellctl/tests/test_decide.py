@@ -2165,3 +2165,49 @@ def test_a_restore_hold_without_a_snapshot_pauses_the_rollout_once_so_a_resume_s
 ])
 def test_a_backup_is_due_once_per_window_occurrence(window, now, last_backup, due) -> None:
     assert nightly_backup_due(row(last_backup_at=last_backup), obs(), now, ReconcileConfig(backup_window=window)) is due
+
+
+def test_a_restore_missing_the_store_stays_stopped_after_the_job_expires() -> None:
+    code = "RESTORE_STORE_INCOMPLETE"
+    for expired in (False, True):
+        decision = decide(
+            row(hold_kind="restore", hold_started_at=NOW, observed_image=IMAGE_A,
+                last_error_code=code if expired else None),
+            rollout(),
+            obs(statefulset_exists=True, statefulset_hold_kind="restore", statefulset_hold_started_at=NOW,
+                statefulset_previous_image=IMAGE_A, statefulset_pre_upgrade_snapshot=ATTEMPT_SNAPSHOT,
+                restore_job_failed=not expired, restore_store_incomplete=not expired),
+            now=NOW, cell_image=IMAGE_B, start_upgrade=False, config=CONFIG,
+        )
+        assert decision.hold_kind == "restore" and decision.replicas == 0
+        assert decision.row_updates["last_error_code"] == code
+        assert decision.run_restore_job_snapshot is None and not decision.run_clone_restore_job
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_a_volume_that_the_operator_repaired_starts_after_an_incomplete_restore(local) -> None:
+    """Defect: the refusal outlives the operator's good restore, so the repaired cell stays stopped for ever."""
+    held = row(hold_kind="restore", hold_started_at=NOW, observed_image=IMAGE_A,
+               last_error_code="RESTORE_STORE_INCOMPLETE")
+    point = dict(statefulset_pre_upgrade_snapshot=ATTEMPT_SNAPSHOT)
+    if local:
+        point |= dict(statefulset_pre_upgrade_volume_snapshot="attempt-volume-snapshot", snapshot_exists=True,
+                      snapshot_ready=True, clone_exists=True, clone_bound=True)
+    fields = dict(statefulset_exists=True, statefulset_hold_kind="restore", statefulset_hold_started_at=NOW,
+                  statefulset_previous_image=IMAGE_A, statefulset_image=IMAGE_A, statefulset_replicas=0,
+                  statefulset_restored_snapshot=ATTEMPT_SNAPSHOT, restore_job_failed=True,
+                  restore_store_incomplete=True, **point)
+
+    def step(**changes):
+        return decide(held, rollout(), obs(**{**fields, **changes}), now=NOW, cell_image=IMAGE_B,
+                      start_upgrade=False, config=CONFIG)
+
+    started = step()
+    assert (started.hold_kind, started.replicas, started.image) == ("restore", 1, IMAGE_A)
+    assert started.run_restore_job_snapshot is None and not started.run_clone_restore_job
+    served = dict(statefulset_replicas=1, pod_ready=True, pod_exists=True)
+    ended = step(**served, **(dict(snapshot_exists=False, clone_exists=False) if local else {}))
+    assert ended.hold_kind is None and ended.replicas == 1
+    assert ended.row_updates["last_error_code"] is None
+    # A mark for another snapshot repairs nothing.
+    assert step(statefulset_restored_snapshot="0" * 64).replicas == 0

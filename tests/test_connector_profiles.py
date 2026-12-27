@@ -301,9 +301,9 @@ def _waits_on(monkeypatch: pytest.MonkeyPatch, source: str, path: str) -> None:
         monkeypatch.setattr(context_catalogue.ContextCatalogue, "pending",
                             lambda self: real(self) | {path: context_catalogue.PENDING_DEFERRED})
     elif source == "fold":
-        monkeypatch.setattr(context_catalogue, "skill_rows_unconfirmed", lambda root: frozenset({path}))
+        monkeypatch.setattr(context_catalogue, "skill_rows_unconfirmed", lambda root, seen: seen(path))
     else:
-        monkeypatch.setattr(vault_read, "request_held_back_files", lambda root, name: frozenset({path}))
+        monkeypatch.setattr(vault_read, "request_held_back_file", lambda root, name, seen: seen(path))
 
 
 @pytest.mark.parametrize("source", ("pending", "fold", "queue"))

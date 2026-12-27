@@ -44,13 +44,15 @@ def _ident(name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
 
-def _manifest(strategy: str, title: str, body: str, lifecycle: str = "active", name: str | None = None) -> str:
+def _manifest(
+    strategy: str, title: str, body: str, lifecycle: str = "active", name: str | None = None, fields: str = "",
+) -> str:
     return (
         f"---\ntype: collection\nexomem_id: {_ident(name or title)}\ntitle: {title}\n"
         f"topics: [{DOMAIN}]\nsemantic_profile: records\ncollection_version: 1\nschema_version: 1\nlifecycle: {lifecycle}\n"
         f"storage:\n  strategy: {strategy}\n  source: Items\n  format_version: 1\n"
         "item_schema:\n  natural_key: [observed_on]\n  fields:\n    observed_on: {type: date, required: true}\n"
-        f"    status: {{type: string}}\n---\n\n{body}\n"
+        f"    status: {{type: string}}\n{fields}---\n\n{body}\n"
     )
 
 
@@ -221,6 +223,61 @@ def test_a_renamed_and_an_archived_collection_read_as_they_are_now(kept, monkeyp
         assert (listed["map"][CRANE][0], listed["map"][CRANE][2]) == listed["list"][CRANE] == (HOIST_TITLE, HOISTS), files
         assert DEPOT not in listed["map"] and (caller is not OWNER or status[DEPOT][1] == "retired"), files
         assert (listed, status) == later, files
+
+
+def test_a_collection_that_a_reader_may_not_see_leaves_its_map_as_it_was(kept, monkeypatch):
+    _withhold(kept.root, ROPE, ceiling=0)
+    _reset_caches()  # this empties the registry of changes too, and without one no lag of a vault of files can be named
+    if not kept.live:
+        pages._watched(kept.root)
+    kept.warm()
+    before = _recall(kept.root, "", _external())
+    assert "map" in before and ROPE_TITLE not in str(before), "control"
+    _freeze(monkeypatch)
+
+    kept.revise(ROPE, kept.manifest(ROPE_TITLE, HOISTS))
+
+    for files in kept.states_of_files():
+        after = _recall(kept.root, "", _external())
+        assert after.get("map") == before["map"], (files, after.get("abstention"))
+
+
+@pytest.mark.parametrize("kept", ["store"], indirect=True)
+def test_a_collection_with_a_field_that_a_reader_may_not_read_leaves_its_map_as_it_was(kept, monkeypatch):
+    """Catches a waiting manifest that is decided without its fields: the release of its file refuses such a reader."""
+    berth = "    berth: {type: string, classification: location}\n"
+    kept.revise(ROPE, kept.manifest(ROPE_TITLE, ROPES, fields=berth))
+    kept.write_files()
+    _withhold(kept.root, DEPOT, ceiling=0)
+    _reset_caches()
+    kept.warm()
+    before = _recall(kept.root, "", _external())
+    assert CRANE in _listed(before)["map"] and ROPE_TITLE not in str(before), "control"
+    _freeze(monkeypatch)
+
+    kept.revise(ROPE, kept.manifest(ROPE_TITLE, HOISTS, fields=berth))
+
+    for files in kept.states_of_files():
+        after = _recall(kept.root, "", _external())
+        assert after.get("map") == before["map"], (files, after.get("abstention"))
+
+
+def test_a_reader_is_told_at_once_of_a_collection_that_it_may_see(kept, monkeypatch):
+    """Catches a manifest whose file waits that passes for a hidden one, because the release check gives nobody that file."""
+    _withhold(kept.root, ROPE, ceiling=0)
+    _reset_caches()
+    if not kept.live:
+        pages._watched(kept.root)
+    kept.warm()
+    before = _recall(kept.root, "", _external())
+    assert "map" in before and CRANE in _listed(before)["map"], "control"
+    _freeze(monkeypatch)
+
+    kept.revise(CRANE, kept.manifest(HOIST_TITLE, HOISTS, name=CRANE_TITLE))
+
+    for files in kept.states_of_files():
+        after = _recall(kept.root, "", _external())
+        assert "map" not in after and after["abstention"]["reason"] == "index_warming", files
 
 
 @pytest.mark.parametrize("caller", [OWNER, _external()], ids=["owner", "restricted"])

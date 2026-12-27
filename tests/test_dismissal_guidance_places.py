@@ -124,6 +124,7 @@ def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) 
             vault, copy.deepcopy(packet)))
         reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
     assert _counted(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
+    _assert_saves_cut_out(reply)
     return reply
 
 
@@ -132,6 +133,12 @@ def _counted(reply: dict[str, Any]) -> int:
     beside = fits._beside_names(reply)  # noqa: SLF001
     assert beside <= connector_profiles.SKILL_NAMES_CHARS + 400  # the names, and the block with its note around them
     return recall_fit.text_chars(reply) - beside
+
+
+def _assert_saves_cut_out(reply: dict[str, Any]) -> None:
+    """The shadow compares a summary without its words about saves, so each form of a reply lets go of exactly those."""
+    bare = write_intake_recall.without_saves(reply, {})
+    assert bare is not None and bare[0].endswith((fits.SUFFIX, "(Evermatter Cloud)")), reply["user_summary"]
 
 
 def _sizes(reply: dict[str, Any]) -> dict[str, int]:
@@ -548,6 +555,7 @@ def test_a_save_reply_and_a_recall_in_full_detail_keep_the_whole_notices(
             vault, fits._packet()))  # noqa: SLF001
         full = _call(server, vault, who, "recall_context", turn=fits.TURN, response_detail="full")
 
+    _assert_saves_cut_out(full)
     for reply in (saved, full):
         assert reply["save_notice"] == whole and GATHER in whole and "Diagnostics: " in whole
         entries = reply["save_notice"].split("Diagnostics: ")[1].split("; evermatter://")
