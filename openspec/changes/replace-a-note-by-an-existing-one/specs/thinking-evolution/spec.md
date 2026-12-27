@@ -11,7 +11,7 @@ When a page names several pages under `supersedes`, its timeline SHALL hold each
 
 #### Scenario: A replacement that was undone lends no reason
 - **WHEN** note C replaced note A for a recorded reason, then note B by mistake, and the replacement of B was undone
-- **THEN** A shows its own reason, and never the reason recorded for B, also after B was moved or deleted
+- **THEN** A shows its own reason, and never the reason recorded for B, also after B was moved or deleted, as long as the vault records where A is
 
 #### Scenario: The only replaced note was moved by hand
 - **WHEN** a person moved A in the file system, so that no record names its present path

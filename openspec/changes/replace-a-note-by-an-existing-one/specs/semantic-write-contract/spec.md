@@ -91,7 +91,7 @@ Before any wait, the service SHALL look `by` up with the caller's access and car
 - **THEN** the call links the note that `by` named on arrival, and the other note keeps its bytes
 
 #### Scenario: Another note takes the name while the call is queued
-- **WHEN** a queued call is replayed after another note took the name of `by`
+- **WHEN** a queued call that named the note by its path is replayed after another note took that path
 - **THEN** the replay links the note that `by` named on arrival
 
 #### Scenario: Another note takes the name before a kept save is redeemed

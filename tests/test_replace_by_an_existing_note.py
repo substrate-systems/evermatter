@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -29,6 +30,7 @@ from test_write_no_loss import _kept_rows
 from evermatter import (
     access,
     commands,
+    page_ids,
     page_names,
     semantic_writes,
     write_intake,
@@ -568,6 +570,8 @@ def test_a_replay_judges_the_newer_note_again(
 
 MOVED = f"{FOLDER}/Retry limit.md"
 BY_NAME = {"old_path": OLD, "by": "Retry budget", "reason": WHY}
+#: A call that has to queue names its note exactly.
+BY_PATH = {**BY_NAME, "by": NEW}
 
 
 def _edit(root: Path, path: str, old: str, new: str) -> None:
@@ -632,7 +636,7 @@ def test_a_note_that_takes_the_name_while_the_call_waits_is_not_linked(
 def test_a_note_that_takes_the_name_of_a_queued_call_is_not_linked(notes: Path, managers, drainer) -> None:  # noqa: F811
     _writer, holder = managers
     with _Hold(holder, notes):
-        queued = _send(_command("replace_memory"), notes, BY_NAME)
+        queued = _send(_command("replace_memory"), notes, BY_PATH)
         assert queued["state"] == "queued"
         _let_another_note_take_the_name(notes)
 
@@ -680,7 +684,7 @@ def test_a_replacement_waits_behind_an_earlier_edit_of_the_same_note(
         edit = {"kind": "replace_string", "old_string": "a slow queue", "new_string": "every slow queue"}
         sent = [
             _send(_command("edit_memory"), notes, {"path": OLD, "why": "Wider.", "operation": edit}),
-            _send(_command("replace_memory"), notes, BY_NAME),
+            _send(_command("replace_memory"), notes, BY_PATH),
         ]
         assert [reply["state"] for reply in sent] == ["queued", "queued"]
     finally:
@@ -740,19 +744,23 @@ def test_a_note_whose_own_save_still_waits_is_refused_before_the_call_is_queued(
     assert "queued-save-7" in _front(notes, OLD)["superseded_by"][0]
 
 
-def test_a_name_that_a_waiting_save_may_give_another_note_is_refused_before_the_call_is_queued(
-    notes: Path, managers, drainer,  # noqa: F811
+@pytest.mark.parametrize("exact", ["reference", "path", "short id"])
+def test_a_call_that_has_to_queue_names_its_note_exactly(
+    notes: Path, managers, drainer, exact: str,  # noqa: F811
 ) -> None:
-    """Defect: the older note of that title was linked, while the caller meant the one it had just saved."""
+    """Defect: the older note of a title was linked, while the caller meant the one that it had just saved."""
     _writer, holder = managers
     note = _remember_kwargs(notes, 7, title="Retry budget")
+    stored = (notes / NEW).read_bytes()
+    short = page_ids.page_id(_front(notes, NEW)["exomem_id"], NEW, hashlib.sha256(stored).hexdigest())
     with _Hold(holder, notes):
         first = _send(_command("remember"), notes, note)["queued_write"]["ref"]
         refusal = _refused_before_queueing(notes, "replace_memory", BY_NAME, first=first)
         reference = re.search(r"evermatter://memory/[0-9a-f-]+", refusal.remediation).group()
-        again = _send(_command("replace_memory"), notes, {**BY_NAME, "by": reference})["queued_write"]["ref"]
+        by = {"reference": reference, "path": NEW, "short id": short}[exact]
+        again = _send(_command("replace_memory"), notes, {**BY_NAME, "by": by})["queued_write"]["ref"]
 
-    assert "may write another note with that name" in str(refusal)
+    assert "may give the name" in str(refusal) and getattr(refusal, "kept", None) is None
     _wait_for_state(notes, again, "applied")
     _linked(notes, NEW)
 
@@ -772,7 +780,7 @@ def test_a_newer_note_that_is_gone_after_the_wait_is_named_as_the_caller_named_i
 def test_a_newer_note_that_is_gone_at_the_replay_is_not_named_by_its_id(notes: Path, managers, drainer) -> None:  # noqa: F811
     _writer, holder = managers
     with _Hold(holder, notes):
-        queued = _send(_command("replace_memory"), notes, BY_NAME)
+        queued = _send(_command("replace_memory"), notes, BY_PATH)
         (notes / NEW).unlink()
         find_module.clear_cache()
 
