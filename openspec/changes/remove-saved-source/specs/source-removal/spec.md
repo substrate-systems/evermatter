@@ -115,7 +115,7 @@ A page or file in a folder that `_access.yaml` excludes SHALL go with its Source
 
 ### Requirement: No reply tells what a closed folder holds
 
-A reply SHALL give no path, no old name and no count from a closed folder. This holds for the plan, for each answer while the work runs and after it, and for a refusal. While a folder is closed, no reply SHALL say "The Source is removed." for the whole vault.
+A reply SHALL give no path, no old name and no count from a closed folder. This holds for the plan, for each answer while the work runs and after it, and for a refusal. While a folder is closed, no reply of `sources.remove` SHALL say "The Source is removed." for the whole vault.
 
 #### Scenario: The old name of a page in a closed folder
 - **WHEN** a removal took a page, its folder is closed, and the owner asks for the page by its old path or reference
@@ -340,6 +340,11 @@ The first sentence SHALL name every visible place that still holds something of 
 #### Scenario: Nothing is left
 - **WHEN** every step is done, nothing is on the list of what stays and no folder is closed
 - **THEN** the reply begins with "The Source is removed."
+
+#### Scenario: Places that the list cannot find
+- **WHEN** the owner's own folder still has the file that an import copied from, or a larger export file holds the text
+- **THEN** the sentence does not name them, because the service finds only whole files in its own places
+- **AND** the documentation names both
 
 #### Scenario: Everything done, and a backup configured
 - **WHEN** every step is done and the vault has a backup configured

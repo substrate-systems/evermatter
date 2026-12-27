@@ -316,23 +316,24 @@ def test_a_backup_is_named_with_its_end_only_when_one_is_known(
     (tmp_path / "bin" / "restic").write_text("#!/bin/sh\n")
     (tmp_path / "bin" / "restic").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    copy = state_paths.vault_state_dir(service) / "collections.sqlite.exported-20260101T000000Z"
+    copy.write_bytes(b"the store before a return to file mode")
     confirmed(browser, service)
     assert "the backups of this vault (not checked)" in ask(service)["user_summary"]
 
     finish(service)
     reply = ask(service)
-    assert reply["user_summary"].startswith(f"{KEPT} the backups of this vault (not checked; ")
-    assert reply["state"] == "copies_remain"
-    (backup,) = reply["left"]
-    assert re.fullmatch(r"not checked; if backups run, the keep rules drop it by \d{4}-\d\d-\d\d", backup["ends"])
-
-    copy = state_paths.vault_state_dir(service) / "collections.sqlite.exported-20260101T000000Z"
-    copy.write_bytes(b"the store before a return to file mode")
-    reply = ask(service)
     assert "an earlier store that was put aside" in {place["place"] for place in reply["left"]}
     backup = next(place for place in reply["left"] if place["place"] == "the backups of this vault")
     assert backup["ends"] == "not checked"
     assert backup["to_delete_it"].startswith("first delete")
+
+    copy.unlink()
+    reply = ask(service)
+    assert reply["user_summary"].startswith(f"{KEPT} the backups of this vault (not checked; ")
+    assert reply["state"] == "copies_remain"
+    (backup,) = reply["left"]
+    assert re.fullmatch(r"not checked; if backups run, the keep rules drop it by \d{4}-\d\d-\d\d", backup["ends"])
 
 
 @pytest.mark.parametrize("missing", ["EVERMATTER_OWNER_OAUTH_SUBJECT", "EVERMATTER_BASE_URL", "EVERMATTER_JWT_SIGNING_KEY"])

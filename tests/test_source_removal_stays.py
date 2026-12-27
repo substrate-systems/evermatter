@@ -32,6 +32,7 @@ from test_source_removal import (  # noqa: F401
     REVIEW,
     SOURCES,
     VTT,
+    WITH_IT,
     ask,
     confirmed,
     finish,
@@ -50,7 +51,7 @@ from test_write_intake_confirmation import browser  # noqa: F401
 
 from evermatter import access, state_paths, vault_backup
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import connection
+from evermatter.collection_store import capability, connection
 from evermatter.governance import principal, raw_protection
 from evermatter.vault_store import (
     importer,
@@ -83,7 +84,9 @@ def extra(request):
 
 
 @pytest.fixture
-def stored(vault, browser, extra):  # noqa: F811
+def stored(vault, browser, extra, monkeypatch):  # noqa: F811
+    # The rows of a test cite the Source from a collection that the store holds alone, as a released server allows.
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     plant(vault, {**pages(), ORIGINAL: VTT, **extra})
     build_indexes(vault)
     assert migrate_apply(vault) == 0
@@ -183,9 +186,7 @@ def test_a_finished_import_is_removable_after_backfilling_its_reference(service,
     with pytest.raises(OpError, match="no memory reference yet"):
         ask(service, gull)
     owner = principal.owner_principal(surface="cli")
-    preview = _as_caller(owner, "cli", vault=service, mode="backfill-ids")
-    backfilled = _as_caller(owner, "cli", vault=service, mode="backfill-ids", dry_run=False,
-                            plan_id=preview["plan_id"], why="give imported pages references")
+    backfilled = _as_caller(owner, "cli", vault=service, mode="backfill-ids", dry_run=False)
     assert backfilled["assigned_refs"][gull]
     projector.Projector(service).run_pass()
 
@@ -330,7 +331,9 @@ def test_a_new_backup_stage_is_outside_the_finished_removal(service, browser):  
     sample.write_bytes(b"a snapshot of the cleaned vault")
     cleaned = time.time() + 1
     os.utime(stage, (cleaned, cleaned))
-    nothing_stays(service)
+    # The other Source still keeps the file, so that place alone is left.
+    [place] = places(ask(service))
+    assert ALSO_KEEPS in place
 
 
 def test_each_file_that_still_holds_the_source_is_named(service, browser):  # noqa: F811
@@ -346,7 +349,8 @@ def test_each_file_that_still_holds_the_source_is_named(service, browser):  # no
     holding = [path for folder in (Path(service), Path(state)) for path in sorted(folder.rglob("*"))
                if path.is_file() and any(text in path.read_bytes() for text in (VTT, b"zqwumbat"))]
 
-    assert len(holding) >= 4
+    # The two staged files and the earlier store, so that the loop below never runs over nothing.
+    assert len(holding) >= 3
     for path in holding:
         if path.is_relative_to(state):
             name = state_registry.STATE[state_registry.entry_of(path.relative_to(state).as_posix())].label
@@ -479,6 +483,8 @@ def test_the_old_name_of_a_closed_page_leads_to_no_removal(service, browser):  #
     assert ask(service, CORRECTED)["state"] == "cleaning"
 
 
+@pytest.mark.parametrize("extra", [{f"{WITH_IT['the copy in the Trash']}.meta.json": json.dumps(
+    {"original_path": FILM}).encode()}], indirect=True)
 def test_a_link_that_would_name_a_closed_page_is_not_given(service, browser):  # noqa: F811
     """Defect: the choice about a returned file comes with a link, and the link holds the reference of a closed page."""
     confirmed(browser, service)

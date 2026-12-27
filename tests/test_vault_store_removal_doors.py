@@ -138,7 +138,7 @@ def test_an_ordinary_folder_import_from_before_the_removal_does_not_file_the_sou
     def apply(run_id):
         studio("select", run_id=run_id, include=["Old Notes"])
         planned = studio("plan", run_id=run_id)
-        studio("apply", run_id=run_id, plan_id=planned["plan"]["plan_id"])
+        studio("apply", run_id=run_id, plan_id=planned["plan_id"])
 
     old = studio("start", path="Old Notes")["run_id"]
     removal.remove(stored, removal.Confirmed(
