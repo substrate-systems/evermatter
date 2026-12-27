@@ -139,6 +139,21 @@ def test_the_words_of_an_exception_are_not_the_rules_own_words(vault: Path, maps
     assert (item["text"], item["shares_turn_terms"]) == (rule, False)
 
 
+def test_the_words_of_an_exception_do_not_rank_a_rule(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """A rule that shares the turn's words only in its brackets or its tags took the first place of one about the turn."""
+    _schedule(vault, "Glaze firing schedule for the kiln.\n\n"
+                     "- [constraint] The kiln takes one load a day ^one-load\n"
+                     "- [decision] Bisque loads candle overnight (except before a glaze firing schedule change) ^bisque\n"
+                     "- [decision] Vent the back room first #glaze #firing #schedule ^vent\n")
+    _ready(vault)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    items = packet["standing_rules"]["items"]
+    assert [item["shares_turn_terms"] for item in items] == [True, False, False]
+    assert items[0]["text"] == "The kiln takes one load a day"
+
+
 def test_a_deadline_that_cuts_task_discovery_still_serves_the_slices_rule(vault: Path, maps: pytest.MonkeyPatch) -> None:
     """A slow turn lost the task context to the deadline, and with it every recorded decision of the page it reached."""
     _schedule(vault)
