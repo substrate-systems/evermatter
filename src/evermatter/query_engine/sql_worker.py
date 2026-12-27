@@ -26,7 +26,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from . import sql_policy as policy
@@ -228,8 +228,7 @@ def _decode(line: str, method: str) -> dict | None:
             if not selects or width != policy.PROGRAM_COLUMNS:
                 return reply
             match reply:
-                case {"shape": _, "reads": list(), "compound": bool(),
-                      "unclear": None | {"kind": "sql", "code": str(), "expected": str(), "repair": str()}}:
+                case {"shape": _, "reads": list(), "compound": bool()}:
                     return reply
         case "execute", {"outcome": "refused", "refusal": refusal}:
             match refusal:
@@ -310,23 +309,12 @@ def _limit_resources(address_space: int, file_bytes: int) -> None:
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
 
 
-def _short(text: str) -> str:
-    """The caller's own text in a message, cut where it is long."""
-    return text if len(text) <= 120 else text[:119] + "…"
-
-
 def _cost(why: str) -> dict:
     return {"kind": "cost", "why": why}
 
 
 def _invalid(code: str, expected: str, repair: str) -> dict:
     return {"kind": "sql", "code": code, "expected": expected, "repair": repair}
-
-
-def _unclear(found: str) -> dict:
-    """The refusal of a name, called ``found``, that may mean the result column of a total or another column."""
-    return _invalid("QUERY_SQL_INVALID", f"{found} can mean a total beside it or another column",
-                    "Give that total another name with AS, and use that name.")
 
 
 class _Refused(Exception):
@@ -391,9 +379,6 @@ class _Worker:
         reply["reads"] = reads
         reply["shape"] = _shape(conn, statement)
         reply["compound"] = _compound(conn, statement)
-        # The run refuses such a name, so a save and a dry run, which only compile, must know of it too.
-        unclear = sql_totals.Guard([statement]).unclear
-        reply["unclear"] = None if unclear is None else _unclear(_short(unclear[1]))
         return reply
 
     def execute(self, *, job: dict, cpu_ms: float, wall_ms: float, **_clock) -> dict:
@@ -406,6 +391,42 @@ class _Worker:
             return {"outcome": "refused", "refusal": {"kind": "program"}}
 
     def _execute(self, job: dict, clock: _Clock) -> dict:
+        texts = [job["statement"], *(body for _name, body in job.get("views", ()))]
+        looked = job["mode"] != "execute" or not sql_totals.names_a_total(texts) or self._look(job, clock, texts)
+        note = {} if looked else {"note": sql_totals.UNCHECKED}
+        job["beside"] += wire_bytes(note) if note else 0
+        with self._sandbox(job, clock) as conn:
+            reply = _Run(conn, job, clock).answer()
+        return {"answer": {**reply["answer"], **note}}
+
+    def _look(self, job: dict, clock: _Clock, texts: list[str]) -> bool:
+        """Run the statement for its totals alone and refuse it when one of them reads text; whether it ran at all.
+
+        Any other refusal is left to the run that answers, on the same clock and in the words that belong to it.
+        """
+        with self._sandbox(job, clock) as conn:
+            look = sql_totals.Look(conn, texts)
+            try:
+                _Run(conn, job, clock).answer()
+                return True
+            except _Refused:
+                if look.found is None:
+                    return False
+        name, blank = look.found
+        where = "in this statement or its saved views" if len(texts) > 1 else "in this statement"
+        if blank:
+            raise _Refused(_invalid(
+                "QUERY_SQL_INVALID", f"{name}() {where} reads a blank text, which it would count as 0",
+                "Leave the blank texts out of the average, as in avg(nullif(trim(<column>), ''))."))
+        raise _Refused(_invalid(
+            "QUERY_SQL_INVALID", f"{name}() {where} reads text that is not a number, such as a time or an amount with its unit",
+            "Read the distinct values of the column first. Then write the conversion of that text in the statement, for "
+            "example hours and minutes into minutes, or leave those rows out with WHERE and tell the user how many. CAST "
+            "is no conversion: it keeps the number that the text starts with and drops the rest."))
+
+    @contextmanager
+    def _sandbox(self, job: dict, clock: _Clock):
+        """A connection to the copies that the parent handed over."""
         conn = sqlite3.connect(job["path"], isolation_level=None)
         try:
             policy.strict_names(conn)
@@ -417,7 +438,7 @@ class _Worker:
             page_size = conn.execute("PRAGMA page_size").fetchone()[0]
             conn.execute(f"PRAGMA max_page_count={max(16, job['temp_bytes'] // page_size)}")
             conn.set_progress_handler(lambda: int(clock.expired()), PROGRESS_PERIOD)
-            return _Run(conn, job, clock).answer()
+            yield conn
         finally:
             conn.close()
 
@@ -470,62 +491,20 @@ class _Run:
         self.denied: list[str] = []
         self.tables: dict[str, list[str]] = job["tables"]
         self.unread = {tuple(pair) for pair in job["unread"]}
-        self.views = views = job["views"]
-        written = [job["statement"], *(body for _name, body in views)]
-        self.guard = guard = sql_totals.Guard(written)
-        if guard.unclear is not None:
-            which, name = guard.unclear
-            raise _Refused(_unclear(f"a name in {self._view(which)}" if which else _short(name)))
-        self.statement, *bodies = guard.sent
-        self.views = [(name, body) for (name, _), body in zip(views, bodies, strict=True)]
-        # The check's own text, nesting and program come on top of the caller's bounds. It writes an argument four more
-        # times at most, and discovery has compiled the caller's text within those bounds.
-        grown = max(len(sent.encode("utf-8", "surrogatepass")) - len(body.encode("utf-8", "surrogatepass"))
-                    for sent, body in zip(guard.sent, written, strict=True))
-        room = {sqlite3.SQLITE_LIMIT_SQL_LENGTH: grown, sqlite3.SQLITE_LIMIT_EXPR_DEPTH: 8 * guard.calls,
-                sqlite3.SQLITE_LIMIT_VDBE_OP: 5 * policy.STATEMENT_OPS if guard.calls else 0}
-        self.limits = tuple((category, value + room.get(category, 0)) for category, value in policy.SANDBOX_LIMITS)
-        #: The refusal of a value that the statement totals, once `_checked` met one.
-        self.stopped: dict | None = None
-        if guard.calls:
-            conn.create_function(guard.name, -1, self._checked, deterministic=True)
-
-    def _checked(self, value, total):
-        """A value that the statement totals, or the end of the statement when it is no number."""
-        try:
-            return sql_totals.checked(value)
-        except ValueError:
-            which, spelled = self.guard.totals[total]
-            why = "text that is not a number, such as a time or an amount with its unit"
-            # The reader may not be allowed to read the view's statement, so the view's name alone says where it is.
-            self.stopped = _invalid(
-                "QUERY_SQL_INVALID", f"a total in {self._view(which)} reads {why}",
-                "Repair that view so that it converts the text or leaves those rows out, or query the collection "
-                "directly. Until then a statement that reads the view can be refused.") if which else _invalid(
-                "QUERY_SQL_INVALID", f"{' or '.join(map(_short, spelled))} reads {why}",
-                "Read the distinct values of the column first. Then write the conversion of that text in the "
-                "statement, for example hours and minutes into minutes, or leave those rows out with WHERE and tell "
-                "the user how many. CAST is no conversion: it keeps the number that the text starts with and drops the "
-                "rest.")
-            raise
-
-    def _view(self, which: int) -> str:
-        return f"the saved view {policy.quote(self.views[which - 1][0])}"
 
     def answer(self) -> dict:
-        conn, statement = self.conn, self.statement
+        conn, statement = self.conn, self.job["statement"]
         defaults = tuple((category, conn.getlimit(category)) for category, _ in policy.SANDBOX_LIMITS)
-        for name, body in self.views:
+        for name, body in self.job.get("views", ()):
             # Each saved view compiled in discovery; here it is created before anything reads it, under the
             # sandbox's bounds and the view authorizer, and a failure names nothing inside the view.
             try:
-                policy.create_view(conn, name, body, self.limits, [])
+                policy.create_view(conn, name, body, policy.SANDBOX_LIMITS, [])
             except sqlite3.Error as error:
                 raise _Refused(_invalid("QUERY_SQL_INVALID", "a saved view the statement reads could not be created",
                                         "Retry the call; the view compiled when the statement was resolved.")) from error
         policy.apply_limits(conn, defaults)  # the statement's own limits apply below, as without a view
-        # The other limits apply at the seal.
-        conn.setlimit(sqlite3.SQLITE_LIMIT_VDBE_OP, dict(self.limits)[sqlite3.SQLITE_LIMIT_VDBE_OP])
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VDBE_OP, policy.STATEMENT_OPS)  # the other limits apply at the seal
         try:
             compiled = conn.execute("EXPLAIN " + statement)
         except MemoryError:
@@ -554,9 +533,8 @@ class _Run:
                 raise _Refused(_invalid("QUERY_UNSUPPORTED", "the statement reads a column the SQL mode did not copy",
                                         "Name each column you read directly, in the select list, WHERE or an ON clause."))
         conn.execute("PRAGMA query_only=ON")
-        policy.apply_limits(conn, self.limits)
-        conn.set_authorizer(policy.authorizer(frozenset(self.job["names"]), self.denied, unread=self.unread,
-                                              check=self.guard.name))
+        policy.apply_limits(conn, policy.SANDBOX_LIMITS)
+        conn.set_authorizer(policy.authorizer(frozenset(self.job["names"]), self.denied, unread=self.unread))
         try:
             if self.job["mode"] == "explain":
                 plan = conn.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
@@ -601,8 +579,6 @@ class _Run:
         code = getattr(error, "sqlite_errorcode", 0) & 255
         if self.denied:
             return {"kind": "unsupported", "what": self.denied[0]}
-        if self.stopped is not None:
-            return self.stopped
         if code == sqlite3.SQLITE_INTERRUPT or self.clock.expired():
             return _cost("the statement ran past the profile's CPU deadline")
         # A write past the file-size limit, on a sort's spill, arrives as an I/O error.

@@ -2,7 +2,7 @@
 
 ### Requirement: A total says which values it did not read whole
 
-`sum`, `avg` and `profile` of the `aggregate` option of `query_dataset`, `record_memory` and `plan_memory` SHALL leave a time such as `1:30:00` out of the numbers. When they leave a value that is not blank out, or read only a part of it, the reply SHALL carry a `note` with both counts. A unit, a leading operator, or a comma that can separate thousands SHALL count as read in part; a comma after a leading 0 separates no thousands.
+`sum`, `avg` and `profile` of the `aggregate` option of `query_dataset`, `record_memory` and `plan_memory` SHALL leave a time such as `1:30:00` out of the numbers. When they leave a value that is not blank out, or read only a part of it, the reply SHALL carry a `note` with both counts. When no number is left, the note of `sum` and `avg` SHALL say that the column has no numeric values. A unit, a leading operator, or a comma that can separate thousands SHALL count as read in part; a comma after a leading 0 separates no thousands.
 
 #### Scenario: A time and a unit
 

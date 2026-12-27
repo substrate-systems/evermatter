@@ -1838,8 +1838,6 @@ def test_a_total_over_text_that_is_no_number_is_refused(runs, statement):
     error = refused(runs, statement)
     assert (error["code"], error["at"]) == ("QUERY_SQL_INVALID", "sql")
     assert "text that is not a number" in error["expected"] and "CAST" in error["repair"]
-    total = error["expected"].partition(" reads ")[0]
-    assert total in statement and "(" in total and total[-1] == ")"
 
 
 def test_a_total_over_numbers_and_over_text_that_is_a_number_is_exact(runs):
@@ -1852,18 +1850,19 @@ def test_a_total_over_numbers_and_over_text_that_is_a_number_is_exact(runs):
                      "WHEN 'b' THEN substr(length, 1, 2) + 0 END) FROM Runs")["rows"] == [[135]]
 
 
-def test_a_checked_total_keeps_the_callers_names_and_bounds(runs):
-    """The check around a total shows in no result name, plan or bound, and a name that quotes the total finds it."""
+def test_a_total_keeps_the_callers_names_and_plan(runs):
+    """The statement runs as the caller wrote it, and the look before it shows nowhere."""
     result = sql(runs, 'SELECT "sum(minutes)" * 2 AS twice, avg( minutes ) FROM '
                        '(SELECT id, minutes, sum(minutes) FROM Runs)')
     assert [column["name"] for column in result["columns"]] == ["twice", "avg( minutes )"]
-    assert result["rows"][0][0] == 271.0
-    assert [column["name"] for column in sql(runs, "SELECT sum(minutes) FROM Runs")["columns"]] == ["sum(minutes)"]
-    assert "__is_number" not in json.dumps(sql(runs, "SELECT sum(minutes) FROM Runs GROUP BY id", mode="explain"))
-    # The check is the worker's own: a caller cannot call it.
-    assert "__is_number" in refused(runs, "SELECT __is_number(minutes) FROM Runs")["message"]
-    # With the check around each total, this statement is longer than the bound that the caller's own text meets.
-    assert sql(runs, f"SELECT {', '.join(['sum(minutes)'] * 1000)} FROM Runs")["rows"] == [[135.5] * 1000]
+    assert result["rows"][0][0] == 271.0 and "note" not in result
+    assert sql(runs, "SELECT sum(length) FROM Runs", mode="explain")["plan"]
+
+
+def test_a_window_that_nobody_could_look_at_says_so(runs):
+    """The rows come back as SQLite computes them, so the reply must say that text may have been read as a number."""
+    result = sql(runs, "SELECT id, sum(length) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM Runs")
+    assert result["rows"][1] == ["b", 1.0] and "were not checked" in result["note"]
 
 
 @pytest.fixture
@@ -1897,41 +1896,16 @@ def test_a_name_that_reads_like_a_total_is_still_only_a_name(odd_names, statemen
     assert ([column["name"] for column in found["columns"]], found["rows"]) == (columns, rows)
 
 
-def test_a_window_total_reads_only_the_rows_that_its_own_filter_keeps(odd_names):
-    """Defect: SQLite computes a window total's argument for each row, so text that the FILTER leaves out was refused."""
-    ref = f'"ref:{CID}"'
-    call = "sum(length) FILTER (WHERE length <> 'unknown') OVER (ORDER BY id)"
-    found = sql(odd_names, f"SELECT id, {call} FROM {ref}")
-    assert ([column["name"] for column in found["columns"]], found["rows"]) == (["id", call],
-                                                                              [["a", 12.0], ["b", 12.0], ["c", 19.0]])
-    error = refused(odd_names, f"SELECT id, sum(length) FILTER (WHERE id <> 'a') OVER (ORDER BY id) FROM {ref}")
-    assert error["code"] == "QUERY_SQL_INVALID" and "text that is not a number" in error["expected"]
-
-
-@pytest.mark.parametrize("alias", ["[" * 1500 + "(", "__is_number" + "_" * 250, "total (km)"],
+@pytest.mark.parametrize("alias", ["[" * 1500 + "(", "_" * 250, "total (km)"],
                          ids=["brackets", "underscores", "a-total"])
-def test_no_name_of_the_caller_ends_the_request_or_shows_the_check(odd_names, alias):
-    """Defect: one alias ran the rewriting out of stack, one made the check's name too long for SQLite, and a common
-    table expression named like a total showed the check in the plan."""
+def test_no_name_of_the_caller_ends_the_request(odd_names, alias):
+    """Defect: a check that read the caller's names ran out of stack on one of them."""
     statement = f'WITH "{alias}" AS (SELECT id, sum(minutes) FROM "ref:{CID}" GROUP BY id) ' \
                 f'SELECT r.id, k."sum(minutes)" AS "{alias}" FROM "ref:{CID}" r ' \
                 f'JOIN "{alias}" k ON k."sum(minutes)" = r.minutes ORDER BY r.id'
     found = sql(odd_names, statement)
     assert ([column["name"] for column in found["columns"]], found["rows"]) == (["id", alias],
                                                                               [["a", 90], ["b", 45], ["c", 0.5]])
-    plan = json.dumps(sql(odd_names, statement, mode="explain")["plan"])
-    assert "/*__is_number" not in plan and "sum( " not in plan and "total( " not in plan
-
-
-def test_a_blank_text_is_no_part_of_a_total(odd_names):
-    """A person leaves a cell blank: an average that counted it as 0 would be too low."""
-    cells = f"""(SELECT CASE id WHEN 'a' THEN '' WHEN 'b' THEN '  ' ELSE '4' END AS cell FROM "ref:{CID}")"""
-    assert sql(odd_names, f"SELECT sum(cell), total(cell), avg(cell) FROM {cells}")["rows"] == [[4.0, 4.0, 4.0]]
-    # A blank read as 0.0 would turn the exact integer sum into a rounded one.
-    exact = f"""SELECT sum(v) FROM (SELECT 9007199254740993 AS v UNION ALL SELECT '' FROM "ref:{CID}")"""
-    assert sql(odd_names, exact)["rows"] == [[9007199254740993]]
-    nothing = f"SELECT sum(cell), avg(cell), total(cell) FROM {cells} WHERE cell <> '4'"
-    assert sql(odd_names, nothing)["rows"] == [[None, None, 0.0]]
 
 
 def test_the_contract_says_which_reads_of_text_are_not_checked():

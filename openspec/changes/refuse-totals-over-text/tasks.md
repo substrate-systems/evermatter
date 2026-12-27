@@ -2,13 +2,12 @@
 
 ## 1. SQL mode
 
-- [x] 1.1 Refuse `sum`, `avg` and `total` over a text that is not a number, also in a window, a common table expression and a saved view.
-- [x] 1.2 Skip a blank text in each total.
-- [x] 1.3 Read only the rows that a total's own FILTER keeps, and leave each name of the caller's as it is.
-- [x] 1.4 Name the total that failed, or only the saved view that holds it.
+- [x] 1.1 Look for text that is not a number in `sum`, `avg` and `total` before the run, also in a window, a common table expression and a saved view, and refuse the statement.
+- [x] 1.2 Refuse a blank text in an average, with the repair that leaves it out.
+- [x] 1.3 Run the caller's own statement, unchanged, for the rows of the reply.
+- [x] 1.4 Say in the reply when the totals of a statement could not be looked at.
 - [x] 1.5 Compare random statements over numbers with plain SQLite in the tests.
-- [x] 1.6 Refuse a name whose meaning the check could change at a save and a dry run too.
-- [x] 1.7 State the refusal and the unchecked reads of text in the served SQL contract.
+- [x] 1.6 State the refusal and the unchecked reads of text in the served SQL contract.
 
 ## 2. The `aggregate` option
 

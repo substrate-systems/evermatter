@@ -2,7 +2,7 @@
 
 ### Requirement: A total refuses a direct argument that is text and no number
 
-`sum`, `avg` and `total` SHALL refuse a text argument that is not wholly a number with `QUERY_SQL_INVALID`. They SHALL skip a blank text: over blanks alone `sum` and `avg` answer NULL and `total` answers 0.0. A row that the call's own FILTER leaves out SHALL NOT count as read. The served contract SHALL say that arithmetic that a statement does itself on text, and `min`, `max` and comparisons over text, are not checked.
+`sum`, `avg` and `total` SHALL refuse a text argument that is not wholly a number with `QUERY_SQL_INVALID`. `avg` SHALL refuse a blank text too, and `sum` and `total` SHALL read it as nothing. A row that the call's own FILTER leaves out SHALL NOT count as read. The served contract SHALL say that arithmetic that a statement does itself on text, and `min`, `max` and comparisons over text, are not checked.
 
 #### Scenario: A time in the column
 
@@ -12,12 +12,7 @@
 #### Scenario: A blank cell
 
 - **WHEN** the column holds `4` and a blank text
-- **THEN** `sum(length)`, `avg(length)` and `total(length)` each answer 4
-
-#### Scenario: A window total with its own filter
-
-- **WHEN** a caller sends `sum(length) FILTER (WHERE length <> 'unknown') OVER (ORDER BY id)` and one `length` holds `unknown`
-- **THEN** each row carries the total of the other values so far
+- **THEN** `sum(length)` answers 4, and `avg(length)` is refused with the repair that leaves the blank out
 
 #### Scenario: Arithmetic in the statement
 
@@ -26,37 +21,32 @@
 
 ### Requirement: The refusal of a total names what to repair
 
-The refusal SHALL give the total that failed as the caller wrote it, with a long one cut. In a statement with a compound SELECT that orders by a total, it MAY give each total of that function. For a total in the caller's own statement, the repair SHALL start with reading the distinct values of the column. A total inside a saved view SHALL be named by the name of the view that holds it, also when another view reads that one, and nothing else of a view's statement SHALL show.
+The refusal SHALL name the kind of total that failed. For text that is not a number, its repair SHALL start with reading the distinct values of the column. When the statement reads a saved view, the refusal SHALL say that the total stands in the statement or its saved views, and nothing of a view's statement SHALL show.
 
 #### Scenario: Several totals in one statement
 
 - **WHEN** a statement has `sum(minutes)` and `avg(length)`, and only `length` holds text that is not a number
-- **THEN** the refusal names `avg(length)`
+- **THEN** the refusal names `avg()`
 
 #### Scenario: A saved view with such a total
 
 - **WHEN** a saved view totals text that is not a number in one of its columns
-- **THEN** each statement for which SQLite computes that total is refused until the view is repaired, also one that reads another column, and the refusal names the view
+- **THEN** each statement for which SQLite computes that total is refused until the view is repaired
 
-### Requirement: The check on totals never shows
+### Requirement: The look at totals never changes an answer
 
-A statement that runs without the check, whose totals read no text that is not a number and that stays within its time limit with the check too SHALL give the same names and values with it, unless its answer hangs on a row order that it leaves open or the next requirement refuses a name in it. The check SHALL NOT show in a result, a plan or a message, and no name SHALL cause an exception.
-
-#### Scenario: A collection whose title reads like a total
-
-- **WHEN** a caller selects from a collection titled `Running total (km)`
-- **THEN** the statement reads that collection
+The rows of a reply SHALL come from the caller's own statement, unchanged, on SQLite's own functions. The look for text SHALL run before it, on the same copies and the same time limit, and its rows SHALL be thrown away. A statement whose totals read no text that is not a number SHALL give the names, values and order that SQLite gives.
 
 #### Scenario: A name that is the text of a total
 
-- **WHEN** a statement reads `"sum(minutes)"` from a subquery that has `sum(minutes)` without an alias
-- **THEN** it reads that column
+- **WHEN** a statement orders by `"sum(minutes)"`, the alias of another of its columns
+- **THEN** the rows come in the order that SQLite gives
 
-### Requirement: A name that the check could change is refused
+### Requirement: A total that nobody looked at says so
 
-Where the check could change what a name means, the call SHALL return `QUERY_SQL_INVALID` with the repair to name the total with `AS`. A save and a dry run of that statement SHALL return the same.
+The look does not cover a window total whose frame can hold no row: one with FILTER, EXCLUDE or an explicit frame other than from the first row to the current one. The reply to such a statement SHALL carry a `note` that its totals were not checked for text.
 
-#### Scenario: A compound that orders by the name of a later SELECT
+#### Scenario: The rows before the current one
 
-- **WHEN** a caller saves a UNION that is ordered by `"sum(minutes)"`, a name that only its second SELECT gives, while its first SELECT has `sum(minutes)` without an alias
-- **THEN** nothing is saved, and the refusal says to name that total with `AS`
+- **WHEN** a caller sends `sum(length) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)`
+- **THEN** the reply holds SQLite's rows and the note
