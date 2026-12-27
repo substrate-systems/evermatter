@@ -287,8 +287,8 @@ def test_another_state_of_saves_keeps_both_notices(
     """Catches a short sentence that hides a save which the person must hear of, or a read that did not end."""
     who = _login("login-a")
     arrange, with_old, alone = STATES[state]
-    if beside:
-        _old_failures(vault, who, 3)
+    # Without an old failure too: the first save that the intake accepts makes the table of the titles.
+    _old_failures(vault, who, 3 if beside else 0)
     arrange(vault, who, monkeypatch)
 
     reply = _in_one_of_the_whole_forms(server, vault, who, monkeypatch)

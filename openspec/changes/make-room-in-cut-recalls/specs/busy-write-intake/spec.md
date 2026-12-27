@@ -34,15 +34,15 @@ For the gather offer, a compact recall, except its short sentence on old failure
 
 #### Scenario: A wish beside a new failure
 
-- **WHEN** a login has one new failure, and a line of the stance's first half fits only beside a shorter form of the notices
-- **THEN** the reply holds that line beside the longest form that leaves it room
-- **AND** the shorter form never costs the reply its first lead, and the second lead gives way only to a rule in force
+- **WHEN** a login has one new failure, a line of the stance's first half fits only beside a shorter form of the notices, and that form costs the reply no part that the cut keeps longer than such a line
+- **THEN** the reply holds that line beside a shorter form, which "Forms that hold different parts of the answer" chooses
 
 #### Scenario: Forms that hold different parts of the answer
 
-- **WHEN** no form of the notices leaves room for all of the first two leads, the rules in force and the owed lines
-- **THEN** the reply takes the form that holds the first lead, among these the one with the most rules in force, and then the second lead, the stance's first half, the owed profile entries and its later lines, each before the next
-- **AND** no larger reply loses the first lead that a smaller one holds
+- **WHEN** no form of the notices leaves room for every find and every owed line
+- **THEN** the reply takes the form beside which it lacks least, and of equal ones the longest
+- **AND** the part that goes last in "The complete order" of `context-activation` for the shortest status decides first, and so back to the stance lines beyond the first half, without the key `durable`; then the number of blocks that the turn reached, and of their items and rows
+- **AND** no larger reply loses the first lead that a smaller one holds, except to a row found by its name
 
 #### Scenario: The block cannot be read
 
