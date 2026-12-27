@@ -438,7 +438,7 @@ def erase_refusal(root: Path, markdown: str) -> tuple[str, str] | None:
         fields, _body, _raw = vault.parse_frontmatter(markdown)
         system = source_capture.validate_identity(fields.get("source_identity"))["system"]
         policy = source_erasure.SourceErasurePolicy.from_env()
-        removable = source_erasure.admission_refusal(root, policy, system) is None
+        removable = source_erasure.admission_refusal(policy, system) is None
     except (ValueError, source_capture.SourceCaptureError, OpError):
         removable = False
     if removable:

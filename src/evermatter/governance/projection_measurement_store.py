@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias, cast
 
-from .. import reserved_paths, state_paths
+from .. import reserved_paths, sidecar_store, state_paths
 from . import projected_graph, projected_retrieval, projection_store, projections
 
 SCHEMA_USER_VERSION = 1
@@ -777,6 +777,7 @@ def _connect(
         if readonly:
             connection.execute("PRAGMA query_only=ON")
         else:
+            sidecar_store.overwrite_deleted(connection)
             connection.execute("PRAGMA synchronous=FULL")
             connection.execute("PRAGMA journal_mode=DELETE")
         connection.execute("PRAGMA foreign_keys=ON")

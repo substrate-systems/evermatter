@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import review_state
+from . import review_state, sidecar_store
 from .state_paths import vault_state_dir
 
 log = logging.getLogger(__name__)
@@ -337,6 +337,7 @@ class DreamerStore:
 
     def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=5.0, isolation_level=None)
+        sidecar_store.overwrite_deleted(conn)
         # Takes effect only on a fresh file, before its first table: freed
         # pages can then be returned to the filesystem (`reclaim`).
         conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
@@ -408,6 +409,7 @@ class DreamerStore:
         """One write transaction; commits with a generation bump or rolls back."""
         conn.execute("BEGIN IMMEDIATE")
         try:
+            sidecar_store.require_unchanged()
             yield conn
             conn.execute(
                 "UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "

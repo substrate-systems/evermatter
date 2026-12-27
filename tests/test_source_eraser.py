@@ -400,19 +400,6 @@ def test_a_disabled_policy_refusal_reveals_no_target_and_writes_nothing(vault, a
     assert schema() == before
 
 
-def test_store_mode_refuses_and_its_policy_read_reports_disabled(vault, attempts, erasable, monkeypatch):
-    from evermatter import source_erasure
-    from evermatter.vault_store import mode
-
-    _manager, call = attempts
-    monkeypatch.setattr(mode, "store_mode_active", lambda root: True)
-    with pytest.raises(Exception, match="SOURCE_ERASURE_MODE_UNSUPPORTED"):
-        erase(call, memory_refs.memory_ref(memory_refs.new_id()), "0" * 64)
-    with request_scope(owner_principal(surface="mcp")):
-        policy = source_erasure.inspect_policy(vault, system="archive")
-    assert policy["state"] == "observed" and policy["enabled"] is False
-
-
 def test_missing_manifest_and_page_is_unknown_never_complete(vault, attempts, erasable):
     _manager, call = attempts
     result = erase(call, memory_refs.memory_ref(memory_refs.new_id()), "0" * 64)

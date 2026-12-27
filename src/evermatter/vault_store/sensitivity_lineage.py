@@ -2181,7 +2181,7 @@ def _owed_page_source(tx: sqlite3.Connection, root: Path) -> Callable[[str], byt
     def source(path: str) -> bytes | None:
         if ownership.classify(path) is ownership.Ownership.PAGE:
             return stored(path)
-        found = read.file_source(root, path)
+        found = read.file_source(tx, root, path)
         return None if found is None else found[0]
     return source
 

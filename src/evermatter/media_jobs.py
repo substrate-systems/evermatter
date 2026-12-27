@@ -32,6 +32,7 @@ from . import (
     media_engines,
     ocr_facts,
     reserved_paths,
+    sidecar_store,
     speech_tracks,
 )
 from .asr_facts import AsrFacts
@@ -1139,6 +1140,7 @@ class MediaJobStore:
         conn.execute("PRAGMA foreign_keys=ON")
         if not readonly:
             try:
+                sidecar_store.overwrite_deleted(conn)
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
                 # Make the complete WAL family reachable while the private-owner coordination boundary is held.
