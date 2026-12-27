@@ -70,6 +70,8 @@ ask, built, recall, over_rest, whole = beside.ask, beside.built, beside.recall, 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
 EARLIER = [read_door.mark({"kind": read_door.BEHIND})]
+#: What the door adds to a packet of the engine: the notice of saves, and the id under which this recall keeps its receipt.
+THE_DOORS_OWN = ("save_notice", "served_context_id")
 
 
 # -- faults of before ---------------------------------------------------------------------------------------
@@ -147,7 +149,7 @@ def test_a_right_engine_keeps_its_command_when_the_person_changes_a_setting_betw
         async with whole:
             for _ in range(3):  # the first ones tell what a caller is told once
                 reply = await whole.ask(body)
-            whole.over_rest.reply = {name: value for name, value in reply["data"].items() if name != "save_notice"}
+            whole.over_rest.reply = {name: value for name, value in reply["data"].items() if name not in THE_DOORS_OWN}
             monkeypatch.setenv(beside.OVER_REST, "on")
             monkeypatch.setattr(DOOR, "routes", read_door_serve.routes())
             await whole.ask(body)
@@ -173,6 +175,16 @@ def test_a_worker_that_has_just_started_does_not_take_the_command_from_a_right_e
     monkeypatch.setattr(context_views, "_activation_packet", without_titles)
     context = lambda why: context_task._with_generation({  # noqa: E731
         "state": "ready", "candidates": [beside.lead(0, why)], "missing": [], "methods": {"items": []}})
+
+    def told(packet, why):
+        """The packet with this lead, and with the counts of characters that a real one of that content states."""
+        leads, budget = context(why), packet["budget"]
+        more = context_task.packet_chars(leads) - context_task.packet_chars(packet.get("task_context") or {})
+        packet = {**packet, "task_context": leads, "budget": {**budget, "used_chars": budget["used_chars"] + more}}
+        if "serialized_chars" in budget:
+            packet["budget"]["serialized_chars"] = context_views.serialized_chars(packet)
+        return packet
+
     answers, copies = whole.worker, []
 
     async def worker(scope, receive, send):
@@ -184,7 +196,7 @@ def test_a_worker_that_has_just_started_does_not_take_the_command_from_a_right_e
 
         await answers(scope, receive, keep)
         reply = json.loads(b"".join(message.get("body", b"") for message in kept))
-        reply["data"]["task_context"] = context(early)
+        reply["data"] = told(reply["data"], early)
         await send({**kept[0], "headers": [(b"content-type", b"application/json")]})
         await send({"type": "http.response.body", "body": json.dumps(reply).encode()})
 
@@ -194,8 +206,8 @@ def test_a_worker_that_has_just_started_does_not_take_the_command_from_a_right_e
         async with whole:
             for _ in range(3):  # the first ones tell what a caller is told once
                 reply = await whole.ask(body)
-            served = {name: value for name, value in reply["data"].items() if name != "save_notice"}
-            whole.over_rest.reply = {**served, "task_context": context(right)}
+            served = {name: value for name, value in reply["data"].items() if name not in THE_DOORS_OWN}
+            whole.over_rest.reply = told(served, right)
             monkeypatch.setenv(beside.OVER_REST, "on")
             monkeypatch.setattr(DOOR, "routes", read_door_serve.routes())
             copies.clear()
