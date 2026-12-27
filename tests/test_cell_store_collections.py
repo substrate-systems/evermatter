@@ -21,7 +21,15 @@ from hard_kill import KILLED, kill_self
 from record_fixtures import ledger_item
 from test_cell_store import CELL, FIRST, SECOND, SHIPPED, forget_lease, step
 from test_collection_store_migration import LEDGER_ID, legacy_vault
-from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service, call, store_meta
+from test_collection_store_service import (
+    DAILY,
+    DAILY_PATH,
+    DAILY_TEXT,
+    Service,
+    append_once_served,
+    call,
+    store_meta,
+)
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 
@@ -87,8 +95,7 @@ def served_now(root: Path, *, save: str | None = None, held: bool = False) -> se
     runtime.serve(root, service.manager)
     try:
         if save is not None:
-            call(root, "record_memory", action="append", collection=LEDGER_ID, why="A save on a served cell",
-                 item=ledger_item(slug=save))
+            append_once_served(root, LEDGER_ID, why="A save on a served cell", item=ledger_item(slug=save))
         rows = call(root, "record_memory", action="query", collection=LEDGER_ID)["rows"]
         return {row["slug"] for row in rows}
     finally:
