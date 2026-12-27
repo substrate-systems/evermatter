@@ -526,6 +526,12 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
              for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
              if path.exists()}
     who = read_engine_client.principal_frame(root, effective_principal())
+    vectors = state.get("search", {}).get("vectors")
+    before = None
+    if vectors and "block_rows" in vectors:
+        before = read_door_search.commits(root)
+        if before is None:
+            raise Pass("store_closed")
     asked = time.monotonic()
     attempt.timings["frame"] = (asked - started) * 1000  # of a read that comes too late as well
     budget = attempt.remaining_ms() - reserved_ms
@@ -541,9 +547,12 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
             "gate": read_gate.frame_paths(root, runtime_state.worker_directory()), "files": files,
         },
         digests=digests, state=state, answer=answers, rehearsal=attempt.rehearsal,
+        query_worker_root=root if before is not None and not read_door.in_door() else None,
     )
     if answer.status == "fallback":
         raise Pass(answer.reason or "engine_gone")
+    if before is not None and read_door_search.commits(root) != before:
+        raise Pass("store_moved")
     attempt.timings["engine"] = (time.monotonic() - asked) * 1000
     if not answer.served:
         raise Pass(answer.reason or "engine_error")

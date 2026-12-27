@@ -233,7 +233,7 @@ impl Engine {
 
     fn attempt(&self, request: &Request, deadline: Instant, client: &Client, line: &Line) -> Reply {
         let refused = |reason, revision| Reply::refused(Some(request.id.clone()), reason, revision);
-        let admitted = match admit(request, deadline, &self.resident) {
+        let admitted = match admit(request, deadline, &self.resident, client) {
             Ok(admitted) => admitted,
             Err(reason) => return refused(reason, None),
         };
@@ -258,12 +258,12 @@ enum Admitted {
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
 /// shape the port renders, refuses here.
-fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
+fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>, client: &Client) -> Result<Admitted, Reason> {
     match request.op {
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
-        Op::Search => search::admit(request, resident).map(Admitted::Search),
-        Op::Recall => recall::admit(request).map(Admitted::Recall),
+        Op::Search => search::admit(request, resident, client).map(Admitted::Search),
+        Op::Recall => recall::admit(request, client).map(Admitted::Recall),
     }
 }
 

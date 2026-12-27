@@ -1240,6 +1240,17 @@ def test_the_list_of_collections_is_pythons_list(ask, vault_root, tmp_path, monk
         assert rows["Pilots"]["unreflected"] == 1 and rows["Harbor works"]["unreflected"] is None
         assert listed["unreadable_manifests"] and listed["legacy_trackers"]
 
+        # Missing one notification changes the count without changing any file the door could read.
+        from evermatter import due_state_queue, read_door_serve
+
+        with monkeypatch.context() as gap:
+            gap.setattr(due_state_queue, "lost", lambda _root: True)
+            missed = await python_query(client, {})
+            assert next(row for row in missed["collections"] if row["title"] == "Pilots")["unreflected"] is None
+            with pytest.raises(read_door_serve.Pass) as stopped:
+                read_door_serve._records_frame(vault_root, leaf({}), time.monotonic() + 1)
+            assert stopped.value.reason == "full_list"
+
         # The door's time ended before it had compared the notes with the rows.
         late = {"change": lambda state: {**state, "list": {**state["list"], "unreflected": None}}}
         assert await asker.agree({}, **late) == "deadline"
