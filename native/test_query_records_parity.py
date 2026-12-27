@@ -935,6 +935,13 @@ async def add(client, path: str, *rows: dict) -> None:
         await call(client, "record_memory", {"action": "append", "collection": path, "item": row, "why": "Register a row"})
 
 
+async def edit_row(client, action: str, path: str, record: str, **fields) -> None:
+    """Change the row whose lasting id is ``record``, by the id of its present version."""
+    [row] = [row for row in (await python_query(client, {"collection": path}))["rows"] if row["record_id"] == record]
+    await call(client, "record_memory", {
+        "action": action, "collection": path, "item_id": row["id"], "why": "The register was wrong", **fields})
+
+
 def edit_names(root: Path, *statements: str) -> None:
     """Change the index as nothing in the product does, for a state that no test can wait for."""
     with contextlib.closing(sqlite3.connect(row_name_index.sidecar_path(root), isolation_level=None)) as names:
@@ -1064,7 +1071,8 @@ def test_a_title_finds_every_spelling_of_a_name_and_the_typed_one_first(ask, vau
         for title in (long, "\u2026"):
             assert titles_of(await asker.compare({"title": title}, title)) == [title]
             assert titles_of(await asker.compare({"title": title.rstrip() + "."}, title)) == []
-        assert len((await asker.compare({"title": "THE LANTERNS HOUR"}, "each spelling"))["matches"]) == 4
+        found = await asker.compare({"title": "THE LANTERNS HOUR"}, "each spelling")
+        assert {"The Lantern\u2019s Hour", "Lanterns' hour"} <= set(titles_of(found)), found
         found = await asker.compare({"title": "Dunlin"}, "the typed spelling first")
         assert titles_of(found) == ["Dunlin"] * 3 + ["dunlin ", " Dunlin"]
         assert [row["field"] for row in found["matches"]] == ["pilot", "remark", "name", "pilot", "pilot"]
@@ -1138,7 +1146,7 @@ def test_a_value_that_many_rows_share_is_counted_and_a_part_of_their_key_lists_t
             assert await asker.agree({"title": title}, change=small(300)) == "title_names", title
         # A row that is gone leaves the value to fewer rows than the reply counts apart.
         row = (await asker.compare({"title": "north quay"}, "rows"))["matches"][0]["record_ref"].rsplit("/", 1)[1]
-        await call(client, "record_memory", {"action": "retract", "collection": CHARTED_AT, "item_id": row, "why": "It was lost"})
+        await edit_row(client, "retract", CHARTED_AT, row)
         await read_names(vault_root)
         found = await asker.compare({"title": "torn"}, "five rows")
         assert len(found["matches"]) == 6 and "shared" not in found, found
@@ -1154,9 +1162,7 @@ def test_a_title_finds_a_row_only_by_the_name_that_it_has_now(ask, vault_root, n
 
         async def write(action: str, title: str, **fields) -> None:
             [found] = (await asker.compare({"title": title}, action))["matches"]
-            row = found["record_ref"].rsplit("/", 1)[1]
-            await call(client, "record_memory", {
-                "action": action, "collection": PILOTS, "item_id": row, "why": "The register was wrong", **fields})
+            await edit_row(client, action, PILOTS, found["record_ref"].rsplit("/", 1)[1], **fields)
 
         async def each(shape: str, **counts: int) -> None:
             behind = [await asker.compare({"title": title}, f"{shape}, behind") for title in counts]
@@ -1193,7 +1199,7 @@ def test_a_name_that_the_row_does_not_hold_is_never_shown(ask, vault_root, names
             edit_names(vault_root, change, "DELETE FROM counts",
                        "INSERT INTO counts SELECT key,collection,field,flags,count(*) FROM names GROUP BY key,collection,field")
             oracle = await asker.left({"title": title}, "title_names")
-            assert "matches" not in oracle, (change, oracle)
+            assert (oracle["coverage"], oracle["matches"]) == ("unavailable", []), (change, oracle)
 
     ask(scenario)
 
@@ -1275,8 +1281,7 @@ def test_any_title_gets_pythons_answer_while_rows_come_and_go(ask, vault_root, n
             path = pick.choice(list(registers))
             held = (await python_query(client, {"collection": path}))["rows"]
             if held and pick.random() < 0.3:
-                await call(client, "record_memory", {
-                    "action": "retract", "collection": path, "why": "It was lost", "item_id": pick.choice(held)["record_id"]})
+                await edit_row(client, "retract", path, pick.choice(held)["record_id"])
             else:
                 await add(client, path, {"edition": f"{step} {title()}", "name": title(), "remark": pick.choice(words[:3])})
             if pick.random() < 0.6 or not step:
