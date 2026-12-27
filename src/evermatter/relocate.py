@@ -849,7 +849,7 @@ def _select(root: Path, raw: Sequence[str]) -> tuple[list[_Page], list[dict[str,
     Every memory ref among the names resolves over one identity census.
     """
     basis = note_types.Basis(root)
-    resolve = memory_refs.identifier_resolver_read_only(root, raw)
+    resolve = curation.page_resolver(root, raw)
     selected: list[_Page] = []
     refused: list[dict[str, str]] = []
     seen: set[str] = set()

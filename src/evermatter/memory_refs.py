@@ -1632,12 +1632,13 @@ def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
 
 
 def identifier_resolver_read_only(
-    vault_root: Path, values: Iterable[Any]
+    vault_root: Path, values: Iterable[Any], *, keep: Callable[[str], bool] | None = None
 ) -> Callable[[str], str]:
     """`resolve_identifier_read_only` for each of `values`, over one identity census.
 
     The memory refs among `values` resolve together (`paths_for_ids_read_only`), so naming many
     pages by ref costs one census instead of one per ref. Any other value resolves as before.
+    `keep` is a caller's view: a page that it leaves out neither answers for an ID nor counts.
     """
     root = Path(vault_root)
     ids = {
@@ -1650,7 +1651,7 @@ def identifier_resolver_read_only(
     def resolve(value: str) -> str:
         memory_id = parse_memory_ref(str(value or "").strip())
         if memory_id is not None and memory_id in owners:
-            return _one_owner(root, memory_id, list(owners[memory_id]))
+            return _one_owner(root, memory_id, [rel for rel in owners[memory_id] if keep is None or keep(rel)])
         return resolve_identifier_read_only(root, value)
 
     return resolve
@@ -2098,11 +2099,6 @@ def drift(vault_root: Path) -> list[dict[str, str]]:
 _T = TypeVar("_T")
 
 
-def not_found(exomem_id: str) -> ReferenceError:
-    """The error for an ID that no page holds, or none that the caller may know of."""
-    return ReferenceError("REFERENCE_NOT_FOUND", f"memory id not found: {exomem_id}")
-
-
 def _one_owner(vault_root: Path, exomem_id: str, rows: list[str]) -> str:
     """The one page that holds ``exomem_id``, or the error that says why there is not one.
 
@@ -2122,7 +2118,7 @@ def _one_owner(vault_root: Path, exomem_id: str, rows: list[str]) -> str:
             f"memory id {exomem_id} appears in {len(rows)} pages",
         )
     if not rows:
-        raise not_found(exomem_id)
+        raise ReferenceError("REFERENCE_NOT_FOUND", f"memory id not found: {exomem_id}")
     return rows[0]
 
 

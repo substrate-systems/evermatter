@@ -211,7 +211,7 @@ def test_refused_leaf_never_leaves_a_witness(vault: Path) -> None:
 
 
 def test_a_work_item_answers_an_id_that_the_caller_may_not_know_like_one_that_no_page_holds(vault: Path) -> None:
-    from evermatter import curation
+    from evermatter import curation, relocate
     from evermatter.governance.principal import request_scope
 
     held, free = (f"6f1f3a52-3c55-4d0b-9a53-00000000000{number}" for number in (1, 2))
@@ -227,6 +227,17 @@ def test_a_work_item_answers_an_id_that_the_caller_may_not_know_like_one_that_no
 
     assert answer(held) == answer(free)
     assert "Kept text." in curation.work_item(vault, refs=[f"evermatter://memory/{held}"])["pages"][0]["content"]
+    # A copy keeps the ID of its page. Two withheld pages answer like none, and a page that the caller may see like the only one.
+    page.with_name("copy.md").write_bytes(page.read_bytes())
+    assert answer(held) == answer(free)
+    seen = vault / "Knowledge Base/Notes/Insights/seen.md"
+    seen.write_text(page.read_text(encoding="utf-8").replace("Kept", "Seen"), encoding="utf-8")
+    ref = f"evermatter://memory/{held}"
+    with request_scope(RESTRICTED_WRITER):
+        assert [shown["path"] for shown in curation.work_item(vault, refs=[ref])["pages"]] == ["Knowledge Base/Notes/Insights/seen.md"]
+        assert relocate._select(vault, [ref])[1] == []
+    with pytest.raises(curation.CurationError, match="appears in 3 pages"):
+        curation.work_item(vault, refs=[ref])
 
 
 def test_work_item_refuses_an_ancestor_symlink_without_reading_external_bytes(

@@ -1529,22 +1529,22 @@ def _guarded_absent(vault_root: Path, path: str) -> bool:
         return False
 
 
+def page_resolver(vault_root: Path, names: Iterable[str]) -> Callable[[str], str]:
+    """The page that each of `names` names, over one identity census. An ID is answered as if each page withheld from
+    the caller were gone, also when a page that the caller may see has the same ID."""
+    from . import memory_refs
+
+    return memory_refs.identifier_resolver_read_only(vault_root, names, keep=_caller_view(Path(vault_root)))
+
+
 def _read_page(
     vault_root: Path, raw: str, *, resolve: Callable[[str], str] | None = None
 ) -> tuple[str, str]:
-    """The page `raw` names, read guarded. `resolve` is a caller's resolver over one identity
-    census for many names (`memory_refs.identifier_resolver_read_only`)."""
+    """The page `raw` names, read guarded. `resolve` is `page_resolver` over many names at once."""
     from . import memory_refs
 
     try:
-        path = (
-            resolve(raw)
-            if resolve is not None
-            else memory_refs.resolve_identifier_read_only(vault_root, raw)
-        )
-        named, keep = memory_refs.parse_memory_ref(str(raw).strip()), _caller_view(Path(vault_root))
-        if named is not None and keep is not None and not keep(path):
-            raise memory_refs.not_found(named)
+        path = (resolve or page_resolver(vault_root, [raw]))(raw)
     except memory_refs.ReferenceError as error:
         raise _error(error.code, error.reason) from error
     path = normalize_target_path(path, field="work_item.path")
