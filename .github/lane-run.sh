@@ -1,4 +1,4 @@
-SHARD=a
+SHARD=b
 set -uo pipefail
 
 MANIFEST=native/read-engine/Cargo.toml
