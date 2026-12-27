@@ -40,6 +40,7 @@ from .vault import (
     PreparedBinaryContent,
     batch_atomic_write,
     content_hash,
+    in_hidden_folder,
     read_guarded_bytes,
     read_guarded_text,
 )
@@ -592,13 +593,15 @@ def commit_scene_frames(
         # Read with the boundary held, so the binding names the sidecar bytes that publish with it.
         parent_sidecar_rel = f"{prepared.video_rel}.md"
         parent_source, parent_sidecar_guard = read_guarded_text(root, root / parent_sidecar_rel)
-        clip_replacements = (
-            catalog_publication.ClipMeasurementReplacement(
-                item_identity=parent_sidecar_rel,
-                content_hash=content_hash(parent_source),
-                samples=prepared.parent_clip_samples,
-            ),
-        )
+        # The catalogue holds no page of a hidden folder, so it takes no vectors for one.
+        if not in_hidden_folder(parent_sidecar_rel):
+            clip_replacements = (
+                catalog_publication.ClipMeasurementReplacement(
+                    item_identity=parent_sidecar_rel,
+                    content_hash=content_hash(parent_source),
+                    samples=prepared.parent_clip_samples,
+                ),
+            )
 
     def graph_replacement_provider():
         return graph_producer.replacements_for_planned_markdown(

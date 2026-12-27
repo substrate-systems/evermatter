@@ -1,20 +1,25 @@
 """Upkeep and explicit recovery at the hidden-folder boundary."""
 
+import hashlib
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import conftest
 import test_vault_store_read_write as read_write
 import test_vault_store_write_path as write_path
 from test_hidden_folders_stay_out_of_search import before_the_rule, found, save_page
 from test_managed_collections_migration import coordinator_url as coordinator_url
+from test_image_view import _photo
 from test_media_deletion_propagation import _FakeImg, _scene
 from test_original_fixity import DAMAGED, TRANSCRIPT, _offer, _stored
 from test_vault_store_mode import _record_id, _set_mode, _store
 
 from evermatter import (
-    audit, audit_fix, backfill, create_file, delete_file, eval_report, get_page, index_sync, lexstore,
-    media_worker, memory_refs, move_file, original_fixity, page_names, reconcile, scene_frames,
+    audit, audit_fix, backfill, create_file, delete_file, embeddings, eval_report, extract, get_page, index_sync,
+    lexstore, media_jobs, media_previews, media_worker, memory_refs, move_file, original_fixity, page_names, preserve,
+    reconcile, scene_frames,
 )
 from evermatter.collection_store import preview
 from evermatter.collection_store.writer import CollectionWriter
@@ -163,13 +168,36 @@ def test_deleting_a_video_takes_its_pictures(plain_vault, rel):
     assert not frames.exists() or not list(frames.iterdir())
 
 
-@pytest.mark.parametrize("rel", HIDDEN_VIDEOS)
-def test_processing_a_video_again_replaces_its_pictures(upkeep_vault, rel):
-    _video, frames = _pictured(upkeep_vault, rel, 5.0, 75.0)
+def _saved_medium(root: Path, category: str, filename: str, data: bytes, **options) -> media_worker._Job:
+    """Save a medium as a person does, and return the job that reads it."""
+    saved = preserve.preserve_bytes(root, scope="Field", category=category, filename=filename, data=data, **options)
+    assert f"/{category}/" in saved.path
+    return media_worker._Job(
+        binary_path=root / saved.path, sidecar_path=root / saved.sidecar_path,
+        media_type=extract.media_type_for(root / saved.path),
+    )
 
-    _pictured(upkeep_vault, rel, 9.0)
+
+@pytest.mark.parametrize("category", [".private", "Clips"])
+def test_processing_a_video_again_replaces_its_pictures(upkeep_vault, monkeypatch, category):
+    """The worker runs to its result: new pictures in any folder, but vectors only where search may look."""
+    root = upkeep_vault
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
+    vector = np.ones(embeddings.CLIP_DIM, dtype=np.float32)
+    monkeypatch.setattr(
+        embeddings, "embed_video_scenes", lambda _path: ([(9.0, vector)], [(_scene(9.0), _FakeImg())]),
+    )
+    job = replace(_saved_medium(root, category, "clip.mp4", b"video", text="A spoken line."), do_ocr=False, do_clip=True)
+    scene_frames.write_scene_frames(root, job.binary_path, [(_scene(at), _FakeImg()) for at in (5.0, 75.0)])
+    frames = scene_frames.frames_dir_for(job.binary_path)
+    assert len(list(frames.glob("*.jpg"))) == 2
+
+    media_worker.MediaWorker(root, execution_mode="inline")._process(job)
 
     assert [picture.name for picture in frames.glob("*.jpg")] == ["scene-000-t9000ms.jpg"]
+    indexed = embeddings.ClipIndex(root).has(job.binary_path.relative_to(root).as_posix())
+    assert indexed is (category == "Clips")
 
 
 def test_a_dot_named_videos_frame_pages_are_searched(upkeep_vault, request):
@@ -200,16 +228,49 @@ def test_a_dot_named_videos_orphan_pictures_leave_at_a_reconcile(plain_vault):
     assert not frames.exists() or not list(frames.iterdir())
 
 
-def test_a_medium_that_somebody_saves_in_a_hidden_folder_is_processed(plain_vault, monkeypatch):
-    """The start-up scans stay out of a hidden folder; a job that a save asks for does not."""
-    worker = media_worker.MediaWorker(plain_vault, execution_mode="inline")
-    picture = managed_root(plain_vault) / "Evidence/.private/picture.png"
-    queued = []
-    monkeypatch.setattr(worker._q, "put", queued.append)
+@pytest.mark.parametrize("category", [".private", "Memos"])
+def test_a_medium_that_somebody_saves_in_a_hidden_folder_is_processed(upkeep_vault, monkeypatch, category):
+    """The start-up scans stay out of a hidden folder; a job that a save asks for runs to its transcript."""
+    root = upkeep_vault
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setattr(extract, "extract_text", lambda *_args, **_options: extract.ExtractResult(
+        text="The quernstone turns.", media_type="audio", engine="faster-whisper:test",
+    ))
+    job = _saved_medium(root, category, "memo.mp3", b"recording")
 
-    worker.enqueue(binary_path=picture, sidecar_path=picture.with_name("picture.png.md"), media_type="image")
+    media_worker.MediaWorker(root, execution_mode="inline")._process(job)
 
-    assert [job.binary_path for job in queued] == [picture]
+    page = get_page.get_page(root, path=job.sidecar_path.relative_to(root).as_posix())
+    assert "The quernstone turns." in page.content
+    assert page.frontmatter["extracted_by"] == "faster-whisper:test"
+    assert bool(found(root, "quernstone")) is (category == "Memos")
+
+
+def test_a_page_that_the_owner_excluded_is_still_not_processed(plain_vault, monkeypatch):
+    """Only the hidden folder's own refusal is lifted for processing."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setattr(extract, "extract_text", lambda *_args, **_options: pytest.fail("an excluded file was read"))
+    job = _saved_medium(plain_vault, ".private", "memo.mp3", b"recording")
+    before = job.sidecar_path.read_bytes()
+    (managed_root(plain_vault) / "_access.yaml").write_text("excluded:\n  - Evidence/Field\n", encoding="utf-8")
+
+    media_worker.MediaWorker(plain_vault, execution_mode="inline")._process(job)
+
+    assert job.sidecar_path.read_bytes() == before
+
+
+def test_a_picture_that_somebody_saves_in_a_hidden_folder_gets_its_preview(plain_vault, monkeypatch):
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
+    picture = _photo(64, 48)
+    job = _saved_medium(plain_vault, ".private", "picture.jpg", picture)
+    digest = hashlib.sha256(picture).hexdigest()
+
+    assert media_previews.enqueue(plain_vault, job.binary_path, expected_sha256=digest)
+
+    claimed = media_jobs.MediaJobStore(plain_vault).claim_next()
+    assert claimed is not None
+    assert (claimed.binary_path, claimed.media_type) == (job.binary_path, media_jobs.PREVIEW_MEDIA_TYPE)
 
 
 def test_startup_media_scan_skips_hidden_sidecars(plain_vault, monkeypatch):
@@ -273,10 +334,13 @@ def test_the_managed_folders_own_name_is_not_judged(request, fixture):
 
 
 def test_only_its_path_opens_a_page_in_a_hidden_folder(upkeep_vault, request):
-    """Its id and its title opened it in the release before the rule, and a link to it counted as resolved."""
+    """Its id and its title opened it in the release before the rule, and a link to it counted as resolved.
+
+    A save stores a title that resolves as the path, which still works. Only a file that holds the bare title is left.
+    """
     root = upkeep_vault
     hidden = managed_join("Notes/.backup/Splice.md")
-    link = managed_join("Notes/Insights/Knots.md")
+    link, by_title = managed_join("Notes/Insights/Knots.md"), managed_join("Notes/Insights/Hitches.md")
 
     def opened(name: str) -> str | None:
         try:
@@ -286,7 +350,7 @@ def test_only_its_path_opens_a_page_in_a_hidden_folder(upkeep_vault, request):
 
     def unresolved() -> list[str]:
         report = audit.audit(root, categories=["broken_wikilink", "forward_reference"])
-        return [finding.category for finding in report.findings if finding.path == link]
+        return [finding.path for finding in report.findings if finding.path in (link, by_title)]
 
     with before_the_rule(root):
         save_page(root, hidden)
@@ -298,13 +362,17 @@ def test_only_its_path_opens_a_page_in_a_hidden_folder(upkeep_vault, request):
         ref = memory_refs.ref_from_markdown((root / hidden).read_text(encoding="utf-8"))
         assert ref
         before = [opened(name) for name in (hidden, "Splice", ref)], unresolved()
+        (root / by_title).write_text(
+            "---\ntype: insight\ntitle: Hitches\nstatus: active\ncreated: 2026-05-24\n---\n"
+            "# Hitches\n\n## Observations\n\n- [constraint] As in [[Splice]].\n", encoding="utf-8",
+        )
     if read.serves(root, link):
         writer = request.getfixturevalue("writer")
-        importer.Importer(root, run=lambda work: work(writer)).sweep()  # it drops the row of the release before
+        importer.Importer(root, run=lambda work: work(writer)).sweep()  # it drops the old row and takes in the new file
     after = [opened(name) for name in (hidden, "Splice", ref)], unresolved()
 
     assert before == ([hidden, hidden, hidden], [])
-    assert after[0] == [hidden, None, None] and len(after[1]) == 1
+    assert after == ([hidden, None, None], [by_title])
 
 
 @pytest.mark.parametrize(("target", "resolves"), [

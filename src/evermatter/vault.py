@@ -5921,12 +5921,20 @@ class DeferredGraphCompletion:
     """Graph handoff kept after a canonical deferred-completion batch.
 
     A store-mode commit has no checkpoint (``None``): its graph rows committed with its pages, so
-    the handoff names the paths and nothing is left to complete.
+    the handoff names the paths and nothing is left to complete. A file-mode batch below hidden
+    folders has none either: no index holds its pages.
     """
 
     replaced: tuple[Path, ...]
     checkpoint: GraphSyncCheckpoint | None
     predecessor: GraphSyncCheckpoint | None
+
+
+def _all_in_hidden_folders(vault_root: Path, writes: Iterable[PlannedWrite]) -> bool:
+    root = os.path.abspath(vault_root)
+    return all(
+        in_hidden_folder(Path(os.path.relpath(os.path.abspath(write.path), root)).as_posix()) for write in writes
+    )
 
 
 def _summarize_batch_targets(
@@ -7158,7 +7166,7 @@ def _batch_atomic_write_locked(
             if not defer_graph_completion:
                 graph_checkpoint_path = checkpoint_write.path
             graph_debt_checkpoint = checkpoint_write
-        elif defer_graph_completion:
+        elif defer_graph_completion and not _all_in_hidden_folders(vault_root, caller_writes):
             raise ValueError("defer_graph_completion requires graph-relevant writes")
     _require_distinct_destinations(writes)
     for write in writes:
@@ -7978,6 +7986,8 @@ def _batch_atomic_write_locked(
             deferred_checkpoint,
             deferred_predecessor,
         )
+    if defer_graph_completion:
+        return DeferredGraphCompletion(tuple(replaced), None, None)
     return [write.path for write in caller_writes]
 
 

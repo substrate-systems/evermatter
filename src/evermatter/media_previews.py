@@ -162,8 +162,8 @@ def _current_intent(
     if companion is None or digest is None or requested_digest(companion[1], relative) != digest:
         return None
     sidecar = vault / companion[0]
-    admitted = (recall_policy.is_recall_candidate(vault, sidecar) if companions is None
-                else recall_policy.admits_markdown_content(vault, companion[0], companion[2]))
+    admitted = (recall_policy.may_be_processed(vault, sidecar) if companions is None
+                else recall_policy.admits_markdown_content(vault, companion[0], companion[2], hidden=True))
     if not admitted:
         return None
     binding = originals.binary_binding(companion[1])

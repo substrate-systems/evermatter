@@ -1007,7 +1007,7 @@ class MediaWorker:
             else:
                 if self._store is not None:
                     self._store.complete_offload(job)
-        admitted = self._is_recall_admitted_media_sidecar(job.sidecar_path)
+        admitted = self._may_process_media_sidecar(job.sidecar_path)
         if not admitted and originals.available(self._vault_root, job.binary_path):  # a removal's transcript went with it, in the deletion fan-out
             self._discard_speech_progress(job)
         if not admitted and not job.do_offload:
@@ -1163,6 +1163,14 @@ class MediaWorker:
         self._complete_deferred_graph_completion(handoff, receipts, epoch_published=epoch_published)
         return True
 
+    def _may_process_media_sidecar(self, sidecar: Path) -> bool:
+        """Recheck that the page's media may be processed, and purge stale CLIP rows when it may not.
+
+        This holds in a hidden folder too. What feeds a search index asks `_is_recall_admitted_media_sidecar`.
+        """
+        return (recall_policy.may_be_processed(self._vault_root, sidecar)
+                or self._is_recall_admitted_media_sidecar(sidecar))
+
     def _is_recall_admitted_media_sidecar(self, sidecar: Path) -> bool:
         """Recheck semantic admission and purge stale CLIP rows when it is lost."""
         if recall_policy.is_recall_candidate(self._vault_root, sidecar):
@@ -1234,7 +1242,7 @@ class MediaWorker:
         # this check under mutation authority to close the compute-window race.
         from . import media_processing, media_store
 
-        if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+        if not self._may_process_media_sidecar(job.sidecar_path):
             return _ProcessOutcome(_COMPLETE)
         try:
             claimed_content, guard = read_guarded_text(self._vault_root, job.sidecar_path)
@@ -1926,7 +1934,7 @@ class MediaWorker:
 
     def _show_pending(self, job: _Job) -> bool:
         """`_present_pending` for a caller that holds the presentation boundary."""
-        if not job.sidecar_path.exists() or not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+        if not job.sidecar_path.exists() or not self._may_process_media_sidecar(job.sidecar_path):
             return True
         return preserve.update_sidecar_processing_pending(
             self._vault_root,
@@ -2183,7 +2191,7 @@ class MediaWorker:
                 payload=payload,
             )
         def commit():
-            if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+            if not self._may_process_media_sidecar(job.sidecar_path):
                 return _STOPPED
             try:
                 before, guard = read_guarded_text(self._vault_root, job.sidecar_path)
@@ -2390,7 +2398,7 @@ class MediaWorker:
         for _attempt in range(3):
 
             def commit():
-                if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+                if not self._may_process_media_sidecar(job.sidecar_path):
                     return _STOPPED
                 try:
                     before, guard = read_guarded_text(self._vault_root, job.sidecar_path)
@@ -2470,7 +2478,7 @@ class MediaWorker:
     def _publish_epoch_in_hold(self, handoff: DeferredGraphCompletion) -> bool:
         """Publish a committed batch's graph epoch inside the hold that committed it; True once published."""
         if handoff.checkpoint is None:
-            return True  # a store-mode commit carries its graph rows; no epoch is owed
+            return True  # a store-mode commit, or pages below a hidden folder; no epoch is owed
         try:
             return self._publish_deferred_epoch(handoff)
         except Exception:  # noqa: BLE001 - the pages are committed; the completion recovers the epoch
@@ -2538,8 +2546,12 @@ class MediaWorker:
         """Publish the epoch (unless the commit's own hold already did), then fan out the batch."""
         publication_intents = tuple(publication_intents)
         if token.checkpoint is None:
-            # A store-mode commit: the graph rows committed with the page, so no fan-out is owed.
+            # A store-mode commit has its graph rows, and no index holds a hidden folder's page: no fan-out is owed.
             deferred_index.clear_full_receipts(self._vault_root, receipts)
+            if publication_intents:
+                from . import file_watcher
+
+                file_watcher.finalize_publication_intents(publication_intents, succeeded=publication_intents)
             return True
         completed = False
         index_reports: list[object] = []
@@ -2632,15 +2644,19 @@ class MediaWorker:
         if not embeddings.clip_enabled():
             # A job queued before CLIP was turned off skips it, as the scan does.
             return False
-        if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
-            return False
         from . import face_scan, face_store, media_processing, media_store
 
         is_video = job.media_type == "video"
+        # A video in a hidden folder keeps only its scene pictures: no vector and no face of it feeds a search.
+        searchable = self._is_recall_admitted_media_sidecar(job.sidecar_path)
+        if not searchable and not (
+            is_video and scene_frames.scene_frames_enabled() and self._may_process_media_sidecar(job.sidecar_path)
+        ):
+            return False
         scene_pairs: list | None = None
         parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...] | None = None
         # The face step reads the pictures this step decodes: each video keyframe it embeds, or the image.
-        faces_on = face_store.active(self._vault_root)
+        faces_on = searchable and face_store.active(self._vault_root)
         keyframes: list[tuple[float, object]] | None = [] if faces_on and is_video else None
         faces = None
         expected_binary = self._identity(job)
@@ -2683,7 +2699,8 @@ class MediaWorker:
         persist_scene_frames = False
         face_page: tuple[str, float] | None = None
         with clip_guard:
-            if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+            searchable = self._is_recall_admitted_media_sidecar(job.sidecar_path)
+            if not searchable and not self._may_process_media_sidecar(job.sidecar_path):
                 return False
             if self._identity(job) != expected_binary:
                 log.warning(
@@ -2698,10 +2715,11 @@ class MediaWorker:
                 log.warning("CLIP skip %s: %s", job.binary_path.name, e)
                 return False
             if is_video:
-                self._clip_index.upsert_frames(rel, frames, mtime)
-                log.info("CLIP-indexed %s (%d keyframes)", job.binary_path.name, len(frames))
+                if searchable:
+                    self._clip_index.upsert_frames(rel, frames, mtime)
+                    log.info("CLIP-indexed %s (%d keyframes)", job.binary_path.name, len(frames))
                 persist_scene_frames = bool(scene_pairs)
-            else:
+            elif searchable:
                 self._clip_index.upsert(rel, vec, mtime)
                 log.info("CLIP-indexed %s", job.binary_path.name)
             face_page = (rel, mtime)
@@ -2773,7 +2791,7 @@ class MediaWorker:
         expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None,
     ) -> bool:
         """Whether the video and its sidecar are still the ones that the frames were decoded from."""
-        if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+        if not self._may_process_media_sidecar(job.sidecar_path):
             return False
         if expected_binary is not None and self._identity(job) != expected_binary:
             log.warning(
@@ -3809,7 +3827,7 @@ class MediaWorker:
         """Prepare one result's writes under the batch's hold; None leaves it pending for the next batch."""
         job = result.job
         replaces = _result_replaces(result)
-        if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+        if not self._may_process_media_sidecar(job.sidecar_path):
             return None
         before, guard = read_guarded_text(self._vault_root, job.sidecar_path)
         if _result_binary_identity(self._identity(job) or ((-1,) * 5, None)) != result.binary_identity:

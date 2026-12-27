@@ -40,7 +40,7 @@ Upkeep that searches the vault by itself (audit fixes, reconciliation, media and
 
 ### Requirement: Work On A Named File Goes On In A Hidden Folder
 
-Work on a file that a person or a governed page names SHALL go on in a hidden folder as in any other. An original there SHALL be checked and copied to the media store. A damaged or missing one SHALL be restored from its own copy. This restore is the one upkeep write to an original that stays, because it puts back the person's own bytes. Deleting a video or processing it again SHALL clear its earlier frames and their pages.
+Work on a file that a person or a governed page names SHALL go on in a hidden folder as in any other. An original there SHALL be checked and copied to the media store. A damaged or missing one SHALL be restored from its own copy. This restore is the one upkeep write to an original that stays, because it puts back the person's own bytes. Deleting a video with `delete_file` in file mode, or processing it again in either mode, SHALL clear its earlier frames and their pages.
 
 #### Scenario: A damaged original in a hidden folder
 
@@ -49,8 +49,14 @@ Work on a file that a person or a governed page names SHALL go on in a hidden fo
 
 #### Scenario: A video in a hidden folder is deleted
 
-- **WHEN** a person deletes a video in a hidden folder, or a video whose own name starts with a dot, and it has frames
+- **WHEN** a file-mode client deletes with `delete_file` a video in a hidden folder, or a video whose own name starts with a dot, and it has frames
 - **THEN** its frames and their pages leave with it
+
+#### Scenario: A medium in a hidden folder is processed
+
+- **WHEN** a person saves a recording in a hidden folder, or has a video there processed again
+- **THEN** the page of the recording receives its transcript, and the video's new pictures replace the earlier ones
+- **AND** no search finds the transcript or the pictures
 
 #### Scenario: An original in a hidden folder has its copy in the media store
 

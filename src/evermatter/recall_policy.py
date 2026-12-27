@@ -206,15 +206,27 @@ def is_recall_candidate(vault_root: Path, path: Path | str) -> bool:
     return _admitted_relative(vault_root, path, None) is not None
 
 
-def admits_markdown_content(vault_root: Path, path: Path | str, content: bytes) -> bool:
+def may_be_processed(vault_root: Path, path: Path | str) -> bool:
+    """Whether work that somebody asked for on the file of this page may run, apart from what search may find.
+
+    A hidden folder is out of search, but a file that a person or a governed page names there is still read. Every
+    other refusal of `is_recall_candidate` holds. Whatever feeds an index asks that function.
+    """
+    return _admitted_relative(vault_root, path, None, hidden=True) is not None
+
+
+def admits_markdown_content(
+    vault_root: Path, path: Path | str, content: bytes, *, hidden: bool = False
+) -> bool:
     """Apply recall policy to bytes a guarded canonical writer will publish.
 
     The writer proves the destination separately. This decision also works
     before creation or restoration, when no regular destination exists yet.
+    `hidden` answers for processing, as `may_be_processed` does.
     """
     root = Path(vault_root)
     rel = _vault_relative(root, path)
-    if rel is None or vault.in_hidden_folder(rel) or not access.is_indexable(root, rel):
+    if rel is None or (not hidden and vault.in_hidden_folder(rel)) or not access.is_indexable(root, rel):
         return False
     parts = rel.split("/")
     if _is_structured_alias(parts):
@@ -231,8 +243,12 @@ def _admitted_relative(
     path: Path | str,
     proven_directories: set[str] | None,
     held: Callable[[str], bool | None] | None = None,
+    *,
+    hidden: bool = False,
 ) -> str | None:
     """`is_recall_candidate`'s decision, as the admitted vault-relative path or None.
+
+    `hidden` admits the files of hidden folders too (`may_be_processed`).
 
     `proven_directories` holds the directories whose ancestry one pass has
     already proven (see `admitted_relative_paths`); None proves every ancestor.
@@ -257,7 +273,7 @@ def _admitted_relative(
         return rel if _stored_admits(root, rel, stored) else None
     # No walk enters a hidden folder. A row of its files is one that a release without that rule wrote: no read
     # serves it, and the reconcile's isolation census drops it.
-    if vault.in_hidden_folder(rel):
+    if not hidden and vault.in_hidden_folder(rel):
         return None
     # Validate the spelling we were handed before asking the OS to expand it.
     # That preserves the no-follow/reparse boundary while still allowing the
@@ -285,7 +301,7 @@ def _admitted_relative(
             )
         except (UnicodeError, ValueError, OSError, vault.PathGuardError):
             return None
-        return rel if admits_markdown_content(root, rel, data) else None
+        return rel if admits_markdown_content(root, rel, data, hidden=hidden) else None
     if not _indexable(root, rel):
         return None
     return rel
