@@ -56,7 +56,7 @@ ObserveOperation = Literal[
     "add", "insert", "update", "remove", "validate", "supersede", "assess", "embed", "move"
 ]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
-_FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}+|~{3,}+)(?P<info>.*)$")
+_FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _UPDATED_RE = re.compile(r"^updated:.*$", re.MULTILINE)
 _TAG_RE = re.compile(r"^[^\s#]{1,64}$")
 _ANCHOR_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$")

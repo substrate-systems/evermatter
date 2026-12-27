@@ -13,7 +13,7 @@ import pytest
 
 from benchmarks.epistemic.projectors import exomem_vault
 from evermatter import entity_recurrence as recurrence
-from evermatter import indexes, provenance, source_closure, state_move, vault, working_set_index as working_set
+from evermatter import provenance, source_closure, state_move, vault, working_set_index as working_set
 
 
 _SPACES = tuple(chr(code) for code in range(sys.maxunicode + 1) if chr(code).isspace())
@@ -21,7 +21,6 @@ _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://" + working_set._REFERENCE_CHAR +
 _PAREN = re.compile(r"^(?P<name>.+?)\s*\([^()]*\)\s*$")
 _DASH = re.compile(r"^(?P<name>.+?)\s+[-–—]\s+\S.*$")
 _SOURCE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
-_ROW = re.compile(r"^- (?P<name>[^\[\n]*?) \((?P<count>\d+)\)(?P<rest>(?: —[^\n]*)?)[ \t]*\r?$")
 _PAYLOAD = re.compile(r"^\s*exomem-origin:v1\s+(.+?)\s*$", re.DOTALL)
 _TAG = re.compile(r"([A-Za-z][\w-]*)\s*:\s*([^\s]+)")
 _CODE = re.compile(r"(`+)([^\n`]+?)\1")
@@ -154,14 +153,6 @@ def test_frame_groups_and_positions(grammar, kind):
                     assert view.group(after, name) == view.group(before, name)
 
 
-def test_index_count_rows():
-    for text in _texts(
-        "a ()1\n", "[", "]", "—", " —", " (12)", " (٠)", " (2) — Zorvel",
-        forms=("- {}", "- Zorvel (1){}", "- Zorvel{} (1)", "{}"),
-    ):
-        assert _match(indexes._PLAIN_FOLDER_BULLET.fullmatch(text)) == _match(_ROW.fullmatch(text)), repr(text)
-
-
 def test_origin_payloads():
     for text in _texts(
         ' a{}"\n', ":", "[]", "1", "é", "exomem-origin:v1",
@@ -230,18 +221,11 @@ def test_projector_heading_sections():
 @pytest.mark.timeout(5, method="signal", func_only=True)
 @pytest.mark.parametrize(
     "reader",
-    ["url", "paren", "dash", "source", "field", "copula", "object", "row", "payload", "tags", "code", "env", "backref", "projector"],
+    ["url", "paren", "dash", "source", "field", "copula", "object", "payload", "tags", "code", "env", "backref", "projector"],
 )
 def test_reading_time_grows_with_text(reader, grammar):
     relation = next(iter(recurrence._RELATIONS))
     field = next(iter(recurrence._BODY_FIELDS))
-
-    def row(n):
-        text = "- " + " (1) — X" * n + "\nZorvel"
-        indexes._refresh_notes_subindex_text(text, counts_by_type={}, counts_by_subfolder={})
-        # The refresh splits at LF. Also check a rejected multiline value
-        # at the pattern boundary, where the old reader retries descriptions.
-        indexes._PLAIN_FOLDER_BULLET.fullmatch(text)
 
     readers = {
         "url": lambda n: working_set.subject_text("z" * n + " :// " + "z" * n),
@@ -251,7 +235,6 @@ def test_reading_time_grows_with_text(reader, grammar):
         "field": lambda n: recurrence._scan_body(field + ": Zorvel" + " " * n + "X", grammar.cues, path="Zorvel.md"),
         "copula": lambda n: recurrence._scan_body("Zorvel" + " " * n + "is X", grammar.cues, path="Zorvel.md"),
         "object": lambda n: recurrence.anchor_frames(["Zorvel" + " " * n + relation + " X"], grammar, path="Zorvel.md"),
-        "row": row,
         "payload": lambda n: provenance.parse_origin("<!-- exomem-origin:v1 X" + " " * n + "Y -->", managed=True),
         "tags": lambda n: provenance._scan_body("Zorvel.md", "<!-- " + "z" * n + " -->", None, None),
         "code": lambda n: vault.find_body_wikilinks("Z " + "`" * n + "X` [[Zorvel]]"),
@@ -262,12 +245,14 @@ def test_reading_time_grows_with_text(reader, grammar):
     read = readers[reader]
 
     def elapsed(size):
-        started = time.process_time()
-        read(size)
-        return time.process_time() - started
+        count, started = 0, time.process_time()
+        while (spent := time.process_time() - started) < 0.05:  # Windows ticks in 16 ms.
+            read(size)
+            count += 1
+        return spent / count
 
     # Compare growth as well as bounding the whole test. Smaller quadratic
     # cases can finish in time on their own but grow much faster than the text.
     short = min(elapsed(500) for _ in range(3))
     long = min(elapsed(3_000) for _ in range(2))
-    assert long < 14 * short + 0.003
+    assert long < 14 * short

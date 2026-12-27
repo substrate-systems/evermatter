@@ -130,9 +130,10 @@ def test_replacing_found_links_is_sub() -> None:
 
 #: Scans that keep the pattern's own search, each with the reason that no page body can reach it.
 _BOUNDED_SCANS = {
-    # One `sources` entry of the frontmatter. It also refuses a target for an empty heading, which the
+    # One `sources` entry of the frontmatter, read block by block: each ends at its closing brackets, and the second
+    # alternative takes a target that failed as a whole. The first refuses a target for an empty heading, which the
     # linear walk would skip past.
-    ("entity_recurrence.py", r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]"),
+    ("entity_recurrence.py", r"\[\[([^\]|#]++)(?:#[^\]|]++)?(?:\|[^\]]++)?\]\]|\[\[[^\]|#]++(?:#[^\]|]*+)?"),
     # One wrapped line of the terminal pane.
     ("ask.py", r"\[\[[^\]]+\]\]"),
 }
