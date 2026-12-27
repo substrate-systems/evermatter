@@ -212,16 +212,21 @@ def test_a_file_whose_exclude_needs_its_metadata_stays_possible_at_the_other_pla
 
 
 @pytest.mark.parametrize("scopes_of", KERNEL.values(), ids=KERNEL)
-def test_an_exclude_keeps_its_one_place_and_follows_the_registry(root_vault: Path, scopes_of) -> None:
-    compiled = _policy(root_vault, paths=("Notes/Diary/**",), exclude_paths=("Notes/Diary/public/**",))
+@pytest.mark.parametrize("excludes", ["exclude_paths", "exclude_refs"])
+def test_an_exclude_follows_the_registry_only_in_a_scope_that_selects_both_folders(
+    root_vault: Path, scopes_of, excludes: str
+) -> None:
+    """Catches a folder that its own rule leaves open, and that the other place of the rule closes."""
+    values = ("Notes/Diary/public/**",) if excludes == "exclude_paths" else (NOTE,)
+    of_folder, of_all = (_policy(root_vault, paths=(paths,), **{excludes: values}) for paths in ("Notes/Diary/**", "**"))
 
-    def held() -> list[bool]:
+    def held(compiled: policy.Policy) -> list[bool]:
         return [SCOPE_ID in scopes_of(root_vault, page, compiled) for page in (NOTE, MOVED_NOTE)]
 
-    assert held() == [False, True]
+    assert (held(of_folder), held(of_all)) == ([False, False], [False, True])
     homes.registry_path(root_vault).write_text(HOMES_TEXT, encoding="utf-8")
     homes.load(root_vault)
-    assert held() == [True, False]
+    assert (held(of_folder), held(of_all)) == ([False, False], [True, False])
 
 
 def test_a_stored_file_and_its_page_each_join_the_scope_that_holds_the_file_at_the_other_place(root_vault: Path) -> None:
@@ -291,8 +296,9 @@ def test_a_change_of_the_homes_names_each_exclude_that_it_gives_another_folder(r
     _withhold(root_vault, paths='["Notes/Diary/**"]', exclude_paths=f'["{EXCLUDE}", "Notes/Insights/**", "Diary/a.md"]')
     added = {"upsert": {"diary": HOME}}
     opens = (
-        f"with this change the exclude `{EXCLUDE}` of the scope Insights lets out `Diary/public/**` and no longer "
-        "`Notes/Diary/public/**`; change it in _Governance/scopes/insights.yaml if that is not what you want"
+        f"with this change the exclude `{EXCLUDE}` of the scope Insights stands for `Diary/public/**` and no longer for "
+        "`Notes/Diary/public/**`, so a value that selects both folders, such as `**`, takes in the pages there; change "
+        "the scope in _Governance/scopes/insights.yaml if that is not what you want"
     )
     garden = {"label": "Garden", "attributes": {"folder": "Notes/Garden", "topics": ["plants"]}}
     first = _schema(root_vault, "save", proposal={"upsert": {"garden": garden}})
@@ -302,7 +308,7 @@ def test_a_change_of_the_homes_names_each_exclude_that_it_gives_another_folder(r
 
     assert [_moved(answer) for answer in (first, proposed, saved, renamed)] == [[], [opens], [opens], []]
     (back,) = _moved(restored)
-    assert "lets out `Notes/Diary/public/**` and no longer `Diary/public/**`" in back
+    assert "stands for `Notes/Diary/public/**` and no longer for `Diary/public/**`" in back
     # A compact answer drops the findings and keeps the warnings.
     assert [answer["warnings"] for answer in (saved, restored)] == [
         [f"SCOPE_EXCLUDE_MOVES: {detail}"] for detail in (opens, back)]

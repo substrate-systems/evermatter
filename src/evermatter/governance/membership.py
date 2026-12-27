@@ -316,14 +316,14 @@ def ref_selector_matches(
 def other_path_matches(
     patterns: tuple[str, ...], rel_path: str, reading: layout.Reading | None = None,
 ) -> bool:
-    """Whether a `paths` value in `patterns` selects `rel_path` at the place that its reading leaves out (`layout.other_places`)."""
+    """Whether a `paths` or `exclude_paths` value in `patterns` selects `rel_path` at the place that its reading leaves out (`layout.other_places`)."""
     return _globs_match(layout.other_places(patterns, reading), rel_path, reading)
 
 
 def other_ref_matches(
     values: tuple[str, ...], rel_path: str, reading: layout.Reading | None = None,
 ) -> bool:
-    """Whether a path form in a `refs` value list names `rel_path` at the place that its reading leaves out."""
+    """Whether a path form in a `refs` or `exclude_refs` value list names `rel_path` at the place that its reading leaves out."""
     return _refs_match(layout.other_places(values, reading), rel_path, reading)
 
 
@@ -432,8 +432,9 @@ def _other_place_scopes(
     That is the other place of a value `Notes/<X>/...` (`layout.other_places`) and, for a page that stayed in the folder
     that the vault was moved out of, each place that its old path names (`layout.former_places`). A caller adds them to a
     set that is complete without them. So the residual scope and every scope of the page stay, and one more can only
-    lower its level. An exclude lets a page out of a scope, so it keeps its one place. So does a scope that serves a read
-    view, which admits what is in it.
+    lower its level. An exclude that names the other place too keeps the page out of the addition, so a page that such a
+    scope lets out stays out when a registry changes. A scope that serves a read view admits what is in it, so it keeps
+    its one place.
     """
     if not policy.scopes or layout.reading_areas(reading) is None:
         return frozenset()
@@ -449,6 +450,8 @@ def _other_place_scopes(
     return frozenset(
         key for key, scope in policy.scopes.items()
         if (scope.paths or scope.refs) and scope.serves_view is None and holds(scope) and not excluded(scope)
+        and not other_path_matches(scope.exclude_paths, rel_path, reading)
+        and not other_ref_matches(scope.exclude_refs, rel_path, reading)
     )
 
 

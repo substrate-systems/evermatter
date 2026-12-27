@@ -795,9 +795,10 @@ def _refuse_owner_attributes(spec: RegistrySpec, delta: object) -> None:
 def _moved_excludes(root: Path, spec: RegistrySpec, before: Any, after: Any) -> list[dict[str, str]]:
     """A notice for each path exclude of a scope that the change from `before` to `after` gives another folder.
 
-    In a `root` vault an exclude `Notes/<X>/...` lets out the pages of `<X>/` while a registry names `<X>`, and of
-    `Notes/<X>/` while none does (`layout.read_selectors`). The notice names a scope, so it is for the owner only. It
-    never refuses the change: when another file cannot be read, it says that the excludes were not checked.
+    In a `root` vault an exclude `Notes/<X>/...` is read as `<X>/...` while a registry names `<X>`, and as written while
+    none does (`layout.read_selectors`). That decides what it lets out of a scope that selects both folders, such as
+    `**`. The notice names a scope, so it is for the owner only. It never refuses the change: when another file cannot
+    be read, it says that the excludes were not checked.
     """
     from .. import layout, vault
     from ..governance import egress, policy
@@ -842,8 +843,9 @@ def _moved_excludes(root: Path, spec: RegistrySpec, before: Any, after: Any) -> 
             "path": f"scopes.{scope.id}",
             "severity": "warning",
             "detail": (
-                f"with this change the exclude `{value}` of the scope {scope.name or scope.id} lets out `{now}` "
-                f"and no longer `{then}`; change it in {folder / scope.source} if that is not what you want"
+                f"with this change the exclude `{value}` of the scope {scope.name or scope.id} stands for `{now}` and "
+                f"no longer for `{then}`, so a value that selects both folders, such as `**`, takes in the pages "
+                f"there; change the scope in {folder / scope.source} if that is not what you want"
             ),
         }
         for scope, excludes in scopes
