@@ -84,7 +84,7 @@ def ask(vault, tmp_path, monkeypatch):
     monkeypatch.setattr(read_door_serve, "RECEIPT_SECONDS", 60)
     read_gate.publish(vault, SERVED)
     client_saves.publish(vault, [])
-    monkeypatch.setattr(DOOR, "link", SimpleNamespace(lease=read_gate.Lease(2, time.monotonic() + 60, SERVED[2])))
+    monkeypatch.setattr(DOOR, "link", SimpleNamespace(lease=read_gate.Lease(2, read_gate.boot_clock() + 60, SERVED[2])))
     ready = {command.name: command for command in commands.product_commands_for("mcp")}
     receipts, frames, attempts = [], [], []
     emit = egress.emit_boundary_receipt

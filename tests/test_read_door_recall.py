@@ -1261,7 +1261,7 @@ class Engine:
                     time.sleep(max(0, waits_ms + self.late_ms) / 1000)
                     told = {"id": frame["id"], "status": "served", "reply": self.reply, "records": [{"path": PAGE}],
                             "intents": []}
-                read_engine_client._send(sock, told)
+                read_engine_client._send(sock, read_engine_client._encoded(told))
 
     def close(self):
         self._listener.close()
