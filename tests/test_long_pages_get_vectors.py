@@ -55,6 +55,9 @@ KINDS = {
     "long statements with an emoji": "- [decision] " + "word " * 400 + "😀\n",
     "one line of single letters": "я " * 60,
     "one line of number signs": "## " * 60,
+    "relations with many targets": "## Decision\n- relations: " + "a: [[b]], " * 200 + "\n",
+    "relations with short targets": "## Decision\n- relations: " + "a," * 400 + "\n",
+    "a long Russian relation": "## Decision\n- relations: " + "слово" * 400 + "\n",
     "a Russian list with links": "- [decision] " + "слово " * 60 + "[[a]]\n",
     **{f"statements ended by {end!a}": "- [decision] a" + end for end in ("\r", "\r\n", "\v", "\x85", "\u2028")},
 }
@@ -242,6 +245,15 @@ def test_a_waiting_page_is_charged_for_the_text_it_keeps(tmp_path: Path) -> None
     rows = embeddings.ParentRows(replacement=None, unit=(state, none, 1.0), producer=None)
 
     assert vectors._rows_bytes(rows) >= 4 * len(state.body)
+
+
+def test_a_waiting_page_is_charged_for_the_sections_its_headings_keep(tmp_path: Path) -> None:
+    source = HEAD + "# A\n\n## B\n\n### C\n\n" + "word " * 1_000 + "\N{GRINNING FACE}\n"
+    _page, _chunks, state = cut(tmp_path, source)
+    none = np.zeros((0, WIDTH), dtype=np.float32)
+    rows = embeddings.ParentRows(replacement=None, unit=(state, none, 1.0), producer=None)
+
+    assert vectors._rows_bytes(rows) >= 4 * 6 * len("word " * 1_000)
 
 
 def test_a_file_in_slices_holds_one_array_and_keeps_the_order(monkeypatch: pytest.MonkeyPatch) -> None:

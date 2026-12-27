@@ -651,6 +651,7 @@ def _rows_bytes(rows: ParentRows) -> int:
         2 * (vectors.nbytes + unit_vectors.nbytes + text_bytes)
         + _STATEMENT_RECORD_BYTES * len(state.occurrences)
         + runtime_resources.text_in_memory(state.body)
+        + runtime_resources.sections_in_memory(state.body)
     )
 
 
