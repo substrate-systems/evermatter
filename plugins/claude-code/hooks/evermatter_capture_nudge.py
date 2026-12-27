@@ -1787,9 +1787,9 @@ FILE_CHECK = (
     "ticket alone keeps no file. Skip scratch, program code, secrets and files the user already had. Keep outside pages and "
     "papers that a conclusion cites too: save_source with the url. Tell the user which files could not be kept."
 )
-#: The same text when it lists documents that no report names: some of those are only notes.
-_OWN_FILE_CHECK = FILE_CHECK.replace("Keep each one that the work rests on", "Keep each finished result").replace(
-    "scratch, program code", "working notes, drafts, code")
+#: The same text with one more sentence, when it lists documents that no report names: some of those are only notes.
+_OWN_FILE_CHECK = FILE_CHECK.replace(
+    " Keep outside pages", " Of documents you wrote yourself, keep only finished results, no notes or drafts. Keep outside pages")
 #: What an own call can write for reading. No report points at such a file, so its format is the only sign.
 _DOCUMENTS = (".md", ".html", ".pdf", ".docx", ".odt", ".pptx")  # nosemgrep: ep-word-set -- a closed list of file formats, no vocabulary: no user adds one.
 #: Seconds after the process started. A look ends at the first, and at the second the hook answers without it: a client

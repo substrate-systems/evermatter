@@ -18,7 +18,8 @@ Tests come before the code they cover. Fixtures use invented people and work.
 ## 3. Real assistant
 
 - [x] 3.1 Add the four cases of D5 to `benchmarks/membench/outcome/incidents/cases/`.
-- [x] 3.2 Run them as D5 says and judge them by its marks. Each case met its mark. The runs came before the reminder got its last wording (D4): the sentence on own documents then replaced words of the text, and now it is added to it.
+- [x] 3.2 Run them as D5 says and judge them by its marks. Each case met its mark. After those runs the hook changed how it finds, orders and counts files, and the reminder got its last wording (D4).
+- [ ] 3.3 Repeat `notes-only` and `their-document` with the last wording, three runs each. The bytes of no note and of neither document may be stored.
 
 ## 4. Delivery
 
