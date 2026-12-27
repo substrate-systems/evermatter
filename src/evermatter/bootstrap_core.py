@@ -36,7 +36,7 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
             "relation_vocabulary",
             "source_taxonomy",
         ),
-        "the live registries by use and what is new; vocabulary_workflow; entity, relation and source rules",
+        "live registries by use, changes, vocabulary_workflow, life dates, entity, relation and source rules",
     ),
     "records_planning": (
         ("grounding", "records", "planning", "workflow_contracts"),
@@ -85,6 +85,8 @@ SECTION_ALIASES = {"entities": "vocabulary"}
 #: Where the core points for the live vocabulary. The core lists none of it: every
 #: registry is unbounded, so the core's size must not follow them.
 VOCABULARY_POINTER = "section=vocabulary"
+#: What it adds when the registry has life dates. The fields and their forms stay in that section.
+LIFE_DATES_POINTER = ", also for birthdays and ages"
 VOCABULARY_SECTION_MAX_BYTES = 11_900
 
 #: Keys the core carries verbatim from the reference payload.
@@ -234,10 +236,7 @@ def _routing(reference: dict) -> dict:
     # The graph-value benchmark's assistant-bootstrap probe requires the compact payload
     # to teach filter-only lookup; the full wording is `search_guidance` in `routing`.
     if "filter_only" in search.get("semantic_recall", {}):
-        routing["filter_only"] = (
-            "an empty query with filters is a filter-only lookup, most recent first, "
-            "not a text match"
-        )
+        routing["filter_only"] = "empty query with filters is a filter-only lookup, newest first"
     return routing
 
 
@@ -272,7 +271,8 @@ def _capture_semantics(reference: dict) -> dict:
     # The entity capture rule stays in section `vocabulary` (`entity_registry`), which `vocabulary`
     # names: the core keeps room for the `store` block that the MCP seam adds.
     if "vocabulary" in reference:
-        out["vocabulary"] = VOCABULARY_POINTER
+        dates = "life_dates" in reference.get("entity_registry", {})
+        out["vocabulary"] = VOCABULARY_POINTER + (LIFE_DATES_POINTER if dates else "")
     return out
 
 
