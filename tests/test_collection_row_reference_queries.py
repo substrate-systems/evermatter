@@ -311,7 +311,11 @@ def test_a_grouped_reply_that_fits_whole_needs_no_room_for_a_continuation(world,
 
     monkeypatch.setattr(reference_rows, "MAX_RESULT_BYTES", max(
         runtime.wire_bytes(whole), reference_rows._PAGE_RESERVE + runtime.wire_bytes({**whole, "rows": []})))
+    rendered = []
+    render = reference_rows._combined_row
+    monkeypatch.setattr(reference_rows, "_combined_row", lambda *args, **kwargs: rendered.append(1) or render(*args, **kwargs))
     assert run(world, query) == whole
+    assert len(rendered) == 2  # a second rendering would charge the visits of a row twice
 
 
 def test_a_continuation_resumes_and_stales_only_on_visible_changes(world):

@@ -439,7 +439,8 @@ class _Execution:
                 raise QueryError("QUERY_RESULT_TOO_LARGE")
             out.append(rendered)
             size += cost
-        if reason == "bytes" and used and (whole := self._whole(rows, render, ages, used)) is not None:
+        if reason == "bytes" and used and (
+                whole := self._whole(rows, [*out, rendered], render, ages, used)) is not None:
             return whole
         token = None
         if reason is not None:
@@ -454,13 +455,17 @@ class _Execution:
                 "truncated": reason is not None, "truncation_reason": reason,
                 **ages.mark(out, [row.row_id for row in rows[:len(out)]])}
 
-    def _whole(self, rows: list[_Row], render, ages, used: int) -> dict | None:
-        """The reply with every row, where all fit once no continuation needs room; else None."""
+    def _whole(self, rows: list[_Row], done: list[dict], render, ages, used: int) -> dict | None:
+        """The reply with every row, where all fit once no continuation needs room; else None.
+
+        ``done`` are the first rows as rendered: a second rendering would charge their visits again.
+        """
         if len(rows) > self.query.page.limit:
             return None
         out, size = [], used
-        for row in rows:
-            out.append(render(row))
+        for index, row in enumerate(rows):
+            # A copy, because the ages are written onto the row and a shorter page needs it without them.
+            out.append(dict(done[index]) if index < len(done) else render(row))
             size += wire_bytes(out[-1]) + 2 * (len(out) > 1)
             if size > MAX_RESULT_BYTES:
                 return None
