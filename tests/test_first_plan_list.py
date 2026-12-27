@@ -77,11 +77,19 @@ def test_a_write_that_breaks_off_leaves_no_half_a_list(tmp_path: Path, monkeypat
             raise OSError("no space")
         return whole(self, data, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_text", cut)
-    with pytest.raises(OSError, match="no space"):
-        init.init_vault(root)
-
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", cut)
+        with pytest.raises(OSError, match="no space"):
+            init.init_vault(root)
     assert _lists(root) == []
+
+    init.init_vault(root, force=True)
+    layout.bind(root)
+    example = structured_collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
+    path = (managed_root(root) / "Planning/Inbox/_collection.md").relative_to(root).as_posix()
+    text, _ = structured_collections.assign_missing_id(example)
+    planning.create_collection(root, path, text, why="The person makes the list that the first init could not.")
+    assert _lists(root) == ["Planning/Inbox/_collection.md"]
 
 
 def test_only_the_first_list_says_that_its_plans_are_the_owners(tmp_path: Path) -> None:

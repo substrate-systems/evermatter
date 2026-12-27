@@ -663,11 +663,17 @@ def write_first_collection(vault_root: Path) -> Path:
     text, _ = collections.assign_missing_id(example)
     manifest = collections.parse_manifest_bytes(root, relative, text.encode("utf-8"))
     path = root / relative
-    (root / manifest.storage.source).mkdir(parents=True, exist_ok=True)
-    # Whole or not at all: a repeated init leaves an existing folder alone, so it could not mend half a list.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Whole or not at all, and before the items folder: a repeated init does not mend half a list, and a leftover
+    # items folder would refuse the list that a person then creates here.
     partial = path.with_name(f"{path.name}.partial")
-    partial.write_text(_with_default_scaffold(text, manifest, vault_root=root), encoding="utf-8", newline="\n")
-    partial.replace(path)
+    try:
+        partial.write_text(_with_default_scaffold(text, manifest, vault_root=root), encoding="utf-8", newline="\n")
+        partial.replace(path)
+    except OSError:
+        partial.unlink(missing_ok=True)
+        raise
+    (root / manifest.storage.source).mkdir(parents=True, exist_ok=True)
     return path
 
 
