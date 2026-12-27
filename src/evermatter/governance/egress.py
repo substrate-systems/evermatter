@@ -10749,6 +10749,7 @@ _OPENED_LINK = re.compile(r"\[\[([^\[\]|#\n]*)")
 _WRITTEN = re.compile(r"\S")
 #: A run of the characters that a file name without spaces or signs is made of.
 _NAME_RUN = re.compile(r"[\w.%-]+")
+_NAME_GOES_ON = re.compile(r"[\w/%-]")
 _BRACKET_OR_CUT = re.compile(r"[\[\]\n\u2026]|\.\.\.")
 #: A character that every reference outside an ordered item key holds, whatever form it is written in.
 _REFERENCE_MARK = re.compile(rf"[\[\]/\\=]|{_ENCODED.pattern}", re.IGNORECASE)
@@ -10878,23 +10879,40 @@ def _marked(text: str, blocked: Sequence[tuple[int, int]]) -> str:
 
 def _name_spans(text: str, names: Collection[str]) -> Iterator[tuple[int, int]]:
     """Each place where `text` writes one of `names` that is no part of a longer name or path."""
-    plain = {name for name in names if _NAME_RUN.fullmatch(name)}
-    lengths = sorted({len(name) for name in plain})
-    # A name of these characters can only start a run of them, so one walk finds them all.
-    for run in _NAME_RUN.finditer(text) if plain else ():
+    # A name can only start where a run of these characters starts, so one walk finds each name that starts with one.
+    heads: dict[str, set[int]] = {}
+    plain, others = set(), []
+    for name in names:
+        head = _NAME_RUN.match(name)
+        if head is None:
+            others.append(name)
+        elif head.end() == len(name):
+            plain.add(len(name))
+        else:
+            heads.setdefault(head.group(), set()).add(len(name))
+    lengths = sorted(plain)
+    ends: dict[str, int] = {}
+    for run in _NAME_RUN.finditer(text) if lengths or heads else ():
         start, end = run.span()
-        if text.startswith("/", start - 1) and start:
+        if start and text[start - 1] == "/":
             continue
         for length in lengths:
             stop = start + length
             if stop > end or stop == end and text.startswith("/", end):
                 break
-            if (stop == end or text[stop] == ".") and text[start:stop] in plain:
+            if (stop == end or text[stop] == ".") and text[start:stop] in names:
                 yield start, stop
-    for name in names:
-        if name not in plain:
-            for match in re.finditer(rf"(?<![\w./%-]){re.escape(name)}(?![\w/%-])", text):
-                yield match.span()
+        for length in heads.get(run.group(), ()):
+            stop = start + length
+            name = text[start:stop]
+            # Two places of one name do not overlap, as in a search for it.
+            if (stop <= len(text) and name in names and start >= ends.get(name, 0)
+                    and _NAME_GOES_ON.match(text, stop) is None):
+                ends[name] = stop
+                yield start, stop
+    for name in others:
+        for match in re.finditer(rf"(?<![\w./%-]){re.escape(name)}(?![\w/%-])", text):
+            yield match.span()
 
 
 class _ArtifactReferenceGate:
