@@ -80,7 +80,6 @@ from .mutation_terminal import (
     LeafWarning,
     ResponseDetail,
     _CanonicalRequestReplay,
-    answers_for_its_files,
     as_replay,
     committed_terminal,
     files_already_stored,
@@ -92,12 +91,12 @@ from .mutation_terminal import (
     project_terminal,
     replayed_terminal,
     reused_capture_terminal,
-    says_what_it_left_out,
     settled_media_terminal,
     split_response_detail,
     unapplied_projection,
     valid_collection_receipt,
     valid_structured_files_receipt,
+    whole_landing,
     with_fast_acknowledgement,
     with_leaf_index_observed,
     with_unavailable_worker_advice,
@@ -5316,6 +5315,9 @@ class IdempotencyStore:
                 if effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL):
                     return "partial", project_terminal(stored)
                 if effect is WriteEffect.NO_WRITE:
+                    # An explicitly satisfied edit can settle an identical kept call.
+                    if whole_landing(None, stored, committed=False):
+                        return "applied", project_terminal(stored)
                     return "uncommitted", None
         return "unknown", None
 
@@ -9687,17 +9689,14 @@ class LeaseManager:
         # A legacy result and a Records replay can omit commit evidence from their public
         # projection.
         effect = _write_effect(stored_result)
-        already_stored = files_already_stored(stored_result) if effect is WriteEffect.NO_WRITE else None
-        left_out = left_input_out(stored_result)
-        answered = has_save_reply(stored_result)
-        if resend_commit is not None:
-            # A kept save closes only with its whole input: a text that the reply does not account for stays with it.
-            resend_commit.complete = effect is WriteEffect.COMPLETE and not left_out
-            if resend_commit.complete and not answered:
-                from .commands import save_custody
+        from . import write_intake_kept
 
-                custody = save_custody(command, kwargs)
-                resend_commit.complete = custody is not None and not (custody.omits_parts or custody.finds_copies)
+        custody, files = write_intake_kept.save_requirements(command, kwargs)
+        whole = whole_landing(custody, stored_result, committed=effect is WriteEffect.COMPLETE,
+                              files=files, full_reply=True)
+        already_stored = files_already_stored(stored_result) if whole and effect is WriteEffect.NO_WRITE else None
+        if resend_commit is not None:
+            resend_commit.complete = whole and already_stored is None
             if isinstance(stored_result, Mapping) and stored_result.get("replayed") is True:
                 # The save landed when its claim says so. Without that time, only the sweep settles its rows.
                 standing = self.idempotency.landed([resend_commit.claim]) if resend_commit.claim else {}
@@ -9710,13 +9709,10 @@ class LeaseManager:
             from . import write_intake_pins
 
             redeeming.effect = effect
-            redeeming.already_stored = already_stored
+            redeeming.whole = whole
             redeeming.stored = write_intake_pins.all_bytes(write_intake_pins.stored_contents())
-            # The compact reply omits the relations that the page was saved without.
-            if left_out:
+            if not whole and left_input_out(stored_result):
                 redeeming.left_out = result["leaf_result"] if is_canonical_terminal(result) else result
-            redeeming.answered = answered
-            redeeming.answered_files = answered and answers_for_its_files(stored_result)
         if not worker_terminal:
             return present(result)
         committed = (
@@ -11646,31 +11642,14 @@ def _busy_write_intake(
         A save that wrote nothing, because the vault held all of it already, closes the rows that kept it too.
         The reply tells the agent once when an earlier attempt of the same save may have added its content already.
         """
-        from . import write_intake, write_intake_kept, write_intake_pins
-        from .commands import save_custody
+        from . import write_intake, write_intake_kept
 
         queued = result.get("queued_write") if isinstance(result, Mapping) else None
         committed = proof.complete
-        if isinstance(queued, Mapping) and not committed:
-            committed = (
-                admission is not None
-                and queued.get("status") == write_intake.COMMITTED
-                and result.get("committed", True) is True
-                and unapplied_projection(result.get("unapplied")) is None
-                and not left_input_out(result)
-            )
-            if committed:
-                leaf = _leaf_arguments(kwargs)
-                custody = save_custody(command, leaf)
-                # The receipt may have lost the full reply that names omitted parts.
-                if custody is None or custody.omits_parts:
-                    committed = False
-                elif custody.finds_copies:
-                    declared = write_intake_pins.parameters(command.name, "leaf", None)
-                    if write_intake_pins.files_sent(leaf, declared):
-                        committed = answers_for_its_files(result)
-                    else:
-                        committed = says_what_it_left_out(result)
+        if isinstance(queued, Mapping) and not committed and admission is not None:
+            custody, files = write_intake_kept.save_requirements(command, _leaf_arguments(kwargs))
+            committed = queued.get("status") == write_intake.COMMITTED and whole_landing(
+                custody, result, committed=result.get("committed", True) is True, files=files, receipt=True)
         if injected and (committed or proof.already_stored is not None):
             closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
                                                      result if isinstance(result, Mapping) else None,

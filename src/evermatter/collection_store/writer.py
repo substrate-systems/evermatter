@@ -3614,7 +3614,11 @@ class CollectionWriter:
                 raise collections.CollectionError("RECORD_ID_CONFLICT", "record key already exists")
             if existing is not None:
                 insert = self.connection.execute(
-                    "SELECT t.transition_id FROM audit_effects e JOIN txns t ON t.txn_id = e.txn_id WHERE e.row_id = ? AND (e.effect = 'insert' OR (e.effect = 'resume' AND e.version_before IS NULL)) ORDER BY e.txn_id DESC LIMIT 1",
+                    "SELECT t.transition_id, v.effective_at FROM audit_effects e "
+                    "JOIN txns t ON t.txn_id = e.txn_id "
+                    "LEFT JOIN version_effective v ON v.row_id = e.row_id AND v.row_version = e.version_after "
+                    "WHERE e.row_id = ? AND (e.effect = 'insert' OR (e.effect = 'resume' AND e.version_before IS NULL)) "
+                    "ORDER BY e.txn_id DESC LIMIT 1",
                     (existing["row_id"],),
                 ).fetchone()
                 if existing["payload_hash"] != payload or insert is None:
@@ -3634,6 +3638,10 @@ class CollectionWriter:
                     outcome="replayed",
                     audit_correlation=insert[0],
                 )
+                if write.stated and write.effective.text != insert[1]:
+                    result["input_omitted"] = ["effective_at"]
+                    result["warnings"] = [f"The supplied effective_at ({write.effective.text}) was not recorded. "
+                                          "The earlier row kept its effective time."]
                 self._precommit(manifest)
                 if delivery_guard:
                     self._recheck_guard(delivery_guard)

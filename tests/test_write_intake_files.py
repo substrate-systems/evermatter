@@ -1138,9 +1138,11 @@ def test_a_queued_answer_that_cannot_name_what_was_left_out_keeps_the_row_of_the
                 with library_scope():
                     commands.op_capture_source(vault, source_schema, **call, why_captured=earlier)
             allow_apply.set()
-            _wait_for_state(vault, queued, "applied")
-            # The queued save itself closes the row where it saved everything as new.
-            assert closes or _open(vault, ref)
+            state = "applied" if closes else "failed"
+            settled = _wait_for_state(vault, queued, state)
+            if not closes:
+                assert settled["error"]["code"] == write_intake.INCOMPLETE_SAVE
+                assert settled["arguments"] and _open(vault, ref)
             if answer == "from-the-index":
                 monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
 
@@ -1148,7 +1150,8 @@ def test_a_queued_answer_that_cannot_name_what_was_left_out_keeps_the_row_of_the
     finally:
         write_intake.stop(vault)
 
-    assert reply["queued_write"] == {"ref": queued, "state": "applied", "status": "committed"}, reply
+    status = "committed" if closes else "failed"
+    assert reply["queued_write"] == {"ref": queued, "state": state, "status": status}, reply
     assert _open(vault, ref) is not closes, reply
 
 

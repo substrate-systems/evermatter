@@ -172,6 +172,8 @@ def _values(custody: Custody, leaf: Mapping[str, Any]) -> dict[str, Any]:
     """The values that a call saves, by name. Each row field and each value of a page edit stands on its own."""
     # A page is found by its path alone. Its unit still selects a place even when it also checks a version.
     target = [("path",)] if custody.names_a_page else [*custody.target]
+    if custody.names_itself is not None:
+        target = [path for path in target if path != (custody.names_itself,)]
     if custody.binding == "relation_review":
         target.append(("item_id",))  # another name of the same suggestion (`write_intake_target`)
     versions = (guard.path for guard in custody.guard if guard.path not in custody.target)

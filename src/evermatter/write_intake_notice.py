@@ -294,7 +294,7 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     A compact recall leaves out the `offer` to dismiss, and the `refusal` and the `step` where they have no room.
     `below` says that the refusal's words stand in the notice's last line, not in this one.
     """
-    from .write_intake import _KEPT_CHECK
+    from .write_intake import _KEPT_CHECK, INCOMPLETE_SAVE
     from .write_intake_settle import DISMISSAL_OFFER, unknown_step
 
     what = f'"{save.label}"' if save.label else "a save with no title"
@@ -312,7 +312,7 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     reason = " ".join((save.remediation or "").split())
     if not reason or len(reason) > _REMEDIATION_CHARS:
         reason = "Evermatter refused it; the diagnostics line below has its words." if below else _NO_REASON
-    if not save.queued:
+    if not save.queued or save.code == INCOMPLETE_SAVE:
         fix = ""
     elif save.later:
         # A later save of the same target already answered this failure, so correcting and sending it

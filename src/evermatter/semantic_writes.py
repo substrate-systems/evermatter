@@ -1170,6 +1170,8 @@ class CreationCommit:
             value["after_hash"] = self.after_hash
         if self.advice_slot is not None:
             value[write_advice.SLOT_KEY] = self.advice_slot
+        if self.ignored_review_fields:
+            value["input_omitted"] = list(self.ignored_review_fields)
         return value
 
 
@@ -1347,6 +1349,8 @@ class ExistingCommit:
             value["after_hash"] = self.after_hash
         if self.advice_slot is not None:
             value[write_advice.SLOT_KEY] = self.advice_slot
+        if self.ignored_review_fields:
+            value["input_omitted"] = list(self.ignored_review_fields)
         return value
 
 
