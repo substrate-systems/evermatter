@@ -1,4 +1,5 @@
-"""A local stand-in for Substrate's address that answers for a connection, over the TLS identity of the `origin` fixture."""
+"""A local stand-in for Substrate's address that answers for a connection, over the TLS identity of the `origin` fixture,
+and a local socket for the broker that asks it."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import uvicorn
 
 LIVE_ID, OTHER_ID = "A" * 43, "b-_" + "C" * 40
 
@@ -67,3 +70,20 @@ def substrate_server(certificate: Path, key: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+@contextlib.contextmanager
+def broker_server(app):
+    """Serve the broker's ASGI app on a local port, and give that port."""
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", access_log=False))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert server.started, "the broker did not start"
+    try:
+        yield server.servers[0].sockets[0].getsockname()[1]
+    finally:
+        server.should_exit = True
+        thread.join(5)

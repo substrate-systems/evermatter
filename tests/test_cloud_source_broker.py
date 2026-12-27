@@ -51,15 +51,7 @@ def substrate(origin, tmp_path):
 
 
 @pytest.fixture
-def on_for_cloud(origin, monkeypatch):
-    """The source is on in the hosted column, as the shipped row is once the cells can use it."""
-    rows = tuple(dataclasses.replace(row, deployments=(("personal", "on"), ("hosted", "on"), ("business", "off")))
-                 for row in connected_sources.rows())
-    monkeypatch.setattr(connected_sources, "rows", lambda: rows)
-
-
-@pytest.fixture
-def start(substrate, on_for_cloud, gateway, monkeypatch):
+def start(substrate, gateway, monkeypatch):
     started = []
 
     def broker(switch=EVERY_CELL, *, address: str | None = None, own: dict[str, str] | None = None):

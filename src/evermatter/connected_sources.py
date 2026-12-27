@@ -15,7 +15,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
-from . import link_providers
+from . import cloud_address, link_providers
 from .vocabulary import registry
 
 if TYPE_CHECKING:
@@ -37,15 +37,19 @@ _OWNER_ONLY_COLUMNS = ("personal",)
 _COMMON = {"role", "credential", "url", "deployments", "reason", "max_bytes", "wait_header"}
 #: Only a source paces its requests: it sends several in one call, and a delivery sends one.
 _SOURCE = _COMMON | {"interval_ms", "account", "cursor", "page", "overlap_seconds", "max_pages", "collection", "import",
-                     "count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership"}
+                     "count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership",
+                     "cloud_cadence_seconds"}
 #: The source attributes a row may leave out.
 # nosemgrep: ep-word-set -- closed attribute names of the pack's row schema
-_SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership"})
+_SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership",
+                              "cloud_cadence_seconds"})
 #: The importer formats whose rows are JSON objects, which the row's own import mapping reads (`export`).
 # nosemgrep: ep-word-set -- a closed subset of the importer's own formats
 _EXPORT_FORMATS = ("ndjson", "json-array")
 #: The longest duplicate window a row may name: a day.
 MAX_DUPLICATE_WINDOW_SECONDS = 86_400
+#: The shortest and the longest cadence a row may name for Cloud.
+CLOUD_CADENCE_BOUNDS = (15 * 60, 30 * 86_400)
 _DESTINATION = _COMMON | {"request", "item_keys", "max_items", "answer", "cloud_limits"}
 #: The largest answer a row may allow the service to read in memory.
 MAX_ROW_BYTES = 16 * 1024 * 1024
@@ -87,6 +91,14 @@ class CloudLimits:
 
 
 @dataclass(frozen=True, slots=True)
+class CloudCadence:
+    """How often a source's schedule runs on Cloud, where every cell shares the provider's pace."""
+
+    default: int
+    least: int
+
+
+@dataclass(frozen=True, slots=True)
 class Provider:
     key: str
     label: str
@@ -125,6 +137,8 @@ class Provider:
     duplicates: Duplicates | None = None
     #: How a caller proves on Cloud that the account is theirs (`OWNERSHIPS`); "" for a row that is off there.
     ownership: str = ""
+    #: The cadences of a schedule on Cloud; None for a row that is off there.
+    cloud_cadence: CloudCadence | None = None
     # A destination row's attributes.
     request: Mapping[str, str] | None = None
     item_keys: tuple[str, ...] = ()
@@ -213,10 +227,12 @@ def _row(entry: registry.Entry) -> Provider:
         raise _invalid(key, "a row that is off in a column gives its reason")
     if "ownership" in attributes and attributes["ownership"] not in OWNERSHIPS:
         raise _invalid(key, f"ownership must be one of {', '.join(OWNERSHIPS)}")
-    if role == "source" and "ownership" not in attributes and any(
-            _state_on_for_cloud(state, column) for column, state in states.items()):
-        # A shared service would fetch any account a caller names: a source needs an ownership proof first.
-        raise _invalid(key, "a source that is on for Cloud names its ownership")
+    if role == "source" and any(_state_on_for_cloud(state, column) for column, state in states.items()):
+        if "ownership" not in attributes:
+            # A shared service would fetch any account a caller names: a source needs an ownership proof first.
+            raise _invalid(key, "a source that is on for Cloud names its ownership")
+        if "cloud_cadence_seconds" not in attributes:
+            raise _invalid(key, "a source that is on for Cloud names its cloud_cadence_seconds")
     common = dict(
         key=key, label=entry.label or key, role=role, url=url, host=template.hostname, port=template.port or 443,
         deployments=tuple((column, states[column]) for column in link_providers.COLUMNS), reason=reason,
@@ -273,7 +289,20 @@ def _source(key: str, attributes: Mapping[str, Any], common: dict[str, Any]) -> 
         item_schema=schema, import_spec=spec, export_spec=export,
         indexes=collection.get("indexes"), rollups=collection.get("rollups"),
         duplicates=_duplicates(key, attributes, fields), ownership=attributes.get("ownership", ""),
+        cloud_cadence=_cloud_cadence(key, attributes.get("cloud_cadence_seconds")),
     )
+
+
+def _cloud_cadence(key: str, raw: Any) -> CloudCadence | None:
+    """A source row's cadences on Cloud: the one a schedule takes when it names none, and the shortest."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping) or set(raw) != {"default", "least"}:
+        raise _invalid(key, "cloud_cadence_seconds names exactly default, least")
+    cadence = CloudCadence(*(_whole(key, raw, name, *CLOUD_CADENCE_BOUNDS) for name in ("default", "least")))
+    if cadence.default < cadence.least:
+        raise _invalid(key, "cloud_cadence_seconds.default is at least least")
+    return cadence
 
 
 def _query_shape(key: str, schema: Mapping[str, Any], indexes: Any, rollups: Any) -> None:
@@ -464,10 +493,12 @@ def contract(role: str) -> dict[str, Any]:
             continue
         entry: dict[str, Any] = {"provider": row.key, "name": row.label, "available_here": on_here(row)}
         if entry["available_here"] and through_broker():
-            # The cell cannot see the platform's switch, so the agent hears of it before it offers a delivery.
+            # The cell cannot see the platform's switch, so the agent hears of it before it offers the provider.
             entry["condition"] = "The platform switches this provider on for each vault. A refused call sends nothing."
         if role == "source":
             entry.update({"account": row.account, "collection": row.collection_title})
+            if through_broker() and row.ownership:
+                entry["connect_at"] = cloud_address.HOME_URL
             if row.export_spec is not None:
                 entry["export_mapping"] = row.export_spec["name"]
             if row.duplicates is not None:

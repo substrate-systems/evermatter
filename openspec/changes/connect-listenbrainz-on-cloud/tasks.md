@@ -16,15 +16,15 @@
 
 ## 3. The cell
 
-- [ ] 3.1 Add the `ownership` attribute with its one value `home_connection`, the Cloud cadences and their loader rules, and switch the row's `hosted` column on.
-- [ ] 3.2 On Cloud, a call with `schedule` saves it as due now and returns before any fetch. Refresh through the broker, keep the identifier with the schedule, and refuse with the address in Home. Prove that an export holds no identifier.
-- [ ] 3.3 Take the new name when the broker's answer carries the recorded one as confirmed. Make a collection that Home asked for without the mark of an automatic one.
-- [ ] 3.4 Run a schedule again after a wait or a cut that the broker named, and after a minute when the run's own time ended. Stop it when the connection ended or the account is unknown, and start it again with a new connection. Test that a personal server keeps its waits.
-- [ ] 3.5 Test a restore of the same cell with an old identifier and with a pending import.
+- [x] 3.1 Add the `ownership` attribute with its one value `home_connection`, the Cloud cadences and their loader rules, and switch the row's `hosted` column on.
+- [x] 3.2 On Cloud, a call with `schedule` saves it as due now and returns before any fetch. Refresh through the broker, keep the identifier with the schedule, and refuse with the address in Home. Prove that an export holds no identifier.
+- [x] 3.3 Take the new name when the broker's answer carries the recorded one as confirmed. Make a collection that Home asked for without the mark of an automatic one.
+- [x] 3.4 Run a schedule again after a wait or a cut that the broker named, and after a minute when the run's own time ended. Stop it when the connection ended or the account is unknown, and start it again with a new connection. Test that a personal server keeps its waits.
+- [x] 3.5 Test a restore of the same cell with an old identifier and with a pending import.
 
 ## 4. Text and live
 
-- [ ] 4.1 Describe the connection in `docs/cloud-security-model.md` and in the runbook, and add a user note.
+- [x] 4.1 Describe the connection in `docs/cloud-security-model.md` and in the runbook, and add a user note.
 - [ ] 4.2 Two blind reviews, one of them for credentials. Then the ordinary release.
 - [ ] 4.3 The operator settles MetaBrainz's support for companies.
 - [ ] 4.4 With the operator's yes: the test cell on, connect a test account, two scheduled runs, disconnect, restore, then all cells on.

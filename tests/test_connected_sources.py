@@ -859,8 +859,11 @@ def test_a_redirect_is_not_followed(service, origin, silent):
     assert error.code == "CONNECTED_SOURCE_UNREADABLE" and len(origin.requests) == 1
 
 
-def test_a_provider_that_is_off_here_is_refused_before_any_request(service, origin, silent, monkeypatch):
-    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "hosted"}))
+@pytest.mark.parametrize("column", ["hosted", "business"])
+def test_a_provider_that_is_off_here_is_refused_before_any_request(service, origin, silent, monkeypatch, column):
+    # The hosted column is on, but this cell has no broker; the business column is off whatever the cell has.
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": column}))
+    monkeypatch.setenv("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "" if column == "hosted" else "http://10.0.0.7:8767")
 
     error = refused(refresh, service.root, provider="listenbrainz", account=ACCOUNT)
 
@@ -998,6 +1001,24 @@ def test_a_source_that_is_on_for_cloud_names_an_ownership_that_the_service_imple
 
     with pytest.raises(registry.RegistryError, match="ownership"):
         connected_sources.parse([dataclasses.replace(entry, attributes={**attributes, **ownership})])
+
+
+@pytest.mark.parametrize("cadence", [
+    None, 3600, {"default": 3600}, {"default": 1800, "least": 3600}, {"default": 3600, "least": 60},
+    {"default": 3600.0, "least": 3600}, {"default": 3600, "least": 3600, "most": 7200},
+])
+def test_a_source_that_is_on_for_cloud_names_its_cadences_there(cadence):
+    (entry,) = [entry for entry in registry.pack_entries(connected_sources.PACK) if entry.key == "listenbrainz"]
+    attributes = dict(entry.attributes)
+    shipped = connected_sources.parse([entry])[0].cloud_cadence
+    assert (shipped.default, shipped.least) == (6 * 3600, 3600)
+    if cadence is None:
+        del attributes["cloud_cadence_seconds"]
+    else:
+        attributes["cloud_cadence_seconds"] = cadence
+
+    with pytest.raises(registry.RegistryError, match="cloud_cadence_seconds|default|least"):
+        connected_sources.parse([dataclasses.replace(entry, attributes=attributes)])
 
 
 def test_a_unix_time_basis_takes_no_zone(tmp_path):

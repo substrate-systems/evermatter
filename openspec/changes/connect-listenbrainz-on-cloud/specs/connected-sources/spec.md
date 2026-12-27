@@ -114,6 +114,18 @@ When the owner connects an account in Home, the service SHALL start a refresh an
 - **WHEN** the owner connects an account and the vault refuses automatic collections
 - **THEN** the collection is made, because the owner asked for it
 
+#### Scenario: The vault still keeps its collections as files
+- **WHEN** Home sends its call to a vault whose collections are files
+- **THEN** the call refuses with `CONNECTED_SOURCE_NEEDS_STORE`, stores no connection and no schedule, and says that the owner has nothing to do for the vault's move
+
+#### Scenario: A file collection already has the title
+- **WHEN** Home sends its call to a vault where a file collection holds the template's title
+- **THEN** the call refuses with `CONNECTED_SOURCE_TITLE_TAKEN`, stores no connection and no schedule, and tells the owner to rename that collection
+
+#### Scenario: Home sends its call again
+- **WHEN** Home sends the same call for a connection whose schedule is saved
+- **THEN** the schedule is due now again and keeps its cadence
+
 ### Requirement: An ended connection stays ended
 
 The state of a connection SHALL live outside the cell. The broker SHALL confirm that a connection is live before a fetch, and MAY keep a yes for five minutes. When it cannot ask, it SHALL fetch nothing and name a time to wait. No restore, copy or move of a vault SHALL make an ended connection live again.

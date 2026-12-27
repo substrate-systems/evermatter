@@ -28,6 +28,8 @@ registry: connected-sources
 # apart, are one play reported twice; the row with the larger natural key gets `counted` false and its partner's key
 # in `of`. It names `ownership` when it is on in a column other than `personal`: how the person proves there that the
 # account is theirs. The one value is `home_connection`: a live connection that the signed-in person made in Home.
+# Such a row also names `cloud_cadence_seconds`: `default` and `least`, how often a schedule runs there, because all
+# cells share the provider's pace.
 #
 # A destination row adds: `request` (`title`, `items`, `destination` and `description`: the names of the request
 # fields), `item_keys` (the keys a list item may carry; `title` is required), `max_items`, and `answer` (`link`,
@@ -45,8 +47,9 @@ entries:
       credential: none
       ownership: home_connection
       url: 'https://api.listenbrainz.org/1/user/{account}/listens'
-      deployments: {personal: 'on', hosted: 'off', business: 'off'}
-      reason: A Cloud vault cannot reach ListenBrainz yet.
+      cloud_cadence_seconds: {default: 21600, least: 3600}
+      deployments: {personal: 'on', hosted: 'on', business: 'off'}
+      reason: This service does not refresh from ListenBrainz for this vault.
       interval_ms: 1000
       max_bytes: 8388608
       wait_header: X-RateLimit-Reset-In
