@@ -59,7 +59,7 @@ The key watcher SHALL report a current media version whose lock is missing, shor
 
 ### Requirement: A stopped cell's originals stay under watch
 
-For a cell that makes no backups, `cellctl` SHALL list the prefix once a day. A hide or a second upload that is later than the cell's last backup plus the deadline of its Job SHALL raise the same alert.
+For a stopped cell that makes no backups, `cellctl` SHALL list the prefix once a day. A deleted cell is not a stopped cell: its purge hides every name, and the deletion watch covers it. A hide or a second upload that is later than the cell's last backup plus the deadline of its Job SHALL raise the same alert.
 
 #### Scenario: The last collection hid released names
 
@@ -102,6 +102,20 @@ The operator SHALL keep eviction off until the lock, one complete extender run a
 
 - **WHEN** the extender has no complete run for the media bucket
 - **THEN** the release procedure keeps eviction off
+
+### Requirement: Every cell can bring its evicted originals back
+
+`cellctl` SHALL give the hydration capacity to every cell that has a store or still holds evicted originals, whatever its selection for eviction, its image or its store switch.
+
+#### Scenario: A cell is taken off the selection
+
+- **WHEN** an owner opens an evicted original on a cell that no longer evicts
+- **THEN** the cell brings the original back and serves it
+
+#### Scenario: A cell with evicted originals is rolled back
+
+- **WHEN** an owner opens an evicted original after the cell returned to an older release
+- **THEN** the cell brings the original back and serves it
 
 ### Requirement: A cell evicts only originals that a check has covered
 

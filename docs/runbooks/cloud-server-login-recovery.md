@@ -3,7 +3,9 @@
 # Get back into a server after the login is lost
 
 Use this when no registered security key opens a server any more. It puts a new public key on the server through the provider's rescue system.
-Every cell on that server is off from step 3 to step 7.
+Every cell on that server is off from step 3 to step 7. On the K3s server the restart also stops the control plane and the public way in, so every cell on every server is off for that time.
+
+The steps fit the servers that Terraform creates at the cloud provider. A dedicated server has another rescue system and no provider firewall in this repository. Before you turn the rescue system on there, check on its website which addresses may reach its SSH port.
 
 **Not tried yet.** Task 4.4 of `make-cloud-cells-operator-resistant` needs one trial on a temporary server before the touch becomes mandatory. Record the time of each step there.
 
@@ -20,7 +22,7 @@ Every cell on that server is off from step 3 to step 7.
 1. Write down the reason and the start time in the private incident record.
 2. On the provider's website, open the server and turn on the rescue system for the next start. Copy the temporary root password. It is shown once.
 3. Restart the server from the website. The restart stops every cell on it.
-4. Open the website's console and sign in as `root` with the temporary password. The rescue system's SSH port stays closed, because the provider firewall admits no public SSH.
+4. Open the website's console and sign in as `root` with the temporary password. On a server from Terraform the rescue system's SSH port stays closed, because the provider firewall admits no public SSH.
 5. Find the system disk and mount it. The attached cell volumes are encrypted: do not open or mount them.
 
    ```bash
@@ -29,9 +31,10 @@ Every cell on that server is off from step 3 to step 7.
    ls /mnt/home/exomem-admin/.ssh/authorized_keys
    ```
 
-6. Replace the lost key's line with the new public line. Check the owner and the mode, then unmount:
+6. Save a copy of the file, then replace the lost key's line with the new public line. Check the owner and the mode, then unmount:
 
    ```bash
+   cp -p /mnt/home/exomem-admin/.ssh/authorized_keys /mnt/root/authorized_keys.before
    nano /mnt/home/exomem-admin/.ssh/authorized_keys
    stat -c '%U %a' /mnt/home/exomem-admin/.ssh/authorized_keys
    umount /mnt
@@ -42,9 +45,10 @@ Every cell on that server is off from step 3 to step 7.
 8. Log in over the private network with the new key. Touch it when it asks.
 9. Check that every cell pod is ready and that cellctl reports no error. Use the routine reader of [Cloud operator access](cloud-operator-access.md).
 10. In the Ansible inventory, replace the lost key with the new public line in `base_administrator_authorized_keys`. Otherwise the next run of the base role writes the lost key back.
+    Then run the base role on every other server. Read `authorized_keys` on each, and remove the lost key's line by hand where it is still there: the role may only add keys. Delete `/root/authorized_keys.before`.
     Leave the provider's SSH key entry in Terraform alone. It serves only new servers, and a changed key can make Terraform plan a new server.
 
 ## Undo
 
 Steps 2 to 5 change nothing on the disk. To stop before step 6, unmount the disk and restart the server.
-If the server does not start after step 7, turn the rescue system on again and compare the file with its former content.
+If the server does not start after step 7, turn the rescue system on again and compare the file with `/mnt/root/authorized_keys.before`.

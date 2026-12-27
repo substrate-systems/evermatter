@@ -35,7 +35,7 @@ An installation can have a media bucket from before this change. The Terraform p
 1. The operator calls `b2_update_bucket` once with `fileLockEnabled`, using a key that lives for this step only and holds `writeBuckets` and `writeBucketRetentions`.
 2. The configuration then states the lock as enabled and adds the default retention, which Terraform changes in place.
 
-The call comes before the merge of the configuration. Between a merge and a later call, every plan of the durability stack would fail, because `prevent_destroy` refuses the replacement.
+The call comes before the merge of the configuration. Between the two, every plan of the durability stack fails, because `prevent_destroy` refuses the replacement, whichever of them comes first. So the merge follows the call on the same day, and no other change of that stack is planned between them.
 
 What the provider documents ([Object Lock](https://www.backblaze.com/docs/cloud-storage-object-lock), [b2_update_bucket](https://www.backblaze.com/apidocs/b2-update-bucket)):
 - An existing bucket accepts the lock, and the lock can never be turned off.
@@ -121,7 +121,8 @@ Rejected:
 - An unknown result leaves the time where it is, so nothing newer leaves the volume.
 - A count above zero removes the time until a later check counts zero.
 - A restore from an older snapshot removes it too.
-- No result changes `eviction_enabled`, because the drain needs that key on (`add-cloud-media-store` D12), and an operator wants the drain most after an attack. `cellctl` therefore renders it on, with the margin and the idle age, for every such cell whose store is turned off, selected or not. The drain itself needs no checked time.
+- No result changes `eviction_enabled`, because the drain needs that key on (`add-cloud-media-store` D12), and an operator wants the drain most after an attack. `cellctl` therefore renders it on for every such cell whose store is turned off, selected or not. The drain itself needs no checked time.
+- The other five values below go to every cell that has a store or still holds evicted originals, whatever its selection or image. A read and a drain bring an original back only within the hydration capacity, and without those values both fail.
 
 The cell records when its store confirmed each original. An original from before this release has no such time and counts as confirmed at the start that finds it.
 
@@ -140,7 +141,7 @@ This wait also covers what the minimum idle age does not. That age counts from t
 | `max_temporary_bytes` | 5,637,144,576 (5.25 GiB), as confirmed in `add-cloud-media-store` |
 | `max_hydrations` | 1, as confirmed there |
 
-The digest holds the policy that `cellctl` renders for that cell, not the fleet's values. So setting or changing one of these six restarts each selected cell once, in its window, and no other cell. The checked time is not part of the digest. It moves with each backup and restarts no cell.
+The digest holds the policy that `cellctl` renders for that cell. So changing the selection restarts only the cells that it adds or removes, in their windows. Setting or changing one of the other five values restarts every cell that gets them once, in its window. The checked time is not part of the digest. It moves with each backup and restarts no cell.
 
 Rejected:
 - **A fixed wait of some days after the upload.** Unknown results could outlast it, and an import would wait days for each window.

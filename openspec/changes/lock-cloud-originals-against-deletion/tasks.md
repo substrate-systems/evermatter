@@ -25,8 +25,8 @@
 ## 5. Eviction after a check
 
 - [ ] 5.1 Cell: record the time when the store confirmed an original, after its reference is published, also when a stored version is reused. Store the time given to an original without one, so that a restart does not move it. Evict only originals from before `evict_stored_before`, in everyday eviction and in eviction on demand, and evict nothing without that key on a Cloud cell. Count the waiting bytes with the job-pinned bytes, only while eviction is on, and name the check in the sender's wait message. Test an original that nobody has read, before and after the checked time, one from before this release, one stored during a rollback, and a sender that waits.
-- [ ] 5.2 `cellctl`: write the checked time after a zero, leave it after an unknown result, and remove it after a count above zero or a restore. Add `evictCells` and `evictAllCells`. Render eviction on only for an image that has the rule, and for each such cell whose store is off. Take the digest from the cell's own policy. Test each case, a rollback included, and that a new time restarts no cell.
-- [ ] 5.3 Test that a cell drains with a missing original, off the selection and without a checked time.
+- [ ] 5.2 `cellctl`: write the checked time after a zero, leave it after an unknown result, and remove it after a count above zero or a restore. Add `evictCells` and `evictAllCells`. Render eviction on only for an image that has the rule, and for each such cell whose store is off. Render the other five values for every cell that has a store or evicted originals. Take the digest from the cell's own policy. Test each case, a rollback included, that a changed selection restarts only its cell, and that a new time restarts none.
+- [ ] 5.3 Test that a cell drains with a missing original, off the selection and without a checked time. Test a read of an evicted original on a cell off the selection and on a cell that was rolled back.
 
 ## 6. Texts, before the lock goes on
 

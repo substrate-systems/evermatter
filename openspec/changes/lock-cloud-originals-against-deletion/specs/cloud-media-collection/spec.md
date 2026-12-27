@@ -24,6 +24,35 @@ The media bucket SHALL carry one bucket-wide lifecycle rule. The rule SHALL dele
 - **WHEN** a version was hidden, its grace has passed, and its lock still holds
 - **THEN** the bucket keeps the version until the lock ends, and then deletes it without an operator step
 
+### Requirement: Hides are detected and can be rescued within the grace
+
+`cellctl` SHALL report the count of hidden names of each cell, with at most a few of the names. The out-of-cluster key watcher SHALL alert when the hide markers since its last run exceed a pinned budget. It SHALL NOT count those under the prefix of a cell in Substrate's deletion set (`automate-cell-storage-deletion`). When it cannot read that set, it SHALL raise `DELETIONS_UNKNOWN` and count every marker.
+
+#### Scenario: A hide burst exceeds the budget
+
+- **WHEN** the number of new hide markers exceeds the pinned budget between two watcher runs
+- **THEN** the watcher alerts with a count and a reason token and no name
+
+#### Scenario: A deleted cell's purge hides every name
+
+- **WHEN** the media edge purges a cell in Substrate's deletion set and hides every name under its prefix
+- **THEN** the watcher counts none of those hide markers against the budget
+
+#### Scenario: The deletion set cannot be read
+
+- **WHEN** the watcher cannot read Substrate's deletion set
+- **THEN** it raises `DELETIONS_UNKNOWN` and counts every hide marker against the budget
+
+#### Scenario: A single owner deletion
+
+- **WHEN** an owner deletes one recording and a hold hides its name
+- **THEN** `cellctl` lists the hidden name for the cell and the watcher raises no alert
+
+#### Scenario: A rescued name that a sidecar still references
+
+- **WHEN** a compromised edge hides a name that a live sidecar references, and the operator deletes its hide marker within the grace
+- **THEN** the version is current again and the next hold does not hide the name, because a referenced name is never a candidate
+
 ## REMOVED Requirements
 
 ### Requirement: The edge condemns a name only for a collector credential
@@ -80,3 +109,12 @@ The active set that `cellctl` publishes SHALL carry a `collectors` map with an e
 
 - **WHEN** the operator turns `mediaEdge.collect` off
 - **THEN** the next published set lists no collector, no backup Job holds a collector credential, and no cell's checked time moves
+
+### Requirement: The media bucket's watcher only reads, and a hide can be undone in time
+
+The key watcher's key for the media bucket SHALL list files and read retentions there, and nothing else. Its alerts SHALL carry a count and a reason token and SHALL NOT carry a name. The grace period SHALL exceed the watcher's interval plus the operator's response time. The operator SHALL be able to rescue a name by deleting its hide marker with the out-of-cluster cleanup key.
+
+#### Scenario: The watcher's key leaks
+
+- **WHEN** someone holds the watcher's key
+- **THEN** they can list names and read lock dates, and cannot read, write, hide or delete a file
