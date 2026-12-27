@@ -81,7 +81,7 @@ A selector that matches before the relayout and not after moves a page into the 
 
 The decision:
 1. `layout.translate_path(value, target, registry)` is the single function that reads path selectors. It reads note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, instance bindings and folder topic carriers.
-2. In `root`, `translate_path` drops a leading wrapper segment and reads `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home.
+2. In `root`, `translate_path` drops a leading wrapper segment and reads `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. A tool can add or remove a home, and a rule holds until its owner changes it. So a governance scope also takes in the place that this reading leaves out (`layout.other_places`), as an addition to the scopes that an item has. An `exclude` and a scope that serves a read view open items, so each keeps this one reading, and a registry save tells the owner which `exclude` it moves.
 3. Governance YAML and `_access.yaml` are never rewritten. Selectors are read through the translation.
 4. A path `ref` or a filename glob that names a page the relayout renames cannot be translated. `--plan` lists each of them, and the operator converts it to an id ref. Membership already matches `exomem_id`.
 5. The check compares the members of each scope, tier and instance binding by file identity. It includes unmanaged files that the vault can serve. It uses the existing membership kernels to read container and companion bindings. If a binding cannot be proved, the plan reports the gap. `--apply` refuses on a gap or difference, and `--verify` reads the membership again from the completed layout.

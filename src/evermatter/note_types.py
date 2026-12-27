@@ -638,6 +638,10 @@ class _Adapter:
     def findings(self, typed: NoteTypeRegistry) -> tuple[Mapping[str, Any], ...]:
         return typed.findings
 
+    def area_folders(self, typed: NoteTypeRegistry) -> frozenset[str]:
+        """The folders that make an area of a `root` vault (`layout.areas_of`)."""
+        return frozenset(note_type.folder for note_type in typed.types.values() if compiled(note_type) and note_type.folder)
+
     def admission(
         self, vault_root: Path, candidate: NoteTypeRegistry, touched: Mapping[str, registry.Entry]
     ) -> list[dict[str, str]]:

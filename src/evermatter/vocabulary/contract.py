@@ -792,6 +792,67 @@ def _refuse_owner_attributes(spec: RegistrySpec, delta: object) -> None:
             )
 
 
+def _moved_excludes(root: Path, spec: RegistrySpec, before: Any, after: Any) -> list[dict[str, str]]:
+    """A notice for each path exclude of a scope that the change from `before` to `after` gives another folder.
+
+    In a `root` vault an exclude `Notes/<X>/...` lets out the pages of `<X>/` while a registry names `<X>`, and of
+    `Notes/<X>/` while none does (`layout.read_selectors`). The notice names a scope, so it is for the owner only. It
+    never refuses the change: when another file cannot be read, it says that the excludes were not checked.
+    """
+    from .. import layout, vault
+    from ..governance import egress, policy
+    from . import registry_specs
+
+    folders = getattr(spec.adapter, "area_folders", None)
+    if folders is None or spec.instance_id != registry.PUBLIC_INSTANCE:  # a private instance names no area
+        return []
+    if folders(before) == folders(after) or layout.of(root) is not layout.Layout.ROOT:
+        return []
+    if egress.caller_restricted(root):
+        return []
+    scopes = [
+        (scope, excludes) for scope in policy.load(root).scopes.values()
+        if (excludes := (*scope.exclude_paths, *scope.exclude_refs))
+    ]
+    if not scopes:
+        return []
+    # Two registries can name one area (a home below a compiled area), so the area stays while the other names it.
+    kept: frozenset[str] = frozenset()
+    for other in registry_specs().values():
+        if other.name == spec.name or not hasattr(other.adapter, "area_folders"):
+            continue
+        try:
+            kept |= other.adapter.area_folders(registry.load(other, root).typed)
+        except (RegistryError, vault.PathGuardError, OSError, UnicodeDecodeError) as error:
+            return [{
+                "code": "SCOPE_EXCLUDES_UNCHECKED",
+                "path": other.name,
+                "severity": "warning",
+                "detail": (
+                    f"the {other.name} registry cannot be read ({type(error).__name__}), so nothing says whether this "
+                    "change gives an exclude of a scope another folder; run `evermatter doctor`, then compare the scopes"
+                ),
+            }]
+    old, new = (
+        layout.Reading(layout.Layout.ROOT, layout.areas_of(kept | folders(typed))) for typed in (before, after))
+    folder = policy.governance_root(root).relative_to(root)
+    return [
+        {
+            "code": "SCOPE_EXCLUDE_MOVES",
+            "path": f"scopes.{scope.id}",
+            "severity": "warning",
+            "detail": (
+                f"with this change the exclude `{value}` of the scope {scope.name or scope.id} lets out `{now}` "
+                f"and no longer `{then}`; change it in {folder / scope.source} if that is not what you want"
+            ),
+        }
+        for scope, excludes in scopes
+        for value, then, now in zip(
+            excludes, layout.read_selectors(excludes, old), layout.read_selectors(excludes, new), strict=True)
+        if then != now
+    ]
+
+
 def _candidate(
     vault_root: Path, spec: RegistrySpec, snapshot: Snapshot, delta: object, *, owner_setting: bool = False
 ) -> tuple[
@@ -830,6 +891,7 @@ def _candidate(
     found = [] if save_findings is None else [dict(item) for item in save_findings(vault_root, spec, candidate, live)]
     blocking.extend(item for item in found if item.get("severity") == "error")
     notices = [item for item in found if item.get("severity") != "error"]
+    notices += _moved_excludes(vault_root, spec, snapshot.typed, candidate)
     vault_entries = sum(1 for entry in after_entries.values() if entry.origin == "vault")
     if vault_entries > spec.cap:
         blocking.append(
@@ -1317,6 +1379,7 @@ def restore(
         changed = {key: entry for key, entry in after_entries.items() if snapshot.entries.get(key) != entry}
         notices = save_findings(root, spec, restored, changed)
         blocking.extend(item for item in notices if item.get("severity") == "error")
+    notices = [*notices, *_moved_excludes(root, spec, snapshot.typed, restored)]
     if semantic_language:
         blocking.extend(semantic_language_registry.new_reserved_heading_findings(snapshot.typed, restored))
     if blocking:
@@ -1378,6 +1441,7 @@ def restore(
         "removed_keys": removed,
         "removed_by_registry": removed_by_registry,
         "findings": [*(dict(item) for item in after.findings), *notices],
+        **warnings_of(notices),
         "vocabulary_receipt": [
             _restore_line(
                 spec,
