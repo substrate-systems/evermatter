@@ -5,6 +5,7 @@
 compile_error!("the read engine serves over a Unix domain socket; Windows has no engine yet");
 
 mod ask;
+mod backlinks;
 mod calendar;
 mod cells;
 mod citations;
@@ -30,6 +31,7 @@ mod recall;
 mod records;
 mod resident;
 mod rows;
+mod sandbox;
 mod search;
 mod sha256;
 mod shown;
@@ -111,6 +113,9 @@ fn bind(path: &PathBuf) -> std::io::Result<UnixListener> {
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(arguments.as_slice(), [command] if command == sandbox::COMMAND) {
+        return sandbox::run();
+    }
     if let [command, file] = arguments.as_slice() {
         if command == "prove-operands" {
             return match prove::run(file.as_ref()) {

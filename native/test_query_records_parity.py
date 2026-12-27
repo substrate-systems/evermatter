@@ -15,6 +15,7 @@ import functools
 import io
 import json
 import random
+import sys
 import time
 from pathlib import Path
 
@@ -47,6 +48,7 @@ from evermatter import (
     kbdir,
     measurement_units,
     query_data,
+    read_door_records,
     read_engine_client,
     record_currency,
     record_page,
@@ -59,6 +61,7 @@ from evermatter.collection_store import ownership, served_import
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.governance import lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime, sql_policy
 from evermatter.vault_store import mode
 
 pytestmark = pytest.mark.timeout(400)
@@ -73,6 +76,7 @@ LOGGED = "00000000-0000-4000-8000-000000000003"
 CHARTED = "00000000-0000-4000-8000-000000000004"
 SIGNALLED = "00000000-0000-4000-8000-000000000005"
 VOYAGED = "00000000-0000-4000-8000-000000000006"
+CALLED = "00000000-0000-4000-8000-000000000007"
 
 #: One field of each type, with the fields out of alphabetical order, since a row shows them in the written order.
 HARBOR = f"""---
@@ -136,6 +140,29 @@ item_schema:
         berth: {{type: link}}
         relief: {{type: link}}
         hour: {{type: string}}
+---
+"""
+
+#: An instant whose offset stands in a field of its own, and a reference to a row of another collection.
+BELLS = f"""---
+type: collection
+exomem_id: {CALLED}
+title: Calls
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [call]
+  fields:
+    call: {{type: string, required: true}}
+    rung: {{type: datetime, offset: zone}}
+    zone: {{type: string}}
+    vessel: {{type: string, references: {{collection: {CID}}}}}
 ---
 """
 
@@ -265,6 +292,8 @@ PILOTS = "Knowledge Base/Records/Pilots/_collection.md"
 
 LEGS = "Knowledge Base/Records/Voyages/_collection.md"
 
+CALLS = "Knowledge Base/Records/Calls/_collection.md"
+
 TRIPS = [
     # The cells of a child row stand in another order than the columns, and two of them have none.
     {"voyage": "Autumn", "rig": "sloop", "tons": 3, "cargo": [{"crates": 4, "goods": "Rope"}, {"goods": "Tar"}],
@@ -351,23 +380,31 @@ def leaf(args: dict) -> dict:
     return {"action": "find_title" if "title" in args else "query", **{renamed.get(name, name): value for name, value in args.items()}, **options}
 
 
-def engine_query(engine_client, root: Path, args: dict, *, change=lambda state: state, digests=None, **frame):
+def engine_query(
+    engine_client, root: Path, args: dict, *, change=lambda state: state, digests=None, compared=False, **frame,
+):
     with capabilities.active_surface(PUBLIC):
         state = read_engine_client.records_frame_state(
             root, leaf(args), flat=True, pending_saves=0,
-            unreflected=None if args else read_engine_client.unreflected_counts(root))
+            unreflected=None if args else read_engine_client.unreflected_counts(root), compared=compared)
 
     def governed(sent: dict) -> dict:
         return {**sent, "governance": read_engine_client.governance_digest(root)}
 
-    return engine_read(
+    reply = engine_read(
         engine_client, root, leaf(args), "records", state=lambda _state: {"records": change(state)},
         digests=digests or governed, **frame)
+    # The door asks nobody about a call that it knows to go back, so it must know no call that the engine answers.
+    known = read_door_records.known_refusal(leaf(args))
+    assert known in (None, "full_list", reply.reason), (args, known, reply.reason)
+    return reply
 
 
 async def python_query(client, args: dict) -> dict:
-    result = await client.call_tool("query_records", args, raise_on_error=False)
-    return {key: value for key, value in result.structured_content.items() if key not in ("store", "reporting_detail")}
+    reply = (await client.call_tool("query_records", args, raise_on_error=False)).structured_content
+    for source in reply.get("sources", []):
+        source["cached"] = False  # Python keeps the copies of its statements, and the engine makes none
+    return {key: value for key, value in reply.items() if key not in ("store", "reporting_detail")}
 
 
 def same_bytes(oracle: dict, served: read_engine_client.EngineReply, shape) -> None:
@@ -626,10 +663,25 @@ def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell
         for args in (
             {"columns": ["port"]}, {"columns": ["stops", "goods"]}, {"filters": [{"column": "port", "value": "Mole"}]},
             {"filters": [{"column": "stops", "op": "exists"}]}, {"sort_by": "cargo"}, {"columns": ["child_index"]},
-            {"options": {"expand_child": "stops"}}, {"options": {"expand_children": True}},
             {"options": {"aggregate": "sum:hours"}}, {"options": {"aggregate": "profile"}},
         ):
             assert await asker.agree({"collection": VOYAGED, **args}) == "args_unported", args
+        for name, value in (("expand_child", "stops"), ("expand_children", True)):
+            assert await asker.agree({"collection": VOYAGED, "options": {name: value}}) == f"args_unported_{name}"
+
+    ask(scenario)
+
+
+def test_the_door_knows_each_argument_that_the_engine_never_reads(ask):
+    """A door that asks the engine first lets the caller wait for a save and a place, and then for Python all the same."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        for option in ({"view": "slack"}, {"output_format": "csv"}, {"query": {"version": 1, "sql": "SELECT 1", "mode": "explain"}},
+                       {"include_agent_history": True}, {"expand_child": "stops"}, {"timeline": {}}, {"item_key": ""},
+                       {"detail": "brief"}):
+            args = {"collection": CID, "options": option}
+            served = await asyncio.to_thread(asker.query, args)
+            assert served.reason == read_door_records.known_refusal(leaf(args)) == f"args_unported_{next(iter(option))}"
 
     ask(scenario)
 
@@ -749,7 +801,7 @@ def test_drawn_child_table_queries_match_python_or_go_back_to_it(ask):
                 requests.append({"limit": rng.randint(1, len(rows)), **rng.choice(choices)})
             for args in requests:
                 reason = await asker.agree({"collection": identity, **args})
-                assert reason in {None, "args_unported", "page_unported"}, (shape, args, reason)
+                assert reason in {None, "args_unported", "args_unported_expand_child", "page_unported"}, (shape, args, reason)
                 equal += reason is None
                 asked += 1
         print(f"Child table parity: {equal} of {asked} replies equal")
@@ -1290,3 +1342,280 @@ def test_a_frame_without_the_governance_that_it_was_read_under_is_refused(ask):
             assert await asker.agree(pilots, change=lambda state, change=change: {**state, **change}) == reason
 
     ask(scenario)
+
+
+def statement(text: str, **query) -> dict:
+    return {"options": {"query": {"version": 1, "sql": text, **query}}}
+
+
+@pytest.fixture
+def ask_sql(ask, tmp_path, monkeypatch):
+    """`ask`, where the owner's settings let a query bring its own SELECT."""
+    if not sql_policy.STRICT_NAMES:
+        pytest.skip("Python answers a statement from 3.12 on")
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(settings))
+    return ask
+
+
+#: A sequence as long as its last number, from a table that the statement makes itself.
+NUMBERS = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < {}) "
+
+
+def test_a_statement_over_one_collection_is_pythons_answer(ask_sql):
+    measured = HARBOR.replace("tons: {type: number}", "tons: {type: number, unit: tonne}")
+
+    async def scenario(client, asker):
+        await collection(client, WORKS, measured, VESSELS)
+        await collection(client, LEGS, VOYAGES, TRIPS)
+        whole = await asker.compare(statement('SELECT vessel, crew, tons, note FROM "Harbor works" ORDER BY vessel'), "fields")
+        assert (whole["returned"], whole["units"]) == (len(VESSELS), {"tons": "t"}), "control"
+        for text in (
+            f'SELECT item_key, vessel FROM "ref:{CID}" ORDER BY item_key',
+            'SELECT vessel FROM "Harbor works" LIMIT 2 OFFSET 1',
+            'SELECT vessel, built, moored, afloat FROM "harbor WORKS" WHERE built < \'2100\' OR afloat ORDER BY moored, vessel',
+            'SELECT vessel FROM "Harbor works" WHERE vessel = \'Gannet\'',
+            'SELECT count(*) FROM "Harbor works"',
+            'SELECT count(*), 1 AS one FROM "Harbor works" AS h -- the rows alone',
+            'SELECT rig, count(*) AS n, sum(tons) AS total, avg(crew), max(tons) FROM "Harbor works" GROUP BY rig ORDER BY n DESC, rig',
+            'SELECT vessel, tons, sum(tons) OVER (ORDER BY vessel) AS running FROM "Harbor works" ORDER BY vessel;',
+            'SELECT upper(vessel), round(tons, 1), length(note), typeof(crew), tons / 3, tons FROM "Harbor works" ORDER BY vessel',
+            'SELECT vessel AS name, tons AS name, tons, tons FROM "Harbor works" ORDER BY vessel',
+            'SELECT vessel, b.value FROM "Harbor works", json_each(berths) AS b ORDER BY vessel, b.value',
+            'SELECT vessel, berths, keeper, keeper ->> \'$.name\' AS keeper_name FROM "Harbor works" WHERE keeper IS NOT NULL',
+            'WITH named AS (SELECT vessel, crew FROM "Harbor works") SELECT max(crew), min(vessel) FROM named',
+            'WITH idle AS (SELECT * FROM Voyages) SELECT vessel FROM "Harbor works" ORDER BY vessel DESC',
+            "SELECT * FROM Voyages ORDER BY voyage",
+            'SELECT * FROM "Harbor works" ORDER BY vessel',
+            'SELECT moored__day, count(*) AS calls FROM "Harbor works" GROUP BY moored__day ORDER BY moored__day',
+            "SELECT 1 AS one, 2.50 AS two, NULL, '\u00c9 \"' AS four",
+            "VALUES (1, 'a'), (2, NULL)",
+        ):
+            await asker.compare(statement(text), text)
+        await asker.compare(statement('SELECT crew FROM "Harbor works"', execution_profile="analytics", mode="execute"), "profile")
+
+    ask_sql(scenario)
+
+
+def test_a_statement_reads_the_day_of_the_place_where_an_instant_was_written(ask_sql):
+    """A row counted on the wrong day, or on a day that nobody wrote, changes every sum by day."""
+    late = "2026-01-02T23:30:00"
+    rung = [("shifted", f"{late}Z", "+02:00"), ("open", f"{late}Z", None), ("written", f"{late}+02:00", None),
+            ("moved", f"{late}-05:00", "+05:00"), ("same", f"{late}-05:00", "-05:00"), ("unknown", f"{late}+02:00", "-00:00"),
+            ("zulu", f"{late}+02:00", "Z"), ("odd", f"{late}+02:00", "east"), ("unsaid", f"{late}-00:00", None),
+            ("silent", None, "+02:00")]
+
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS[:1])
+        await collection(client, CALLS, BELLS, [
+            {"call": call, **{name: value for name, value in (("rung", at), ("zone", zone)) if value is not None}}
+            for call, at, zone in rung])
+        shown = await asker.compare(statement("SELECT call, rung__day, rung FROM Calls ORDER BY call"), "each call")
+        assert {call: day for call, day, _ in shown["rows"] if day is not None} == {
+            "shifted": "2026-01-03", "written": "2026-01-02", "moved": "2026-01-03", "same": "2026-01-02"}, "control"
+        for text in ("SELECT rung__day, count(*) FROM Calls GROUP BY 1 ORDER BY 1", "SELECT count(rung__day), max(zone) FROM Calls"):
+            await asker.compare(statement(text), text)
+
+    ask_sql(scenario)
+
+
+def test_a_statement_shows_links_as_python_shows_them_or_leaves_them_to_python(ask_sql, vault_root):  # noqa: F811
+    """A row that hides a link, or shows a dead one without Python's note on it."""
+    quay, mole = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"
+
+    async def scenario(client, asker):
+        await pages(vault_root, {"Quay": quay, "Mole": mole})
+        page = f"exomem://memory/{quay}"
+        await collection(client, PILOTS, LINKS, [
+            {"pilot": "Wren", "home": f"[[{INSIGHTS}/Quay]]"},
+            {"pilot": "Rook", "home": f"[[{INSIGHTS}/Mole|the mole]]", "routes": []},
+            {"pilot": "Knot", "home": page, "routes": [page, f"[[{INSIGHTS}/Mole#Tide]]"]},
+            {"pilot": "Teal", "watch": {"berth": page, "relief": None, "hour": "06:00"}},
+        ])
+        shown = await asker.compare(statement("SELECT * FROM Pilots ORDER BY pilot"), "every column")
+        assert "exomem://" not in json.dumps(shown["rows"]) and "evermatter://" in json.dumps(shown["rows"]), "control"
+        for text in (
+            "SELECT home, count(*) FROM Pilots GROUP BY home ORDER BY home",
+            "SELECT pilot FROM Pilots WHERE routes IS NULL ORDER BY pilot",
+            "SELECT pilot, r.value FROM Pilots, json_each(routes) AS r ORDER BY pilot, r.value",
+            "SELECT watch ->> '$.berth', length(home) FROM Pilots ORDER BY pilot",
+        ):
+            await asker.compare(statement(text), text)
+
+        for row in ({"pilot": "Dunlin", "relay": "[[Lost quay]]"}, {"pilot": "Eider", "routes": ["[[Lost mole]]"]},
+                    {"pilot": "[[Lost quay]]"}):
+            await call(client, "record_memory", {
+                "action": "append", "collection": LINKED, "item": row, "why": "Register a row"})
+        for text, reason in {
+            "SELECT relay FROM Pilots": "projected_links",
+            "SELECT routes FROM Pilots": "projected_links",
+            "SELECT pilot FROM Pilots WHERE relay IS NULL": "projected_links",
+            "SELECT count(relay), count(DISTINCT routes) FROM Pilots": None,
+            "SELECT pilot FROM Pilots WHERE relay IS NOT NULL": None,
+            "SELECT pilot FROM Pilots ORDER BY pilot": None,
+        }.items():
+            assert await asker.agree(statement(text)) == reason, text
+        # Python keeps room for its note when it cuts the page, also where the page then needs none.
+        text = NUMBERS.format(900) + "SELECT x, printf('%.80c', 'x'), home FROM n, Pilots WHERE home IS NOT NULL ORDER BY x, home"
+        assert await asker.agree(statement(text)) == "projected_links", "a page that is full"
+
+    ask_sql(scenario)
+
+
+def test_a_statement_that_reads_two_tables_is_pythons_answer(ask_sql):
+    """The two releases of SQLite may read the tables of a join in another order, so the caller gets Python's rows."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        await collection(client, LEGS, VOYAGES, TRIPS)
+        for text in (
+            'SELECT h.vessel, v.voyage, h.tons + v.tons FROM "Harbor works" AS h JOIN Voyages AS v ON v.rig = h.rig ORDER BY 1, 2',
+            f'SELECT a.vessel, b.crew FROM "ref:{CID}" AS a JOIN "Harbor works" AS b USING (item_key) ORDER BY a.vessel',
+            'SELECT vessel FROM "Harbor works" WHERE rig IN (SELECT rig FROM Voyages WHERE tons > 1) ORDER BY vessel',
+            'SELECT count(*) FROM "Harbor works" NATURAL JOIN Voyages',
+            'SELECT vessel AS name FROM "Harbor works" UNION SELECT voyage FROM Voyages ORDER BY name LIMIT 9',
+            'SELECT vessel, tons FROM "Harbor works" UNION ALL SELECT voyage, tons FROM Voyages ORDER BY 1',
+        ):
+            assert await asker.agree(statement(text), compared=True) is None, text
+
+        def older(state: dict) -> dict:
+            return {**state, "sql": {**state["sql"], "sqlite": "3.0.0"}}
+
+        assert await asker.agree(statement(text), change=older) == "sqlite_version"
+        assert await asker.agree(statement("SELECT voyage FROM Voyages"), change=older) is None, "one table"
+
+        def fewer(state: dict) -> dict:
+            most = {"max_row_visits": len(VESSELS) + len(TRIPS) - 1}
+            bounds = {name: json.dumps({**json.loads(text), **most}, separators=(",", ":"))
+                      for name, text in state["sql"]["bounds"].items()}
+            return {**state, "sql": {**state["sql"], "bounds": bounds}}
+
+        assert await asker.agree(statement(text), change=fewer, compared=True) == "statement_refused", "a row too many"
+
+    ask_sql(scenario)
+
+
+def test_a_long_result_of_a_statement_is_cut_where_python_cuts_it(ask_sql):
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        rows = await asker.compare(statement(NUMBERS.format(1500) + "SELECT x FROM n"), "rows")
+        assert (rows["returned"], rows["has_more"]) == (1000, True)
+        for width in (59, 60, 61, 200):
+            text = (NUMBERS.format(900) + f"SELECT x, printf('%.{width}c', 'x') AS \"\u00e9\", h.vessel, h.tons "
+                    'FROM n, "Harbor works" AS h ORDER BY x, h.vessel')
+            cut = await asker.compare(statement(text), text)
+            assert cut["has_more"] and 0 < cut["returned"] < 1000, "control: the bytes end the page"
+        assert await asker.agree(statement("SELECT printf('%.70000c', 'x')")) == "statement_refused"
+
+    ask_sql(scenario)
+
+
+def test_a_statement_that_the_engine_does_not_answer_is_refused_by_name(ask_sql):
+    """Python names what to change in a statement, and looks up the row that a reference names."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS[:2])
+        await collection(client, CALLS, BELLS, [{"call": "first", "vessel": "Dunlin"}])
+        for reason, texts in {
+            "statement_refused": (
+                'SELECT sails FROM "Harbor works"', 'SELECT "vessels" FROM "Harbor works"', 'DELETE FROM "Harbor works"',
+                "CREATE TABLE kept AS SELECT 1", 'PRAGMA table_info("Harbor works")', "SELECT load_extension('x')",
+                "QUERY PLAN SELECT 1", "SELECT count(*) FROM pragma_compile_options", "SELECT name FROM sqlite_schema",
+                'SELECT vessel FROM "Harbor works:text"', "SELECT 1; SELECT 2", 'SELECT 1; DROP TABLE "Harbor works"', "SELECT x'00'",
+                "SELECT ?", 'SELECT vessel FROM main."Harbor works"', "SELECT", "SELECT 9e999",
+            ),
+            "statement_column": ("SELECT vessel__ref FROM Calls", "SELECT * FROM Calls"),
+            "name_unresolved": ("SELECT 1 FROM Wharf", f'SELECT 1 FROM "ref:{LOGGED}"'),
+        }.items():
+            for text in texts:
+                assert await asker.agree(statement(text)) == reason, text
+        plain = 'SELECT vessel FROM "Harbor works"'
+        for query in ({"version": 2}, {"mode": "preview"}, {"execution_profile": "fast"}, {"sql": "  "}, {"sails": 1}, {"sql": 3},
+                      {"sql": plain + " " * 70_000}):
+            assert await asker.agree(statement(plain, **query) if "sql" not in query else {
+                "options": {"query": {"version": 1, **query}}}) == "args_unported_query", query
+        for beside in ({"limit": 1}, {"collection": CID}, {"columns": ["vessel"]}):
+            assert await asker.agree({**statement(plain), **beside}) == "args_unported", beside
+
+    ask_sql(scenario)
+
+
+def test_a_statement_reads_no_collection_that_withholds_a_row(ask_sql, vault_root, monkeypatch):  # noqa: F811
+    """A sum or a missing key tells the caller of a withheld row as clearly as the row does."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        await collection(client, LEGS, VOYAGES, TRIPS)
+        single, other = statement('SELECT count(*) FROM "Harbor works"'), statement("SELECT count(*) FROM Voyages")
+        joined = [statement(f"SELECT count(*) FROM {tables}") for tables in (
+            '"Harbor works" JOIN Voyages USING (rig)', f'Voyages JOIN "ref:{CID}" USING (rig)')]
+        hidden = (await python_query(client, {"collection": CID, "limit": 1}))["rows"][0]["record_id"]
+        row = context_refs.stored(structured_collections.record_ref(CID, hidden))
+        for withdrawn in (row, WORKS):
+            with monkeypatch.context() as patched:
+                patched.setattr(lifecycle, "tombstoned_paths", lambda _root, value=withdrawn: frozenset({value}))
+                for args in (single, *joined):
+                    assert await asker.agree(args, compared=True) == "governance", (withdrawn, args)
+                assert await asker.agree(other) is None, withdrawn
+
+        write_scope(vault_root, paths="Records/Harbor works/**")
+        write_rule(vault_root, ceiling=0)
+        assert await asker.agree(single) is None, "a rule for another audience"
+        write_rule(vault_root, ceiling=0, audience="owner")
+        for args in (single, *joined):
+            assert await asker.agree(args, compared=True) == "governance", args
+
+    ask_sql(scenario)
+
+
+def children(pid: int) -> list[Path]:
+    """The processes that a process started and that did not end yet."""
+    started = [task.read_text().split() for task in Path(f"/proc/{pid}/task").glob("*/children")]
+    return [Path("/proc", child) for children in started for child in children]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the test reads the process from /proc")
+def test_a_statement_runs_in_a_bounded_process_that_ends_with_its_read(  # noqa: F811
+    ask_sql, engine, monkeypatch, _query_deadline_off_the_runner_clock,
+):
+    """No clock of SQLite stops every statement, and the engine holds the store and the caller's other reads."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS[:1])
+        process, socket_path = engine
+        endless = statement(NUMBERS.format("x + 1") + "SELECT count(*) FROM n")
+        with monkeypatch.context() as shipped:
+            shipped.setitem(runtime.PROFILES, "interactive", _query_deadline_off_the_runner_clock["interactive"])
+            read = asyncio.create_task(asyncio.to_thread(asker.query, endless))
+            async with asyncio.timeout(60):
+                while True:
+                    assert not read.done(), read.result()
+                    bounded = [child for child in children(process.pid) if _limits(child).get("Max cpu time") == "1"]
+                    if bounded:
+                        break
+                    await asyncio.sleep(0.005)
+            child, limits = bounded[0], _limits(bounded[0])
+            assert (limits["Max file size"], limits["Max core file size"]) == ("0", "0")
+            assert limits["Max address space"] == str(1024**3)
+            assert (child / "environ").read_bytes() == b""
+            assert {name.name for name in (child / "fd").iterdir()} == {"0", "1", "2"}
+            refused = await read
+        assert (refused.status, refused.reason) == ("not_served", "statement_refused")
+        assert children(process.pid) == []
+
+        # The time of the read ends while the process still works.
+        looks = socket_path.with_name("looks")
+        looks.write_text("12")
+        refused = await asyncio.to_thread(asker.query, endless)
+        looks.unlink()
+        assert (refused.status, refused.reason) == ("not_served", "deadline")
+        assert children(process.pid) == []
+        assert await asker.agree(statement("SELECT 1 AS one")) is None, "the next read"
+
+    ask_sql(scenario)
+
+
+def _limits(process: Path) -> dict[str, str]:
+    """The hard limits of a process by their names, or none where it ended."""
+    try:
+        lines = (process / "limits").read_text().splitlines()[1:]
+    except OSError:
+        return {}
+    return {line[:26].strip(): line[26:].split()[1] for line in lines}
