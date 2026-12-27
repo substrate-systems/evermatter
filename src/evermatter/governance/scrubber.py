@@ -38,7 +38,6 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, unquote_plus, urlsplit
 
 from .. import request_budget
-from ..issued_cursor import is_issued_cursor
 from . import authorization_sessions
 
 #: What replaces a blocked value. Deliberately fixed text: a per-credential
@@ -194,9 +193,8 @@ _STRUCTURAL_FIELDS = frozenset(
     }
 )
 
-#: Structural only as a key of the result itself, never deeper: a typed query
-#: page's encrypted continuation, echoed as `page.after`. A row field with the
-#: same name is data and keeps the entropy heuristic.
+#: A listing's continuation is structural only at the root of the result.
+#: A row field with the same name is data and keeps the entropy heuristic.
 _RESULT_STRUCTURAL_FIELDS = frozenset({"next_cursor"})
 
 #: Identifier-shaped field-name suffixes. The product's capability and
@@ -796,12 +794,8 @@ def _scrub_value(
             if isinstance(key, str):
                 cleaned_key, key_hit = classify(key, False)
                 blocked = blocked or key_hit
-            if result and key in _RESULT_STRUCTURAL_FIELDS and is_issued_cursor(item):
-                # Only codec-issued root continuations bypass scanning; user strings retain every check.
-                cleaned, hit = item, False
-            else:
-                cleaned, hit = _scrub_value(item, field_name=str(key), classify=classify,
-                                            structural=result and key in _RESULT_STRUCTURAL_FIELDS)
+            cleaned, hit = _scrub_value(item, field_name=str(key), classify=classify,
+                                        structural=result and key in _RESULT_STRUCTURAL_FIELDS)
             entries.append((key, cleaned_key, key_hit, cleaned, hit))
             blocked = blocked or hit
         if type(value) is dict and all(
