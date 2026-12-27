@@ -1187,6 +1187,17 @@ def _hard_cut_point(text: str, limit: int) -> int:
     return at
 
 
+def _sentences(paragraph: str) -> Iterable[str]:
+    """Keep only one sentence at a time, even on a line dense with punctuation."""
+    start = 0
+    for at, character in enumerate(paragraph):
+        if character in _SENTENCE_END_MARKS:
+            yield paragraph[start : at + 1]
+            start = at + 1
+    if start < len(paragraph):
+        yield paragraph[start:]
+
+
 def _split_by_characters(paragraph: str) -> list[str]:
     """Pack sentences into pieces of at most `MAX_UNSPACED_CHARS_PER_CHUNK` characters.
 
@@ -1194,17 +1205,9 @@ def _split_by_characters(paragraph: str) -> list[str]:
     at `_hard_cut_point`. Pieces are stripped of surrounding whitespace.
     """
     limit = MAX_UNSPACED_CHARS_PER_CHUNK
-    sentences: list[str] = []
-    start = 0
-    for at, character in enumerate(paragraph):
-        if character in _SENTENCE_END_MARKS:
-            sentences.append(paragraph[start : at + 1])
-            start = at + 1
-    if start < len(paragraph):
-        sentences.append(paragraph[start:])
     pieces: list[str] = []
     current = ""
-    for sentence in sentences:
+    for sentence in _sentences(paragraph):
         if len(current) + len(sentence) > limit and current:
             pieces.append(current)
             current = ""
