@@ -243,6 +243,17 @@ def effective_classes(
     return sensitivity_lineage.page_classes(Path(vault_root), rel_path, content)
 
 
+def effective_classes_many(
+    vault_root: Path, contents: Mapping[str, str], policy: Policy,
+) -> dict[str, tuple[str, ...] | None]:
+    """`effective_classes` of many pages, by path, each with the hash of the bytes being decided."""
+    if not policy.class_scope_ids:
+        return dict.fromkeys(contents, ())
+    from ..vault_store import sensitivity_lineage
+
+    return sensitivity_lineage.classes_of_pages(Path(vault_root), contents)
+
+
 def _placing_classes(
     vault_root: Path | None, rel_path: str, policy: Policy, content: str | None, unproven: frozenset[str] | None,
 ) -> tuple[tuple[str, ...] | None, frozenset[str]]:
@@ -440,6 +451,31 @@ def _registry_assignment(vault_root: Path | None, rel_path: str, policy: Policy)
         return instances.bound_scopes(vault_root, rel_path, policy)
     except ValueError as error:
         raise MembershipUnresolved("registry binding is unavailable") from error
+
+
+def registry_assigner(vault_root: Path, policy: Policy) -> Callable[[str], frozenset[str] | None]:
+    """`_registry_assignment` for many paths of one request, from one reading of the bindings.
+
+    The bindings are among `subject_inputs`, so an answer may use it wherever it may use that header.
+    """
+    from ..vocabulary import instances
+
+    if policy.empty or not policy.scopes:
+        return lambda rel_path: None  # `evaluate_subject` answers for such a policy before it reads a binding.
+    try:
+        storage = instances.bound_storage(vault_root)
+    except ValueError:
+        return lambda rel_path: _registry_assignment(vault_root, rel_path, policy)
+    if storage is None:
+        return lambda rel_path: None
+
+    def assigned(rel_path: str) -> frozenset[str] | None:
+        try:
+            return instances.scopes_from_storage(storage, rel_path, policy)
+        except ValueError as error:
+            raise MembershipUnresolved("registry binding is unavailable") from error
+
+    return assigned
 
 
 def _classified_by_registry(
@@ -1235,6 +1271,15 @@ def inheritance_edge(
             and page.parent == scene_frames.frames_dir_for(video)):
         return InheritanceEdge(FRAME_EDGE, parent_media + ".md")
     return None
+
+
+def may_inherit(rel_path: str) -> bool:
+    """Whether `inheritance_edge` can give the page at `rel_path` a parent, whatever the page says; pure."""
+    from .. import extraction_parts, scene_frames
+
+    page = Path(rel_path)
+    return (page.parent.name.casefold().endswith(scene_frames.FRAMES_DIR_SUFFIX)
+            or extraction_parts.source_page_for(page) is not None)
 
 
 def inheriting_folders(parent: str) -> tuple[str, ...]:
