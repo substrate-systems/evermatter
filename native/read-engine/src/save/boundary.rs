@@ -64,3 +64,169 @@ impl Held {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// More time than any step here takes, so only a fault uses it up.
+    const ENOUGH: Duration = Duration::from_secs(20);
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let folder = std::env::temp_dir().join(format!("evermatter-boundary-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).unwrap();
+            Folder(folder)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn files(folder: &Path) -> Boundary {
+        let [lock, waiters, holder, generation] =
+            ["lock", "waiters", "holder.json", "generation.txt"].map(|name| folder.join(name));
+        Boundary { lock, waiters, holder, generation }
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + ENOUGH
+    }
+
+    /// What another writer hears that asks until `until`, and when. One that never hears anything fails the test.
+    fn asked(folder: &Path, until: Instant) -> (Option<Refusal>, Instant) {
+        let (files, (says, hears)) = (files(folder), mpsc::channel());
+        std::thread::spawn(move || says.send((take(&files, until).err(), Instant::now())));
+        hears.recv_timeout(ENOUGH).expect("a writer waits past its deadline")
+    }
+
+    /// Two writers inside at once each write over what the other one saved. One that waits for ever answers nobody.
+    #[test]
+    fn a_second_writer_is_refused_at_its_deadline_and_gets_in_once_the_first_lets_go() {
+        let folder = Folder::new("second");
+        let files = files(&folder.0);
+        let first = take(&files, soon()).unwrap();
+        fs::write(&files.holder, "{}").unwrap();
+        let until = Instant::now() + 10 * POLL;
+        let (refused, at) = asked(&folder.0, until);
+        assert_eq!(refused, Some(Refusal::BoundaryBusy));
+        assert!(at >= until, "refused while the first could still let go in time");
+        assert_eq!(asked(&folder.0, Instant::now()).0, Some(Refusal::BoundaryBusy));
+        assert!(files.holder.exists(), "who was refused took away the record of the one that holds the boundary");
+        drop(first);
+        let second = take(&files, soon());
+        assert!(second.is_ok() && !files.holder.exists(), "Python would name the first as the one that holds it now");
+    }
+
+    /// Every writer adds one to the same number, so a turn that two of them share is missing from it.
+    #[test]
+    fn writers_of_one_process_hold_the_boundary_one_at_a_time() {
+        const WRITERS: u32 = 4;
+        const TURNS: u32 = 50;
+        let folder = Folder::new("threads");
+        let (files, inside) = (files(&folder.0), AtomicU32::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..WRITERS {
+                scope.spawn(|| {
+                    for _ in 0..TURNS {
+                        let held = take(&files, soon()).unwrap();
+                        assert_eq!(inside.fetch_add(1, Ordering::SeqCst), 0, "two writers hold the boundary");
+                        held.advance(&files.generation);
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(fs::read_to_string(&files.generation).unwrap(), (WRITERS * TURNS).to_string());
+    }
+
+    /// Python's writers are other processes. One that is killed frees the boundary and leaves its record.
+    #[test]
+    fn a_writer_of_another_process_keeps_the_boundary_until_it_dies() {
+        const NAME: &str = "save::boundary::tests::a_writer_of_another_process_keeps_the_boundary_until_it_dies";
+        const FOLDER: &str = "EVERMATTER_TEST_HOLDS_BOUNDARY_IN";
+        const HOLDS: &str = "holds the boundary";
+        if let Some(folder) = std::env::var_os(FOLDER) {
+            let files = files(Path::new(&folder));
+            let _held = take(&files, soon()).unwrap();
+            fs::write(&files.holder, "{}").unwrap();
+            println!("\n{HOLDS}");
+            let _ = io::stdin().read_line(&mut String::new()); // it ends with the test too, should that one fail
+            return;
+        }
+        let folder = Folder::new("process");
+        let files = files(&folder.0);
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(FOLDER, &folder.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(other.stdout.take().unwrap()).lines().map_while(Result::ok);
+        assert!(said.any(|line| line == HOLDS), "the other process took no boundary");
+        assert_eq!(asked(&folder.0, Instant::now()).0, Some(Refusal::BoundaryBusy));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(files.holder.exists());
+        assert!(take(&files, soon()).is_ok() && !files.holder.exists());
+    }
+
+    /// Python uses again what it prepared as long as this number stands (`writer_lease.read_commit_generation`), and it
+    /// reads a missing one as 0 (`_bump_commit_generation`: an unreadable one starts again too).
+    #[test]
+    fn each_commit_adds_one_to_the_generation() {
+        let folder = Folder::new("generation");
+        let files = files(&folder.0);
+        let held = take(&files, soon()).unwrap();
+        let after = || {
+            held.advance(&files.generation);
+            fs::read_to_string(&files.generation).unwrap_or_else(|_| "no number".into())
+        };
+        assert_eq!([after(), after()], ["1", "2"]);
+        for (before, next) in [("41", "42"), ("9\n", "10"), ("", "1"), ("torn", "1")] {
+            fs::write(&files.generation, before).unwrap();
+            assert_eq!(after(), next, "after {before:?}");
+        }
+        let left = fs::read_dir(&folder.0).unwrap().map(|entry| entry.unwrap().file_name()).filter(|name| name != "lock");
+        assert_eq!(left.collect::<Vec<_>>(), ["generation.txt"]);
+    }
+
+    /// The journal is opened this way too, and it holds the text of people's notes.
+    #[test]
+    fn a_private_file_is_its_owners_alone_and_never_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = Folder::new("private");
+        let open = |name: &str| private(OpenOptions::new().write(true), &folder.0.join(name));
+        let mode = open("own").unwrap().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "others can read it");
+        std::os::unix::fs::symlink(folder.0.join("own"), folder.0.join("link")).unwrap();
+        assert!(open("link").is_err());
+    }
+
+    /// Background work asks for this lock alone, and steps aside where it does not get it.
+    #[test]
+    fn a_writer_that_waits_shows_it_until_it_drops() {
+        let folder = Folder::new("waiting");
+        let path = files(&folder.0).waiters;
+        let background = private(OpenOptions::new().read(true).write(true), &path).unwrap();
+        let (first, second) = (Waiting::raise(&path), Waiting::raise(&path));
+        assert!(!lock(&background, libc::LOCK_EX));
+        drop(first);
+        assert!(!lock(&background, libc::LOCK_EX), "the second still waits");
+        drop(second);
+        assert!(lock(&background, libc::LOCK_EX));
+    }
+}

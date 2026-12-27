@@ -171,6 +171,34 @@ mod tests {
         assert_eq!(left, written);
     }
 
+    /// Without its journal, a save whose outcome still stands cannot give back the text that it replaced.
+    #[test]
+    fn pruning_ends_right_before_the_oldest_outcome_and_at_the_last_millisecond_that_is_kept() {
+        let folder = std::env::temp_dir().join(format!("evermatter-journal-edge-{}", std::process::id()));
+        let now = 1_800_000_000_000u64;
+        let edge = now - crate::save::token::KEPT_MS;
+        let made = |at: u64, end: &str| format!("{at:012x}7abc8def0123456789{end}");
+        let left = |outcome: Option<&str>, tokens: [&str; 2]| {
+            let store = Connection::open_in_memory().unwrap();
+            store.execute_batch("CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT").unwrap();
+            if let Some(token) = outcome {
+                store.execute("INSERT INTO store_meta VALUES (?1, 'saved')", [format!("{}{token}", rows::OUTCOME)]).unwrap();
+            }
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).unwrap();
+            let journals = tokens.map(|token| folder.join(format!("{token}.jsonl")));
+            journals.iter().for_each(|journal| fs::write(journal, "").unwrap());
+            prune(&folder, &store, now);
+            let left = journals.map(|journal| journal.exists());
+            fs::remove_dir_all(&folder).unwrap();
+            left
+        };
+        // Both are past their time, and the store keeps the outcome of the second.
+        let (before, oldest) = (made(edge - 9, "01"), made(edge - 9, "02"));
+        assert_eq!(left(Some(&oldest), [&before, &oldest]), [false, true]);
+        assert_eq!(left(None, [&made(edge - 1, "ff"), &made(edge, "00")]), [false, true]);
+    }
+
     /// The folder is gone here, so the name of the journal cannot get to the disk any more, while its lines still can.
     #[cfg(target_os = "linux")]
     #[test]

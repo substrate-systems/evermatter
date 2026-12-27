@@ -62,6 +62,16 @@ mod tests {
         assert!(token.fresh(made + FRESH_MS) && !token.fresh(made + FRESH_MS + 1) && !token.fresh(made - FRESH_MS - 1));
     }
 
+    /// A claim is settled from its outcome for six days (`save_settle.CLAIM_SECONDS`). An outcome that goes before that
+    /// reads as a save that never landed, and it is made twice.
+    #[test]
+    fn an_outcome_stays_for_seven_days_and_not_a_millisecond_longer() {
+        let made = 1_800_000_000_000u64;
+        let token = Token::try_from(format!("{made:012x}7abc8def012345678901")).unwrap();
+        assert!(token.as_str() >= Token::expired_below(made + 604_800_000).as_str());
+        assert!(token.as_str() < Token::expired_below(made + 604_800_001).as_str());
+    }
+
     #[test]
     fn a_token_without_a_time_is_refused() {
         let version4 = "0188c4a0b0004abc8def012345678901";

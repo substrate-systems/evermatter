@@ -101,6 +101,7 @@ CASES = (
         _typed("Net patch", expect="INVALID_NOTE", fields={"summary": "x" * 1025}),
         _typed("Net loft", expect="INVALID_NOTE", fields={"summary": "Two\vlines"}),
         _typed("Net pole", expect="INVALID_ARGUMENT", fields={"summary": 7}),
+        _tried("Net wax", hypothesis="The wax\ufeffholds"),  # a character that the engine writes into no header
         _typed("Net reel", fields={"summary": f"See [[{TIDE}]]"}),
         _typed("Net bridge", expect="INVALID_NOTE", fields={"bridge_of": ["Dockside memo"]}),
         _typed("Net skill", type="skill", fields={"summary": "How to mend a net."}),

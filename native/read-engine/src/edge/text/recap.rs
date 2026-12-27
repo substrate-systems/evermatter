@@ -145,11 +145,22 @@ pub fn captured(body: &str) -> Option<&str> {
     Some(text.strip_suffix('\n').unwrap_or(text))
 }
 
+/// Whether no writer here puts the character into a header, not in quotes either. YAML refuses some of them as they
+/// stand, and Python answers for a text with any.
+pub fn is_unwritable(c: char) -> bool {
+    matches!(c, '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
+}
+
 /// `vault.yaml_scalar`: the text as it stands where YAML reads it back as itself, and in quotes otherwise.
 ///
 /// Python reads a text with a tab by a parser of its own, for which no plain text goes on behind one. A text that starts
 /// with the mark of a tag, an anchor or an alias never reads back whole.
+///
+/// None for a text with a character that no header holds: `dumps` would write it as it is.
 pub fn scalar(text: &str) -> Option<String> {
+    if text.contains(is_unwritable) {
+        return None;
+    }
     let is_plain = strip(text) == text
         && !text.starts_with(['!', '&', '*'])
         && !text.contains([':', '#', '[', ']', '{', '}', ',', '\n', '\r', '\t'])
@@ -217,5 +228,18 @@ mod tests {
         }
         assert_eq!(revised(&SHOWN, &page("mine: 1").replace('\n', "\r\n"), false), None);
         assert_eq!(revised(&SHOWN, &page("mine: 1").replace(DIGEST, "digest"), false), None);
+    }
+
+    /// A colon puts a text in quotes before YAML reads it, so such a character went into the header as it was.
+    #[test]
+    fn a_text_with_a_character_that_no_header_holds_is_not_written() {
+        for odd in ['\u{7f}', '\u{80}', '\u{85}', '\u{9f}', '\u{2028}', '\u{2029}', '\u{feff}', '\u{fffe}', '\u{ffff}'] {
+            for text in [format!("rope{odd}store"), format!("rope:{odd}store"), format!("{odd}rope"), format!("rope{odd}")] {
+                assert_eq!(scalar(&text), None, "{text:?}");
+            }
+        }
+        for (kept, written) in [("rope\u{a0}store", "rope\u{a0}store"), ("rope:\u{a0}store", "\"rope:\u{a0}store\"")] {
+            assert_eq!(scalar(kept).as_deref(), Some(written));
+        }
     }
 }
