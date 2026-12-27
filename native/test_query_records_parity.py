@@ -20,6 +20,28 @@ from pathlib import Path
 
 import pytest
 from _public_call import public_call
+from evermatter import (
+    access,
+    capabilities,
+    context_refs,
+    due_state,
+    kbdir,
+    measurement_units,
+    query_data,
+    read_engine_client,
+    record_currency,
+    record_page,
+    records,
+    row_name_index,
+    server_transfer,
+    structured_collections,
+)
+from evermatter import server as server_module
+from evermatter.collection_store import ownership, served_import
+from evermatter.collection_store import runtime as store_runtime
+from evermatter.governance import lifecycle
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import mode
 from fastmcp import Client
 from test_collection_claims import _write_observation
 from test_collection_store_derived import DAYS, DERIVED, _archive
@@ -38,28 +60,6 @@ from test_read_page_parity import (  # noqa: F401
     underived,
     vault_root,
 )
-
-from evermatter import (
-    access,
-    capabilities,
-    context_refs,
-    due_state,
-    kbdir,
-    measurement_units,
-    query_data,
-    read_engine_client,
-    record_currency,
-    record_page,
-    records,
-    server_transfer,
-    structured_collections,
-)
-from evermatter import server as server_module
-from evermatter.collection_store import ownership, served_import
-from evermatter.collection_store import runtime as store_runtime
-from evermatter.governance import lifecycle
-from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.vault_store import mode
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -846,7 +846,6 @@ def test_a_number_shows_with_its_unit_and_a_unit_the_vocabulary_lost_is_not_show
 def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask, monkeypatch):
     """A miss that does not say so reads as "you do not have it", and a namesake without its details as the wrong row."""
     async def scenario(client, asker):
-        assert await asker.agree({"title": "Quay"}) == "not_ported"
         monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
         assert (await asker.compare({"title": "Quay"}, "no collection"))["coverage"] == "complete"
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
@@ -897,6 +896,32 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
             return {**state, "titles": {**state["titles"], "page_bytes": 1000}}
 
         assert await asker.agree({"title": "Quay"}, change=small) == "page_unported"
+
+    ask(scenario)
+
+
+def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask, vault_root, monkeypatch):  # noqa: F811
+    """The engine must hand over also when no collection declares a title, and an index that is absent or behind must
+    not turn into "no such row"."""
+    monkeypatch.setattr(row_name_index, "start", lambda _root: None)
+
+    async def scenario(client, asker):
+        async def python_answer(title: str) -> dict:
+            oracle, served = await asker.both({"title": title})
+            assert (served.status, served.reason) == ("not_served", "title_names"), title
+            return oracle
+
+        await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
+        row_name_index.reset(vault_root)
+        absent = await python_answer("Quay")
+        assert absent["matches"] == [] and absent["coverage"] != "complete", absent
+        assert row_name_index.run_pass(vault_root)
+        found = await python_answer("QUAY")
+        assert [row["title"] for row in found["matches"]] == ["Quay"] and found["coverage"] == "complete", found
+        await call(client, "record_memory", {
+            "action": "append", "collection": PILOTS, "why": "A second pilot", "item": {"pilot": "Fulmar"}})
+        behind = await python_answer("Fulmar")
+        assert behind["matches"] or behind["coverage"] != "complete", behind
 
     ask(scenario)
 

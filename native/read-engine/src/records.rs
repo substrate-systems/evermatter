@@ -188,7 +188,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     }
     if args.action == "find_title" {
         if state.titles.as_ref().is_some_and(|titles| titles.row_names) {
-            return Err(Reason::NotPorted);
+            return Err(Reason::TitleNames);
         }
         let title = args.title.take().ok_or(Reason::ArgsUnported)?;
         let collection = args.collection.take().map(|named| name(&named, &state.ref_prefix)).transpose()?;
