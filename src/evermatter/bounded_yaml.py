@@ -42,10 +42,27 @@ class YamlWorkLimit(yaml.YAMLError):
         self.fix = fix or "simplify its aliases and merged values"
 
 
+class YamlValueError(yaml.YAMLError, ValueError):
+    """A value that its YAML type cannot hold. PyYAML itself raises various errors for one, and they quote the value."""
+
+
 def load(text: str | bytes, Loader: type) -> Any:
-    """`yaml.load`, after `require_bounded`."""
+    """`yaml.load`, after `require_bounded`. A text that it cannot read is always a `yaml.YAMLError`."""
     require_bounded(text, Loader)
-    return yaml.load(text, Loader)  # noqa: S506 - the caller names a safe loader
+    return load_own(text, Loader)
+
+
+def load_own(text: str | bytes, Loader: type) -> Any:
+    """`load` for text that Evermatter wrote itself from a value that `load` read. That text can be longer: a
+    hexadecimal number is written in decimals, and an empty value as `null`."""
+    try:
+        return yaml.load(text, Loader)  # noqa: S506 - the caller names a safe loader
+    except (yaml.YAMLError, RecursionError):
+        raise
+    except (ValueError, TypeError, AttributeError, LookupError, ArithmeticError):
+        pass
+    # Outside the handler, so that no traceback prints the refused value, which can be a credential.
+    raise YamlValueError("a value does not fit its YAML type, such as an impossible date")
 
 
 def safe_load(text: str | bytes) -> Any:
@@ -125,6 +142,9 @@ def _refusal(text: str | bytes, parser: type) -> YamlWorkLimit | None:
             sizes.append(_VALUE)
             if len(heights) > MAX_NESTING:
                 return _too_deep()
+            if event.tag in _NUMBER_TAGS:
+                # PyYAML reads the entry `=` of such a mapping as the number, whatever its length.
+                return YamlWorkLimit("YAML gives a list or a mapping the type of a number", "write the number itself")
             continue
         elif isinstance(event, yaml.CollectionEndEvent):
             height, size = heights.pop() + 1, sizes.pop()

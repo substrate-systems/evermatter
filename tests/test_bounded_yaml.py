@@ -20,6 +20,7 @@ from evermatter import (
     create_file,
     edit,
     file_watcher,
+    find,
     lexstore,
     semantic_contract,
 )
@@ -46,6 +47,7 @@ REFUSED = {
     "long hexadecimal number": ("a: 0x" + "f" * 5000, "put it in quotes"),
     "long number with colons": ("a: 1" + ":1" * 1000, "put it in quotes"),
     "long tagged number": ('a: !!int "0x' + "f\\\n  f" * 1000 + '"', "put it in quotes"),
+    "long number in a tagged mapping": ('a: !!int {=: "0x' + "f" * 5000 + '"}', "write the number itself"),
     "long number with the bare tag": ('a: ! "0x' + "f" * 5000 + '"', "put it in quotes"),
 }
 
@@ -232,6 +234,37 @@ def test_the_import_sweep_goes_on_past_a_page_that_is_nested_too_deeply(stored, 
         assert view.bodies([FINE_REL])[FINE_REL] == FINE.encode()
         assert view.bodies([NESTED_REL])[NESTED_REL] == NESTED.encode()
     assert nested.read_bytes() == NESTED.encode()
+
+
+def test_a_stored_copy_that_is_longer_than_its_page_still_reads(vault):
+    header = f"title: Fine\nserial: 0x{'f' * 1000}\nparts: [{'&a 0xff, ' + ', '.join(['*a'] * 40)}]"
+    fields = vault_module.parse_frontmatter(_page(header), strict=True)[0]
+    copy = yaml.safe_dump(fields)
+
+    assert len(str(fields["serial"])) > bounded_yaml.MAX_NUMBER
+    assert vault_module.yaml_safe_load(copy, own=True) == fields
+    _write(vault, FINE_REL, _page(header))
+    assert lexstore.get_store(vault).rebuild_atomic()
+    assert FINE_REL in [hit.path for hit in find.find(vault, query="prose", mode="keyword", graph=False)]
+
+
+@pytest.mark.parametrize("value", [
+    "!!timestamp {=: a}", "!!timestamp soon", "!!bool maybe", '!!int ""', "2026-02-30",
+])
+def test_a_value_that_its_type_cannot_hold_is_one_kind_of_error_for_every_reader(vault, value):
+    with pytest.raises(yaml.YAMLError) as refused:
+        bounded_yaml.safe_load(f"when: {value}")
+    assert isinstance(refused.value, bounded_yaml.YamlValueError) and refused.value.__context__ is None
+    with pytest.raises(vault_module.FrontmatterError, match="its YAML type cannot hold"):
+        vault_module.parse_frontmatter(_page(f"when: {value}"), strict=True)
+
+    _write(vault, NESTED_REL, _page(f"when: {value}"))
+    _write(vault, FINE_REL, FINE)
+    assert lexstore.get_store(vault).rebuild_atomic()
+    assert FINE_REL in [hit.path for hit in find.find(vault, query="prose", mode="keyword", graph=False)]
+    assert create_file.create_file(vault, path=f"{KB}/Notes/new.md", content="# New\n\nHello.\n").path
+    found = audit.audit(vault, categories=["frontmatter_compliance"]).findings
+    assert NESTED_REL in [finding.path for finding in found if finding.severity == "error"]
 
 
 def test_the_import_sweep_names_a_page_whose_commit_refuses_a_value_and_goes_on(stored, writer, monkeypatch):

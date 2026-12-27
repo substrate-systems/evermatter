@@ -53,6 +53,7 @@ from .. import (
     lexstore,
     media_capacity,
     memory_refs,
+    privacy_log,
     private_state,
     recall_policy,
     state_paths,
@@ -1232,7 +1233,8 @@ class Importer:
         except ValueError as error:
             # The commit rolled back and the file stays as it is, so the pages after it still settle.
             report.unjudged[rel] = UNSTORABLE
-            log.warning("the vault importer left %s: its commit raised %s", rel, type(error).__name__)
+            page = "a page" if privacy_log.content_private_logging_enabled() else rel
+            log.warning("the vault importer left %s: its commit raised %s", page, type(error).__name__)
         else:
             report.imported.append(rel)
 

@@ -9510,17 +9510,18 @@ MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError, OverflowEr
 FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError, RecursionError)
 
 
-def yaml_safe_load(text: str):
+def yaml_safe_load(text: str, *, own: bool = False):
     """`yaml.safe_load` via libyaml when available (hot-path frontmatter seam).
 
     SAFETY: `_BoundedMergeSafeLoader` extends CSafeLoader or SafeLoader, both the safe
     schema; `!!python/*` tags raise ConstructorError instead of constructing.
     Pinned by tests/test_yaml_loader_safety.py — do not widen the loader.
+    `own` is for a stored copy that Evermatter wrote from front matter that this function read.
     """
     # YAML spells an implicit merge as << and starts each explicit tag with !, so this test is exact, and pages
     # without either skip the merge check on this hot path.
     loader = _BoundedMergeSafeLoader if "<<" in text or "!" in text else _YAML_SAFE_LOADER
-    return _acyclic(bounded_yaml.load(text, Loader=loader), text)
+    return _acyclic((bounded_yaml.load_own if own else bounded_yaml.load)(text, Loader=loader), text)
 
 
 def _acyclic(value: Any, text: str) -> Any:
@@ -9671,6 +9672,14 @@ def parse_frontmatter(
                 f"frontmatter contains a duplicate key{_frontmatter_line(error.args[1])}",
             ) from error
         fm = {}
+    except bounded_yaml.YamlValueError:
+        if strict or reject_invalid_values:
+            # The value can be a credential, so the reason names only the kind.
+            raise FrontmatterError(
+                "INVALID_FRONTMATTER",
+                "frontmatter holds a value its YAML type cannot hold, such as an impossible date",
+            ) from None
+        fm = {}
     except yaml.YAMLError as error:
         if strict or reject_invalid_values:
             raise FrontmatterError(
@@ -9685,15 +9694,6 @@ def parse_frontmatter(
             raise
         if reject_invalid_values:
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter nests deeper than the reader follows") from error
-        fm = {}
-    except FRONTMATTER_PARSE_ERRORS:
-        if strict or reject_invalid_values:
-            # A constructor error quotes the value it refused, which can be a credential, so the reason names only the
-            # kind, and the refusal drops the error as its cause so no traceback prints the value either.
-            raise FrontmatterError(
-                "INVALID_FRONTMATTER",
-                "frontmatter holds a value its YAML type cannot hold, such as an impossible date",
-            ) from None
         fm = {}
     fm = fm or {}
     if not isinstance(fm, dict):
