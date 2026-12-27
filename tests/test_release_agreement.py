@@ -411,20 +411,44 @@ def test_a_request_for_many_files_of_a_folder_finds_each_page_and_looks_for_few_
         (folder / name).write_text("---\ntype: source\n---\nThe trial.\n", encoding="utf-8")
     (folder / beside).write_text("---\ntype: source\ntags: [kiln]\n---\nAbout the file.\n", encoding="utf-8")
     looked = []
-    there = membership._page_is_there
-    monkeypatch.setattr(membership, "_page_is_there", lambda root, path: looked.append(path) or there(root, path))
+    for name in ("_page_is_there", "_may_be_there"):
+        monkeypatch.setattr(membership, name, lambda *args, look=getattr(membership, name): looked.append(args) or look(*args))
 
-    def answers() -> dict[str, bool]:
+    def answers(ask) -> dict[str, bool]:
         looked.clear()
         with principal.request_scope(guest):
-            return {name: egress.content_permits(vault, f"Knowledge Base/Sources/Other/{name}", guest) for name in names}
+            return {name: ask(f"Knowledge Base/Sources/Other/{name}") for name in names}
 
-    alone = answers()
-    assert len(looked) >= 2 * len(names)
-    assert alone == {name: name != "k.md" or beside == "K-Notes.MD" for name in names}
-    with state_paths.resolution_scope():
-        assert answers() == alone
-    assert len(looked) <= membership._ABSENT_BEFORE_LISTING + 1
+    def released(path: str) -> bool:
+        return egress.captured_page_permits(vault, path, guest, purpose=None)
+
+    def has_none(path: str) -> bool:
+        return not membership.has_page_beside(vault, path)
+
+    expected = {name: name != "k.md" or beside == "K-Notes.MD" for name in names}
+    for ask in (released, has_none):
+        assert answers(ask) == expected
+        assert len(looked) > len(names)
+        with state_paths.resolution_scope():
+            assert answers(ask) == expected
+        assert len(looked) <= membership._ABSENT_BEFORE_LISTING + 3
     (folder / "a-notes.md").write_text("---\ntype: source\ntags: [kiln]\n---\nAbout the file.\n", encoding="utf-8")
-    with state_paths.resolution_scope():
-        assert answers() == {**alone, "a.md": False}  # The next request reads the names again.
+    for ask in (released, has_none):
+        with state_paths.resolution_scope():
+            assert answers(ask) == {**expected, "a.md": False}  # The next request reads the names again.
+
+
+def test_the_names_of_a_linked_folder_never_release_a_file(vault, guest):
+    """A door refuses a folder that is a link, so what its names lack says nothing for a file in it."""
+    folder, linked = (vault / f"Knowledge Base/Sources/{name}" for name in ("Other", "Linked"))
+    folder.mkdir(parents=True, exist_ok=True)
+    for letter in "abcdefghijkl":
+        (folder / f"{letter}.md").write_text("---\ntype: source\n---\nThe trial.\n", encoding="utf-8")
+    linked.symlink_to(folder, target_is_directory=True)
+    paths = [f"Knowledge Base/Sources/Linked/{letter}.md" for letter in "abcdefghijkl"]
+    with principal.request_scope(guest):
+        alone = [egress.captured_page_permits(vault, path, guest, purpose=None) for path in paths]
+        with state_paths.resolution_scope():
+            assert not any(membership.has_page_beside(vault, path) for path in paths)
+            assert [egress.captured_page_permits(vault, path, guest, purpose=None) for path in paths] == alone
+    assert not any(alone)
