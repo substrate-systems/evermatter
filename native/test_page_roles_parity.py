@@ -132,8 +132,8 @@ WINDOWED = {
     for at, (name, text) in enumerate(TEXTS.items())
 }
 #: Links with code in them, which Python reads as blanks, in the part of a page that a window leaves out.
-CODED = f"{SOURCES}/coded.md"
-CODED_TEXT = (
+BLANKED = f"{SOURCES}/coded.md"
+BLANKED_TEXT = (
     "---\ntype: source\n---\n\n# Harbour log\n\nSee [[Tide `chart`]] and [[`Quay`|a label]].\n\n"
     f"## Extracted text\n\n{TEXTS['paragraphs']}"
 )
@@ -456,7 +456,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
             windowed, photos = {**WINDOWED, **LONG_SKILL}, {**PHOTOS, **PHOTO_SKILL}
-            pages = {**windowed, **LEFT, FITTING: FITTED, CODED: CODED_TEXT, TIMED: SPOKEN,
+            pages = {**windowed, **LEFT, FITTING: FITTED, BLANKED: BLANKED_TEXT, TIMED: SPOKEN,
                      **{rel: text for rel, (text, _, _) in photos.items()}, WATCH: SKILLED[WATCH], STEPS: SKILLED[STEPS]}
             for rel, text in pages.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
@@ -468,10 +468,10 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in windowed else (False, True)), rel
                 same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
-            oracle, served = await both(CODED, options={"links": True})
+            oracle, served = await both(BLANKED, options={"links": True})
             same_reply(oracle, served, "links with code in them")
             assert oracle["links"]["outbound"] == ["Tide"]
-            await refused(CODED, "page_unported", **WHOLE)
+            await refused(BLANKED, "page_unported", **WHOLE)
             # From window to window as a caller goes through a long text, and from inside one.
             steps = []
             for rel in windowed:

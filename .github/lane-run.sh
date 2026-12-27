@@ -10,7 +10,7 @@ cargo build --locked --manifest-path $M > $T/build.txt 2>&1 && test -x $EVERMATT
 grep -aE -A8 "^warning" $T/build.txt | head -40
 said() { echo "$1 exit $2, at $SECONDS s"; grep -qaE " passed| failed|^test result" $T/$1.txt || tail -8 $T/$1.txt | cut -c1-300; grep -aE "^FAILED|^ERROR|^SKIPPED| passed| failed|^test result" $T/$1.txt | cut -c1-400 | head -60; grep -aE "^E  |panicked" $T/$1.txt | cut -c1-900 | head -80; }
 native() { local name=$1 with="-p conftest"; shift; case $1 in tests/*) with=;; esac; TMPDIR=/tmp/ct PYTHONPATH=src:tests:benchmarks:native python -m pytest $with -q --timeout=1500 --tb=short -rfs -n 4 "$@" > $T/$name.txt 2>&1; local code=$?; said $name $code; return $code; }
-ruff check native/test_page_links_parity.py native/test_page_roles_parity.py native/test_query_records_parity.py native/test_read_door_search.py native/test_read_door_service.py native/test_read_page_parity.py native/test_read_units_parity.py native/test_search_parity.py src/evermatter/read_door_serve.py src/evermatter/read_engine_client.py tests/test_read_door_serve.py  || RED="$RED ruff"
+ruff check benchmarks/read_conformance/engine.py native/test_page_links_parity.py native/test_page_roles_parity.py native/test_query_records_parity.py native/test_read_door_search.py native/test_read_door_service.py native/test_read_page_parity.py native/test_read_units_parity.py native/test_search_parity.py src/evermatter/read_door_records.py src/evermatter/read_door_serve.py src/evermatter/read_engine_client.py tests/test_read_door_serve.py  || RED="$RED ruff"
 cargo clippy --locked --manifest-path $M --all-targets --message-format=short > $T/clippy.txt 2>&1; echo "clippy exit $?, $(grep -acE '^src/.*(warning|error)' $T/clippy.txt) findings in all"; own $T/clippy.txt | sort -u | head -20
 cargo test --locked --manifest-path $M > $T/crate.txt 2>&1; code=$?; said crate $code; [ $code = 0 ] || RED="$RED crate"
 native reads native/test_page_links_parity.py native/test_read_units_parity.py native/test_page_roles_parity.py native/test_read_page_parity.py native/test_query_records_parity.py native/test_search_parity.py || RED="$RED reads"
@@ -19,9 +19,9 @@ group() { local name=$1; shift; TMPDIR=/tmp/ct PYTHONPATH=src:tests:benchmarks:n
   grep -aE "^FAILED|^ERROR|^SKIPPED|^E  | passed| failed" $T/$name.txt | cut -c1-400 | sort -u | head -60; [ $code = 0 ] || RED="$RED $name"; }
 group guards $(grep -v '^#' tests/pr_guard_modules.txt)
 group doors tests/test_read_door_serve.py tests/test_read_door_search.py tests/test_read_door_on.py tests/test_read_door_shadow.py
-native door native/test_read_door_service.py || RED="$RED door"
+native door native/test_read_door_service.py native/test_read_door_search.py || RED="$RED door"
 native conformance tests/test_read_conformance.py tests/test_every_reading_mode_and_a_closed_folder.py tests/test_reading_modes_are_named.py || RED="$RED conformance"
 B=benchmarks/read_conformance/baseline.json; PYTHONPATH=benchmarks python -m read_conformance --write-baseline $T/new.json --compare $B > $T/board.txt 2>&1; code=$?; echo "board exit $code, at $SECONDS s"; tail -30 $T/board.txt | cut -c1-300; [ $code = 0 ] || RED="$RED board"
 # The baseline in the commit is the one that this run writes.
 diff $B $T/new.json || RED="$RED baseline"
-if [ -n "$RED" ]; then echo "RED:$RED"; exit 1; fi; echo "ALL GREEN: links alone"
+if [ -n "$RED" ]; then echo "RED:$RED"; exit 1; fi; echo "ALL GREEN"
