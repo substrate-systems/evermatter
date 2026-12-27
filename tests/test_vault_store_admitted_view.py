@@ -120,6 +120,26 @@ def test_a_filtering_request_decides_once_for_each_scope_set_and_none_for_each_p
     assert len(decided) == len(set(decided)) == 2  # the empty set, and the set that holds the secret scope
 
 
+@pytest.mark.parametrize("name", [
+    "_Adoption/2026-01-02-adoption-run-a1.md", "_adoption/2026-01-02-adoption-run-a1.md", "_Packs/installed/kept.md",
+    "_Packs/sources/kept.md", "_packs/exports/kept.md",
+])
+def test_a_page_that_its_name_keeps_for_the_owner_is_in_no_view_and_no_reference_of_another_caller(stored, writer, name):  # noqa: F811
+    """The view, the filter of one walk, one page's decision and the references of a reply agree, whatever the letter case."""
+    restrict_external(stored, 'tags: ["secret"]')
+    kept, identity = f"Knowledge Base/{name}", "6f1f3a52-3c55-4d0b-9a53-000000000001"
+    text = page(f"title: A page\ntype: note\nexomem_id: {identity}\n")
+    commit(writer, {OPEN: text, kept: text})
+    settle(stored, writer)
+    for who, shown in ((EXTERNAL, {OPEN}), (OWNER, {OPEN, kept})):
+        assert read_as(stored, who, released) & {OPEN, kept} == shown
+        with request_scope(who), read.request_snapshot(stored):
+            assert {path for path in (OPEN, kept) if egress.content_permits(stored, path, who)} == shown
+            assert set(filter(egress.content_permits_filter(stored, who), (OPEN, kept))) == shown
+            reference = egress.reply_reference_index(stored).ref_for_path(OPEN)
+        assert who is OWNER or reference is not None  # the ID has one page for this caller, who sees no other page with it
+
+
 @pytest.mark.parametrize("withheld", ["blocked_policy", "unresolved_principal", "unresolved_boundary"])
 def test_a_caller_that_cannot_be_decided_gets_no_row(stored, writer, monkeypatch, withheld):  # noqa: F811
     """Defect: a page released to a caller whose standing the policy, the principal or the connector boundary leaves open."""
@@ -557,6 +577,41 @@ def test_a_simple_page_of_an_earlier_epoch_answers_as_the_per_path_chain_does_an
     settle(stale, writer)
     after, per_path = read_as(stale, EXTERNAL, lambda snapshot: (named(snapshot), chain(stale, snapshot)))
     assert after == per_path and FRAME in after and OPEN in after
+
+
+def test_a_request_judges_a_stale_page_once_and_the_next_request_judges_it_again(stale, writer, monkeypatch):  # noqa: F811
+    """Defect: each statement of a request judges every stale page again, or a judgement outlives its request."""
+    judged = []
+    judge = AdmittedView._judge_stale
+    monkeypatch.setattr(AdmittedView, "_judge_stale", lambda self, path, *facts: (
+        judged.append(path), judge(self, path, *facts))[1])
+
+    first, again, per_path = read_as(
+        stale, EXTERNAL, lambda snapshot: (named(snapshot), named(snapshot), chain(stale, snapshot)))
+
+    assert first == again == {path: level for path, level in per_path.items() if path != FRAME}
+    assert SECRET in judged and len(judged) == len(set(judged))
+    assert first[SECRET] == egress.LEVEL_FULL
+    rewrite_scope(stale, "hidden", "abstract", ["secret"])
+    judged.clear()
+    after, per_path = read_as(stale, EXTERNAL, lambda snapshot: (named(snapshot), chain(stale, snapshot)))
+    assert SECRET in judged and SECRET not in after and SECRET not in per_path
+
+
+def test_a_closed_view_that_a_worker_builds_again_judges_a_stale_page_by_the_current_policy(stale, writer):  # noqa: F811
+    """Defect: a judgement that outlives `close` answers a view that was built again under a later policy."""
+    with request_scope(EXTERNAL), read.request_snapshot(stale), read.snapshot(stale) as snapshot:
+        view = read._REQUEST.get().admitted
+        assert named(snapshot)[SECRET] == egress.LEVEL_FULL
+        assert view._judged  # SECRET's level is kept while the view stands
+    rewrite_scope(stale, "hidden", "abstract", ["secret"])
+    with request_scope(EXTERNAL), read.request_snapshot(stale), read.snapshot(stale) as snapshot:
+        [subject] = snapshot.connection.execute("SELECT subject FROM page_admission WHERE path = ?", (SECRET,)).fetchone()
+        view.ensure_built(snapshot.connection)
+        try:
+            assert view.stale_level(SECRET, subject, None) == 0
+        finally:
+            view.close()
 
 
 def test_a_worker_thread_takes_the_stale_route_without_the_requests_memo(stale, writer):  # noqa: F811
