@@ -9,6 +9,7 @@ that dies in the resume case is a real child process, killed by the operating sy
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import logging
 import multiprocessing
@@ -16,6 +17,7 @@ import os
 import sqlite3
 import threading
 import time
+import tracemalloc
 import zlib
 from contextlib import closing
 from pathlib import Path
@@ -555,6 +557,72 @@ def test_a_bounded_turn_leaves_the_cursor_behind_the_pages_it_did_not_reach(stor
 
     catch_up(stored, pages=1, publication=1)
     assert index_of(stored).store_cursor() is not None
+
+
+def statement_page(number, statements):
+    lines = "".join(f"- [fact] item {number} {line}\n" for line in range(statements))
+    return put(f"Knowledge Base/Notes/Long {number}.md", f"---\ntitle: Long {number}\ntype: note\n---\n{lines}".encode())
+
+
+def test_rows_that_wait_for_publication_stay_inside_the_preparation_budget(stored, writer, encoder, monkeypatch):
+    """Defect: a page's reservation ended before its rows were published, so eight long pages waited uncounted."""
+    catch_up(stored)
+    for number in range(8):
+        write.commit(writer, statement_page(number, 900))
+    publish, batches = EmbeddingIndex.upsert_batch, []
+
+    def spy(self, replacements, units, **keywords):
+        held = sum(vectors_.nbytes for _path, _chunks, vectors_, _mtime in replacements)
+        held += sum(vectors_.nbytes for _state, vectors_, _mtime in units)
+        batches.append((len(units), held, runtime_resources.semantic_preparation_status()["reserved_bytes"]))
+        return publish(self, replacements, units, **keywords)
+
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", spy)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        drained = catch_up(stored)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert drained.embedded == 8 and drained.owed == 0
+    assert peak <= runtime_resources.SEMANTIC_PREPARATION_BYTES
+    assert all(reserved >= 2 * held for _pages, held, reserved in batches)
+    assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+
+
+def test_short_pages_are_still_published_together(stored, writer, encoder, monkeypatch):
+    catch_up(stored)
+    for number in range(4):
+        write.commit(writer, statement_page(number, 2))
+    publish, sizes = EmbeddingIndex.upsert_batch, []
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", lambda self, replacements, units, **keywords: (
+        sizes.append(len(units)), publish(self, replacements, units, **keywords)))
+
+    catch_up(stored)
+
+    assert sizes == [4]
+
+
+def test_a_turn_that_ends_in_an_error_gives_its_reservation_back(stored, writer, encoder, monkeypatch):
+    catch_up(stored)
+    for number in range(2):
+        write.commit(writer, statement_page(number, 2))
+    prepare, calls = vectors._prepare, []
+
+    def fails_on_the_second_page(*arguments, **keywords):
+        calls.append(arguments)
+        if len(calls) == 2:
+            assert runtime_resources.semantic_preparation_status()["reserved_bytes"] > 0
+            raise RuntimeError("the turn ends here")
+        return prepare(*arguments, **keywords)
+
+    monkeypatch.setattr(vectors, "_prepare", fails_on_the_second_page)
+    with pytest.raises(RuntimeError, match="the turn ends here"):
+        vectors.drain(stored)
+
+    assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
 
 
 def test_the_service_turn_drains_a_store_mode_vault_without_a_receipt(stored, writer, encoder):

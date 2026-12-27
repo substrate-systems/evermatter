@@ -2922,18 +2922,21 @@ def _embed_live_chunks(chunks: list[str]) -> np.ndarray:
     limit = _live_embed_max_chunks()
     if not chunks:
         return np.zeros((0, recall_space.current_dim()), dtype=np.float32)
-    first = np.asarray(embed_texts(chunks[:limit], is_query=False), dtype=np.float32)
+
+    def encode(texts: list[str]) -> np.ndarray:
+        part = np.asarray(embed_texts(texts, is_query=False), dtype=np.float32)
+        if len(part) != len(texts):
+            raise ValueError(f"the encoder returned {len(part)} vectors for {len(texts)} texts")
+        return part
+
+    first = encode(chunks[:limit])
     if len(chunks) <= limit:
         return first
     # One array for the whole file: a list of slices would double the vectors when it is joined.
     vectors = np.empty((len(chunks), first.shape[1]), dtype=np.float32)
     vectors[: len(first)] = first
     for offset in range(limit, len(chunks), limit):
-        texts = chunks[offset : offset + limit]
-        part = np.asarray(embed_texts(texts, is_query=False), dtype=np.float32)
-        if len(part) != len(texts):
-            raise ValueError(f"the encoder returned {len(part)} vectors for {len(texts)} texts")
-        vectors[offset : offset + len(part)] = part
+        vectors[offset : offset + limit] = encode(chunks[offset : offset + limit])
     return vectors
 
 

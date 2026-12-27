@@ -28,6 +28,9 @@ KINDS = {
     "links": "[[A]] [[B]] [[C]]\n",
     "table rows": "| a | b |\n",
     "wide text": "- [decision] " + "ü" * 200 + " #tag\n",
+    "quoted lists": "> - a\n",
+    "one line of emoji words": "😀 " * 60,
+    **{f"statements ended by {end!a}": "- [decision] a" + end for end in ("\r", "\r\n", "\v", "\x85", "\u2028")},
 }
 
 
@@ -109,11 +112,12 @@ def test_a_file_in_slices_holds_one_array_and_keeps_the_order(monkeypatch: pytes
     assert vectors[:, 0].tolist() == [float(n) for n in range(11)]
 
 
-def test_an_encoder_that_returns_too_few_vectors_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("short", ["0", "4"])
+def test_an_encoder_that_returns_too_few_vectors_is_refused(monkeypatch: pytest.MonkeyPatch, short: str) -> None:
     monkeypatch.setenv("EVERMATTER_LIVE_EMBED_MAX_CHUNKS", "4")
     monkeypatch.setattr(
         embeddings, "embed_texts",
-        lambda texts, is_query=False: np.zeros((1 if texts[0] == "4" else len(texts), 2), dtype=np.float32),
+        lambda texts, is_query=False: np.zeros((1 if texts[0] == short else len(texts), 2), dtype=np.float32),
     )
 
     with pytest.raises(ValueError, match="returned 1 vectors for 4 texts"):

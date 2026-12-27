@@ -494,22 +494,24 @@ class PreparationCapacityBusy(RuntimeError):
     """Another admitted parent temporarily occupies preparation capacity."""
 
 
+#: Every character at which `str.splitlines` ends a line.
+_LINE_ENDS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+
+
 def _source_line_bound(source: str) -> int:
     # Match str.splitlines' separators without allocating its line list before
-    # the parser reservation. CRLF has already been normalized on input.
-    return 1 + sum(source.count(marker) for marker in (
-        "\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"
-    ))
+    # the parser reservation. CRLF ends one line, not two.
+    return 1 + sum(source.count(marker) for marker in _LINE_ENDS) - source.count("\r\n")
 
 
-#: What reading and cutting a page for its vectors takes at most, each about twice the largest peak
-#: that a dense page of that kind reached: per source byte, per line, and per list item or heading,
+#: What reading and cutting a page for its vectors takes at most, each at least a third above the
+#: largest peak that a dense page of that kind reached: per source byte, per line, and per list item or heading,
 #: which can each become a statement with its own record. `tests/test_long_pages_get_vectors.py`
 #: measures the peaks again.
-_PAGE_TEXT_COPIES = 24
+_PAGE_TEXT_COPIES = 32
 _PAGE_LINE_BYTES = 1024
 _PAGE_ENTRY_BYTES = 8192
-_PAGE_ENTRY_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)]|#{1,6})[ \t]", re.MULTILINE)
+_PAGE_ENTRY_RE = re.compile(rf"(?:\A|(?<=[{_LINE_ENDS}]))[^\S{_LINE_ENDS}]*(?:[-*+]|\d+[.)]|#{{1,6}})\s")
 #: What one vector's text row takes beside the vector.
 _VECTOR_ROW_BYTES = 1024
 
@@ -693,6 +695,13 @@ class SemanticPreparation:
             + count * (_VECTOR_ROW_BYTES + 2 * max(1, vector_dim) * 4)
             + self.reuse_allowance
         )
+
+    def hand_over(self, other: SemanticPreparation, amount: int) -> None:
+        """Move `amount` of this reservation to `other`, for what outlives the preparation."""
+        with _preparation_lock:
+            moved = min(amount, self.reserved)
+            self.reserved -= moved
+            other.reserved += moved
 
     def release(self) -> None:
         global _preparation_bytes

@@ -45,7 +45,7 @@ def preparation_policy(root: Path) -> str:
     from . import embeddings, recall_space, semantic_index
 
     values = (
-        "service-semantic-preparation-v1", runtime_resources.SEMANTIC_PREPARATION_BYTES,
+        "service-semantic-preparation-v2", runtime_resources.SEMANTIC_PREPARATION_BYTES,
         runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES, runtime_resources.SEMANTIC_SOURCE_MAX_BYTES,
         semantic_index.PARSER_VERSION, recall_space.configured_recall_model(),
         recall_space.current_dim(), embeddings.get_embedding_index(root).identity,

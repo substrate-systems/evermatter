@@ -410,7 +410,8 @@ def drain(
         blocked = embeddings.backend_unavailable() if plan.work else None
         if blocked is not None:
             return Drained(blocked=blocked)
-        return _carry_out(vault_root, index, plan, stop, pages, publication)
+        with runtime_resources.parser_preparation(0) as waiting:
+            return _carry_out(vault_root, index, plan, stop, pages, publication, waiting)
 
 
 def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
@@ -534,7 +535,9 @@ def _carry_out(
     stop: threading.Event | None,
     pages: int,
     publication: int,
+    waiting: runtime_resources.SemanticPreparation,
 ) -> Drained:
+    """Prepare and publish the planned pages. `waiting` holds the reservation of rows not yet published."""
     from .. import foreground_priority, semantic_drain
 
     embedded = owed = 0
@@ -544,7 +547,6 @@ def _carry_out(
     renewing = renewal.pages if renewal is not None else {}
     reached = renewal.walk.after if renewal is not None else None
     renewal_failed = False
-
     def flush() -> None:
         nonlocal embedded, owed, renewal_failed
         if not batch:
@@ -566,7 +568,9 @@ def _carry_out(
             index.record_store_stamps(failed)
             owed += len(failed)
             renewal_failed = renewal_failed or len(failed) < len(batch)
-        batch.clear()
+        finally:
+            batch.clear()
+            waiting.release()
 
     gone: list[str] = []
     for rel in foreground_priority.yielding_in_bulk(plan.work):  # a request runs ahead of each page
@@ -577,7 +581,7 @@ def _carry_out(
                 break
             reached = rel
         handled += 1
-        result = _prepare(vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel))
+        result = _prepare(vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel), waiting=waiting)
         if result is None:
             gone.append(rel)
             continue
@@ -593,10 +597,14 @@ def _carry_out(
             index.purge_paths_if_present([rel])
             index.record_store_stamps({rel: stamp})
         else:
-            if batch and batch[0][2].producer != rows.producer:
+            other_model = bool(batch) and batch[0][2].producer != rows.producer
+            if other_model:
                 flush()
             batch.append((rel, stamp, rows))
-            if len(batch) >= publication:
+            # Under the small reserve, waiting rows never keep a page that fits its own budget from
+            # being prepared. So a page that goes over it is published at once.
+            over = waiting.reserved > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES
+            if len(batch) >= publication or over or other_model:
                 flush()
     flush()
     finished = handled == len(plan.work)
@@ -627,12 +635,27 @@ def _carry_out(
     )
 
 
+#: What the record of one statement takes beside its text and vector.
+_STATEMENT_RECORD_BYTES = 4096
+
+
+def _rows_bytes(rows: ParentRows) -> int:
+    """The bound on one page's prepared rows, with the copy of each that its publication makes."""
+    state, unit_vectors, _mtime = rows.unit
+    _path, chunks, vectors, _ = rows.replacement or ("", [], unit_vectors[:0], 0.0)
+    text_bytes = sum(len(chunk.encode("utf-8")) for chunk in chunks)
+    text_bytes += sum(len(unit.content.encode("utf-8")) for unit in state.occurrences)
+    return 2 * (vectors.nbytes + unit_vectors.nbytes + text_bytes) + _STATEMENT_RECORD_BYTES * len(state.occurrences)
+
+
 def _prepare(
     vault_root: Path,
     index: EmbeddingIndex,
     rel: str,
     reuse_from: Sequence[str],
     stamped: str | None = None,
+    *,
+    waiting: runtime_resources.SemanticPreparation,
 ) -> tuple[StoreStamp, ParentRows | None] | None:
     """One page's rows from its stored bytes, and the stamp that goes with them.
 
@@ -640,6 +663,7 @@ def _prepare(
     attempt failed on these bytes, and a parked one that they exceed the preparation budget; with a
     plain stamp, that recall policy does not admit them. `stamped` is the basis that a renewed page's
     stored rows were cut from: while the page still has it, only its statement rows are prepared.
+    `waiting` takes over the reservation for the rows, which stay in memory until they are published.
     """
     from .. import embeddings
 
@@ -673,6 +697,7 @@ def _prepare(
                 reuse_from=reuse_from,
                 statements_only=stamp.sha256 == stamped,
             )
+            preparation.hand_over(waiting, _rows_bytes(rows))
     except runtime_resources.PreparationBudgetExceeded:
         # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.
         # The page stays owed, so the failure stays visible, but parked: tried again when it changes.
