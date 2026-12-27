@@ -251,6 +251,26 @@ Before you downgrade the service of an archive:
 The older release serves the restored archive, with each original as an
 ordinary file at its filing's path.
 
+### Saves by the Rust core: downgrading below this release
+
+The release that adds the switches of the save core can also rebuild the derived rows
+that the core wrote. An older release cannot: it does not know that the core
+saved anything, so what the core may have stored wrongly beside a page stays.
+
+Before you downgrade the service below this release:
+
+1. Run `evermatter status --vault <your vault>`. When no line begins with
+   `save_core` or `save_rebuild`, downgrade as usual. This floor does not apply.
+2. Run `evermatter save-core off`. Python makes every save from then on.
+3. Keep the service running until the same status shows
+   `save_rebuild store: completed`. If it names an error or a page that it left
+   out, repair that first.
+4. Downgrade the service.
+
+If the service was downgraded without these steps, upgrade it again, run them,
+and then downgrade. Notes keep their text in every case, and the switch does not
+change the text of a note.
+
 ## Commit convention
 
 Release Please reads Conventional Commit messages after the latest release tag:
@@ -608,10 +628,18 @@ The engine runs only once the service's owner has switched it on. That takes two
   EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
   EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
   EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
+  EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST=shadow
+  EVERMATTER_READ_DOOR_BROWSE_MEMORY=shadow
+  EVERMATTER_READ_DOOR_QUERY_DATASET=shadow
+  EVERMATTER_READ_DOOR_CONNECT_MEMORY=shadow
+  EVERMATTER_READ_DOOR_INSPECT_SOURCE_URL=shadow
+  EVERMATTER_READ_DOOR_REVIEW_MEMORY=shadow
+  EVERMATTER_READ_DOOR_COMPILE_SOURCE=shadow
   ```
 
-  The last four are for page reads, records queries, searches and recalls. A command without its line is off. The launcher
-  and the worker must both be of a release that has the command's setting.
+  The last eleven are for page reads, records queries, searches, recalls, recalls over REST, folders, datasets, the
+  connections of a page, the Sources of a web address, reviews, and notes prepared from their Sources. A command without
+  its line is off. The launcher and the worker must both be of a release that has the command's setting.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
   `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
@@ -637,9 +665,30 @@ with the next try or upgrade.
 `blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
 waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
 to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
-searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+searches and recalls, 300 ms (`budget_300`) for the recalls over REST that the hook of a coding agent makes
+(`activate_context_rest`), and 1,000 ms (`budget_1000`) for every other command. `means` names the limit of the
 command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
-limit is under one second and not above that of `worker`.
+limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
+`move-the-evermatter-core-to-rust` names what else to look at first, such as the memory of the door.
+
+Use `this_release` for one command and the current `judge`. Wait for the ingress to send any
+`not_yet_counted` losses with its next copy. A gap across a restart leaves that interval unproven.
+Keep the canary separate. `answers` counts what the engine answered in shadow and every selected sample. A read
+that it handed back is no answer, because Python answers its caller. The count says nothing about requests that
+bypassed the door or served replies outside the sample.
+
+Require at least 1,000 full comparisons of at least 100 different requests, with no blocking difference.
+Check `same.count * 1000 >= (same.count + differs.count) * 999`. The share beside it, `not_wholly_compared.share`, is of the
+`answers`. It includes lost samples, unproven titles and replies with even one unchecked part, and stays at or
+under one in ten. Look at its reasons before a switch: nobody knows whether those answers were right. A
+replay on a copy that nothing changes asks the same requests without them. A successful retry gives no extra
+match and leaves the original timing in place.
+
+When reading the store directly, select the same release, command and judge in both `reads` and
+`judged_tallies`. Count original rows (`retry_of IS NULL`) and the tally counts where `class = ''`.
+Exclude canaries, non-owner requests, non-reads and requests the worker never dispatched. Earlier rows and
+the old `tallies` table remain readable. They give a new judge no credit. Keep a rare command with Python
+until its own evidence meets the rule. A replay can supply missing cases only under D10's conditions.
 
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
    `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
@@ -650,14 +699,14 @@ limit is under one second and not above that of `worker`.
    curl -fsS --unix-socket "$socket" -d 'withdraw read_memory' http://localhost/internal/read-door
    ```
 
-   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
-   are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
-   after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
-   wrong reply.
+   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. Each other command is the end
+   of its setting's name in small letters, such as `record_memory`. The answer lists the command under `withdrawn`. This
+   holds after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms
+   a wrong reply.
 
    The next release starts with that command in the shadow, although its setting says `on`. It serves the command once
-   `blocks_a_switch` for that release is empty, or once you post the name (step 3). Until then the status names the
-   command, the release that gave it back and what still forbids it.
+   `blocks_a_switch` for that release is empty and no difference in what a caller may see is still undecided, or once you
+   post the name (step 3). Until then the status names the command, the release that gave it back and what still forbids it.
 
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
    has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
@@ -665,9 +714,9 @@ limit is under one second and not above that of `worker`.
 3. *On again.* Post the name alone: `-d 'read_memory'`.
 4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
-   replies differed, without what looks like a credential. Of a turn, a conversation and the people of a search it holds
-   only the length. Once every command is `off` and the service has restarted, delete it with its `-wal` and `-shm` files.
-   That also clears every withdrawn command and every count.
+   replies differed, without what looks like a credential. Of a turn, a conversation and the people and speakers of a
+   search it holds only the length. Once every command is `off` and the service has restarted, delete it with its `-wal`
+   and `-shm` files. That also clears every withdrawn command and every count.
 
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.

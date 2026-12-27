@@ -113,3 +113,10 @@ def test_torchaudio_is_never_built_for_another_cuda_version_than_torch() -> None
                 f"torchaudio {[package['version'] for package in beside]} installs beside "
                 f"torch {torch['version']} where {fork}"
             )
+
+
+def test_the_stemmer_is_the_one_whose_stems_the_read_engine_holds() -> None:
+    """Catches an install with another stemmer: the engine then hands every search and recall back to Python."""
+    ported = re.search(r'VERSION: &str = "([^"]+)"', _read("native/read-engine/src/search/stem.rs")).group(1)
+    project = tomllib.loads(_read("pyproject.toml"))["project"]
+    assert [need for need in project["dependencies"] if need.startswith("snowballstemmer")] == [f"snowballstemmer=={ported}"]
