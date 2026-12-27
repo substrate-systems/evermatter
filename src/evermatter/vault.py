@@ -8093,6 +8093,7 @@ def _validate_batch_write_access(
             if target == write.path or not target.is_dir():
                 text = write.content if target == write.path and isinstance(write.content, str) else None
                 if (refusal := access.rules_refusal(vault_root, rel, text)) is not None:
+                    connector_boundary.require_no_rules(vault_root, (rel,))  # A confined writer hears nothing of the rules.
                     raise ValueError(f"WRITE_REFUSED: {rel}: {refusal}")
             reason = access.writable_reason(vault_root, rel)
             if reason is not None:

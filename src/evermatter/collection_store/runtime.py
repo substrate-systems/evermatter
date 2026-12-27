@@ -1548,6 +1548,10 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     # Without a store the new collection is a file collection, created in process.
     from_row = proof.marker is not None and automatic_collection.creates_from_row(
         arguments.get("action"), selector, arguments.get("new_collection"))
+    # The store checks what only it can see, such as the target of a reference, so a new store collection's manifest is
+    # validated where its create runs. Without that service it is validated in process, as before.
+    new_manifest = (proof.marker is not None and arguments.get("action") == "validate"
+                    and arguments.get("collection") is None and store_manifest(root, arguments))
     if proof.marker is not None or summary:
         # Only a vault with a store, or a summary create that may enrol one, pays for the store libraries.
         from . import connection
@@ -1581,7 +1585,7 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
             server.await_open()
         return Routed(server, proof) if server is not None and server.runtime is not None else Routed(None)
     elif selector is None or (
-        proof.selected(root, selector) is None and not _creating(root, selector) and not from_row
+        proof.selected(root, selector) is None and not _creating(root, selector) and not from_row and not new_manifest
     ):
         return Routed(None)
     server = _server(root)
@@ -2017,17 +2021,30 @@ def summary_create(root, arguments):
     Only classifies: a manifest that does not parse keeps its existing route, whose own
     validation reports it.
     """
+    manifest = _sent_manifest(root, arguments)
+    return manifest is not None and manifest.view_mode == "summary"
+
+
+def store_manifest(root, arguments):
+    """Whether the call carries the manifest of a collection that keeps its rows in the store. Only classifies."""
+    from .. import structured_collections as collections
+
+    manifest = _sent_manifest(root, arguments)
+    return manifest is not None and manifest.storage.strategy == collections.SQLITE_STORAGE
+
+
+def _sent_manifest(root, arguments):
     from .. import structured_collections as collections
 
     path, text = arguments.get("manifest_path"), arguments.get("manifest_text")
     if not isinstance(path, str) or not isinstance(text, str):
-        return False
+        return None
     # A manifest that names no id gets one at create, so classify it as create will see it.
     text = collections.assign_missing_id(text)[0]
     try:
-        return collections.parse_manifest_bytes(Path(root), path, text.encode()).view_mode == "summary"
+        return collections.parse_manifest_bytes(Path(root), path, text.encode())
     except Exception:  # noqa: BLE001 - classification only
-        return False
+        return None
 
 
 def served_create(vault_root, arguments, facade_profile=None):
