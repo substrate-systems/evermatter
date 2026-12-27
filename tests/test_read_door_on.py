@@ -204,6 +204,18 @@ def test_three_deadlines_in_a_row_or_short_memory_begin_a_rest(ends, rests):
     assert (rest.reason, rest.lasts(), rest.lets_in()) == (rests, rests is not None, rests is None)
 
 
+def test_a_late_read_that_is_taken_back_leaves_the_late_reads_after_an_answer():
+    """Catches a caller without a login whose refusal comes late, and then ends the rest that the reads of others began."""
+    rest = Rest()
+    strangers = rest.ended("deadline")
+    assert rest.ended(None) is None
+    for _ in range(3):
+        rest.ended("deadline")
+    rest.not_let_in(strangers)
+    assert (rest.reason, rest.lasts()) == ("deadlines", True)
+    assert rest.ended("deadline") is None, "a read that ends during a rest counts in no row"
+
+
 @pytest.mark.parametrize("breaks", [False, True])
 def test_a_tool_that_fails_after_the_release_leaves_the_read_to_the_worker(breaks):
     """Catches an error that the caller gets as the answer. The flow has said by then that it served the read, and MCP sends

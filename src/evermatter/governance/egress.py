@@ -13198,8 +13198,8 @@ def due_list_filter(
 
     It keeps the strict walk where a rule, a tombstone or a blocked policy withholds a page even from the owner.
     An owner without limits then also sees listed what only a check of each page finds: a bridge note whose release is
-    not valid, a page that can no longer be read, and a page of a collection whose store is away. Every other reader
-    gets the strict walk."""
+    not valid, a page that can no longer be read, and a page of a collection whose store is away. The pages that it
+    keeps for such an owner are not recorded as released one by one. Every other reader gets the strict walk."""
     from ..vault_store import read
 
     who = principal if principal is not None else effective_principal()

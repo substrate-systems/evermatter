@@ -91,6 +91,8 @@ class Rest:
         self.reason: str | None = None
         self.until = 0.0
         self._late = 0
+        #: Which row of late reads this is. A read that ends such a row begins the next one.
+        self._row = 0
         self._trying = False
 
     def lasts(self) -> bool:
@@ -106,13 +108,14 @@ class Rest:
         self._trying = True
         return True
 
-    def ended(self, reason: str | None) -> bool:
-        """Take the end of a read that the door got: why it passed, or None when it answered. Whether it ran out of time
-        and counted, so that ``not_let_in`` may take it back."""
+    def ended(self, reason: str | None) -> int | None:
+        """Take the end of a read that the door got: why it passed, or None when it answered. Returns the row of late
+        reads that it counts in, so that ``not_let_in`` may take it back, and None when it is in none."""
         self._trying = False
         if reason in _UNASKED_REASONS or self.lasts() and reason != "memory":
-            return False  # A read that began before the rest neither shortens it nor counts as the one that tries the door.
-        self._late = self._late + 1 if reason in _DEADLINE_REASONS else 0
+            return None  # A read that began before the rest neither shortens it nor counts as the one that tries the door.
+        is_late = reason in _DEADLINE_REASONS
+        self._late, self._row = (self._late + 1, self._row) if is_late else (0, self._row + 1)
         if reason == "memory":
             self.reason, self.until = "memory", time.monotonic() + MEMORY_REST_SECONDS
         elif self._late >= self._deadlines:
@@ -120,14 +123,17 @@ class Rest:
             self.reason, self.until = "deadlines", time.monotonic() + seconds
         else:
             self.reason = None
-        return reason in _DEADLINE_REASONS
+        return self._row if is_late else None
 
-    def not_let_in(self) -> None:
-        """Take back one read that ran out of time: the worker refused its caller, so the time went into a login and not
-        into an engine. A caller who may read nothing then sends nobody's reads to Python."""
+    def not_let_in(self, row: int) -> None:
+        """Take back one read of ``row`` that ran out of time: the worker refused its caller, so the time went into a
+        login and not into an engine. Until that answer comes the read counts. A row that has ended meanwhile holds it
+        no more, and the late reads of others since then stay counted."""
+        if row != self._row:
+            return
         self._late = max(0, self._late - 1)
         if self.reason == "deadlines":
-            # Only this read began the rest: one that ends during a rest is not counted.
+            # This read is one of those that began the rest: one that ends during a rest is not counted.
             self.reason, self.until = None if self._late < self._deadlines else self.reason, 0.0
 
     def as_json(self) -> dict[str, str]:
@@ -304,7 +310,7 @@ class DoorUpstream:
         asked for a hook's saved level alone, which it never answers.
         """
         started, command = time.monotonic(), self.routes.command(scope, body)
-        rest, reason, late = self._rests[command], RESTING, False
+        rest, reason, late = self._rests[command], RESTING, None
         if read_door.asks_level_alone(command, headers, body):
             reason = read_door.LEVEL_ALONE
         elif rest.lets_in():
@@ -331,8 +337,8 @@ class DoorUpstream:
         header = read_door.pass_header(reason, (time.monotonic() - started) * 1000)
 
         def missed(copy: Copy, reason: str) -> None:
-            if late and copy.status in read_door.NOT_LET_IN:
-                rest.not_let_in()
+            if late is not None and copy.status in read_door.NOT_LET_IN:
+                rest.not_let_in(late)
             self._count_handed_back(copy, reason)
 
         return header, Copy(body, command, reason, missed)
