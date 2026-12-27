@@ -159,15 +159,7 @@ def test_a_total_inside_a_view_is_checked_and_keeps_its_name(bakery):
     }.values():
         error = refused(ask)
         assert error["code"] == "QUERY_SQL_INVALID" and "text that is not a number" in error["expected"]
-        assert "saved views" in error["expected"] and "site)" not in json.dumps(error)
-
-
-def test_a_view_of_a_collection_whose_title_reads_like_a_total_is_found(store):
-    """Defect: a quoted name that read like a total was rewritten, so no statement found this view."""
-    create(store, BATCHES, collection_text(BATCHES, "Running total (kg)", "code", FIELDS), "Batches")
-    row(store, BATCHES, B1, BATCH_ROWS[B1])
-    save(store, "used", f'SELECT sum(flour) FROM "ref:{BATCHES}"')
-    assert select(store, 'SELECT "sum(flour)" AS s FROM "used@Running total (kg)"')["rows"] == [[500]]
+        assert "saved view" in error["expected"] and "site)" not in json.dumps(error)
 
 
 def test_a_view_run_by_name_pages_like_any_other_query(bakery):

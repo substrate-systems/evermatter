@@ -44,6 +44,8 @@ TEARDOWN_SECONDS = 1.0
 _POLL_SECONDS = 0.05
 #: VM instructions between deadline checks inside one statement: about a millisecond of SQLite work.
 PROGRESS_PERIOD = 200_000
+#: What the look for text in a statement's totals may take of the time that is left, so that the statement still runs.
+LOOK_SHARE = 1 / 3
 
 
 class WorkerUnavailable(Exception):
@@ -281,6 +283,11 @@ class _Clock:
     def used_ms(self) -> float:
         return (time.process_time() - self._cpu) * 1000
 
+    def part(self, share: float) -> _Clock:
+        """A clock over ``share`` of what is left."""
+        wall_ms = self.wall_ms - (time.monotonic() - self._wall) * 1000
+        return _Clock((self.cpu_ms - self.used_ms()) * share, wall_ms * share)
+
     def expired(self) -> bool:
         return self.used_ms() >= self.cpu_ms or (time.monotonic() - self._wall) * 1000 >= self.wall_ms
 
@@ -392,36 +399,45 @@ class _Worker:
 
     def _execute(self, job: dict, clock: _Clock) -> dict:
         texts = [job["statement"], *(body for _name, body in job.get("views", ()))]
-        looked = job["mode"] != "execute" or not sql_totals.names_a_total(texts) or self._look(job, clock, texts)
-        note = {} if looked else {"note": sql_totals.UNCHECKED}
-        job["beside"] += wire_bytes(note) if note else 0
+        if job["mode"] != "execute" or not sql_totals.names_a_total(texts):
+            return self._run(job, clock)
+        note = {"note": sql_totals.UNCHECKED}
+        job["beside"] += wire_bytes(note)
+        looked = self._look(job, clock.part(LOOK_SHARE), texts)
+        answer = self._run(job, clock)["answer"]
+        same = looked is not None and sql_totals.same_rows(looked["rows"], answer["rows"])
+        return {"answer": answer if same else {**answer, **note}}
+
+    def _run(self, job: dict, clock: _Clock) -> dict:
         with self._sandbox(job, clock) as conn:
-            reply = _Run(conn, job, clock).answer()
-        return {"answer": {**reply["answer"], **note}}
+            return _Run(conn, job, clock).answer()
 
-    def _look(self, job: dict, clock: _Clock, texts: list[str]) -> bool:
-        """Run the statement for its totals alone and refuse it when one of them reads text; whether it ran at all.
+    def _look(self, job: dict, clock: _Clock, texts: list[str]) -> dict | None:
+        """What the statement answers on the totals that look for text, or None when they could not run to the end.
 
-        Any other refusal is left to the run that answers, on the same clock and in the words that belong to it.
+        Text in a total refuses the statement. Any other refusal is left to the run that answers.
         """
         with self._sandbox(job, clock) as conn:
             look = sql_totals.Look(conn, texts)
             try:
-                _Run(conn, job, clock).answer()
-                return True
+                return _Run(conn, job, clock).answer()["answer"]
             except _Refused:
                 if look.found is None:
-                    return False
-        name, blank = look.found
-        where = "in this statement or its saved views" if len(texts) > 1 else "in this statement"
-        if blank:
+                    return None
+        name, value = look.found
+        where, repair = "this statement", ""
+        if not sql_totals.names_a_total(texts[:1]):
+            where, repair = "a saved view that this statement reads", "Repair that view. "
+        elif len(texts) > 1:
+            where = "this statement or its saved views"
+        if isinstance(value, str) and not value.strip(" "):
             raise _Refused(_invalid(
-                "QUERY_SQL_INVALID", f"{name}() {where} reads a blank text, which it would count as 0",
-                "Leave the blank texts out of the average, as in avg(nullif(trim(<column>), ''))."))
+                "QUERY_SQL_INVALID", f"{name}() in {where} reads a blank text, which it would count as 0",
+                f"{repair}Leave the blank texts out of the average, as in avg(nullif(trim(<column>), ''))."))
         raise _Refused(_invalid(
-            "QUERY_SQL_INVALID", f"{name}() {where} reads text that is not a number, such as a time or an amount with its unit",
-            "Read the distinct values of the column first. Then write the conversion of that text in the statement, for "
-            "example hours and minutes into minutes, or leave those rows out with WHERE and tell the user how many. CAST "
+            "QUERY_SQL_INVALID", f"{name}() in {where} reads text that is not a number, such as a time or an amount with its unit",
+            f"{repair}Read the distinct values of the column first. Then write the conversion of that text, for example "
+            "hours and minutes into minutes, or leave those rows out with WHERE and tell the user how many. CAST "
             "is no conversion: it keeps the number that the text starts with and drops the rest."))
 
     @contextmanager

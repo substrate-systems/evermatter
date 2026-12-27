@@ -281,6 +281,7 @@ def test_the_answer_is_always_that_of_the_callers_own_statement(table, statement
 
 @pytest.mark.parametrize("statement", [
     "SELECT id, sum(x) FILTER (WHERE id > 5) OVER (ORDER BY id) FROM t",
+    "SELECT id, sum(x) OVER (ORDER BY id) FROM t WHERE 'filter' = 'filter'",
     "SELECT id, sum(x) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) FROM t",
     "SELECT id, total(x) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM t",
     "SELECT id, sum(x) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) FROM t",
@@ -292,11 +293,17 @@ def test_a_window_that_can_be_empty_is_answered_with_a_note(table, statement):
     assert reply(path, statement)["answer"]["note"] == sql_totals.UNCHECKED
 
 
-@pytest.mark.parametrize("window", [
-    "()", "(ORDER BY id)", "(PARTITION BY g ORDER BY id)", "(ORDER BY id ROWS BETWEEN UNBOUNDED  PRECEDING AND CURRENT ROW)",
-])
-def test_an_ordinary_running_total_is_looked_at(table, window):
-    statement = f"SELECT id, sum(x) OVER {window} FROM t"
+FRAMES = [f"{unit} {frame}" for unit in ("ROWS", "RANGE", "GROUPS") for frame in (
+    "UNBOUNDED PRECEDING", "2 PRECEDING", "0 PRECEDING", *(
+        f"BETWEEN {start} AND {end}" for start in ("UNBOUNDED  PRECEDING", "2 PRECEDING", "CURRENT ROW")
+        for end in ("CURRENT ROW", "1 FOLLOWING", "UNBOUNDED FOLLOWING")))]
+
+
+@pytest.mark.parametrize("window", ["()", "(ORDER BY id)", "(PARTITION BY g ORDER BY id)",
+                                    *(f"(ORDER BY id {frame})" for frame in FRAMES)])
+def test_a_window_that_holds_its_current_row_is_looked_at(table, window):
+    """Such a frame is never empty, so Python's window functions can run it."""
+    statement = f"SELECT id, sum(x) OVER {window}, avg(y) OVER {window} FROM t"
     path = table([1, "4", None, 2.5])
     assert run(path, statement) == plain(path, statement) and "note" not in reply(path, statement)["answer"]
     assert "text that is not a number" in run(table([1, "45 min", 2]), statement)["expected"]
@@ -330,13 +337,51 @@ def test_a_total_inside_a_view_is_looked_at_and_nothing_of_the_view_shows(table)
     views = [("used", "SELECT g, sum(x) FROM t GROUP BY g"), ("top", 'SELECT "sum(x)" AS best, g FROM used')]
     for statement in ("SELECT * FROM used", "SELECT best FROM top"):
         refusal = run(table([1, "45 min", 2]), statement, views)
-        assert refusal["expected"].startswith("sum() in this statement or its saved views reads text")
+        assert refusal["expected"].startswith("sum() in a saved view that this statement reads reads text")
+        assert refusal["repair"].startswith("Repair that view. ")
         assert "used" not in str(refusal) and "sum(x)" not in str(refusal)
     path = table([1, "45", 2])
     assert run(path, "SELECT best FROM top ORDER BY g", views)[1] == [[1], [45], [2]]
 
 
-def test_a_look_that_runs_out_of_time_leaves_the_refusal_to_the_statement(table):
-    path = table([1] * 200)
-    spent = reply(path, "SELECT sum(a.id) FROM t a, t b, t c, t d", cpu_ms=50)
-    assert spent["refusal"]["kind"] == "cost"
+LOOKS = ["SELECT sum(x) FROM t r WHERE (SELECT total(y) FROM t i WHERE i.id = r.id AND i.id < 2) = 0",
+         "WITH d AS (SELECT x, (SELECT total(y) FROM t i WHERE i.id = r.id AND i.id < 2) AS y FROM t r) "
+         "SELECT avg(x), count(*) FROM d WHERE y < 7",
+         "SELECT sum(x) FROM t WHERE (SELECT sum(k) FROM (SELECT 0.1 AS k UNION ALL SELECT 0.2 UNION ALL SELECT 0.3)) <= 0.6"]
+
+
+@pytest.mark.parametrize("statement", LOOKS, ids=["total-of-nothing", "in-a-table-expression", "rounding"])
+def test_a_look_that_read_other_rows_than_the_answer_says_so(table, statement):
+    """Python's total over no row is NULL and SQLite's is 0.0, so a condition can hide the text from the look."""
+    path = table([12, 7, 30, "45 min"])
+    found = reply(path, statement)
+    if "refusal" in found:
+        assert "text that is not a number" in found["refusal"]["expected"]
+    else:
+        assert found["answer"]["note"] == sql_totals.UNCHECKED
+        assert found["answer"]["rows"] == plain(path, statement)[1]
+
+
+def test_a_total_over_no_row_needs_no_note(table):
+    path = table([1, 2])
+    for statement in ("SELECT total(x) FROM t WHERE id > 9", "SELECT sum(y), avg(y) FROM t",
+                      "SELECT id, (SELECT total(x) FROM t i WHERE i.id > r.id) FROM t r"):
+        assert run(path, statement) == plain(path, statement) and "note" not in reply(path, statement)["answer"]
+
+
+def test_a_look_that_runs_out_of_time_leaves_the_answer_with_a_note(table, monkeypatch):
+    """Defect: the look used up the time of a statement that was answered before."""
+    path = table([1] * 300)
+    statement = "SELECT a.id, sum(b.y) FROM t a JOIN t b ON b.id <= a.id GROUP BY a.id"
+    monkeypatch.setattr(sql_worker, "LOOK_SHARE", 0)
+    found = reply(path, statement)
+    assert found["answer"]["note"] == sql_totals.UNCHECKED and found["answer"]["rows"] == plain(path, statement)[1]
+
+
+def test_a_statement_that_runs_out_of_time_itself_is_refused_for_its_cost(table):
+    assert reply(table([1] * 200), "SELECT sum(a.id) FROM t a, t b, t c, t d", cpu_ms=50)["refusal"]["kind"] == "cost"
+
+
+@pytest.mark.parametrize(("name", "named"), [("summary", False), ("consumption", False), ("total_price", False), ("Total", True)])
+def test_only_the_whole_name_of_a_total_costs_a_second_run(name, named):
+    assert sql_totals.names_a_total([f"SELECT count(*) AS {name} FROM t"]) is named

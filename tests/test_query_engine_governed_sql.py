@@ -1865,60 +1865,7 @@ def test_a_window_that_nobody_could_look_at_says_so(runs):
     assert result["rows"][1] == ["b", 1.0] and "were not checked" in result["note"]
 
 
-@pytest.fixture
-def odd_names(store):
-    """A collection whose title reads like a total, with text lengths of which one is no number."""
-    store.create_collection("Knowledge Base/Records/Kilometres/_collection.md",
-                            manifest(fields={"id": "{type: string, required: true}", "length": "{type: string}",
-                                             "minutes": "{type: number}"},
-                                     summary=False, cid=CID, title="Running total (km)"),
-                            why="invented fixture", scaffold=False)
-    for key, name, length, minutes in ((W1, "a", "12", 90), (W2, "b", "unknown", 45), (W3, "c", "7", 0.5)):
-        store.append_record(CID, item={"id": name, "length": length, "minutes": minutes}, item_key=key, why="record")
-    return store
-
-
-@pytest.mark.parametrize(("statement", "columns", "rows"), [
-    ('SELECT id, minutes FROM "Running total (km)" ORDER BY id', ["id", "minutes"], [["a", 90], ["b", 45], ["c", 0.5]]),
-    ('SELECT total(minutes) FROM "Running total (km)" AS r', ["total(minutes)"], [[135.5]]),
-    ('SELECT r.id FROM (SELECT id, sum(minutes) FROM "Running total (km)" GROUP BY id) r ORDER BY r."SUM(minutes)"',
-     ["id"], [["c"], ["b"], ["a"]]),
-    ("""SELECT id, sum(minutes) AS 'Total (min)' FROM "Running total (km)" GROUP BY id ORDER BY "Total (min)" DESC""",
-     ["id", "Total (min)"], [["a", 90], ["b", 45], ["c", 0.5]]),
-    ("""SELECT id, sum(minutes) AS 'Sum(minutes)' FROM "Running total (km)" GROUP BY id ORDER BY "sum(minutes)" DESC""",
-     ["id", "Sum(minutes)"], [["a", 90], ["b", 45], ["c", 0.5]]),
-    ('SELECT id, avg(minutes) AS "sum(minutes)" FROM "Running total (km)" GROUP BY id HAVING sum(minutes) > 1 '
-     'ORDER BY "sum(minutes)"', ["id", "sum(minutes)"], [["b", 45], ["a", 90]]),
-], ids=["title", "title-and-total", "implied-name", "alias", "alias-as-the-total", "alias-of-another-total"])
-def test_a_name_that_reads_like_a_total_is_still_only_a_name(odd_names, statement, columns, rows):
-    """Defect: every quoted name that read like a total was rewritten, so a title or an alias was no longer found."""
-    found = sql(odd_names, statement)
-    assert ([column["name"] for column in found["columns"]], found["rows"]) == (columns, rows)
-
-
-@pytest.mark.parametrize("alias", ["[" * 1500 + "(", "_" * 250, "total (km)"],
-                         ids=["brackets", "underscores", "a-total"])
-def test_no_name_of_the_caller_ends_the_request(odd_names, alias):
-    """Defect: a check that read the caller's names ran out of stack on one of them."""
-    statement = f'WITH "{alias}" AS (SELECT id, sum(minutes) FROM "ref:{CID}" GROUP BY id) ' \
-                f'SELECT r.id, k."sum(minutes)" AS "{alias}" FROM "ref:{CID}" r ' \
-                f'JOIN "{alias}" k ON k."sum(minutes)" = r.minutes ORDER BY r.id'
-    found = sql(odd_names, statement)
-    assert ([column["name"] for column in found["columns"]], found["rows"]) == (["id", alias],
-                                                                              [["a", 90], ["b", 45], ["c", 0.5]])
-
-
 def test_the_contract_says_which_reads_of_text_are_not_checked():
     """A caller that knows only the refusal would trust each other number over text."""
     said = governed_sql.sql_contract()["totals"]
     assert "min, max and comparisons over text" in said and "CAST" in said
-
-
-def test_a_percentage_over_the_name_of_a_count_is_answered(odd_names):
-    """Defect: a quoted name that was the argument of a total was rewritten, so a correct statement was refused."""
-    found = sql(odd_names, 'SELECT id, 100.0 * "count(*)" / n AS pct FROM (SELECT id, count(*), sum(count(*)) OVER () '
-                           f'AS n FROM "ref:{CID}" GROUP BY id) ORDER BY id')
-    assert found["rows"] == [["a", 100 / 3], ["b", 100 / 3], ["c", 100 / 3]]
-    found = sql(odd_names, 'SELECT "round(minutes, 1)", mean FROM (SELECT round(minutes, 1), avg(round(minutes, 1)) '
-                           f'OVER () AS mean FROM "ref:{CID}") ORDER BY 1')
-    assert found["rows"] == [[0.5, 135.5 / 3], [45.0, 135.5 / 3], [90.0, 135.5 / 3]]

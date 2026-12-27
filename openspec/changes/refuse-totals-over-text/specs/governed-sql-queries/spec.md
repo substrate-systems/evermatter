@@ -2,7 +2,7 @@
 
 ### Requirement: A total refuses a direct argument that is text and no number
 
-`sum`, `avg` and `total` SHALL refuse a text argument that is not wholly a number with `QUERY_SQL_INVALID`. `avg` SHALL refuse a blank text too, and `sum` and `total` SHALL read it as nothing. A row that the call's own FILTER leaves out SHALL NOT count as read. The served contract SHALL say that arithmetic that a statement does itself on text, and `min`, `max` and comparisons over text, are not checked.
+`sum`, `avg` and `total` SHALL refuse a text argument that is not wholly a number with `QUERY_SQL_INVALID`. `avg` SHALL refuse a blank text too, and `sum` and `total` SHALL read it as 0, as SQLite does. A row that the call's own FILTER leaves out SHALL NOT count as read. The served contract SHALL say that arithmetic that a statement does itself on text, and `min`, `max` and comparisons over text, are not checked.
 
 #### Scenario: A time in the column
 
@@ -21,7 +21,7 @@
 
 ### Requirement: The refusal of a total names what to repair
 
-The refusal SHALL name the kind of total that failed. For text that is not a number, its repair SHALL start with reading the distinct values of the column. When the statement reads a saved view, the refusal SHALL say that the total stands in the statement or its saved views, and nothing of a view's statement SHALL show.
+The refusal SHALL name the kind of total that failed. For text that is not a number, its repair SHALL start with reading the distinct values of the column. When only a saved view can hold the total, the refusal SHALL say so and ask to repair the view. Nothing of a view's statement and no stored value SHALL show.
 
 #### Scenario: Several totals in one statement
 
@@ -35,18 +35,38 @@ The refusal SHALL name the kind of total that failed. For text that is not a num
 
 ### Requirement: The look at totals never changes an answer
 
-The rows of a reply SHALL come from the caller's own statement, unchanged, on SQLite's own functions. The look for text SHALL run before it, on the same copies and the same time limit, and its rows SHALL be thrown away. A statement whose totals read no text that is not a number SHALL give the names, values and order that SQLite gives.
+The rows of a reply SHALL come from the caller's own statement, unchanged, on SQLite's own functions. The look for text SHALL run before it on the same copies, with at most a third of the time that is left. An answered statement SHALL give the names, values and order that SQLite gives.
 
 #### Scenario: A name that is the text of a total
 
 - **WHEN** a statement orders by `"sum(minutes)"`, the alias of another of its columns
 - **THEN** the rows come in the order that SQLite gives
 
+#### Scenario: A look that takes too long
+
+- **WHEN** the look for text does not finish in its share of the time
+- **THEN** the statement still runs and answers, with the note that its totals were not checked
+
+#### Scenario: A total of nothing beside a total over text
+
+- **WHEN** a condition on `total(days)` over no row keeps a statement from its `sum(length)` over text
+- **THEN** the look can still refuse the statement, because Python gives NULL for a total over no row
+
 ### Requirement: A total that nobody looked at says so
 
-The look does not cover a window total whose frame can hold no row: one with FILTER, EXCLUDE or an explicit frame other than from the first row to the current one. The reply to such a statement SHALL carry a `note` that its totals were not checked for text.
+The reply SHALL carry a `note` that the totals of a statement were not checked for text, and what to read first, when the look did not finish, when its rows differ from those of the answer by more than rounding, or when a window total can have a frame without a row. Two results that agree MAY hide a text that SQLite read as 0 behind such a condition.
 
 #### Scenario: The rows before the current one
 
 - **WHEN** a caller sends `sum(length) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)`
 - **THEN** the reply holds SQLite's rows and the note
+
+#### Scenario: A moving average
+
+- **WHEN** a caller sends `avg(length) OVER (ORDER BY id ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)` and one `length` holds `45 min`
+- **THEN** the call returns `QUERY_SQL_INVALID`
+
+#### Scenario: A look that read other rows
+
+- **WHEN** a statement sums `length` over the runs for which `total(days)` over their injuries is 0
+- **THEN** the reply is refused for the text or carries the note
