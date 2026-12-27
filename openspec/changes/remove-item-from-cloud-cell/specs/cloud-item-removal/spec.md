@@ -39,12 +39,22 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 
 ### Requirement: One definition decides what copied text is
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A phrase that also occurs in a filing older than the item SHALL count nowhere.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. A phrase SHALL count nowhere only when a version that is not a copy of the item held it before the item was first saved. Without a proven date it SHALL count.
 
 #### Scenario: The item quotes an older page of the owner
 
-- **WHEN** the item holds eight words of a page that is older than the item
-- **THEN** the older page, its Trash copies and its history stay, and the plan does not name them as copies
+- **WHEN** the item holds eight words that the page already held before the item was saved
+- **THEN** that page and its history stay, and the plan does not name them as copies
+
+#### Scenario: The owner pasted a quote into an older page
+
+- **WHEN** a page from last year gets a paragraph of the item after the item was saved
+- **THEN** the plan names that page as a blocker, with the words
+
+#### Scenario: The item was deleted once and saved again
+
+- **WHEN** a Trash copy of the item is older than the live item
+- **THEN** its phrases still count, and the Trash copy goes with the item
 
 ### Requirement: The owner can free an item that a page cites
 
@@ -97,7 +107,7 @@ The Job SHALL build the new state from a closed list of carried state without th
 
 - **WHEN** a run removes an item from an account that switched face search on
 - **THEN** face search is still on after the run, with its consent record
-- **AND** no vector of a face from the removed item is left, also not as the centre of a group
+- **AND** no vector of a face from the removed item is left, also not as the centre of a group, unless a staying filing holds the same original
 
 #### Scenario: A file is on no list
 
