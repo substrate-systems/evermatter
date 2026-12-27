@@ -123,6 +123,9 @@ def test_a_larger_reply_never_gives_its_leads_for_a_skill(recall) -> None:
     lost, unsaid, held_one = [], [], False
     for size in range(1650, 2501, 25):
         reply = recall(KILN, size)
+        if "error" in reply:
+            assert reply["error"]["code"] == RECALL_NEEDS_ROOM and not held_one, size
+            continue
         if held_one and not _leads(reply):
             lost.append((size, reply.get("omitted"), sorted(reply)))
         held_one = held_one or bool(_leads(reply))
@@ -150,7 +153,7 @@ def test_a_selected_skill_leaves_the_first_lead_its_place(vault: Path, tmp_path:
     call = _recall(vault, monkeypatch)
 
     without, held, selected = [], 0, 0
-    for size in (*range(1500, 2501, 125), *range(3000, 3401, 50)):
+    for size in (*range(1500, 2501, 125), *range(3000, 3601, 50)):
         released = call(KILN, size, response_detail="full")
         reply = call(KILN, size)
         selected += bool((released["task_context"].get("methods") or {}).get("items"))
@@ -221,6 +224,8 @@ def test_every_reply_says_what_may_be_saved_unasked(recall) -> None:
         reply = recall(KILN, size)
         held = reply["capture_policy"]
         assert held["disposition"] == policy["disposition"], size
+        # Only the shortest form, which names no setting for relations in a field of its own, can lack the sentence.
+        assert held.get("durable") == policy["durable"] or ("durable" not in held and "link_acceptance" not in held), size
         lead, _, rest = held["say"].partition(" Rest: ")
         assert lead and policy["say"].startswith(lead), size
         # What was left out has a place, in words, where that place holds it: the same recall in full.

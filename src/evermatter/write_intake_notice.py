@@ -378,7 +378,7 @@ def _telling(what: str, outcomes: Sequence[str]) -> str:
     return f"If you sent it, tell the person {what}. Otherwise leave it out of an answer about something else."
 
 
-def _only_past(counts: Counts) -> bool:
+def only_past(counts: Counts) -> bool:
     """Whether every save that the notice counts is past its naming window."""
     return 0 < counts.failed <= counts.past_window and not counts.unconfirmed and not counts.named
 
@@ -396,7 +396,7 @@ def lines(counts: Counts) -> list[str]:
         # review that lists it and, when one can be dismissed together, the offer to do so. Its reader is any
         # conversation of the registration, so when nothing newer is counted it also says when to tell the person.
         found.append(f"{groups}; {_review_route()} lists them." + (
-            f" {PAST_IS_NOT_NEWS}" if _only_past(counts) else "") + (
+            f" {PAST_IS_NOT_NEWS}" if only_past(counts) else "") + (
             f" {DISMISSAL_GATHER}" if counts.gather_past else ""))
     elif groups:
         found.append(f"{groups}; see review.")
@@ -414,8 +414,38 @@ def lines(counts: Counts) -> list[str]:
     return [*found, FULL_LINE] if counts.full else found
 
 
-#: The parts of `recall_lines` that `read_recall_lines` looks for.
+#: What the count line of a recall says of the review that it names, where a save can be cleared.
 _CLEARS = " and tells how to clear a save"
+
+
+def short_line(count: int) -> str:
+    """The one sentence of a recall that was cut and has only failures past their naming window to tell of. It says in
+    fewer words what the count line and `PAST_IS_NOT_NEWS` say."""
+    return (f"{count} {'save' if count == 1 else 'saves'} failed in 7 days, maybe in another chat. "
+            f"Tell only beside a save or if asked: {_review_route()}")
+
+
+_SHORT_LINE = re.compile(
+    r"(\d+) saves? failed in 7 days, maybe in another chat\. Tell only beside a save or if asked: (.+)")
+#: The same in the whole words of a recall: the notice's line, and the beginning of the block's summary.
+_PAST_LINE = re.compile(
+    r"(\d+)(?: earlier)? saves? failed(?: in the last 7 days)?; (.+?) lists (?:it|them)"
+    rf"(?:{_CLEARS})?\. {re.escape(PAST_IS_NOT_NEWS)}")
+
+
+def read_short_line(said: str | None) -> tuple[int, str] | None:
+    """The count and the review's call in `short_line`; None for any other text."""
+    found = _SHORT_LINE.fullmatch(said or "")
+    return found and (int(found[1]), found[2])
+
+
+def read_past_line(said: str | None) -> tuple[int, str] | None:
+    """The same from the whole words on failures past their naming window, when `said` begins with them alone."""
+    found = _PAST_LINE.match(said or "")
+    return found and (int(found[1]), found[2])
+
+
+#: The parts of `recall_lines` that `read_recall_lines` looks for.
 _CHECK_FIRST = "Check a save that is not confirmed in that review before you call it saved."
 _NOT_NAMED = "This reply does not name {more} of them."
 #: Every closing line of `_telling`, with whether the notice has room for the refusals.
@@ -423,11 +453,33 @@ _TELLINGS = {_telling(what, outcomes): what == _FAILED_WHY for what in (_FAILED,
              for outcomes in ((NOT_CONFIRMED,), (NOT_SAVED,), (NOT_SAVED, NOT_CONFIRMED))}
 
 
+def _step_first(count: int, read_first: bool) -> str:
+    """The settle step before the lines of the `count` saves that share it. It says that each save takes the step for
+    itself: an agent could otherwise check one target and send every save again."""
+    from .write_intake_settle import unknown_step
+
+    whose = "For this save" if count == 1 else f"For each of these {count} saves, one by one"
+    return f"{whose}: {unknown_step(None, read_first=read_first)}"
+
+
+_STEP_FIRST = re.compile(r"For (?:this save|each of these (\d+) saves, one by one): .+")
+
+
+def _by_step(named: Sequence[Named]) -> list[list[Named]]:
+    """The named saves, those that are not confirmed together with the others that share their settle step. Each group
+    stands where its first save stood, in every form alike."""
+    groups: dict[bool | str, list[Named]] = {}
+    for save in named:
+        groups.setdefault(save.read_first if save.outcome == NOT_CONFIRMED else save.ref, []).append(save)
+    return list(groups.values())
+
+
 def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, listed: frozenset[str]) -> list[str]:
     """The notice's lines in a compact recall. `refusals`, `steps` and `names` say what the reply has room for.
 
     The count line names the review, and says that it tells how to clear a save where `lines` offers the dismissal.
-    Each save has one line that holds its title, its reference and why it was refused. `listed` holds the saves that
+    Each save has one line that holds its title, its reference and why it was refused. Where several saves are not
+    confirmed, their settle step stands once, before the lines of the saves that share it. `listed` holds the saves that
     the `unsettled_writes` block titles, so that the count of the unnamed ones is that of the whole reply.
     """
     if counts.unknown:
@@ -437,12 +489,17 @@ def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, li
         offers = counts.past_window and counts.gather_past or any(
             save.outcome != NOT_CONFIRMED and save.can_gather for save in counts.named)
         found.append(f"{groups}; {_review_route()} lists them{_CLEARS if offers else ''}."
-                     + (f" {PAST_IS_NOT_NEWS}" if _only_past(counts) else ""))
+                     + (f" {PAST_IS_NOT_NEWS}" if only_past(counts) else ""))
     if counts.unconfirmed:
         found.append(_CHECK_FIRST)
     named = counts.named if names else ()
-    found += [_joined(_named_line(save, refusal=refusals, step=steps, offer=False, below=False),
-                      f"Diagnostics: {_diagnostics(save, titled=False)}" if refusals else f"({save.ref})") for save in named]
+    several = sum(save.outcome == NOT_CONFIRMED for save in named) > 1
+    for group in _by_step(named):
+        once = several and group[0].outcome == NOT_CONFIRMED
+        if once and steps:
+            found.append(_step_first(len(group), group[0].read_first))
+        found += [_joined(_named_line(save, refusal=refusals, step=steps and not once, offer=False, below=False),
+                          f"Diagnostics: {_diagnostics(save, titled=False)}" if refusals else f"({save.ref})") for save in group]
     told = {save.ref for save in named} | listed
     if (more := counts.failed + counts.unconfirmed - counts.past_window - len(told)) > 0:
         found.append(_NOT_NAMED.format(more=more))
@@ -486,25 +543,37 @@ def read_recall_lines(notice: str | None) -> RecallLines | None:
     more = re.fullmatch(_NOT_NAMED.format(more=r"(\d+)"), said[-1]) if said else None
     if more:
         said.pop()
-    read = [_read_save_line(line, whole=whole) for line in said]
-    if None in read or bool(read) != (tell is not None) or len(saves := dict(read)) != len(read):
+    read, first_step, owed = [], None, 0
+    for line in said:
+        if led := _STEP_FIRST.fullmatch(line):
+            count = int(led[1] or 1)
+            first_step = next((which for which in (True, False) if line == _step_first(count, which)), None)
+            if owed or first_step is None:
+                return None
+            owed = count
+            continue
+        read.append(_read_save_line(line, whole=whole, led=first_step if owed else None))
+        owed = max(0, owed - 1)
+    if owed or None in read or bool(read) != (tell is not None) or len(saves := dict(read)) != len(read):
         return None
     if saves and tell != _telling(_FAILED_WHY if whole else _FAILED, [save["outcome"] for save in saves.values()]):
         return None
     return RecallLines((*counts, *full), _CLEARS in first, saves, int(more[1]) if more else 0)
 
 
-def _read_save_line(line: str, *, whole: bool) -> tuple[str, dict[str, Any]] | None:
+def _read_save_line(line: str, *, whole: bool, led: bool | None = None) -> tuple[str, dict[str, Any]] | None:
     """The reference in one line of `recall_lines` and what the line says of the save; None for another line.
 
     `whole` says that the notice has room for the refusals. What the `unsettled_writes` block can say of a save, too, has
     the block's name and words: `title`, `refusal` and `next_step`. `step` and `refused` stand in a notice alone.
+    `led` says which settle step stands before the line, and the save reads as if its own line gave that step.
     """
-    from .write_intake_settle import NOT_LANDED_CODE
+    from .write_intake_settle import NOT_LANDED_CODE, unknown_step
 
     found = _SAVE_LINE.fullmatch(line)
-    if found is None or whole != bool(found["known"]):
+    if found is None or whole != bool(found["known"]) or led is not None and found["more"]:
         return None
+    more = (found["more"] or "") if led is None else unknown_step(found["title"], read_first=led)
     # Written once more: only what `_named_line` gives for a save counts as read. The held candidate and the review's
     # call, which each surface spells for itself, stay open.
     for outcome, why in ((NOT_SAVED, {"later": True}), (NOT_SAVED, {"held": "\0"}), (NOT_SAVED, {}),
@@ -516,8 +585,9 @@ def _read_save_line(line: str, *, whole: bool) -> tuple[str, dict[str, Any]] | N
         step = re.escape(_named_line(save, refusal=False, offer=False)[len(told) + 1:])
         for varies in ("\0", _review_route()):
             step = step.replace(re.escape(varies), ".+")
-        ends = re.fullmatch(f"(?P<reason>.*?) ?(?P<step>{step})" if whole else f"(?P<reason>)(?P<step>{step}|)",
-                            found["more"] or "")
+        ends = re.fullmatch(f"(?P<reason>.*?) ?(?P<step>{step})" if whole else f"(?P<reason>)(?P<step>{step}|)", more)
+        if led is not None and outcome != NOT_CONFIRMED:
+            continue
         if told != found["told"] or ends is None or bool(ends["reason"]) != (whole and outcome == NOT_SAVED):
             continue
         reason = ends["reason"]

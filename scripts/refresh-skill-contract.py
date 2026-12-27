@@ -70,7 +70,9 @@ def main() -> None:
         f"_REGISTERS_STALE_NOTICE = {domain_registers.STALE_NOTICE!r}\n\n\n"
         f"{inspect.getsource(domain_registers.register_line)}\n\n"
         f"DEFINITIONS_FRAME = {domain_profiles.DEFINITIONS_FRAME!r}\n"
-        f"DEFINITIONS_SEPARATOR = {domain_profiles.DEFINITIONS_SEPARATOR!r}\n\n\n"
+        f"DEFINITIONS_SEPARATOR = {domain_profiles.DEFINITIONS_SEPARATOR!r}\n"
+        f"REVIEW_DUE = {domain_profiles.REVIEW_DUE!r}\n\n\n"
+        f"{inspect.getsource(domain_profiles.line_text)}\n\n"
         f"{inspect.getsource(domain_profiles.item_line)}\n\n"
         f"{inspect.getsource(domain_profiles.definition_text)}"
     )

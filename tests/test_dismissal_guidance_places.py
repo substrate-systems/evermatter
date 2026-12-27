@@ -142,6 +142,11 @@ def _new_failures(vault: Path, who, count: int, title: str = LONG) -> None:
         _failed(vault, who, title.format(number), 60)
 
 
+def _roomy() -> tuple[dict[str, Any], dict[str, int]]:
+    """A released packet and the size at which its reply is whole beside the whole save notices."""
+    return fits._small(agenda=None, turn_slice=None), {"max_chars": 8000}  # noqa: SLF001
+
+
 def _four_kept_beside_older_failures(vault: Path, who) -> None:
     """Four refused saves inside their naming window and three failures past it, all of `who`."""
     for number in range(4):
@@ -150,14 +155,16 @@ def _four_kept_beside_older_failures(vault: Path, who) -> None:
     _old_failures(vault, who, 3)
 
 
-def _refreshed(vault: Path, holder, monkeypatch, *, failed: bool):
-    """A login after a token refresh, with one receipt, applied or failed, under its earlier access identifier."""
+def _refreshed(vault: Path, holder, monkeypatch, *, failed: bool, matched: bool = True):
+    """A login after a token refresh, with one receipt, applied or failed, under its earlier access identifier. Unless
+    `matched`, the issuer cannot say whose identifier that was, so no login owns the receipt."""
     who = replace(_login("login-a"), issuer_family="mcp-oauth:fixture")
     earlier = replace(who, origin_session=_login("earlier-access").origin_session)
     monkeypatch.setattr(auth_sessions, "current_receipt_family",
                         lambda asked: "family-a" if asked.origin_session == who.origin_session else None)
-    monkeypatch.setattr(auth_sessions, "legacy_receipt_family", lambda _who: (auth_sessions.OriginLogin.VALID, "family-a"))
-    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.2)
+    owner = (auth_sessions.OriginLogin.VALID, "family-a") if matched else (auth_sessions.OriginLogin.UNREADABLE, None)
+    monkeypatch.setattr(auth_sessions, "legacy_receipt_family", lambda _who: owner)
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.2 if matched else 30)
     claim_head = write_intake._claim_head  # noqa: SLF001
     monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
     with test_write_intake._Hold(holder, vault):  # noqa: SLF001
@@ -168,6 +175,8 @@ def _refreshed(vault: Path, holder, monkeypatch, *, failed: bool):
         write_intake._finish_failed(vault, head, "FIXTURE_REFUSAL", {"committed": False})  # noqa: SLF001
     else:
         write_intake._finish_applied(vault, head, {"committed": True})  # noqa: SLF001
+    if not matched:
+        return who
     deadline = time.monotonic() + 30
     while True:
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
@@ -190,15 +199,27 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
         _window_started(vault, ref, write_intake_notice.naming_window_seconds() + 3600)
     _window_started(vault, refs[3], 9 * 86400)
 
-    alone = fits._packet()  # noqa: SLF001
-    reply = _recall(server, vault, who, alone)
+    cut = _recall(server, vault, who, fits._packet())  # noqa: SLF001
+    packet, size = _roomy()
+    whole = _recall(server, vault, who, packet, **size)
     saved = _saved(server, vault, who, monkeypatch)
 
-    assert reply["task_context"]["candidates"] and "batch" not in str(reply)
-    for block in (reply["unsettled_writes"], saved["unsettled_writes"]):
-        assert (block["kept"], block["failed"], block["saves"], block["coverage"]) == (4, int(failed), [], "partial")
-        assert f"{4 + failed} earlier saves failed; " in block["summary"] and PAST in block["summary"]
-    assert "earlier" not in reply["user_summary"] and "earlier" not in saved["user_summary"]
+    assert cut["task_context"]["candidates"] and "omitted" in cut and "omitted" not in whole
+    for reply in (cut, whole, saved):
+        block = reply["unsettled_writes"]
+        assert block.get("state") != "unknown", block
+        assert (block["kept"], block.get("failed", 0), block["coverage"]) == (4, int(failed), "partial")
+        assert "batch" not in str(reply) and "earlier" not in reply["user_summary"]
+        if reply is not cut:
+            assert block["saves"] == [] and PAST in block["summary"]
+            assert f"{4 + failed} earlier saves failed; " in block["summary"]
+    if failed:
+        # The older receipt failed a moment ago, inside its window, so both notices keep their words in the cut reply.
+        assert cut["save_notice"].startswith("4 saves failed in the last 7 days; ") and cut["unsettled_writes"]["summary"]
+    else:
+        # One sentence stands for the words of both. The save over seven days old is in the block's number only.
+        assert cut["save_notice"].startswith("3 saves failed in 7 days, ")
+        assert not {"state", "saves", "summary"} & set(cut["unsettled_writes"])
     # The block counts a save over seven days old where its login has no retirement, and offers to dismiss it.
     assert GATHER in saved["unsettled_writes"]["summary"]
 
@@ -365,17 +386,22 @@ def test_old_failures_alone_are_a_count_beside_the_answer(
     server, vault: Path, managers, drainer, signed_logins, signed: bool,  # noqa: F811
 ) -> None:
     who = _login("login-a") if signed else local_owner_principal(surface="mcp")
-    alone = _recall(server, vault, who, _leads())
+    calls = (_roomy(), (_leads(), {}))
+    before = [_recall(server, vault, who, packet, **size) for packet, size in calls]
     _old_failures(vault, who, 3)
 
-    reply = _recall(server, vault, who, _leads())
+    whole, cut = replies = [_recall(server, vault, who, packet, **size) for packet, size in calls]
 
-    assert reply["user_summary"] == alone["user_summary"]
-    assert reply["save_notice"].startswith("3 saves failed; ") and reply["save_notice"].endswith(PAST)
-    assert REVIEW in reply["save_notice"] and CLEAR in reply["save_notice"]
-    assert "3 earlier saves failed; " in reply["unsettled_writes"]["summary"]
-    assert GATHER not in str(reply) and "Older notes" not in str(reply)
-    assert len(reply["task_context"]["candidates"]) == len(alone["task_context"]["candidates"])
+    assert "omitted" not in whole
+    assert whole["save_notice"].startswith("3 saves failed; ") and whole["save_notice"].endswith(PAST)
+    assert REVIEW in whole["save_notice"] and CLEAR in whole["save_notice"]
+    assert "3 earlier saves failed; " in whole["unsettled_writes"]["summary"]
+    # A cut reply says the same once.
+    assert "omitted" in cut and cut["save_notice"].startswith("3 saves failed in 7 days, ") and REVIEW in cut["save_notice"]
+    for reply, alone in zip(replies, before, strict=True):
+        assert reply["user_summary"] == alone["user_summary"]
+        assert GATHER not in str(reply) and "Older notes" not in str(reply)
+        assert len(reply["task_context"]["candidates"]) == len(alone["task_context"]["candidates"])
 
 
 def test_one_new_failure_with_room_is_named_with_its_refusal_and_its_redeem_call(

@@ -13,6 +13,10 @@ tells how to clear a save.
 `LEVELS` are the forms, each shorter than the one before: the refusals go first, then the redeem calls and settle steps,
 then the names. The counts, the review route, the sentence to check a save that is not confirmed, the one that keeps old
 failures out of other answers and the unknown state are in every form.
+
+`SHORT` is no step of that order. A recall that was cut, and whose caller has only failures past their naming window,
+takes it at once: one sentence stands for both notices, and the block keeps its numbers (OpenSpec
+make-room-in-cut-recalls). It has no name, reference or refusal to lose, because those failures have none in any form.
 """
 
 from __future__ import annotations
@@ -30,10 +34,12 @@ from . import (
     write_intake_access,
     write_intake_kept,
     write_intake_notice,
+    write_intake_settle,
 )
 
 #: Each form leaves out what its name says, and all that the forms before it leave out.
 WHOLE, NO_REFUSALS, NO_STEPS, NO_NAMES = LEVELS = range(4)
+SHORT = len(LEVELS)
 
 _LANDED = "Saved, but its follow-up failed."
 #: Stands for the reference of each save in the one redeem call that a block gives for all of them.
@@ -50,6 +56,23 @@ class RecallNotices:
     #: The transport's last login check decides whether the block and the names leave.
     checked: bool
 
+    def only_old_failures(self) -> bool:
+        """Whether `SHORT` says all that there is: both notices were read, and they hold only failures past their window.
+
+        Without a notice the sentence has the block's number. That one is true for seven days only where the block leaves
+        out what is older, so a login with a save under an older access identifier keeps the whole block then.
+        """
+        if self.counts is not None and (self.counts.unknown or self.counts.full):
+            return False
+        facts = None
+        if self.block is not None:
+            facts = self.block.get(write_intake._FACTS)  # noqa: SLF001
+            if facts is None or facts.current or "unmatched_failed" in self.block.get("diagnostics", ()):
+                return False
+        if self._notice(WHOLE) is not None:
+            return write_intake_notice.only_past(self.counts)
+        return facts is not None and facts.past > 0 and "coverage" not in self.block
+
     def _named(self, level: int) -> frozenset[str]:
         """The saves that the notice gives with their references in this form."""
         return frozenset() if self.counts is None or self.counts.unknown or level >= NO_NAMES else frozenset(
@@ -58,6 +81,8 @@ class RecallNotices:
     def _notice(self, level: int, *, released: bool = True) -> str | None:
         if self.counts is None:
             return None
+        if level == SHORT:
+            return write_intake_notice.short_line(self.counts.failed) if self.counts.failed else None
         # A withheld block titles nothing, and a queued save is none that the notice counts.
         titled = self.block["saves"] if released and level < NO_NAMES and self.block and "saves" in self.block else ()
         found = write_intake_notice.recall_lines(
@@ -68,8 +93,11 @@ class RecallNotices:
         return "\n".join(found) or None
 
     def _block(self, level: int) -> dict[str, Any] | None:
-        return None if self.block is None else _worded(
-            self.block, level, named=self._named(level), alone=self._notice(level) is None)
+        if self.block is None:
+            return None
+        alone = self._notice(level) is None
+        return _numbers(self.block, alone=alone) if level == SHORT else _worded(
+            self.block, level, named=self._named(level), alone=alone)
 
     def _add(self, reply: Mapping[str, Any], level: int, *, released: bool) -> dict[str, Any]:
         """`reply` as it is sent with this form, or with what is left of it when the last login check withholds it."""
@@ -132,6 +160,11 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
     notices, blocks = ([reply.get(key) for reply in replies] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes"))
     if notices[0] == notices[1] and blocks[0] == blocks[1]:
         return True
+    if any(map(_in_short, notices, blocks)):
+        told = [_old_failures(*said) for said in zip(notices, blocks, strict=True)]
+        # Beside equal numbers the size of the reply alone can have made one of them short.
+        return False if None in told or any(_UNREAD not in pair and pair[0] != pair[1]
+                                            for pair in zip(*told, strict=True)) else None
     unread = [block == write_intake._UNKNOWN_UNSETTLED for block in blocks]  # noqa: SLF001
     if any(map(write_intake_notice.in_full, notices)):
         alike = write_intake_notice.agree(*notices), blocks[0] == blocks[1] or (None if any(unread) else False)
@@ -169,6 +202,40 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
         for side in both:
             side.counts, side.unnamed = None, 0
     return None if mine == its else False
+
+
+#: Stands for what a process could not read of its caller's saves.
+_UNREAD = object()
+
+
+def _in_short(notice: str | None, block: Any) -> bool:
+    """Whether a reply tells of its caller's saves in `SHORT`."""
+    return write_intake_notice.read_short_line(notice) is not None or isinstance(block, Mapping) and "state" not in block
+
+
+def _old_failures(notice: str | None, block: Any) -> tuple[Any, Any] | None:
+    """What a reply tells of failures past their naming window, in `SHORT` or in whole words: the number and the review's
+    call of its notice, and the numbers of its block. None for a reply that tells of any other save, too."""
+    counted: Any = None
+    if notice == write_intake_notice.UNKNOWN_LINE:
+        counted = _UNREAD
+    elif notice:
+        counted = write_intake_notice.read_short_line(notice) or (
+            None if "\n" in notice else write_intake_notice.read_past_line(notice))
+        if counted is None:
+            return None
+    if block is None or block == write_intake._UNKNOWN_UNSETTLED:  # noqa: SLF001
+        return counted, _UNREAD if block else None
+    if not isinstance(block, Mapping):
+        return None
+    diagnostics, summary = block.get("diagnostics", {}), block.get("summary")
+    own = block.get("failed", 0) + block.get("kept", 0)
+    said = write_intake_notice.read_short_line(summary) or write_intake_notice.read_past_line(summary)
+    if block.get("saves") or block.get("queued") or "unmatched_failed" in diagnostics or (
+            said[0] != own if said else summary is not None or own and "state" in block):
+        return None
+    return counted, (block.get("failed", 0), block.get("kept", 0), diagnostics.get("other_logins_failed", 0),
+                     block.get("coverage"), block.get("older_saves"))
 
 
 def without_saves(one: Mapping[str, Any], other: Mapping[str, Any]) -> tuple[Any, Any] | None:
@@ -212,6 +279,8 @@ def _spoken(reply: Mapping[str, Any]) -> str | None:
         return ""
     if block == write_intake._UNKNOWN_UNSETTLED:  # noqa: SLF001
         return block["summary"]
+    if "state" not in block:
+        return ""  # `SHORT` says nothing to the person.
     summary = _REDEEM_STEP.sub("", block.get("summary", ""))
     own, later, past = (int(found[1]) if (found := counted.search(summary)) else 0 for counted in _COUNTED)
     # The block counts the old saves with the others, and its summary counts them apart.
@@ -273,7 +342,12 @@ class _Told:
         if said is None or not (block is None or isinstance(block, Mapping)):
             return None
         rest = None if block is None else {key: value for key, value in block.items() if key != "saves"}
-        unnamed, entries = said.unnamed, {}
+        unnamed, entries, step = said.unnamed, {}, None
+        if rest and "next_step" in rest:
+            shared = rest.pop("next_step")
+            step = next((which for which in (True, False) if shared == _each_step(which)), None)
+            if step is None:
+                return None
         if rest and (more := _NOT_NAMED.search(rest.get("summary", ""))):
             rest["summary"], unnamed = _NOT_NAMED.sub("", rest["summary"]), unnamed + int(more[1])
         for save in (block or {}).get("saves", ()):
@@ -282,6 +356,8 @@ class _Told:
                 return None
             if save["ref"] not in said.saves:
                 entry = {"title": None, **entry, "outcome": _outcome(entry)}
+                if step is not None and entry.get("committed", False) is None:
+                    entry["next_step"] = write_intake_settle.unknown_step(entry["title"], read_first=step)
             elif entry.keys() & {"title", "outcome", "refusal", *(("next_step",) if "committed" in entry else ())}:
                 return None  # The line in the notice says that.
             entries[save["ref"]] = entry
@@ -351,6 +427,25 @@ def _without(released: dict[str, Any], block: Mapping[str, Any] | None) -> dict[
     return bare
 
 
+def _numbers(block: Mapping[str, Any], *, alone: bool) -> dict[str, Any]:
+    """The `unsettled_writes` block in `SHORT`: its numbers that are not zero, and the sentence when the reply has no
+    `save_notice`. They are for the operator and for the comparison of two processes."""
+    others = block.get("diagnostics", {}).get("other_logins_failed")
+    return {
+        **({"summary": write_intake_notice.short_line(block[write_intake._FACTS].past)} if alone else {}),  # noqa: SLF001
+        write_intake._SPOKEN: "",  # noqa: SLF001
+        **{number: block[number] for number in ("failed", "kept") if block.get(number)},
+        **({"diagnostics": {"other_logins_failed": others}} if others else {}),
+        **{mark: block[mark] for mark in ("coverage", "older_saves") if mark in block},
+    }
+
+
+def _each_step(read_first: bool) -> str:
+    """The settle step that a block gives once. Its list can hold saves of every kind, so it says for which ones it is."""
+    step = write_intake_settle.unknown_step(None, read_first=read_first)
+    return f"For each save here with `committed: null`, one by one: {step}"
+
+
 def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: bool) -> dict[str, Any]:
     """The `unsettled_writes` block in this form; an unknown one stays as it is.
 
@@ -364,6 +459,13 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     once = len(alike) > 1
     if once:
         saves = [{**save, "redeem": write_intake_kept.REDEEM_OPERATION} if save["ref"] in alike else save for save in saves]
+    stepped = [save["ref"] for save in saves if save.get("committed", False) is None and "next_step" in save]
+    # A save that the notice names counts too: the step would be read as its own.
+    steps = {save["ref"] in facts.read_first for save in saves if save.get("committed", False) is None}
+    step = _each_step(*steps) if len(stepped) > 1 and len(steps) == 1 else None
+    if step:
+        saves = [{key: value for key, value in save.items() if key != "next_step"} if save["ref"] in stepped else save
+                 for save in saves]
     redeem = None if level >= NO_STEPS else "with redeem_call and its ref" if once else "with the call in its entry"
     if once and any(save.get("redeem", write_intake_kept.REDEEM_OPERATION) != write_intake_kept.REDEEM_OPERATION
                     for save in saves):
@@ -384,6 +486,7 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
         **({"summary": summary.strip()} if summary else {}),
         write_intake._SPOKEN: (say if level < NO_NAMES else counted)(for_person=True),  # noqa: SLF001
         **({"redeem_call": write_intake_kept.redeem_call(ANY_REF)} if once else {}),
+        **({"next_step": step} if step else {}),
         "saves": saves,
         "truncated": block["truncated"] or len(saves) < len(block["saves"]),
     }

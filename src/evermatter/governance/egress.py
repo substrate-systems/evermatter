@@ -3765,7 +3765,7 @@ def visible_memory_refs(
 def visible_memory_ref_paths(
     vault_root: Path, values: Iterable[str], *,
     principal: RequestPrincipal | None = None, purpose: str | None = None,
-    _optional: Literal[False] = False,
+    _optional: Literal[False] = False, serve_stale: bool = False,
     _prepared_owners: memory_refs._ReferenceOwners | None = None,
 ) -> dict[str, str]: ...
 
@@ -3774,7 +3774,7 @@ def visible_memory_ref_paths(
 def visible_memory_ref_paths(
     vault_root: Path, values: Iterable[str], *,
     principal: RequestPrincipal | None = None, purpose: str | None = None,
-    _optional: bool,
+    _optional: bool, serve_stale: bool = False,
     _prepared_owners: memory_refs._ReferenceOwners | None = None,
 ) -> dict[str, str] | None: ...
 
@@ -3786,6 +3786,7 @@ def visible_memory_ref_paths(
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
     _optional: bool = False,
+    serve_stale: bool = False,
     _prepared_owners: memory_refs._ReferenceOwners | None = None,
 ) -> dict[str, str] | None:
     """`visible_memory_refs` with the one visible page each ref names, from the
@@ -3793,6 +3794,8 @@ def visible_memory_ref_paths(
 
     Optional packet origins may receive None for incomplete caller-visible
     identity coverage. Every exact caller retains strict resolution by default.
+    `serve_stale` answers from the rows as they stand, for a caller that reads the
+    owner of each returned page itself.
 
     A caller supplying private prepared owners must hold its commit guard and
     validate its preparation seal before and after this fresh admission.
@@ -3811,7 +3814,7 @@ def visible_memory_ref_paths(
     if _prepared_owners is None:
         found = memory_refs.paths_for_ids_read_only(
             Path(vault_root), wanted.values(),
-            admit_pending_paths=admit_pending_paths, _optional=_optional,
+            admit_pending_paths=admit_pending_paths, _optional=_optional, serve_stale=serve_stale,
         )
     else:
         # Only raw owners cross preparation; custody and policy stay current here.

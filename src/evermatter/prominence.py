@@ -318,6 +318,13 @@ _EPISTEMIC_CAPTURE = (
     "true strength, attributed; values in full. A write never mentions what goes unsaved."
 )
 
+#: The durable-material sentence travels separately from the text installed hooks render.
+CAPTURE_DURABLE_KEY = "durable"
+_DURABLE_CAPTURE = (
+    "Durable includes what they say beside another request: plans, ideas they are only thinking of, "
+    "dates, people, preferences, each no firmer than they said it."
+)
+
 #: The key the full capture rule travels under in the activation `capture_policy` block.
 CAPTURE_RULES_KEY = "rules"
 
@@ -332,8 +339,9 @@ _CAPTURE_RULES = (
     "Whatever the task, save lasting facts about the person's aims, priorities, people they know, belongings "
     "and past, said or shown, even in passing or in a picture. How to reach a person they know goes on "
     "that person's page. Keep a picture they share, and save what it means. For a goal you offer as a profile line, "
-    "the profiles block says when to save it. A held view or "
-    "hypothesis the evidence does not settle is saved attributed to its holder, with its doubt. A person's unsure report that later work could use is saved as unsure, attributed, never "
+    "the profiles block says when to save it. "
+    "A held view, unsettled hypothesis or idea only thought of is saved attributed to its holder, with doubt. "
+    "A person's unsure report that later work could use is saved as unsure, attributed, never "
     "as fact or baseline. An open question the work leaves is saved as open, even whether something "
     "happened. Values a task settled (times, prices, contacts, limits) are saved in full, never "
     "as a pointer to a file. Trivia, one-offs and momentary reactions get no note."
@@ -577,7 +585,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
             + "Capture at a stepping stone: a durable conclusion, central or recurring "
             "entity with reusable facts, or method that was carried out with a reported "
             "result. Not "
-            "mid-thought exploration or tangents; a question the work leaves open is saved as an open question. "
+            "thinking aloud about the task; a question the work leaves open is saved as an open question. "
             + _CORRECTION_CAPTURE
             + " "
             + _BASELINE_CAPTURE
@@ -943,9 +951,10 @@ def link_lead(link_acceptance: str) -> str:
 
 
 def capture_lead(disposition: str) -> dict[str, str]:
-    """The `capture_policy` block in its shortest form: the disposition, what it means and, where it holds back, its precedence.
+    """The capture disposition, what it means and, where it holds back, its precedence.
 
-    The whole block under `off`. A reply without room for the rest carries it at every other disposition, with `link_lead`.
+    The whole block under `off`. The shortest reply for other dispositions adds `link_lead` to `say`
+    and, where it has room, carries `durable` beside it.
     """
     from . import envelope
 
@@ -973,6 +982,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{lead['say']} {link_lead(link_acceptance)} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
+        CAPTURE_DURABLE_KEY: _DURABLE_CAPTURE,
         CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 

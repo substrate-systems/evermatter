@@ -17,9 +17,11 @@ from typing import Any
 
 import pytest
 from fastmcp.tools.base import default_serializer
+from test_capture_carrier import DURABLE_SENTENCE
 from test_context_catalogue import _built, _page
 
 from evermatter import (
+    agenda,
     capture_carrier,
     command_surface,
     commands,
@@ -39,6 +41,8 @@ from evermatter import (
     working_set,
     working_set_runtime,
     write_intake,
+    write_intake_notice,
+    write_intake_recall,
     writer_lease,
 )
 from evermatter.governance import principal
@@ -46,6 +50,8 @@ from evermatter.governance import principal
 TURN = "how do i price a commissioned vase for the spring fair"
 SIZES = (1650, 2500, 6000, 8000)
 SUFFIX = "(personal Evermatter)"
+#: What the key `durable` adds to the shortest form of the saving policy. Whatever goes before it needs that much more.
+DURABLE_ROOM = len(json.dumps({"durable": DURABLE_SENTENCE}))
 
 
 def _skill(name: str, summary: str) -> dict[str, Any]:
@@ -80,7 +86,7 @@ def _packet(**changes: Any) -> dict[str, Any]:
             "counts": {"today": 3, "waiting": 1, "agreed_undated": 2},
             "today": [{"title": f"Load kiln {n}", "in": "Studio plan", "state": "open", "starts": "2026-03-02"}
                       for n in range(3)],
-            "agreed_undated": {"items": [{"title": "Sort the glaze shelf"}], "move": "Raise these once."},
+            "agreed_undated": {"rows": [{"title": "Sort the glaze shelf"}], "more": 1, "move": "Raise these once."},
             "cut": {"rows": 1, "collections": ["Studio plan"]},
         },
         "stance": {"state": "ready", "generation": "stance-g", "items": [
@@ -198,7 +204,7 @@ def test_escaped_and_non_latin_text_is_measured_as_it_is_sent(vault: Path, reply
     assert "error" not in json.loads(text)
 
 
-@pytest.mark.parametrize("size", (2500, 6000))
+@pytest.mark.parametrize("size", (2500 + DURABLE_ROOM, 6000))
 def test_a_number_is_measured_as_the_transport_writes_it(vault: Path, reply_text, size: int) -> None:
     """The transport writes the reply again when it adds its line, and spells some numbers longer than the tool did."""
     packet = _packet(positions=None, task_context=None, map=None, agenda=None)
@@ -213,7 +219,7 @@ def test_a_number_is_measured_as_the_transport_writes_it(vault: Path, reply_text
     assert len(sent) <= size
 
 
-@pytest.mark.parametrize("size", (6000, 8000))
+@pytest.mark.parametrize("size", (6000 + DURABLE_ROOM, 8000))
 def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, reply_text, size: int) -> None:
     """A chat client learns of the owner's skills only here, so cutting the list whole hid the one skill it needed."""
     packet = _packet()
@@ -437,7 +443,7 @@ def test_the_engines_own_items_for_the_turn_come_first(vault: Path, reply_text) 
     packet = _packet()
     packet["skills"]["turn_items"] = [_skill("Fee table", "Rates for the studio's outside work.")]
 
-    reply = json.loads(reply_text(packet, max_chars=6000))
+    reply = json.loads(reply_text(packet, max_chars=6000 + DURABLE_ROOM))
 
     assert reply["skills"]["turn_items"][0]["name"] == "Fee table"
 
@@ -494,6 +500,7 @@ def test_the_agenda_gives_up_its_rows_only_when_the_turn_would_get_nothing(vault
     packet["agenda"]["today"] = [
         {"title": f"Load kiln {n} and note the shelf order", "in": "Studio plan", "state": "open"} for n in range(16)]
     packet["agenda"]["counts"]["today"] = 17
+    del packet["capture_policy"]["durable"]  # It outlives the count of the follow-ups, and would take its room here.
 
     reply = json.loads(reply_text(packet, max_chars=2500))
 
@@ -501,8 +508,9 @@ def test_the_agenda_gives_up_its_rows_only_when_the_turn_would_get_nothing(vault
     # The sixteen rows that left join the one that the agenda had already cut.
     assert reply["agenda"]["counts"]["today"] == 17 and reply["agenda"]["cut"]["rows"] == 17
     assert "today" not in reply["agenda"] and "agenda" in reply["omitted"]
-    # The rule against raising agreed follow-ups in a crisis went with their part, so their count goes with it.
-    assert "agreed_undated" not in reply["agenda"]["counts"]
+    # The whole rule on raising agreed follow-ups went with their rows, so their count stays beside the short one.
+    assert reply["agenda"]["counts"]["agreed_undated"] == 2
+    assert reply["agenda"]["agreed_undated"] == {"more": 2, "move": agenda.MOVE_ALONE}
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -538,22 +546,60 @@ def test_a_cut_reply_leaves_a_mark_for_each_page_that_it_no_longer_names(vault: 
         read_door.mark({"kind": read_door.CUT_OUT, "name": name}) for name in gone}
 
 
+def _policies(vault: Path, reply_text, disposition: str, sizes: range) -> dict[int, tuple[dict[str, Any], dict[str, Any]]]:
+    """Each reply at these sizes with the saving policy that it holds."""
+    packet = _small(capture_policy=prominence.capture_policy(disposition, "advisory"))
+    replies = {size: json.loads(reply_text(packet, max_chars=size)) for size in sizes}
+    return {size: (reply, reply["capture_policy"]) for size, reply in replies.items() if "error" not in reply}
+
+
 @pytest.mark.parametrize("disposition", ("off", "advisory", "silent"))
 def test_the_saving_policy_shortens_to_its_first_sentence_and_never_goes(vault: Path, reply_text, disposition: str) -> None:
-    """The whole block or nothing: with no room for 3,000 characters a chat client was told nothing of what it may save."""
+    """The whole block or nothing: with no room for 3,000 characters a chat client was told nothing of what it may save.
+
+    Each form but the shortest says where durable material is found."""
     whole = prominence.capture_policy(disposition, "advisory")
-    forms = []
-    for size in (1600, 6000, 8000):
-        reply = json.loads(reply_text(_small(capture_policy=whole), max_chars=size))
-        held = reply["capture_policy"]
-        assert held["disposition"] == disposition and held["say"].startswith(f"proactive_capture is {disposition}: ")
-        assert ("capture_policy" in reply.get("omitted", ())) is (held != whole), size
+    held = _policies(vault, reply_text, disposition, range(1600, 8001, 400))
+    forms = set()
+    assert min(held) == 1600 and max(held) == 8000
+    for size, (reply, policy) in held.items():
+        assert policy["disposition"] == disposition and policy["say"].startswith(f"proactive_capture is {disposition}: ")
+        assert ("capture_policy" in reply.get("omitted", ())) is (policy != whole), size
         # A lowered setting outranks what the agent holds elsewhere, so its shortest form says that too.
-        assert disposition == "silent" or "outranks" in held["say"]
+        assert disposition == "silent" or "outranks" in policy["say"]
         # The rest has a place, in words, and a block with nothing left out names none.
-        assert ("response_detail='full'" in held["say"]) is (held != whole), size
-        forms.append(tuple(held))
-    assert forms[0] == ("disposition", "say") and forms[-1] == tuple(whole)
+        assert ("response_detail='full'" in policy["say"]) is (policy != whole), size
+        if "link_acceptance" in policy:
+            assert policy["durable"] == DURABLE_SENTENCE, size
+        assert DURABLE_SENTENCE not in policy["say"]
+        forms.add(tuple(policy))
+    assert held[8000][1] == whole
+    if disposition != "off":
+        assert {("disposition", "link_acceptance", "say", "durable"), tuple(whole)} <= forms
+        assert tuple(whole) == ("disposition", "link_acceptance", "say", "durable", "rules")
+
+
+@pytest.mark.parametrize("disposition", ("advisory", "silent"))
+def test_the_shortest_saving_policy_says_where_durable_material_is_found_where_that_fits(
+    vault: Path, reply_text, disposition: str,
+) -> None:
+    """The sentence was status, so a small reply that had no room for it was refused."""
+    forms = set()
+    for size, (reply, policy) in _policies(vault, reply_text, disposition, range(1600, 3001, 50)).items():
+        if "link_acceptance" in policy:
+            continue
+        forms.add(tuple(policy))
+        if "durable" in policy:
+            assert policy["durable"] == DURABLE_SENTENCE, size
+        else:
+            assert len(json.dumps(reply, ensure_ascii=False, separators=(",", ":"))) + DURABLE_ROOM > size - _line(vault), size
+            assert not any("durable" in limit for limit in reply["limits"]), size
+    assert forms == {("disposition", "say"), ("disposition", "say", "durable")}
+
+
+def test_no_saving_policy_that_is_off_says_where_durable_material_is_found(vault: Path, reply_text) -> None:
+    held = _policies(vault, reply_text, "off", range(1600, 8001, 400))
+    assert {tuple(policy) for _, policy in held.values()} == {("disposition", "say")}
 
 
 @pytest.mark.parametrize("setting", ("off", "advisory", "confirm-shortcut"))
@@ -717,8 +763,6 @@ def test_a_notice_added_after_the_projection_counts_in_the_size(
 def test_a_fitted_recall_holds_its_save_notice(
     vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from evermatter import write_intake_notice
-
     counts = write_intake_notice.Counts(failed=2, unconfirmed=0, full=True, past_window=2, gather_past=True)
     monkeypatch.setattr(write_intake_notice, "caller_counts", lambda root, who: counts)
 
@@ -971,3 +1015,164 @@ def test_the_room_for_unsettled_saves_covers_the_sentence_that_joins_the_summary
 
     grown = recall_fit.text_chars(write_intake.render_unsettled_writes(block, reply)) - recall_fit.text_chars(reply)
     assert grown <= room
+
+
+# -- which form of the save notices a reply takes -------------------------------------------------------------------
+
+
+def _saves(*refused: str, past: int = 0, noticed: bool = True) -> write_intake_recall.RecallNotices:
+    """The notices beside saves with these titles, refused a minute ago, and so many failures `past` their naming window.
+    Unless `noticed`, the reply has no `save_notice`, as on Evermatter Cloud."""
+    refs = [write_intake.ref_for(str(number)) for number in range(len(refused))]
+    message, remedy = "The field finish holds no value that the collection declares.", "Use a declared finish."
+    facts = write_intake.UnsettledFacts(
+        wording={"names": list(refused), "own": len(refused), "kept_names": [], "kept": 0, "cloud": False,
+                 "later_names": [], "later": 0},
+        current=len(refused), past=past, cloud=False, offers=True, retired=False,
+        refusals={ref: f"{message} {remedy}" for ref in refs}, landed=frozenset(), read_first=frozenset())
+    block = {
+        "state": "ready", "summary": "", write_intake._SPOKEN: "", write_intake._FACTS: facts,
+        "saves": [{"ref": ref, "state": write_intake.FAILED, "title": title} for ref, title in zip(refs, refused, strict=True)],
+        "queued": 0, "failed": len(refused) + past, "truncated": past > 0}
+    named = tuple(write_intake_notice.Named(
+        ref=ref, seq=number, outcome=write_intake_notice.NOT_SAVED, command="create_note", label=title, code="INVALID_FIELD",
+        message=message, remediation=remedy, held=None, told_at=None) for number, (ref, title) in enumerate(
+            zip(refs, refused, strict=True)))
+    counts = write_intake_notice.Counts(failed=len(refused) + past, past_window=past, gather_past=past > 0, named=named)
+    return write_intake_recall.RecallNotices(block, counts if noticed else None, checked=False)
+
+
+class _InOneForm:
+    """These notices in one form, whichever form the reply asks for."""
+
+    def __init__(self, notices: write_intake_recall.RecallNotices, level: int) -> None:
+        self.notices, self.level = notices, level
+
+    def room(self, _level: int) -> int:
+        return self.notices.room(self.level)
+
+    def send(self, reply: dict[str, Any], _level: int) -> dict[str, Any]:
+        return self.notices.send(reply, self.level)
+
+    def only_old_failures(self) -> bool:
+        return False
+
+
+@pytest.fixture
+def beside_saves(vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch):
+    """The reply to a packet beside these notices, in the form that the reply takes or in the one that is asked for."""
+    def call(packet: dict[str, Any], notices: write_intake_recall.RecallNotices, size: int, form: int | None = None) -> dict:
+        said = notices if form is None else _InOneForm(notices, form)
+        monkeypatch.setattr(write_intake_recall, "read", lambda _root, released, **_kwargs: (said, released))
+        return json.loads(reply_text(packet, max_chars=size))
+
+    return call
+
+
+def _wishes(count: int, words: int) -> dict[str, Any]:
+    return {"state": "ready", "generation": "stance-g", "items": [
+        {"title": "House rules", "text": f"Wish {number}:" + " name the price before anything else" * words + ".",
+         "ref": "evermatter://memory/house#unit"} for number in range(count)]}
+
+
+def _first_kept(reply: dict[str, Any], half: int) -> tuple[int, ...]:
+    """The rules in force, the first two leads and the wishes that a reply holds; fewer than any for a refusal."""
+    if "error" in reply:
+        return (-1,)
+    wishes = sum(len(item["lines"]) if "lines" in item else 1 for item in (reply.get("stance") or {}).get("items", ()))
+    return (len((reply.get("standing_rules") or {}).get("items", ())),
+            min(2, len((reply.get("task_context") or {}).get("candidates", ()))), min(half, wishes))
+
+
+def _half_of(packet: dict[str, Any], vault: Path) -> int:
+    return recall_fit._first_half(packet["stance"]["items"], recall_fit.bounds(vault)["stance_half"])
+
+
+def test_a_wish_without_room_shortens_the_save_notices_and_costs_no_rule_or_first_lead(vault: Path, beside_saves) -> None:
+    """Defect: only what the turn reached made a shorter form step in, so a wish that the person saved for every chat
+    was missing beside a refusal in full."""
+    packet = _packet(stance=_wishes(6, 5))
+    notices, half, gained = _saves("Kiln glaze notes", "Shelf notes"), _half_of(packet, vault), 0
+
+    for size in range(2600, 8000, 200):
+        reply = beside_saves(packet, notices, size)
+        whole, *shorter = (_first_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS)
+        held = _first_kept(reply, half)
+        assert held == max(whole, *shorter), size
+        assert held[:2] >= whole[:2], size
+        gained += held[:2] == whole[:2] and held[2:] > whole[2:]
+
+    assert gained
+
+
+def _finds_before(fitted: Any, wishes: int = 0) -> tuple[int, ...]:
+    """The comparison before the wishes counted: a first lead and a rule, then the blocks, then their items and rows."""
+    if fitted is None:
+        return (-1,)
+    held = {name: len(recall_fit._items(fitted.packet.get(name), name)) for name in recall_fit._REACHED}
+    rows = sum(len(entry.get("rows") or ()) for name in recall_fit._ROWS
+               for entry in (fitted.packet.get(name) or {}).get("entries") or ())
+    return (bool(held["task_context"]) + bool(held["standing_rules"]),
+            sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
+
+
+@pytest.mark.parametrize("noticed", (True, False), ids=("with a notice", "without a notice"))
+def test_a_reply_that_no_form_gives_a_wish_a_rule_or_a_first_lead_more_takes_the_form_that_it_took_before(
+    vault: Path, beside_saves, monkeypatch: pytest.MonkeyPatch, noticed: bool,
+) -> None:
+    """Two long wishes fit in no small reply, so there the rows and the blocks that the turn reached decide, as before."""
+    packet = _packet(stance=_wishes(2, 60))
+    notices, half, compared = _saves("Kiln glaze notes", "Shelf notes", noticed=noticed), _half_of(packet, vault), 0
+
+    for size in range(1800, 3600, 150):
+        forms = [beside_saves(packet, notices, size, form) for form in write_intake_recall.LEVELS]
+        assert not any(form.get("stance") for form in forms), size
+        if len({_first_kept(form, half) for form in forms if "error" not in form}) > 1:
+            continue
+        reply = beside_saves(packet, notices, size)
+        with monkeypatch.context() as patch:
+            patch.setattr(command_surface, "_finds", _finds_before)
+            assert beside_saves(packet, notices, size) == reply, size
+        compared += "error" not in reply
+
+    assert compared
+
+
+def test_the_sentence_on_old_failures_never_costs_a_lead_or_a_wish(vault: Path, beside_saves) -> None:
+    """Defect: the room that the sentence freed kept rows of the day, and a lead or a wish that a reply beside the whole
+    notices holds had no place."""
+    packet = _packet(stance=_wishes(6, 3))
+    notices, half, better = _saves(past=3), _half_of(packet, vault), 0
+
+    for size in (*range(2600, 3400, 50), *range(3400, 8000, 200)):
+        reply, whole = (_first_kept(beside_saves(packet, notices, size, form), half) for form in (None, write_intake_recall.WHOLE))
+        assert reply >= whole, size
+        better += reply > whole
+
+    assert better
+
+
+@pytest.mark.parametrize("noticed", (True, False), ids=("with a notice", "without a notice"))
+def test_old_failures_keep_their_whole_notices_until_a_reply_is_cut_beside_them(
+    vault: Path, beside_saves, noticed: bool,
+) -> None:
+    packet, notices = _small(agenda=None), _saves(past=3, noticed=noticed)
+    sentence = write_intake_notice.short_line(3)
+    seen = []
+
+    for size in range(8000, 1700, -100):
+        reply, whole = beside_saves(packet, notices, size), beside_saves(packet, notices, size, write_intake_recall.WHOLE)
+        if "error" in reply:
+            assert "error" in whole, size
+            break
+        short = sentence in (reply.get("save_notice"), reply["unsettled_writes"].get("summary"))
+        if short:
+            assert "error" in whole or "omitted" in whole, size
+            assert reply["unsettled_writes"] == {**({} if noticed else {"summary": sentence}), "failed": 3}, size
+        else:
+            assert reply == whole and "omitted" not in reply, size
+        seen.append((short, "omitted" in reply))
+
+    # The whole notices beside a whole reply, then a reply that is whole beside the sentence alone, then a cut one.
+    assert seen[0] == (False, False) and (True, False) in seen and seen[-1] == (True, True)
+    assert seen == sorted(seen)

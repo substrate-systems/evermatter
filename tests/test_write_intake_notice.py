@@ -1744,6 +1744,104 @@ def test_a_failed_save_beside_an_unconfirmed_one_is_still_only_its_senders_to_re
     assert write_intake_notice.read_recall_lines("\n".join([*recalled[:-1], "Tell the person what failed and why."])) is None
 
 
+def _unconfirmed(*marks: bool) -> write_intake_notice.Counts:
+    """One save that is not confirmed for each mark, which says whether its settle step asks the person first."""
+    named = tuple(replace(_named_save(write_intake_notice.NOT_CONFIRMED, f"save-{number}"), label=f"Kiln notes {number}",
+                          read_first=mark) for number, mark in enumerate(marks))
+    return write_intake_notice.Counts(unconfirmed=len(named), named=named)
+
+
+def _recalled(counts: write_intake_notice.Counts, *, refusals: bool = True, steps: bool = True) -> list[str]:
+    return write_intake_notice.recall_lines(counts, refusals=refusals, steps=steps, names=True, listed=frozenset())
+
+
+def _stepped(counts: write_intake_notice.Counts, *, refusals: bool) -> list[str]:
+    """The notice with the settle step in the line of each save, as a process before this form writes it."""
+    found = _recalled(counts, refusals=refusals)
+    lines = [_recalled(write_intake_notice.Counts(unconfirmed=1, named=(save,)), refusals=refusals)[2] for save in counts.named]
+    return [*found[:2], *lines, found[-1]]
+
+
+@pytest.mark.parametrize("refusals", (True, False))
+def test_the_settle_step_of_several_unconfirmed_saves_stands_once_and_is_for_each_of_them(refusals: bool) -> None:
+    """Defect: a recall said the same three sentences once for each save, and the wishes of the person gave way."""
+    found = _recalled(_unconfirmed(True, True, True), refusals=refusals)
+
+    step = write_intake_settle.unknown_step(None, read_first=True)
+    assert found[2] == f"For each of these 3 saves, one by one: {step}"
+    assert "\n".join(found).count(step) == 1 and len(found) == 7
+    for number, line in enumerate(found[3:6]):
+        assert line.startswith(f'Not confirmed: "Kiln notes {number}". It may have landed.')
+        assert f"evermatter://queued-write/save-{number}" in line and "settle it" not in line
+    # A form without the steps has no lead-in either.
+    assert not any("one by one" in line for line in _recalled(_unconfirmed(True, True, True), refusals=False, steps=False))
+
+
+def test_each_of_two_settle_steps_stands_once_before_its_own_saves() -> None:
+    found = _recalled(_unconfirmed(True, False, True), refusals=False)
+
+    steps = {mark: write_intake_settle.unknown_step(None, read_first=mark) for mark in (True, False)}
+    assert found[2] == f"For each of these 2 saves, one by one: {steps[True]}"
+    assert found[5] == f"For this save: {steps[False]}"
+    assert [line.split('"')[1] for line in (*found[3:5], found[6])] == ["Kiln notes 0", "Kiln notes 2", "Kiln notes 1"]
+    assert len(found) == 8
+
+
+@pytest.mark.parametrize("read_first", (True, False))
+def test_one_unconfirmed_save_keeps_its_settle_step_in_its_own_line(read_first: bool) -> None:
+    counts = _unconfirmed(read_first)
+    beside = replace(counts, failed=1, named=(_named_save(write_intake_notice.NOT_SAVED), *counts.named))
+
+    for found in (_recalled(counts, refusals=False), _recalled(beside, refusals=False)):
+        step = write_intake_settle.unknown_step("Kiln notes 0", read_first=read_first)
+        assert (f'Not confirmed: "Kiln notes 0". It may have landed. {step} '
+                "(evermatter://queued-write/save-0)") in found
+
+
+@pytest.mark.parametrize("refusals", (True, False))
+@pytest.mark.parametrize("marks", ((True, True, True), (False, False), (True, False, True)))
+def test_a_notice_with_the_step_once_reads_back_as_one_that_repeats_it(marks: tuple[bool, ...], refusals: bool) -> None:
+    """Catches a comparison that takes the shorter words for other saves, and one that no longer reads the step at all."""
+    counts = _unconfirmed(*marks)
+    found = _recalled(counts, refusals=refusals)
+
+    once, each = (write_intake_notice.read_recall_lines("\n".join(lines))
+                  for lines in (found, _stepped(counts, refusals=refusals)))
+
+    assert once is not None and once == each and len(once.saves) == len(marks)
+    assert [save["next_step"] for save in once.saves.values()] == [
+        write_intake_settle.unknown_step(save["title"], read_first=mark)
+        for save, mark in zip(once.saves.values(), sorted(marks, reverse=marks[0]), strict=True)]
+
+
+def test_a_shared_step_that_does_not_fit_its_saves_is_not_read() -> None:
+    """Catches a reader that excuses a step for the wrong number of saves, in other words, or before a refused save."""
+    found = "\n".join(_recalled(_unconfirmed(True, True), refusals=False))
+    assert write_intake_notice.read_recall_lines(found) is not None
+
+    for old, new in (("each of these 2 saves", "each of these 3 saves"), ("each of these 2 saves", "each of these 1 saves"),
+                     ("one by one: ", "one by one: Send them all again. "),
+                     ('Not confirmed: "Kiln notes 0". It may have landed.', 'Earlier, "Kiln notes 0" was not saved.')):
+        assert old in found
+        assert write_intake_notice.read_recall_lines(found.replace(old, new, 1)) is None, new
+
+
+@pytest.mark.parametrize("count, says", ((1, "1 save failed"), (12, "12 saves failed")))
+def test_the_sentence_on_old_failures_reads_back(count: int, says: str) -> None:
+    said = write_intake_notice.short_line(count)
+
+    route = "review_memory(mode='queued-write')"
+    assert said == f"{says} in 7 days, maybe in another chat. Tell only beside a save or if asked: {route}"
+    assert write_intake_notice.read_short_line(said) == (count, route)
+    whole = _recalled(write_intake_notice.Counts(failed=count, past_window=count, gather_past=True, windowed=True))
+    assert write_intake_notice.read_past_line("\n".join(whole)) == (count, route)
+    for other in (None, "", f"{said}\nMore.", f"Now {said}", "\n".join(whole)):
+        assert write_intake_notice.read_short_line(other) is None
+    # The whole words of a save inside its window say something else.
+    fresh = _recalled(write_intake_notice.Counts(failed=2, past_window=1))
+    assert write_intake_notice.read_past_line("\n".join(fresh)) is None
+
+
 def _named_refs(notice: str | None) -> list[str]:
     """The saves whose title or reference the notice carries, by the titles these tests give them."""
     return [title for title in ("Fresh notes", "Stale notes", "Maybe lost notes") if notice and title in notice]

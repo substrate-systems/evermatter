@@ -262,8 +262,10 @@ What the person says about their aims, priorities, the people they know, their b
 or their past is saved in the turn they say or show it, even as an aside or only in a picture,
 whatever the task. How to reach a person they know goes on that person's page. A picture they share
 is kept by its exact bytes, with a note of what it means when a later session needs that.
+Something the person may do, want or consider beyond the day they say it, however unsure,
+is saved the same way, as an idea with the day they said it, never as decided.
 For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
-Mid-thought exploration and incidental names get no note, and no write mentions them.
+Thinking aloud about the task at hand and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope
 approval, then report the write; ask only for missing decisions or confirmation
 required by the envelope. Raw capture is not automatic compilation. At a

@@ -23,7 +23,7 @@ The user asks what was learned, asks to reflect, closes a project episode or wan
 
 ## Workflow
 1. Find what memory already holds on the project or topic: the `recall_context` packet, then `search_memory(query=...)`. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to extract and where it goes.
-2. Extract decisions, solved problems, diagnosed failures, reusable patterns, held views and unsure reports (attributed, with their uncertainty), open questions, settled values in full, and next actions.
+2. Extract decisions, solved problems, diagnosed failures, reusable patterns, held views and unsure reports (attributed, with their uncertainty), ideas the person is only thinking of, as ideas, open questions, settled values in full, and next actions.
 3. Write each durable conclusion as the note type that fits with `create_note`, or change an existing note with `edit_note` or `supersede_note`. Cite what it draws on in `sources` and link the pages step 1 found.
 4. Record the episode itself with `save_episode` (what was worked on, decided and left open) when the user asks or the capture disposition allows; reuse the `episode` it returns on later saves in the same conversation.
 

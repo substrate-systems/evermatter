@@ -229,6 +229,8 @@ ITEM_KEEP = frozenset(
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 #: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
 _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
+    # The next step can say that the check date of a served line has passed.
+    "stance": ITEM_KEEP | frozenset({"review_due"}),
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
     # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
     "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
@@ -790,6 +792,9 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
             out["methods"] = {
                 "items": [_reduce_item(item, METHOD_ITEM_KEEP) for item in methods.get("items") or []]
             }
+    if name == "stance" and block.get("omitted"):
+        # How many lines the reply lacks: those that it holds do not show that there are more.
+        out["omitted"] = block["omitted"]
     return out
 
 

@@ -122,6 +122,10 @@ def test_the_picture_text_sends_proof_to_evidence():
     assert "for proof such as a receipt or label, save_evidence" in retrieve._PICTURE_CAPTURE
 
 
+def test_the_per_message_activation_leaves_the_durable_sentence_to_recall():
+    assert "Durable includes what they say beside another request" not in retrieve._MCP_ACTIVATION
+
+
 def test_the_short_capture_check_uses_rules_available_without_a_vault_copy():
     """Installed clients use their skill; tool-only clients use the portable contract.
 
