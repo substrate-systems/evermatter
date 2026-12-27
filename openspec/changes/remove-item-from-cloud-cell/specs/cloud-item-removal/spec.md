@@ -39,7 +39,7 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 
 ### Requirement: One definition decides what copied text is
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. A phrase SHALL count nowhere only when a version that is not a copy of the item held it before the item was first saved. Without a proven date it SHALL count.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. A phrase SHALL count nowhere only when a version that is not a copy of the item held it before the item was first saved. Without a date that the product's own record proves, it SHALL count until the owner says that it is their own earlier text.
 
 #### Scenario: The item quotes an older page of the owner
 
@@ -51,6 +51,11 @@ A searched phrase SHALL be a run of eight words of the item's text after normali
 - **WHEN** a page from last year gets a paragraph of the item after the item was saved
 - **THEN** the plan names that page as a blocker, with the words
 
+#### Scenario: No record proves when a page got the words
+
+- **WHEN** the owner says that the words are their own earlier text
+- **THEN** the page stays, the plan records the place, and the message names it
+
 #### Scenario: The item was deleted once and saved again
 
 - **WHEN** a Trash copy of the item is older than the live item
@@ -58,7 +63,7 @@ A searched phrase SHALL be a run of eight words of the item's text after normali
 
 ### Requirement: The owner can free an item that a page cites
 
-The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item after the owner approved it in the plan: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. A record version is not such a copy.
+The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item after the owner approved it in the plan: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. A record version is not such a copy. When the owner wants to keep a copied quote, the plan SHALL refuse.
 
 #### Scenario: An old Source has provenance and a plain link
 
@@ -78,7 +83,7 @@ The plan SHALL list every blocking citation and the edit that frees the item. A 
 
 ### Requirement: A record that only refers to the item stays
 
-A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds text of the item SHALL block the plan.
+A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds a searched phrase SHALL block the plan.
 
 #### Scenario: A record names the Source it came from
 
@@ -109,6 +114,11 @@ The Job SHALL build the new state from a closed list of carried state without th
 - **THEN** face search is still on after the run, with its consent record
 - **AND** no vector of a face from the removed item is left, also not as the centre of a group, unless a staying filing holds the same original
 
+#### Scenario: The item is a recording and the account knows voices
+
+- **WHEN** a voice profile changed after the recording was saved
+- **THEN** the plan lists the profile, and the owner drops it or keeps it knowing that it may contain a share of the recording
+
 #### Scenario: A file is on no list
 
 - **WHEN** the cell holds a state file that neither list names
@@ -130,7 +140,7 @@ After verifying the clean backup, the Job SHALL forget all other snapshots, incl
 
 ### Requirement: The account holder hears what is gone and what is not
 
-Acceptance SHALL be the time at which the approved digest is recorded. The account holder SHALL hear what is gone, where the item's name stays readable, that earlier restore points are gone, and the latest expiry date. The case SHALL close only after verified absence.
+Acceptance SHALL be the time at which the approved digest is recorded. The account holder SHALL hear what is gone, where the item's name or earlier text stays readable, which voice profiles were kept, that earlier restore points are gone, and the latest expiry date. The case SHALL close only after verified absence.
 
 #### Scenario: A record still names the item
 
