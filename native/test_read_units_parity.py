@@ -403,7 +403,8 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 await refused("page_unported", page=rel, part="units")
             await refused("args_unported_brief", page=HARBOUR, part="brief")
             for name, args in (
-                ("options", {"part": "units", "options": {"frontmatter_only": True}}), ("links", {"options": {"links": True}}),
+                ("options", {"part": "units", "options": {"frontmatter_only": True}}),
+                ("links", {"options": {"unit_ref": f"{ref}#closes", "links": True}}),
                 ("relationship_limit", {"options": {"unit_ref": f"{ref}#closes", "relationship_limit": 5}}),
                 ("more", {"part": "units", "more": "next"}),
             ):
