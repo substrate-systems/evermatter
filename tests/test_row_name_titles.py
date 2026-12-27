@@ -107,6 +107,17 @@ def test_a_recall_that_meets_the_damage_asks_for_a_new_index(books, monkeypatch)
     assert find().groups
 
 
+def test_the_title_as_typed_goes_before_its_form_without_the_article(books):
+    for n in range(6):
+        add(books, CID, str(n), "Long Night")
+    add(books, CID, "own", "The Long Night")
+    assert row_name_index.run_pass(books.root)
+    result = lookup(books, title="The Long Night")
+    assert [row["title"] for row in result["matches"]] == ["The Long Night"] and "shared" not in result
+    assert "skips" not in result["summary"]
+    assert lookup(books, title="Long Night")["shared"][0]["rows"] == 7
+
+
 def test_a_shared_value_counts_by_field_and_gives_each_spelling(books):
     for n in range(6):
         add(books, CID, str(n), "Dawn" if n % 2 else "DAWN")

@@ -508,7 +508,8 @@ def _name_groups(session, index, scopes, keys):
     if not by_id or not keys:
         return groups, shared
     seen = set()
-    for key in reversed(keys):
+    # The title as it was typed goes first, so rows that hold only its form without the article never hide its own row.
+    for key in keys:
         for cid, name, flags, n in index.db.execute(
                 "SELECT collection,field,flags,n FROM counts WHERE key=?", (key,)):
             session.check()
@@ -617,8 +618,9 @@ def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
             summary += " The name index is catching up. Try again shortly."
         if "undeclared" in unchecked.values():
             summary += " For stored collections outside the index, declare title_lookup with an index on the title."
-    summary += (" The name index skips long text and links. Only declared title indexes can find titles"
-                " over 300 characters or made only of signs, using their exact spelling.")
+    if not matches:
+        summary += (" The name index skips long text and links. Only declared title indexes can find titles"
+                    " over 300 characters or made only of signs, using their exact spelling.")
     coverage = "complete" if not unchecked else "partial" if scopes else "unavailable"
     return {"summary": summary, "coverage": coverage, "matches": matches, **said,
             **({"shared": shared} if shared else {})}, cursor
