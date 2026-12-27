@@ -4223,19 +4223,35 @@ def test_precommit_failure_releases_pending_receipt_once(
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path))
     command = _command(writes=True, leaf=lambda: (_ for _ in ()).throw(ValueError("no commit")))
     deletes = 0
-    original_delete = manager.idempotency._delete_pending
+    original_delete = manager.idempotency._delete_executing
 
-    def counted_delete(key: str, digest: str) -> None:
+    def counted_delete(*arguments: object) -> None:
         nonlocal deletes
         deletes += 1
-        original_delete(key, digest)
+        original_delete(*arguments)
 
-    monkeypatch.setattr(manager.idempotency, "_delete_pending", counted_delete)
+    monkeypatch.setattr(manager.idempotency, "_delete_executing", counted_delete)
 
     with pytest.raises(ValueError, match="no commit"):
         manager.invoke(command, (), {}, idempotency_key="precommit-failure")
 
     assert deletes == 1
+
+
+def test_a_save_that_failed_drops_its_own_claim_and_not_the_one_that_replaced_it(tmp_path: Path) -> None:
+    """Catches a second copy: an attempt that lost its claim fails late and deletes the claim of the retry, which is
+    saving. The next send then finds no claim and saves again."""
+    store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
+
+    def replaced() -> None:
+        with store._connect() as conn:
+            conn.execute("UPDATE mutations SET attempt_id = 'the-retry' WHERE key = 'key'")
+        raise ValueError("the first attempt fails late")
+
+    with pytest.raises(ValueError, match="fails late"):
+        store.run("key", "digest", replaced)
+    with store._connect() as conn:
+        assert conn.execute("SELECT attempt_id, state FROM mutations").fetchall() == [("the-retry", "executing")]
 
 
 def test_hosted_audit_does_not_hold_mutation_boundary(
@@ -5622,7 +5638,7 @@ def test_a_nested_guard_reuses_the_operations_grant_only_when_it_asks_and_the_gr
     # A 30 s lease renews every 10 s: a 5 s old grant is reused, a 25 s old one is acquired again.
     manager = _idle_manager(tmp_path, LeaseRecord("desktop", time.time() + 30.0, 1))
     with manager.writer_authority_guard():
-        manager._granted_monotonic -= grant_age
+        manager._granted_at -= grant_age
         with manager.writer_authority_guard(reuse_operation_grant=reuse):
             assert manager._active_mutations == 2
     assert manager.client.acquisitions == acquisitions
