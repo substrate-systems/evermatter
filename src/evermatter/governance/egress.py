@@ -7633,7 +7633,10 @@ def _annotate_page(
             return ref_decision.level < RELEASE_FLOOR
         # No file has this spelling. An entry that leads nowhere withholds nothing: without it the owner would read a
         # shorter list, and lose the entry by writing that list back.
-        return _leads_to_withheld(view, rel, posixpath.dirname(rel_path))
+        return _leads_to_hidden(
+            view, rel, posixpath.dirname(rel_path),
+            lambda named: (opened is not None and not opened(named)) or not view._permits(named),
+        )
 
     withheld = (
         frozenset() if view.judges_view()
@@ -7786,22 +7789,27 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
 _ENTRY_RUN = re.compile(r"[^\s\[\]()<>|\"'`]+")
 
 
-def _leads_to_withheld(view: _ArtifactReferenceGate, entry: str, folder: str) -> bool:
-    """Whether an entry of a reference field, which spells no file, leads to a page withheld from the caller of `view`.
+def _leads_to_hidden(
+    view: _ArtifactReferenceGate, entry: str, folder: str, hidden: Callable[[str], bool],
+) -> bool:
+    """Whether an entry of a reference field, which spells no file, leads to a page that is `hidden` from the caller of `view`.
 
-    A reader follows it as written, from the `folder` of the page that holds it, or by the end of a path, as a link. A path
-    inside a longer text counts too. A bare name does not: the page is listed under it as an unresolved link.
+    A reader follows it as written, from the `folder` of the page that holds it, or by its end, as a link. A path inside a
+    longer text counts too. A bare name does not: the page is listed under it as an unresolved link.
     """
-    runs = (run for run in _ENTRY_RUN.findall(entry) if "/" in run or "\\" in run)
-    for part in dict.fromkeys((entry, *runs)):
+    view._ensure_index()
+    # A path with a space in it is no run, but the vault knows its name.
+    spans = artifact_census.literal_alias_spans(entry, (*view.census.literals, view.tombstone_literals))
+    for part in dict.fromkeys((entry, *_ENTRY_RUN.findall(entry), *(entry[start:end] for start, end in spans))):
         path = unquote(part.split("#", 1)[0]).replace("\\", "/").strip()
-        ending = posixpath.normpath(f"/{path}").lstrip("/")
-        forms = [part, posixpath.normpath(f"{folder}/{path}"), *([f"[[{ending}]]"] if "/" in ending else [])]
-        for named in map(view.resolve, forms):
-            if named is None or not all(map(view._permits, named)):
+        if "/" not in path:
+            continue
+        names = posixpath.normpath(f"/{path}").strip("/").split("/")
+        links = (f"[[{'/'.join(names[at:])}]]" for at in range(len(names) - 1))
+        for named in map(view.resolve, (part, posixpath.normpath(f"{folder}/{path}"), *links)):
+            if named is None or any(map(hidden, named)):
                 return True
-    # A path with a space in it is no run.
-    return any("/" in entry[start:end] for start, end in view._withheld_spans(entry))
+    return False
 
 
 def _strip_page_provenance(
