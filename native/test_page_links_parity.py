@@ -31,7 +31,7 @@ from test_read_page_parity import (  # noqa: F401
     vault_root,
 )
 
-from evermatter import read_engine_client, vault
+from evermatter import picture_pointers, read_engine_client, vault
 from evermatter import server as server_module
 from evermatter.collection_store import connection
 from evermatter.governance import policy
@@ -187,6 +187,15 @@ def test_the_links_of_a_page_are_the_ones_that_python_names(vault_root, engine, 
     engine_client.reopen_store(1)
     pages = {**TARGETS, **LINKING, **LINKED_FROM, **{f"scrap-{seed}": page(scrap(seed)) for seed in range(12)}}
 
+    def save_all(pages: dict[str, str]) -> None:
+        writes = [vault.PlannedWrite(path=vault_root / INSIGHTS / f"{name}.md", content=text) for name, text in pages.items()]
+        store_media.on_store_thread(vault_root, lambda: vault.batch_atomic_write(writes, vault_root=vault_root))
+
+    def a_derivation_fails(writer) -> None:
+        with writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_derivation_queue SET attempts = 1, failed_code = ? WHERE path = ?",
+                       (derivation.FAILED, f"{INSIGHTS}/alone.md"))
+
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
 
@@ -211,9 +220,7 @@ def test_the_links_of_a_page_are_the_ones_that_python_names(vault_root, engine, 
             loose = vault_root / "Outside" / "loose-note.md"
             loose.parent.mkdir()
             loose.write_text(page("Outside, see [[tide-table]]."), encoding="utf-8")
-            writes = [vault.PlannedWrite(path=vault_root / INSIGHTS / f"{name}.md", content=text) for name, text in pages.items()]
-            await asyncio.to_thread(
-                store_media.on_store_thread, vault_root, lambda: vault.batch_atomic_write(writes, vault_root=vault_root))
+            await asyncio.to_thread(save_all, pages)
             for name in pages:
                 await derived(vault_root, f"{INSIGHTS}/{name}.md")
             await asyncio.to_thread(index, vault_root, "Outside/loose-note.md")
@@ -241,6 +248,18 @@ def test_the_links_of_a_page_are_the_ones_that_python_names(vault_root, engine, 
             await alike("tide-table", part="units")
             await alike("rules", options={"include_raw": True})
 
+            # The bound counts the pages, and not their links.
+            bound = picture_pointers.READ_BUDGET.links
+            many = {f"Many/{number:03}": page("See [[quay]], and [[quay|again]].") for number in range(bound)}
+            await asyncio.to_thread(save_all, {"quay": page("Plain."), **many})
+            for name in ("quay", *many):
+                await derived(vault_root, f"{INSIGHTS}/{name}.md")
+            assert len((await alike("quay"))["inbound"]) == 2 * bound
+            await asyncio.to_thread(save_all, {"one-more": page("See [[quay]].")})
+            await derived(vault_root, f"{INSIGHTS}/one-more.md")
+            await refused("quay", "linking_pages")
+            await alike("tide-table")
+
             await refused("rules", "not_owner", principal=lambda who: {**who, "is_owner": False})
             await refused("rules", "derivation_behind", state=lambda state: {"read": {
                 **state["read"], "store": {**state["read"]["store"], "link_rows": 10_000}}})
@@ -250,6 +269,9 @@ def test_the_links_of_a_page_are_the_ones_that_python_names(vault_root, engine, 
                 await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/alone.md", page("Now it links [[moon]]."))
                 assert underived(vault_root, f"{INSIGHTS}/alone.md")
                 await refused("kept", "derivation_behind")
+                run = projector.store_thread_runner(vault_root, operation="test_failed_page")
+                await asyncio.to_thread(run, a_derivation_fails)
+                await refused("kept", "derivation_failed")
             rules = policy.governance_root(vault_root) / "Audiences.yaml"
             rules.parent.mkdir(parents=True, exist_ok=True)
             rules.write_text("audiences: []\n", encoding="utf-8")

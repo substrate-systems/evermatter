@@ -62,6 +62,8 @@ pub enum Reason {
     RegistrySkew,
     /// A page waits to be derived, and the reply depends on its derived rows.
     DerivationBehind,
+    /// The same, and the derivation of a page has failed, so the wait can last.
+    DerivationFailed,
     /// The derived rows are of another parser, schema or admission rule than the worker's.
     RowsOutdated,
     /// A vocabulary or a convention changed, and the rows that were read by it are not derived again yet.
@@ -125,6 +127,8 @@ pub enum Reason {
     DueRowsLate,
     /// Python shows stored links for this page or unit, or reports that it could not check the unit.
     UnitLinks,
+    /// More pages link the page than the door decides within one read.
+    LinkingPages,
 }
 
 macro_rules! named {
@@ -186,6 +190,7 @@ impl Reason {
             Reason::Replaced => "replaced",
             Reason::RegistrySkew => "registry_skew",
             Reason::DerivationBehind => "derivation_behind",
+            Reason::DerivationFailed => "derivation_failed",
             Reason::RowsOutdated => "rows_outdated",
             Reason::RegistryBehind => "registry_behind",
             Reason::LinksBehind => "links_behind",
@@ -211,6 +216,7 @@ impl Reason {
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
             Reason::UnitLinks => "unit_links",
+            Reason::LinkingPages => "linking_pages",
         }
     }
 

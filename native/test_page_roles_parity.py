@@ -131,6 +131,12 @@ WINDOWED = {
         f"## Extracted text\n\n{text}"
     for at, (name, text) in enumerate(TEXTS.items())
 }
+#: Links with code in them, which Python reads as blanks, in the part of a page that a window leaves out.
+CODED = f"{SOURCES}/coded.md"
+CODED_TEXT = (
+    "---\ntype: source\n---\n\n# Harbour log\n\nSee [[Tide `chart`]] and [[`Quay`|a label]].\n\n"
+    f"## Extracted text\n\n{TEXTS['paragraphs']}"
+)
 #: Text that fits a window alone, though not with what follows it.
 FITTING = f"{SOURCES}/fitting.md"
 FITTED = "---\ntype: source\n---\n\n## Extracted text\n\n" + "a" * LONG + ENDED
@@ -152,6 +158,9 @@ PHOTOS = {
     f"{SOURCES}/queued.md": (PHOTO.format("ocr-v1:1:tesseract", "queued") + BLOCK + READ_TEXT, None, True),
     f"{SOURCES}/counted.md":
         (PHOTO.format("tesseract\nreading_units: 2", "completed") + BLOCK + "\nA caption.\n" + READ_TEXT, None, True),
+    f"{SOURCES}/linked.md":
+        (PHOTO.format("ocr-v1:1:tesseract", "queued") + "\nSee [[Odd scalars]].\n"
+         + BLOCK.replace("[]", '["See [[Tide `chart`]] and [[Quay]]."]') + READ_TEXT, None, True),
     # The same words in the text itself are no readings.
     f"{SOURCES}/quoted.md": (PHOTO.format("tesseract", "completed") + READ_TEXT + BLOCK, None, False),
 }
@@ -447,8 +456,8 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
             windowed, photos = {**WINDOWED, **LONG_SKILL}, {**PHOTOS, **PHOTO_SKILL}
-            pages = {**windowed, **LEFT, FITTING: FITTED, TIMED: SPOKEN, **{rel: text for rel, (text, _, _) in photos.items()},
-                     WATCH: SKILLED[WATCH], STEPS: SKILLED[STEPS]}
+            pages = {**windowed, **LEFT, FITTING: FITTED, CODED: CODED_TEXT, TIMED: SPOKEN,
+                     **{rel: text for rel, (text, _, _) in photos.items()}, WATCH: SKILLED[WATCH], STEPS: SKILLED[STEPS]}
             for rel, text in pages.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
             for rel in pages:
@@ -459,6 +468,10 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in windowed else (False, True)), rel
                 same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
+            oracle, served = await both(CODED, options={"links": True})
+            same_reply(oracle, served, "links with code in them")
+            assert oracle["links"]["outbound"] == ["Tide"]
+            await refused(CODED, "page_unported", **WHOLE)
             # From window to window as a caller goes through a long text, and from inside one.
             steps = []
             for rel in windowed:
@@ -486,6 +499,9 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                     same_reply(oracle, served, f"{rel} {extra}")
                     assert oracle.get("ocr_text_available") is found, rel
                     assert ("readings_note" in oracle) is (cut and not extra), rel
+                oracle, served = await both(rel, options={"links": True})
+                same_reply(oracle, served, f"the links of {rel}")
+                assert oracle["links"]["outbound"] == {"linked": ["Odd scalars"], "SKILL": [WATCH]}.get(Path(rel).stem, []), rel
             for rel in LEFT:
                 await refused(rel, "page_unported")
                 same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")

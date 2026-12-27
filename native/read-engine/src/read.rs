@@ -10,7 +10,7 @@
 //! The door computes the frame's `state.read` with the worker's own functions
 //! (`read_engine_client.read_frame_state`): configuration and constants, never a stage's result.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -195,6 +195,9 @@ pub(crate) struct StoreNames {
     pub(crate) owner_schema_key: String,
     /// `rederive.INBOUND_LINKS_OWNER_VERSION`: the first version whose rows hold every page's links.
     pub(crate) link_rows: i64,
+    /// `picture_pointers.READ_BUDGET.links`: how many pages one read decides beside its own. The links that a reply shows
+    /// have the same bound.
+    pub(crate) linking_pages: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1865,11 +1868,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     fields.extend(listed.map(|units| ("units".to_owned(), units)));
     let mut records = shown.records;
-    for record in linking {
-        if !records.contains(&record) {
-            records.push(record);
-        }
-    }
+    let known: HashSet<String> = records.iter().map(|record| record.path.clone()).collect();
+    records.extend(linking.into_iter().filter(|record| !known.contains(&record.path)));
     if let Some((reply, citing)) = cited {
         fields.push(("cited_by".to_owned(), reply));
         records.extend(citing);
@@ -1919,7 +1919,8 @@ fn skill_of(page: &Page, state: &State) -> Result<Option<String>, Reason> {
 /// and a record of each. Python asks its resolver for a link by title and for a page that is not there.
 fn linked_skills(reader: &Reader, page: &Page, body: &str, records: &mut Vec<Record>) -> Result<Vec<J>, Reason> {
     let state = reader.state;
-    let mut links = shown::targets(body)?;
+    let targets = shown::targets(body)?;
+    let mut links: Vec<&str> = targets.iter().map(String::as_str).collect();
     links.retain(|link| skill::may_be_linked(link));
     let mut seen = BTreeSet::new();
     links.retain(|link| seen.insert(*link));
@@ -2384,6 +2385,7 @@ mod tests {
                 "deferred_index": ".deferred-index.sqlite",
                 "visibility_generation_key": "pending_visibility_generation:v1", "custody_mark": null,
                 "underived_cap": 256, "owner_schema_key": "vault_store_owner_schema", "link_rows": 1,
+                "linking_pages": 200,
             },
             "names": {
                 "device_names": ["con", "nul"], "identity_keys": ["exomem_id", "evermatter_id"],
