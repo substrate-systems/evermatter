@@ -26,8 +26,7 @@ non-zero. Snapshot/interaction tests additionally need the dev group:
 
     uv sync --extra tui --group tui-dev
 
-Supported platforms: Linux, WSL, macOS, and Windows Terminal (Textual renders
-on all four). An interactive terminal is required — a piped invocation exits
+Supported platforms: Linux, WSL, and Windows Terminal. An interactive terminal is required — a piped invocation exits
 with status 2.
 
 ## Launch

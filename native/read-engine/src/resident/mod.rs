@@ -510,9 +510,11 @@ mod tests {
         }
     }
 
+    type Followed = (u64, [Result<usize, Reason>; 2], u64);
+
     /// The two resident things that follow the store, each as a request reads it, with a grant that has so much room beside
     /// what was loaded: how many bytes count as loaded, what a read finds before and after a save, and how many count then.
-    fn followed_with(room: u64) -> [(u64, [Result<usize, Reason>; 2], u64); 2] {
+    fn followed_with(room: u64) -> [Followed; 2] {
         let control = Control::until(Instant::now() + Duration::from_secs(20));
         let gate = GateRef { lock: PathBuf::new(), state: PathBuf::new() };
         let (store_id, instance_id) = (String::new(), String::new());
