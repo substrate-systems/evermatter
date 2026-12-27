@@ -3452,6 +3452,16 @@ def _store_mode_main(argv: list[str]) -> int:
     ) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
         print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
+        if args.command == "migrate" and applying:
+            try:
+                held = default_migration.in_store(root)
+            except Exception:  # noqa: BLE001 - the move's own error still leads when its outcome is unreadable
+                pass
+            else:
+                count = held["collections"]
+                if not held["pages"] and count:
+                    subject = "1 collection is" if count == 1 else f"{count} collections are"
+                    print(f"{subject} already in the store. The pages are still in files.", file=sys.stderr)
         # An OpError carries what the owner changes next; a refusal without it leaves a dead end.
         remediation = getattr(error, "remediation", None)
         if remediation:

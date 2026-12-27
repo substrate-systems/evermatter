@@ -1236,11 +1236,13 @@ record = handoff.get("vault_store") or {}
 state, reason = record.get("state"), str(record.get("reason") or "").rstrip(".")
 held = record.get("in_store") or (record.get("migration") or {}).get("in_store")
 stored = ""
+partial = ""
 if isinstance(held, dict) and (held.get("pages") or held.get("collections")):
     count = held.get("collections") or 0
     collections = "{} collection{}".format(count, "" if count == 1 else "s")
     if not held.get("pages"):
-        stored = " In the store: {}, and no pages.".format(collections)
+        partial = "{} {} already in the store. The pages are still in files.".format(
+            collections, "is" if count == 1 else "are")
     elif count:
         stored = " In the store: the pages and {}.".format(collections)
     else:
@@ -1259,7 +1261,9 @@ if state == "migrated":
 elif state == "already-store":
     print("The vault was in the store already.")
 elif state == "declined":
-    print("The vault stays in files, because this upgrade was told not to move it. "
+    opening = partial + " This upgrade was told not to move the vault." if partial else (
+        "The vault stays in files, because this upgrade was told not to move it.")
+    print(opening + " "
           "The next upgrade moves it, unless you decline again or the service environment sets "
           "EVERMATTER_KEEP_VAULT_IN_FILES=1.{}".format(stored))
 elif state == "refused":
@@ -1267,7 +1271,7 @@ elif state == "refused":
     settled = reason.startswith(("VAULT_STORE_ROLLED_BACK", "VAULT_STORE_KEPT_IN_FILES"))
     again = "" if settled else (" The next upgrade tries again, unless the service environment sets "
                                 "EVERMATTER_KEEP_VAULT_IN_FILES=1.")
-    print("The vault stays in files. Reason: {}.{}{}".format(reason or "not recorded", stored, again))
+    print("{} Reason: {}.{}{}".format(partial or "The vault stays in files.", reason or "not recorded", stored, again))
 elif state is not None:
     print("It is unknown whether the vault is in the store. Reason: {}. `evermatter store-mode status` shows "
           "what is in the store.".format(reason or "the move did not finish"))

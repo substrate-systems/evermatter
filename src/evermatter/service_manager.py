@@ -1074,7 +1074,7 @@ class Supervisor:
             held = await self.runtime.store_default_outcome(target)
         except Exception as error:  # noqa: BLE001 - nothing moves either way; the record says what is unknown
             return {"state": "unknown", "in_store": None, "reason": f"the move was declined; {error}"}
-        return {"state": "already-store" if held["pages"] else "declined", **_unfinished_collections(held)}
+        return {"state": "already-store" if held["pages"] else "declined", **_file_mode_collections(held)}
 
     async def _store_default_left(self, target: dict[str, Any], error: Exception) -> dict[str, Any]:
         """The outcome of a store move that failed or ran out of time, read from the vault's own records.
@@ -1679,7 +1679,7 @@ class Supervisor:
                             plan = await self.runtime.store_default_plan(target)
                         except StoreMoveRefused as error:
                             handoff["vault_store"] = {
-                                "state": "refused", "reason": str(error), **_unfinished_collections(error.in_store),
+                                "state": "refused", "reason": str(error), **_file_mode_collections(error.in_store),
                             }
                         except Exception as error:  # noqa: BLE001 - the verified worker still runs, and nothing moves
                             handoff["vault_store"] = {
@@ -1693,7 +1693,7 @@ class Supervisor:
                             elif begun:
                                 handoff["vault_store"] = {
                                     "state": "refused", "reason": STORE_MOVE_NOT_REPEATED,
-                                    **_unfinished_collections(plan.get("in_store")),
+                                    **_file_mode_collections(plan.get("in_store")),
                                 }
                             elif expected > STORE_DEFAULT_MIGRATION_SECONDS:
                                 handoff["vault_store"] = {
@@ -1702,7 +1702,7 @@ class Supervisor:
                                     f"{STORE_DEFAULT_MIGRATION_SECONDS:.0f} s; run `evermatter backup run`, stop the "
                                     "service and run `evermatter store-mode migrate --apply "
                                     "--why 'the owner moves this vault'`",
-                                    **_unfinished_collections(plan.get("in_store")),
+                                    **_file_mode_collections(plan.get("in_store")),
                                 }
                             else:
                                 handoff["vault_store"] = {
@@ -2025,10 +2025,12 @@ class StoreMoveRefused(RuntimeError):
         self.in_store = in_store
 
 
-def _unfinished_collections(held: Any) -> dict[str, Any]:
-    """The record's ``in_store`` when an earlier move left the vault without its collections, else nothing."""
-    left = isinstance(held, dict) and (held.get("collections_unfinished") or held.get("collections_set_aside"))
-    return {"in_store": held} if left else {}
+def _file_mode_collections(held: Any) -> dict[str, Any]:
+    """Keep the collection outcome when the pages still live in files."""
+    if isinstance(held, dict) and held.get("pages") is False:
+        if held.get("collections") or held.get("collections_unfinished") or held.get("collections_set_aside"):
+            return {"in_store": held}
+    return {}
 
 
 #: What the migrator child leaves of that wait after its own deadline, which is absolute,

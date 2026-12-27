@@ -422,7 +422,7 @@ def test_an_incomplete_backup_refuses_and_leaves_file_mode_untouched(vault_root,
     assert mode.state(vault_root) == mode.FILE_MODE
 
 
-def test_a_vault_migration_refusal_leaves_the_pages_in_file_mode(vault_root, monkeypatch):
+def test_a_vault_migration_refusal_leaves_the_pages_in_file_mode(vault_root, monkeypatch, capsys):
     """A refusal after collection migration is named, while the vault itself never enters store mode."""
     legacy_vault(vault_root)
     _recording_backup(monkeypatch, [])
@@ -438,6 +438,10 @@ def test_a_vault_migration_refusal_leaves_the_pages_in_file_mode(vault_root, mon
     assert caught.value.code == "VAULT_STORE_TEST_REFUSAL"
     assert mode.state(vault_root) == mode.FILE_MODE
     assert connection.store_path(vault_root).exists()
+
+    assert cli.main(["store-mode", "migrate", "--apply", "--why", "move the vault", "--vault", str(vault_root)]) == 1
+    reason = capsys.readouterr().err
+    assert "collections are already in the store" in reason and "The pages are still in files" in reason
 
 
 def test_init_creates_a_new_vault_in_store_mode_when_the_default_capability_is_on(vault_root, monkeypatch):

@@ -1355,7 +1355,7 @@ def _recovery_required(
         ({"state": "refused", "reason": "VAULT_STORE_ROLLED_BACK: it went back"},
          "The vault stays in files. Reason: VAULT_STORE_ROLLED_BACK: it went back."),
         ({"state": "refused", "reason": "no space", "in_store": {"pages": False, "collections": 1}},
-         "The vault stays in files. Reason: no space. In the store: 1 collection, and no pages. "
+         "1 collection is already in the store. The pages are still in files. Reason: no space. "
          "The next upgrade tries again, unless the service environment sets EVERMATTER_KEEP_VAULT_IN_FILES=1."),
         ({"state": "refused", "reason": "no space",
           "in_store": {"pages": False, "collections": 0, "collections_unfinished": True}},
