@@ -42,7 +42,7 @@ The resolver child gains a `search` step with its own request shape. The `text` 
 
 A `search` request holds the step, the page kind, the row's extractor for that kind, the limit and the byte limit. A `videos` or `channels` kind adds the query. An `uploads` kind adds a checked channel id, and a `channel_videos` kind adds a checked channel id and the query. No kind takes an address from the caller: the child builds the listing's address from the row's template and the checked id.
 
-- The child checks the query: a string of bounded length, without control characters. It checks that the limit lies between 1 and the row's page bound.
+- The child checks the query: a string of bounded length, without control characters. It checks that the limit lies between 1 and 50, the highest page bound that a row may state. The parent lowers a limit to the row's own page bound before it asks.
 - The child allows only the extractor that the provider row names for the page kind, so the row pins it as `resolver` pins the video extractor.
 - The child extracts flat. It follows no entry, so it opens no video page.
 - The child uses no login, cookie or token, and keeps the containment of the other steps: the address-space limit, the scrubbed diagnostics and the run-time bound.
@@ -100,7 +100,7 @@ A vault runs at most two searches at once. A search above that bound is refused 
 The shipped media skill tells the agent:
 
 1. Search with subject terms. Choose a few videos that fit, using length, views and date.
-2. For what a maker said, or what videos say, asked without a link, search saved transcripts with `search_memory` first. For what is missing or may be newer, call `search_public_transcripts` and, when the person named one, the `maker`. A link that the person gives goes to `save_source` first, and its question is answered from that Source. Read around a passage before quoting it, because a speaker also reads out other people's words.
+2. For what a maker said, or what videos say, asked without a link, look in both places (D13): search saved transcripts with `search_memory`, and for what is missing or may be newer, call `search_public_transcripts` and, when the person named one, the `maker`. A link that the person gives goes to `save_source` first, and its question is answered from that Source. Read around a passage before quoting it, because a speaker also reads out other people's words.
 3. Save a video's captions with `save_source` when the person wants to keep it or the work goes on past this answer. Then read passages with `search_memory`, or open one chosen Source with `read_page`.
 4. When the question needs other people's experience, save the one or two videos that fit best, if saving is allowed, with a small number of comments, such as 100. Comments have no unsaved route. Without permission to save, answer from the passages and say so.
 5. When a part reads `pending`, answer from what is saved, say that the comments are on their way, and offer to look again. The same `save_source` call reports them later.
@@ -116,7 +116,7 @@ A small comment count keeps each comments job short, so more of them finish with
 - A handle is certain only when the caller gives it as one, with `@` or in a channel link. It is checked against the row's `handle_shape` and hosts and resolved by the same search, and only the channel with that exact handle is used.
 - A link that holds a channel id is checked against `channel_id_shape` and the row's hosts, and the id is used directly, because the channel search does not find ids. The channel's name then comes from its own listing.
 - The server never opens an address that the caller gave.
-- The candidates are the results of the search inside the channel, then the maker's newest uploads, without duplicates. The search inside the channel comes first, because it is nearer to the topic. The newest uploads follow, because a title rarely names the claim.
+- The candidates are the results of the two searches inside the channel (D10), then the maker's newest uploads, without duplicates. When neither search finds a video, the reply says that these are the maker's recent uploads and not hits. The search inside the channel comes first, because it is nearer to the topic. The newest uploads follow, because a title rarely names the claim.
 - A listing of one channel's uploads carries no channel name per entry. The server fills it from the channel that it used.
 - A name that matches no channel ends the call with that reason, and the reply says that no video was read.
 
@@ -126,7 +126,7 @@ Unless `read` is false, the server reads the captions of the candidates with the
 
 | Bound | Value |
 |---|---|
-| Videos in one call | 16: up to 8 from the search inside the channel, then the newest uploads. Without a maker, the results of a search for the whole topic and of a search for its first 4 words, one page each: the first 8 in turn, then those whose titles hold more of the topic's words. A second search is needed because the other names in a topic help to find a passage but lead the site's search away from the subject. |
+| Videos in one call | 16. The site is searched twice, for the whole topic and for its first 4 words. With a maker, both searches run inside the channel: up to 8 results in turn, then the newest uploads. Without a maker, one page each: the first 8 in turn, then those whose titles hold more of the topic's words. A second search is needed because the other names in a topic help to find a passage but lead the site's search away from the subject. The reply names each of these listings that failed or found nothing. |
 | Reads at once in a vault | 3 |
 | One read | 20 s |
 | One call | 40 s for the listings and reads and up to 5 s more for the passages, inside the 50 s budget of an MCP call |
@@ -138,6 +138,7 @@ Unless `read` is false, the server reads the captions of the candidates with the
 - Two words match when they are equal, when one is the plural of the other, or when the shared stemmer of the text search gives them one stem. A word that holds a digit, such as a model's name, matches only itself and its plural. A word of two letters matches only itself and its plural, and one of a single letter only itself. A word of a script without spaces is looked for inside the text. A product name inside such a text is a word of its own. The marks that a script writes its vowels with belong to the word.
 - The words of the topic are matched singly: a passage with any of them counts, and rarer words weigh more. A word that more than two thirds of all passages hold, such as "of", does not make a passage count, once at least four videos are read. When every word of the topic is that common, all of them count. A word that did not match is not common, so filler words alone give no passage for it. The reply names the words that were left out. The rule counts the passages that were read, so no list of common words lives in code. The reply says that the order is a word match, and names the words that did not match as written, so the agent tries another term ("memory" for "RAM") or another spelling.
 - **A reply claims what matched, never what was said.** Captions write a name in their own way ("Wi-Fi", "RTX 4090"), and a text without spaces hides where a word ends. So a reply without a passage says that no passage matches the words as written, and that this does not show that nobody spoke of it.
+- Two forms of one word in the topic ("price prices") count as one. For a maker, the reply also points to the newest dated one of the passages that match the most words of the topic, counted by the same words as the ranking. It says so in these terms, because a newer passage can match fewer words.
 - The agent reads around a passage by calling again with `link` and `at`. It gets the words of three minutes with their times.
 - Captions are a stranger's text, as D3 treats titles.
 - The captions stay in the server's disposable state, by video id. They never enter the vault, search or recall. Nothing of the question is kept with them.
@@ -181,13 +182,13 @@ A person asks what somebody said. They do not know, and need not know, whether t
 - `search_memory` finds what the person holds, by meaning and by words, with the minute of a recording.
 - `search_public_transcripts` finds what they do not hold. It sends its terms to a site.
 
-One tool for both was the closest alternative. It would let one call send a private question to a site, it would repeat `search_memory`, and it would mix the person's words with strangers'. It stays open for one case: fresh chats show that agents skip the saved transcripts although the tool text, the opening instructions and the skill name them first.
+One tool for both was the closest alternative. It would let one call send a private question to a site, it would repeat `search_memory`, and it would mix the person's words with strangers'. It stays open for one case: fresh chats show that agents skip the saved transcripts although the tool text, the opening instructions and the skill name them.
 
-Fresh chats did skip them when the question named a maker: the agent called the public search first and never looked at memory. So each reply to a search asks for that look before the answer. In repeated chats the agent then read the saved recording and told the two apart. The tools stay apart, and the case for one tool stays open only if chats skip memory in spite of the reply.
+Fresh chats did skip them when the question named a maker: the agent called the public search first and never looked at memory. So each reply to a search asks for that look before the answer. In repeated chats the agent then read the saved recording and told the two apart. What the change promises is that both places are searched, not which comes first. The tools stay apart, and the case for one tool stays open only if chats skip memory in spite of the reply.
 
 The name says what is searched and where, not that the result is a video, so a podcast row can join later without a new tool. `link` replaces `video` for the same reason. Reading is the default, because the words are what a person asks for.
 
-Each returned passage and candidate carries `saved`, the Source of that video, when the caller may read one. The lookup uses the index of saved addresses and the caller's own read permission. When the index cannot answer, the field is absent, and the reply never says that a video is not saved.
+Each returned passage and candidate carries `saved`, the Source of that video, when the caller may read one. One lookup in the index of saved addresses answers for all videos of a reply, with the caller's own read permission. When the index cannot answer, the field is absent, and the reply never says that a video is not saved.
 
 ## Deferred: following a maker
 

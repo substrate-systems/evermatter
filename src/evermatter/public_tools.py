@@ -1638,7 +1638,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
     _tool("search_public_transcripts", "Search what public videos say",
-          "What a maker or other people say in public videos, when no link was given. Search saved transcripts with search_memory first; this adds what is missing or newer. Sends topic and maker to the site; saves nothing.",
+          "What a maker or other people say in public videos, when no link was given. Also look in saved transcripts with search_memory: this tool does not see them. Sends topic and maker to the site; saves nothing.",
           SearchPublicTranscripts, "read", _search_public_transcripts,
           [Route("search_public_transcripts")], idempotent=True,
           claims=(("search_public_transcripts", "find"),)),

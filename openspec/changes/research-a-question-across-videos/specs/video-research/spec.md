@@ -58,11 +58,11 @@ Each candidate SHALL carry a link, title, channel, length, views, date and live 
 
 ### Requirement: A Personal Server Searches Inside The Contained Resolver
 
-The resolver child SHALL run a `search` step with its own request: a page kind of a closed set, a limit within the row's page bound, and, as the kind needs, a checked query of bounded length and a channel id that matches the row's shape. It SHALL take no address from the caller. It SHALL run only the row's extractor for that kind, extract flat, follow no entry, and use no login, cookie or token. The `text` and `comments` steps SHALL keep their required fields.
+The resolver child SHALL run a `search` step with its own request: a page kind of a closed set, a limit from 1 to 50, and, as the kind needs, a checked query of bounded length and a channel id that matches the row's shape. It SHALL take no address from the caller. It SHALL run only the row's extractor for that kind, extract flat, follow no entry, and use no login, cookie or token. The `text` and `comments` steps SHALL keep their required fields.
 
 #### Scenario: A request outside the bounds
 
-- **WHEN** a search request has an empty or over-long query, or a limit above the row's page bound
+- **WHEN** a search request has an empty or over-long query, or a limit above 50
 - **THEN** the child refuses it before the extractor runs
 
 #### Scenario: The child follows no entry
@@ -86,7 +86,7 @@ The parent SHALL drop each entry whose id does not match the shape for the listi
 
 ### Requirement: A Maker Is Found By The Name A Person Uses
 
-`search_public_transcripts` SHALL accept a maker as a name, a nickname, a handle or a channel link. It SHALL use the site's own channel search, no list of nicknames, and SHALL NOT open an address that the caller gave. The candidates SHALL be the results of a search inside the channel, then the maker's newest uploads.
+`search_public_transcripts` SHALL accept a maker as a name, a nickname, a handle or a channel link. It SHALL use the site's own channel search, no list of nicknames, and SHALL NOT open an address that the caller gave. The candidates SHALL be the results of a search inside the channel for the whole topic and one for its first words, then the maker's newest uploads.
 
 #### Scenario: A nickname
 
@@ -98,6 +98,30 @@ The parent SHALL drop each entry whose id does not match the shape for the listi
 
 - **WHEN** no channel matches the name
 - **THEN** the reply says so and says that no video was read
+
+### Requirement: A Listing That Finds Nothing Is Named
+
+The reply to a search SHALL name each listing of the site that failed or found nothing, and SHALL tell the two apart. When no search inside a maker's channel found a video, it SHALL say that the videos are the maker's recent uploads and not hits.
+
+#### Scenario: Extra words in the topic
+
+- **WHEN** the search inside the channel finds nothing for the whole topic and finds videos for its first words
+- **THEN** those videos come before the maker's newest uploads
+- **AND** the reply says that the search for the whole topic found nothing
+
+#### Scenario: No hit in the channel
+
+- **WHEN** neither search inside the channel finds a video
+- **THEN** the reply says that its videos are the maker's recent uploads and not hits
+
+### Requirement: The Newest Statement Is Named By What Was Compared
+
+For a maker, the reply SHALL point to the newest dated passage among those that match the most words of the topic, and SHALL say that this is what it compared. Two forms of one word SHALL count once, and a word that is too common to make a passage count SHALL NOT count here.
+
+#### Scenario: An older passage holds a common word too
+
+- **WHEN** the topic is "price of ram", "of" is too common, and an older and a newer passage both hold "price" and "ram"
+- **THEN** the reply points to the newer passage, also when only the older one holds "of"
 
 ### Requirement: A Plain Name Is A Guess
 
@@ -140,9 +164,9 @@ Unless `read` is false, `search_public_transcripts` SHALL read the captions of a
 - **THEN** the reply holds what was read and names what is left
 - **AND** the same call goes on without reading a video twice
 
-### Requirement: Saved Transcripts Come First
+### Requirement: Saved And Public Transcripts Are Both Searched
 
-The tool description, the opening instructions and the media skill SHALL send a question about what somebody said to `search_memory` first, and to `search_public_transcripts` only for what is missing or may be newer. `search_public_transcripts` SHALL NOT search memory, and `search_memory` SHALL NOT send a query to a site.
+The tool description, the opening instructions and the media skill SHALL send a question about what somebody said to `search_memory` and, for what is missing or may be newer, to `search_public_transcripts`. No text for a person SHALL promise which of the two comes first. `search_public_transcripts` SHALL NOT search memory, and `search_memory` SHALL NOT send a query to a site.
 
 #### Scenario: The answer is already saved
 
@@ -174,6 +198,11 @@ Each returned passage and candidate SHALL name the saved Source of its video whe
 - **WHEN** a passage comes from a video that the person saved before
 - **THEN** the passage names the saved Source
 - **AND** a Source that the caller may not read is not named
+
+#### Scenario: A reply with many videos
+
+- **WHEN** a reply returns several videos
+- **THEN** one lookup in the index of saved addresses answers for all of them
 
 #### Scenario: The index cannot answer
 
@@ -368,7 +397,7 @@ The media skill SHALL trigger on a question about what a public video maker said
 
 ### Requirement: The Skill Holds The Research Order
 
-The media skill SHALL tell the agent to search saved transcripts first, build queries without personal details, and read around a passage before quoting it. It SHALL save a video only when the person keeps it or the work goes on. For other people's experience it SHALL save one or two videos with a small comment count, if saving is allowed. It SHALL answer from what is saved while a part is `pending`, and state how many videos and comments it read.
+The media skill SHALL tell the agent to search saved transcripts and public ones, build queries without personal details, and read around a passage before quoting it. It SHALL save a video only when the person keeps it or the work goes on. For other people's experience it SHALL save one or two videos with a small comment count, if saving is allowed. It SHALL answer from what is saved while a part is `pending`, and state how many videos and comments it read.
 
 #### Scenario: A comments part is pending
 

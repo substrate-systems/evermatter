@@ -1837,7 +1837,7 @@
     }
   },
   "search_public_transcripts": {
-    "description": "What a maker or other people say in public videos, when no link was given. Search saved transcripts with search_memory first; this adds what is missing or newer. Sends topic and maker to the site; saves nothing.",
+    "description": "What a maker or other people say in public videos, when no link was given. Also look in saved transcripts with search_memory: this tool does not see them. Sends topic and maker to the site; saves nothing.",
     "inputSchema": {
       "properties": {
         "topic": {

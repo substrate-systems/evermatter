@@ -1,4 +1,4 @@
 ---
 title: Ask what a video maker said
 ---
-Ask what somebody said about something, even by nickname, and your assistant looks in the recordings and videos you saved, then in public videos on your own server, and links you to the minute.
+If you run your own server, ask what somebody said about something, even by nickname: your assistant looks in what you saved and in public videos, and links you to the minute.
