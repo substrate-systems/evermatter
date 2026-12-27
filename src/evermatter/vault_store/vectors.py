@@ -35,16 +35,17 @@ process, and a page that is already renewed is no work for the new walk.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
-import sys
 import threading
 import time
 import weakref
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from sys import getsizeof
 from typing import TYPE_CHECKING
 
 from .. import (
@@ -68,6 +69,8 @@ from . import mode, ownership, read
 
 if TYPE_CHECKING:
     from ..embeddings import ParentRows
+    from ..markdown_relations import MarkdownRelationCandidate
+    from ..semantic_blocks import SemanticRelationCandidate
 
 log = logging.getLogger(__name__)
 
@@ -599,15 +602,15 @@ def _carry_out(
             index.record_store_stamps({rel: stamp})
         else:
             other_model = bool(batch) and batch[0][2].producer != rows.producer
-            if other_model:
+            limit = runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES
+            if batch and (other_model or waiting.reserved > limit):
                 with waiting.set_apart(_rows_bytes(rows)):
                     flush()
             batch.append((rel, stamp, rows))
             result = rows = None  # else a published page would stay alive while the next one is prepared
             # Under the small reserve, waiting rows never keep a page that fits its own budget from
             # being prepared. So a page that goes over it is published at once.
-            over = waiting.reserved > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES
-            if len(batch) >= publication or over or other_model:
+            if len(batch) >= publication or waiting.reserved > limit or other_model:
                 flush()
     flush()
     finished = handled == len(plan.work)
@@ -640,21 +643,42 @@ def _carry_out(
 
 #: What the record of one statement takes beside its text and vector.
 _STATEMENT_RECORD_BYTES = 4096
+#: A relation's candidate and interpreted records, with their shares of the containers.
+_RELATION_RECORD_BYTES = 288
+#: The parser finding and its copy with source coordinates.
+_RELATION_FINDING_BYTES = 256
+
+
+def _relation_bytes(row: MarkdownRelationCandidate | SemanticRelationCandidate) -> int:
+    return _RELATION_RECORD_BYTES + sum(map(getsizeof, (row.raw, row.raw_kind, row.kind, row.target)))
 
 
 def _rows_bytes(rows: ParentRows) -> int:
-    """The bound on one page's prepared rows and its text, with the copy of each row that publication makes."""
+    """Bound the waiting rows and the copies of text and vectors that publication makes."""
     state, unit_vectors, _mtime = rows.unit
     _path, chunks, vectors, _ = rows.replacement or ("", [], unit_vectors[:0], 0.0)
+    occurrences = state.occurrences
     text_bytes = sum(len(chunk.encode("utf-8")) for chunk in chunks)
-    text_bytes += sum(len(unit.content.encode("utf-8")) for unit in state.occurrences)
+    text_bytes += sum(len(unit.content.encode("utf-8")) for unit in occurrences)
     # Every chunk repeats the title, and one wide character in it widens the whole chunk in memory.
-    held_text = sum(sys.getsizeof(chunk) for chunk in chunks) + sum(sys.getsizeof(unit.content) for unit in state.occurrences)
+    held_text = sum(map(getsizeof, chunks)) + sum(getsizeof(unit.content) for unit in occurrences)
+    retained = runtime_resources.text_in_memory(state.body) + runtime_resources.sections_in_memory(state.body)
+    if (candidates := state.candidates) is not None:
+        relations = sum(_relation_bytes(row) for row in candidates.note_relations.candidates)
+        for item in candidates.rich:
+            if item.heading.relations:
+                # The heading keeps the whole metadata value as well as each parsed target.
+                relations += getsizeof(item.heading.metadata.get("relations"))
+                relations += sum(_relation_bytes(row) for row in item.heading.relations)
+        if relations:
+            for findings in (state.document.note_relation_errors, state.document.semantic_block_errors):
+                relations += sum(_RELATION_FINDING_BYTES + getsizeof(finding.message) for finding in findings)
+            retained += relations
+            retained += retained // 6  # Leave room for allocator and parser variation.
     return (
         2 * (vectors.nbytes + unit_vectors.nbytes) + text_bytes + held_text
-        + _STATEMENT_RECORD_BYTES * len(state.occurrences)
-        + runtime_resources.text_in_memory(state.body)
-        + runtime_resources.sections_in_memory(state.body)
+        + _STATEMENT_RECORD_BYTES * len(occurrences)
+        + retained
     )
 
 
@@ -707,7 +731,14 @@ def _prepare(
                 reuse_from=reuse_from,
                 statements_only=stamp.sha256 == stamped,
             )
-            preparation.hand_over(waiting, _rows_bytes(rows))
+            retained = _rows_bytes(rows)
+            # The charge for the rows can be higher than what the preparation reserved. It asks for the rest, but the
+            # rows exist by now, so a page is never refused for it: the page is then published without waiting.
+            with contextlib.suppress(
+                runtime_resources.PreparationBudgetExceeded, runtime_resources.PreparationCapacityBusy
+            ):
+                preparation.reserve(retained)
+            preparation.hand_over(waiting, retained)
     except runtime_resources.PreparationBudgetExceeded:
         # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.
         # The page stays owed, so the failure stays visible, but parked: tried again when it changes.

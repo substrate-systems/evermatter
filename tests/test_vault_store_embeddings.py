@@ -605,6 +605,34 @@ def test_short_pages_are_still_published_together(stored, writer, encoder, monke
     assert sizes == [4]
 
 
+def test_a_large_waiting_page_is_published_alone_in_order(stored, writer, encoder, monkeypatch):
+    catch_up(stored)
+    for number, statements in [(2, 1), (3, 40), (1, 1)]:
+        write.commit(writer, statement_page(number, statements))
+    monkeypatch.setattr(runtime_resources, "SEMANTIC_SMALL_RESERVE_BYTES", 128 * 1024)
+    publish, batches = EmbeddingIndex.upsert_batch, []
+
+    def spy(self, replacements, units, **keywords):
+        batches.append([path for path, _chunks, _vectors, _mtime in replacements])
+        return publish(self, replacements, units, **keywords)
+
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", spy)
+    drained = catch_up(stored)
+
+    assert drained.embedded == 3 and drained.owed == 0
+    assert batches == [[f"Knowledge Base/Notes/Long {number}.md"] for number in (2, 3, 1)]
+
+
+def test_a_page_is_not_refused_for_the_charge_of_rows_that_exist(stored, writer, encoder, monkeypatch):
+    catch_up(stored)
+    write.commit(writer, statement_page(1, 1))
+    monkeypatch.setattr(vectors, "_rows_bytes", lambda rows: 2 * runtime_resources.SEMANTIC_PREPARATION_BYTES)
+
+    drained = catch_up(stored)
+
+    assert drained.embedded == 1 and drained.owed == 0
+
+
 def test_a_change_of_model_publishes_the_new_pages_rows_under_their_own_reservation(
     stored, writer, encoder, monkeypatch,
 ):
