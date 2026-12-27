@@ -15,7 +15,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -149,18 +149,24 @@ def let_go(answer: read_engine_client.EngineReply) -> Callable[[str], bool]:
     return lets_go
 
 
-def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client.EngineReply, session: Any) -> None:
+def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client.EngineReply,
+              arguments: Mapping[str, Any]) -> None:
     """Claim the vocabulary block of this reply for its conversation. A lost claim takes the block out: another reply
     of this moment tells it. A reply that does not leave after all gives the claim back (``Attempt.take_back``).
 
     The connector fits its short reply to the caller's size after the release, and may cut the block. Then the claim
-    waits for that, as Python's own does (``vocabulary_delta.held``)."""
+    waits for that, as Python's own does (``vocabulary_delta.held``). The token of a caller that names no conversation
+    says it before that, in a shadow's reply too, which is compared."""
     from . import vocabulary_delta
 
+    session = arguments.get("session")
+    claims = [intent for intent in answer.intents if intent["kind"] == "claim"]
+    vocabulary_delta.attest(
+        answer.reply, claims[0]["value"] if claims else None, session=session, continuity=arguments.get("continuity"))
     if attempt.shadow or attempt.rehearsal:
         # The worker of a shadow told its caller itself.
         return
-    for claim in (intent for intent in answer.intents if intent["kind"] == "claim"):
+    for claim in claims:
         won = functools.partial(
             _won, attempt, claim, {"previous": claim["previous"], "vault_root": root, "session": session})
         if claim["block"] is None:
@@ -177,6 +183,8 @@ def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, An
     """Whether this reply gets the claim. The attempt then knows how to give it back."""
     from . import due_state
 
+    if due_state.unnamed_conversation(ledger["session"]):
+        return True  # Its token says it, and a reply that does not leave takes the token with it.
     if not due_state.claim(claim["scope"], claim["value"], **ledger):
         return False
     attempt.taken.append(functools.partial(due_state.release, claim["scope"], claim["value"], **ledger))

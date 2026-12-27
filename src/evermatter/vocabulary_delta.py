@@ -16,6 +16,10 @@ Delivery is recorded on the due-state emission ledger, keyed by session,
 audience and vault. The ledger holds `<admitted digest>@<newest save stamp>`:
 the next block lists only saves newer than the stamp, and nothing is owed while
 the digest is unchanged. Nothing is recorded until a response carries the block.
+
+A client over stateless HTTP may name no conversation at all. Its continuity token then holds the
+same value in place of the ledger (`attest`), as it does for the capture policy. A forged value only
+withholds the notice from its own holder.
 """
 
 from __future__ import annotations
@@ -51,9 +55,9 @@ _KEPT_PASSES_MAX = 8
 
 @dataclass(frozen=True)
 class Pending:
-    """A block that is owed to the caller and not yet handed over."""
+    """A block that is owed to the caller and not yet handed over, or None for a change that has nothing to say."""
 
-    block: dict[str, Any]
+    block: dict[str, Any] | None
     claim: str
     previous: str | None
 
@@ -263,14 +267,63 @@ def _fit(rows: list[tuple[str, str, Any]], limit: int) -> dict[str, Any] | None:
     return block
 
 
-def pending(vault_root: Path, *, session: str | None = None, limit: int = MAX_CHARS) -> Pending | None:
+#: The longest value that a token may bring back: a digest, `@` and a save stamp.
+_TOLD_CHARS = 160
+
+
+def told(vault_root: Path, *, session: str | None = None, continuity: str | None = None) -> str | None:
+    """What this caller's conversation was last told, from the ledger, or from its token when it names no conversation."""
+    if not due_state.unnamed_conversation(session):
+        return due_state.acknowledged(SCOPE, vault_root=Path(vault_root), session=session)
+    from . import working_set_runtime
+
+    value = (working_set_runtime.decode_continuity(continuity) or {}).get(SCOPE)
+    sound = isinstance(value, str) and value.isascii() and value.isprintable() and "@" in value
+    return value if sound and len(value) <= _TOLD_CHARS else None
+
+
+def reachable(session: str | None = None) -> bool:
+    """Whether anything can remember what this caller was told: a conversation's name, or the token of an MCP call."""
+    return due_state.conversation_session(session) is not None or due_state.unnamed_conversation(session)
+
+
+def claim(value: str, *, previous: str | None, vault_root: Path, session: str | None = None) -> bool:
+    """Record that this conversation is told `value`. The token of a caller without a name records it by itself."""
+    return due_state.unnamed_conversation(session) or due_state.claim(
+        SCOPE, value, previous=previous, vault_root=Path(vault_root), session=session)
+
+
+def attest(
+    packet: dict[str, Any], value: str | None, *, session: str | None = None, continuity: str | None = None,
+) -> None:
+    """Let the packet's token say what its holder was told: `value`, or what the request's token said before.
+
+    Only for a caller that names no conversation. Runs after the token is minted. A reply that then leaves the block
+    out takes the field back (`working_set_runtime.without_attestations`). Never raises.
+    """
+    try:
+        token = packet.get("continuity")
+        if not isinstance(token, str) or not token or not due_state.unnamed_conversation(session):
+            return
+        from . import working_set_runtime
+
+        value = value or told(Path(), session=session, continuity=continuity)
+        if value:
+            packet["continuity"] = working_set_runtime.with_capture_policy(token, value, SCOPE)
+    except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
+        log.debug("vocabulary delta unavailable (non-fatal)", exc_info=True)
+
+
+def pending(
+    vault_root: Path, *, session: str | None = None, limit: int = MAX_CHARS, continuity: str | None = None,
+) -> Pending | None:
     """What this caller's conversation is owed, or None.
 
     Nothing is recorded for a block: `deliver` records it once a response carries it. The one thing
     recorded here is a digest change that owes nothing, so the next call is a compare, not a read.
     """
     root = Path(vault_root)
-    if due_state.conversation_session(session) is None:
+    if not reachable(session):
         return None
     key = _owner_pass_key(root)
     kept = _owner_pass(root, key)
@@ -282,25 +335,26 @@ def pending(vault_root: Path, *, session: str | None = None, limit: int = MAX_CH
         if key is not None:
             _keep_pass(kept)
     admitted, digest = kept.admitted, kept.digest
-    previous = due_state.acknowledged(SCOPE, vault_root=root, session=session)
+    previous = told(root, session=session, continuity=continuity)
     held_digest, _, through = (previous or "").partition("@")
     if held_digest == digest:
         return None
     rows = _additions(root, admitted, after=through, plane=plane or _plane(root))
-    claim = f"{digest}@{rows[0][0] if rows else through}"
+    value = f"{digest}@{rows[0][0] if rows else through}"
     block = _fit(rows, min(limit, MAX_CHARS)) if rows else None
     if block is not None:
-        return Pending(block, claim, previous)
+        return Pending(block, value, previous)
     if not rows or limit >= MAX_CHARS:
         # Nothing to say, or an entry no block could ever hold: record the digest so the next call is a compare.
         request_budget.checkpoint()
-        due_state.claim(SCOPE, claim, previous=previous, vault_root=root, session=session)
+        if claim(value, previous=previous, vault_root=root, session=session):
+            return Pending(None, value, previous)
     return None
 
 
 def deliver(owed: Pending, vault_root: Path, *, session: str | None = None) -> dict[str, Any] | None:
     """The block, only for the call that records its delivery."""
-    recorded = due_state.claim(SCOPE, owed.claim, previous=owed.previous, vault_root=Path(vault_root), session=session)
+    recorded = claim(owed.claim, previous=owed.previous, vault_root=vault_root, session=session)
     return owed.block if recorded else None
 
 
@@ -333,33 +387,38 @@ def holding() -> list[Callable[[dict[str, Any]], None]] | None:
 def delivery(record: Callable[[], bool], charge: int) -> Callable[[dict[str, Any]], None]:
     """What a caller runs on the packet that its reply delivers: `record` the block when the packet still holds it, and
     take out one that the packet lost or that could not be recorded."""
-    from . import context_views
+    from . import context_views, working_set_runtime
 
     def finish(released: dict[str, Any]) -> None:
         if released.get("vocabulary_delta") and record():
             return
         released.pop("vocabulary_delta", None)
         context_views.count_attached(released, -charge)
+        if isinstance(released.get("continuity"), str):
+            released["continuity"] = working_set_runtime.without_attestations(released["continuity"], [SCOPE])
 
     return finish
 
 
 def for_packet(
     vault_root: Path, packet: dict[str, Any], *, session: str | None = None,
-    after_release: list[Callable[[dict[str, Any]], None]] | None = None,
-) -> None:
-    """Attach the owed block to an activation packet, counted inside its `limit_chars`. Never raises."""
+    after_release: list[Callable[[dict[str, Any]], None]] | None = None, continuity: str | None = None,
+) -> str | None:
+    """Attach the owed block to an activation packet, counted inside its `limit_chars`. Never raises.
+
+    Returns what the conversation has then been told, for `attest`, or None when nothing changed.
+    """
     if (seam := holding()) is not None:
         # The seam's fit comes after the release, so it decides last whether the reply holds the block.
         after_release = seam
     try:
         if (packet.get("abstention") or {}).get("reason") == "disabled" or _suggestions_off():
-            return
+            return None
         budget = packet.get("budget") or {}
         used = int(budget.get("used_chars") or 0)
         room = int(budget.get("limit_chars") or 0) - used
         if room <= 0:
-            return
+            return None
         owed = None
         # Held back, not only a start threshold: this read runs after the compile releases its holds, so
         # nothing else keeps time for delivery.
@@ -367,11 +426,13 @@ def for_packet(
             STAGE, reserve=request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
         ) as run:
             if run:
-                candidate = pending(vault_root, session=session, limit=room)
+                candidate = pending(vault_root, session=session, limit=room, continuity=continuity)
                 request_budget.checkpoint()
                 owed = candidate
-        if owed is None or (after_release is None and deliver(owed, vault_root, session=session) is None):
-            return
+        if owed is None or owed.block is None:
+            return owed and owed.claim
+        if after_release is None and deliver(owed, vault_root, session=session) is None:
+            return None
         from . import context_views
 
         charge = size(owed.block)
@@ -380,6 +441,8 @@ def for_packet(
         if after_release is not None:
             after_release.append(
                 delivery(lambda: deliver(owed, vault_root, session=session) is not None, charge))
+        return owed.claim
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("vocabulary delta unavailable (non-fatal)", exc_info=True)
         packet.pop("vocabulary_delta", None)
+        return None

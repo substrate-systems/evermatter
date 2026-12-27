@@ -5913,20 +5913,36 @@ def block_for_batch(
 # --------------------------------------------------------------------------
 
 
+def _call_session() -> str | None:
+    """The session id of the active MCP call, whether or not it outlives the call; None outside one."""
+    from .command_surface import mcp_caller_identity
+
+    value = mcp_caller_identity().get("session_id")
+    return f"session:{value}" if value else None
+
+
+def unnamed_conversation(session: str | None = None) -> bool:
+    """Whether this is an MCP call that names no conversation, so only its continuity token can say what it was told."""
+    try:
+        return conversation_session(session) is None and _call_session() is not None
+    except Exception:  # noqa: BLE001 — outside an MCP call there is simply no session
+        return False
+
+
 def conversation_session(session: str | None = None) -> str | None:
-    """The session an MCP call belongs to, or the caller's own id outside one; None when neither exists.
+    """The conversation that a call belongs to: the transport's session, else the caller's own id; None when neither exists.
 
     The transport's session wins: a client that also sends its own `session` string
-    (the hook door does) must not become two conversations on one ledger. Outside
-    an MCP call (the REST and CLI doors) a valid caller `session` stands in, hashed
-    so the raw id is never kept.
+    (the hook door does) must not become two conversations on one ledger. An id that
+    the transport made for this one call (`mcp_session_is_per_call`) names no
+    conversation. There, and outside an MCP call (the REST and CLI doors), a valid
+    caller `session` stands in, hashed so the raw id is never kept.
     """
     try:
-        from .command_surface import mcp_caller_identity
+        from .command_surface import mcp_session_is_per_call
 
-        value = mcp_caller_identity().get("session_id")
-        if value:
-            return f"session:{value}"
+        if (value := _call_session()) and not mcp_session_is_per_call():
+            return value
     except Exception:  # noqa: BLE001 — outside an MCP call there is simply no session
         pass
     from .query_log import SESSION_MAX_CHARS
@@ -5951,12 +5967,28 @@ def emission_key(vault_root: Path | None = None, *, session: str | None = None) 
     silence vault B's identical-looking four, which is a wrong answer rather than
     a quiet one.
     """
-    conversation = conversation_session(session) or _PROCESS_SESSION_KEY
+    conversation = conversation_session(session)
+    if conversation is None:
+        try:
+            # A block that has no token to go by is told again rather than withheld from a new conversation.
+            conversation = _call_session()
+        except Exception:  # noqa: BLE001 — outside an MCP call there is simply no session
+            pass
+    conversation = conversation or _PROCESS_SESSION_KEY
     audience = "unknown"
     try:
         from .governance.principal import effective_principal
 
-        audience = str(effective_principal().audience_id or "unknown")
+        who = effective_principal()
+        audience = str(who.audience_id or "unknown")
+        if vault_root is not None and conversation.startswith("caller:") and who.client_binding is not None:
+            from .governance import connector_boundary
+
+            # A caller chooses this name itself. A client with narrower access must not share a record with another
+            # client of the same person, whatever name it sends.
+            if not connector_boundary.unrestricted(Path(vault_root), who):
+                binding = f"{who.client_binding.issuer}\0{who.client_binding.client_id}"
+                audience += "#" + hashlib.sha256(binding.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     except Exception:  # noqa: BLE001
         pass
     return conversation, audience, str(vault_root or "")

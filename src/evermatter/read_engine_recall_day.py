@@ -282,12 +282,13 @@ def _upkeep(root: Path, args: Mapping[str, Any]) -> dict[str, bool]:
 def _vocabulary_delta(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | None:
     """The entries that ``vocabulary_delta`` may name, and what the conversation was last told of them.
 
-    None for a caller without a conversation of its own, and where suggestions are off. Nothing is recorded here.
+    None for a caller that nothing remembers it for (``vocabulary_delta.reachable``), and where suggestions are off.
+    Nothing is recorded here.
     """
-    from . import due_state, vocabulary_delta
+    from . import vocabulary_delta
 
     session = args.get("session")
-    if vocabulary_delta._suggestions_off() or due_state.conversation_session(session) is None:  # noqa: SLF001
+    if vocabulary_delta._suggestions_off() or not vocabulary_delta.reachable(session):  # noqa: SLF001
         return None
     key = vocabulary_delta._owner_pass_key(root)  # noqa: SLF001
     kept = vocabulary_delta._owner_pass(root, key)  # noqa: SLF001
@@ -298,7 +299,7 @@ def _vocabulary_delta(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | N
         kept = vocabulary_delta._Pass(key or (), admitted, vocabulary_delta._digest(admitted))  # noqa: SLF001
         if key is not None:
             vocabulary_delta._keep_pass(kept)  # noqa: SLF001
-    told = due_state.acknowledged(vocabulary_delta.SCOPE, vault_root=root, session=session)
+    told = vocabulary_delta.told(root, session=session, continuity=args.get("continuity"))
     digest, _, through = (told or "").partition("@")
     rows = [] if digest == kept.digest else vocabulary_delta._additions(  # noqa: SLF001
         root, kept.admitted, after=through, plane=plane or vocabulary_delta._plane(root))  # noqa: SLF001

@@ -1636,6 +1636,19 @@ def mcp_session_id() -> str | None:
         return None
 
 
+def mcp_session_is_per_call() -> bool:
+    """Whether the active MCP call's session id stands for this one call alone.
+
+    The service runs stateless HTTP. FastMCP then makes a new id for each request that brings no session header, so
+    such an id names a request and never a conversation.
+    """
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return False
+    headers = dependencies.get_http_headers(include_all=True)
+    return _mcp_transport(headers) == "http" and not str(headers.get("mcp-session-id") or "").strip()
+
+
 def mcp_retry_scope() -> str | None:
     """Return a stable, privacy-safe principal scope for bounded MCP replay."""
     dependencies = _request_dependencies()
@@ -2186,6 +2199,8 @@ def fitted_recall(
         deliver(fitted.packet)
     if "vocabulary_delta" not in fitted.packet:
         reply.pop("vocabulary_delta", None)
+        if "continuity" in reply and "continuity" in fitted.packet:
+            reply["continuity"] = fitted.packet["continuity"]
     if fitted.cut:
         served_context.restate(vault_root, row, fitted.packet)
         left_out(whole, reply)

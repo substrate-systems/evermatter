@@ -702,9 +702,10 @@ def _pack(payload: Mapping[str, Any]) -> str:
     )
 
 
-#: The carried blocks whose digest a token names: the capture policy and the owner's lowered domains. Each
-#: is delivered once per change, under the one rule in `capture_carrier.owed`.
-CARRIED_DIGESTS = ("capture_policy", "capture_scopes")
+#: The carried blocks whose digest a token names: the capture policy and the owner's lowered domains, each delivered
+#: once per change under the one rule in `capture_carrier.owed`, and what the holder was last told of new vocabulary
+#: (`vocabulary_delta.attest`).
+CARRIED_DIGESTS = ("capture_policy", "capture_scopes", "vocabulary_delta")
 
 
 def with_capture_policy(token: str | None, digest: str, key: str = "capture_policy") -> str:
@@ -732,6 +733,7 @@ ATTESTED_BY_BLOCK = {  # nosemgrep: ep-word-dict -- closed wire fields of the ac
     "map": "map_generation", "skills": "skills_generation", "stance": "stance_generation",
     "domain_profiles": "profile_generations", "domain_registers": "register_generations",
     "task_context": "method_versions", "capture_policy": "capture_policy", "capture_scopes": "capture_scopes",
+    "vocabulary_delta": "vocabulary_delta",
 }
 
 

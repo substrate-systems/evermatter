@@ -21,7 +21,7 @@ from test_vault_store_migration import migrate_apply
 from test_vault_store_migration import vault as store_vault  # noqa: F401
 from test_vocabulary_registries import _served
 
-from evermatter import commands, registry_history, request_budget, vocabulary_delta
+from evermatter import command_surface, commands, registry_history, request_budget, vocabulary_delta
 from evermatter import due_state as due_state_module
 from evermatter.governance.principal import library_scope
 
@@ -534,3 +534,29 @@ def test_a_stored_commit_to_an_overlay_moves_the_kept_owner_pass(
     loads.clear()
     activate()
     assert "relations" in loads, "a stored overlay commit must move the key"
+
+
+def test_one_caller_s_name_for_its_conversation_reaches_no_other_caller_s_record(
+    private_instances, vault, monkeypatch,  # noqa: F811
+) -> None:
+    """A caller chooses its own `session` value. The same value from a client with narrower access has its own record."""
+    from evermatter.governance.principal import request_scope
+
+    full, limited = private_instances("full"), private_instances("limited")
+    with request_scope(full):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types")
+        commands.op_schema_memory(
+            vault, "save", subject="entity-types", expected_hash=inspected["content_hash"], why="Add a synthetic type.",
+            proposal={"upsert": {"depot": {"label": "Depot", "guidance": "A synthetic place.", "parent": "concept",
+                                           "attributes": {"folder": "Depot"}}}})
+    _as(monkeypatch, "one-request")
+    monkeypatch.setattr(command_surface, "mcp_session_is_per_call", lambda: True)
+
+    def told(principal) -> list[str]:
+        packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
+        with request_scope(principal):
+            vocabulary_delta.for_packet(vault, packet, session="the same value")
+        return _keys(packet.get("vocabulary_delta"))
+
+    assert told(full) == ["depot"] and told(full) == []
+    assert told(limited) == ["depot"] and told(limited) == []

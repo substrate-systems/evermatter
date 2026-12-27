@@ -273,7 +273,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
         if recall:
-            read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
+            read_door_recall.told_once(attempt, root, answer, arguments)
         if records and DOOR.listing != "warmed" and any(egress._artifact_texts(answer.reply, False)):  # noqa: SLF001
             # The release step looks up the names in such text, and `_forget` has dropped the door's table of all files.
             # The worker keeps its own.
