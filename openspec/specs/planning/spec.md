@@ -824,15 +824,15 @@ each plan row's commitment attributes through.
 
 ### Requirement: A committed inbox item is readable before any text asks for it
 
-No served text SHALL ask for a committed inbox item before a release after the floor. The rollback floor is the first release that accepts both such an item and a completed item with any commitment and horizon. It SHALL query, complete and cancel every item that the later release saves. `docs/release.md` SHALL name the floor and both kinds of item. No release SHALL rewrite stored items for a rollback.
+A served text SHALL ask for a committed inbox item only in a release whose predecessor already accepts, queries, completes and cancels such an item. The rollback floor is the first release that also accepts a completed item with any commitment and horizon. `docs/release.md` SHALL name the floor and both kinds of item. No release SHALL rewrite stored items for a rollback.
 
-#### Scenario: A rollback to the floor keeps the plan usable
-- **WHEN** a later release saved a committed inbox item without a parent, and the service returns to the floor
+#### Scenario: A rollback by one release keeps the plan usable
+- **WHEN** a release whose texts ask for a committed inbox item saved one without a parent, and the service returns to the release before
 - **THEN** every query of that plan answers, the agenda counts the item, and one status change completes or cancels it
 
-#### Scenario: The floor asks for no committed inbox item
-- **WHEN** an agent reads the capture rule, the delegation envelope or the inventory hint at the floor
-- **THEN** none of them asks for a committed item in the inbox, and a Planning refusal names it at most as one of the accepted values
+#### Scenario: The first release that accepts such an item
+- **WHEN** an agent reads the capture rule, the delegation envelope, the inventory hint or the plan help of the first release that accepts a committed inbox item
+- **THEN** none of them asks for one, and a Planning refusal names it at most as one of the accepted values
 
 #### Scenario: An operator plans a rollback below the floor
 - **WHEN** an operator reads `docs/release.md` before a rollback below the floor

@@ -17,4 +17,4 @@ Tests come before the code they cover. Fixtures use invented people and work. Re
 - [x] 1.5 `docs/release.md`: a section "Committed inbox items: downgrading below this release". It says that every such row counts, from the first day of release A. It says what fails below release A, that the remedy is to upgrade again, and that nobody has to change a stored item.
 - [x] 1.6 Tell the owner of the Rust read path the rule of design decision 1, as a rule and not as a list of rows. Get the answer before the merge.
 - [x] 1.7 Run the strict gate, the public-artifact gate and the changed test modules, get the blind review, and release.
-  - Evidence: released in v0.262.0.
+  - Evidence: released in v0.262.0, except the rule for finished items, which is on `main`.
