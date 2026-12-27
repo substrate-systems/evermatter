@@ -43,7 +43,7 @@ The listed `edit_note` tool SHALL take `until` with the action `edit_observation
 
 ### Requirement: A past end may be known to less than the day
 
-An `until` sent with an added or edited observation SHALL accept, besides a full date, a year (`YYYY`), a month (`YYYY-MM`) or an upper bound (`<=YYYY-MM-DD`). The claim SHALL keep the last day of the period, or the bound, and the `until_precision` that names it. The write SHALL refuse a period that has not begun, or a bound later than tomorrow, and the refusal SHALL ask for the last day as a full date. It SHALL also refuse a claim whose end makes it history already while its `as_of` is later than tomorrow. A year sent as a number SHALL be read as that year.
+An `until` on an added or edited observation SHALL accept, besides a full date, a year (`YYYY`, also as a number), a month (`YYYY-MM`) or an upper bound (`<=YYYY-MM-DD`). The claim SHALL keep the last day of the period, or the bound, with its `until_precision`. The write SHALL refuse a period that has not begun or a bound later than tomorrow, and ask for the last day as a full date. It SHALL refuse a claim that its end already makes history while its `as_of` is later than tomorrow.
 
 #### Scenario: The relationship ended in the current year
 - **WHEN** a client saves in March 2027 that a person left an organization, with `until` set to `2027`
