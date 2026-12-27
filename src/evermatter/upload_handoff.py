@@ -29,6 +29,7 @@ from . import (
     cloud_cell,
     cloud_origin,
     held_uploads,
+    media_types,
     private_state,
     upload_sessions,
     upload_tokens,
@@ -915,6 +916,15 @@ def render_sender(*, cloud: bool = False) -> str:
     return script
 
 
+#: For a client without a shell or the skill, which can only read the picture. Without it the reply's one step is one
+#: that such a client cannot take, and the picture is lost with what it says.
+_NO_SEND_STEP = {
+    "step": "no_send",
+    "text": "If you cannot run that send here, save what the picture means instead, as capture allows, and tell the "
+            "person that the picture itself was not kept.",
+}
+
+
 def _bound_reply(
     lane: str, endpoint: str, filename: str, status: str, cap: int, ttl: int, *, credential: str, cloud: bool,
 ) -> dict:
@@ -929,7 +939,8 @@ def _bound_reply(
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
-        "next": [_send_step("the file", lane=False)],
+        "next": [_send_step("the file", lane=False),
+                 *([dict(_NO_SEND_STEP)] if media_types.media_type_for(filename) == "image" else [])],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,
