@@ -167,7 +167,7 @@ DEAR = {
 
 def general_charge(source: str, page, chunks: list[str], units, *, timed: int = 0) -> tuple[int, int, int]:
     """What every reader of the page is charged to parse, cut and publish it."""
-    lines = runtime_resources._source_line_bound(source)
+    lines = 1 + sum(source.count(end) for end in "\n\v\f\x1c\x1d\x1e\x85\u2028\u2029")
     frontmatter = find_corpus.FRONTMATTER_PATTERN.match(source).group(1)
     parse = 8 * len(source.encode()) + 4096 * lines + 512 * len(frontmatter.encode())
     parse += 2 * runtime_resources._yaml_expanded_cost(frontmatter, maximum=1 << 40)
@@ -223,6 +223,16 @@ def test_a_page_whose_markdown_is_parsed_keeps_the_general_charge_at_every_stage
     held = charges(monkeypatch, source, page, chunks, state.occurrences)
 
     assert held == general_charge(source, page, chunks, state.occurrences)
+
+
+def test_lone_carriage_returns_count_only_in_the_lower_page_charge(tmp_path: Path, monkeypatch) -> None:
+    source = HEAD + "<!-- exomem-origin:v2 -->\n" + "- a\r" * 1_000 + "last\n"
+    page, chunks, state = cut(tmp_path, source)
+
+    assert charges(monkeypatch, source, page, chunks, state.occurrences) == general_charge(
+        source, page, chunks, state.occurrences,
+    )
+    assert runtime_resources._vector_page_bytes(source) == runtime_resources._vector_page_bytes(source.replace("\r", "\n"))
 
 
 @pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r", "\x85", "\u2028"], ids=ascii)
