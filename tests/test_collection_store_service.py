@@ -5639,6 +5639,20 @@ def test_a_create_is_saved_once_when_its_earlier_claim_cannot_be_read(service, m
     assert _collections(root) == listed and DAILY in listed
 
 
+def test_a_row_sent_again_is_answered_when_the_time_of_its_landing_cannot_be_read(service, monkeypatch):
+    """Defect: a row that had landed was answered with a bare error when a busy store could not show when it landed."""
+    root = service.root
+    monkeypatch.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", 0.0)
+
+    def append():
+        return call(root, "record_memory", action="append", collection=CID, item={"title": "Unread claim"},
+                    why="record the row", idempotency_key="unread-claim")
+
+    assert append()["outcome"] == "committed"
+    append()
+    assert titles(root, CID) == ["Canonical", "Unread claim"]
+
+
 def test_a_save_the_intake_cannot_queue_waits_out_long_store_work_and_commits(service, monkeypatch):
     """Only the caller can retry a save that the intake never queues, here one with no idempotency identity. A busy
     answer at the intake wait, while the store thread runs other work, would lose a save that lands a moment later."""

@@ -9702,7 +9702,10 @@ class LeaseManager:
             resend_commit.complete = whole and already_stored is None
             if isinstance(stored_result, Mapping) and stored_result.get("replayed") is True:
                 # The save landed when its claim says so. Without that time, only the sweep settles its rows.
-                standing = self.idempotency.landed([resend_commit.claim]) if resend_commit.claim else {}
+                try:
+                    standing = self.idempotency.landed([resend_commit.claim]) if resend_commit.claim else {}
+                except (OSError, sqlite3.Error, RuntimeError, OpError):
+                    standing = {}  # an unread time is an unknown one, and the save has landed
                 resend_commit.landed_at = standing[resend_commit.claim][0] if resend_commit.claim in standing else 0.0
             else:
                 resend_commit.landed_at = time.time()
