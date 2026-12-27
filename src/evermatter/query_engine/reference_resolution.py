@@ -273,9 +273,13 @@ class _RowLabeller:
         try:
             lookup = self.session.admit_lookup(collection_id, visit_rows=False)
         except QueryError as error:
-            if error.code != "COLLECTION_NOT_FOUND":
+            if error.code == "COLLECTION_NOT_FOUND":
+                self._unavailable.add(collection_id)
+            elif error.code == "QUERY_UNAVAILABLE":
+                # This collection cannot be read now. The refs into the others still resolve.
+                self._unreadable_keys.add(collection_id)
+            else:
                 raise
-            self._unavailable.add(collection_id)
             return {}
         if not admits_item_keys(lookup.manifest, lookup.plan, stored=lookup.source is derived_rows.STORE):
             self._unreadable_keys.add(collection_id)

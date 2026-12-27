@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from . import context_refs, record_formats, request_budget
 from . import structured_collections as collections
-from .audit import ROW_LINK_REACH, AuditFinding
+from .audit import ROW_LINK_REACH, AuditFinding, _release_filter
 from .cli_ops import OpError
 from .collection_store import aliases, connection, ownership
 from .collection_store.preview import bound_writer, production_bound
@@ -25,8 +25,10 @@ _EXTERNAL = "external link"
 _INDEX = "page index not ready"
 _AMBIGUOUS = "several pages match"
 _LIST = "point to a list that is gone or not open to you"
+_FILE_LIST = "point to a list kept in files, which this check does not read"
 _TARGET = "target unavailable"
 _SOURCE = "source collection or field unreadable"
+_CHANGED = "collection changed during the check"
 _TIMED_OUT = "timed out"
 _BUSY = "busy"
 _TOO_LARGE = "too large"
@@ -41,11 +43,11 @@ def _reason(error):
         return _TIMED_OUT
     # These are the query and collection-reader refusal codes, not schema vocabulary.
     code = getattr(error, "code", None)
-    if code in ("QUERY_BUSY", "COLLECTION_STORE_BUSY"):  # nosemgrep: ep-word-membership
+    if code in ("QUERY_BUSY", "COLLECTION_STORE_BUSY"):  # nosemgrep: ep-word-membership -- refusal codes
         return _BUSY
-    if code in ("QUERY_TIMEOUT", "QUERY_CANCELLED"):  # nosemgrep: ep-word-membership
+    if code in ("QUERY_TIMEOUT", "QUERY_CANCELLED"):  # nosemgrep: ep-word-membership -- refusal codes
         return _TIMED_OUT
-    if code in ("QUERY_COST_LIMIT", "QUERY_RESULT_TOO_LARGE", "COLLECTION_DISCOVERY_LIMIT"):  # nosemgrep: ep-word-membership
+    if code in ("QUERY_COST_LIMIT", "QUERY_RESULT_TOO_LARGE", "COLLECTION_DISCOVERY_LIMIT"):  # nosemgrep: ep-word-membership -- refusal codes
         return _TOO_LARGE
     return _SOURCE
 
@@ -69,19 +71,23 @@ def _source_fields(manifest):
     hierarchy = reference_fields(manifest)
     references = {ref.dotted: ref for ref in collections.declared_references(manifest.schema)
                   if ref.path[0] not in hierarchy}
-    links = {name: spec for name, spec in manifest.schema.fields.items()
+    # Each entry names the stored field to read and how to find the links in it.
+    links = {name: (name, spec) for name, spec in manifest.schema.fields.items()
              if name not in hierarchy and _LinkProjector.carries_links(spec)}
-    presentation_only = []
     for table in manifest.child_tables:
         parent = manifest.schema.fields.get(table.field)
         members = parent.items.properties if parent is not None and parent.items is not None else {}
-        presentation_only.extend(f"{table.field}.{column.field}" for column in table.columns
-                                 if column.type == "link" and (column.field not in members
-                                      or not _LinkProjector.carries_links(members[column.field])))
-    return references, links, sorted(hierarchy), presentation_only
+        for column in table.columns:
+            # A read resolves a column that only the display declares as a link, so the check does too.
+            if column.type == "link" and (column.field not in members
+                                          or not _LinkProjector.carries_links(members[column.field])):
+                link = collections.FieldSpec("link", link_kind=column.link_kind)
+                links[f"{table.field}.{column.field}"] = table.field, collections.FieldSpec(
+                    "array", items=collections.FieldSpec("object", properties={column.field: link}))
+    return references, links, sorted(hierarchy)
 
 
-def _check_link(session, manifest, field, spec):
+def _check_link(session, manifest, field, spec, file_lists):
     def values(decoded):
         return tuple((raw, kind) for raw, kind in _LinkProjector._link_values(decoded.get(field), spec) if raw)
 
@@ -110,25 +116,21 @@ def _check_link(session, manifest, field, spec):
         row_label=label, link_text=session.link_text,
     )
     projector.retired_links = aliases.LinkTargets(session._root, report_refusals=True)
-    try:
-        projector.prime_links(raw_values)
-    except connection.RecordsSnapshotIneligible:
-        # A pinned row read can still check explicit paths and rows without borrowing the newer index.
-        pass
+    projector.prime_links(raw_values)
     missing, unopened, shared, reasons = set(), set(), set(), set()
     for raw in raw_values:
         session.check()
         row = refs.get(raw)
         if row is not None and label.unavailable(row):
-            unopened.add(raw)
+            if row[1] in file_lists:
+                reasons.add(_FILE_LIST)
+            else:
+                unopened.add(raw)
         elif row is not None and label.unreadable_keys(row):
             reasons.add(_TARGET)
         else:
             try:
                 result = projector.resolve(raw, with_label=False)
-            except connection.RecordsSnapshotIneligible:
-                reasons.add(_INDEX)
-                continue
             except (OpError, connection.CollectionStoreError, collections.CollectionError, OSError) as error:
                 reason = _reason(error)
                 if reason == _TIMED_OUT or reason == _BUSY:
@@ -154,24 +156,29 @@ def _check_link(session, manifest, field, spec):
     return report(missing), behind, sorted(reasons | behind.keys()), internal != distinct
 
 
-def _check_reference(session, manifest, declaration):
+def _check_reference(session, manifest, declaration, file_lists):
     collection_id = manifest.collection_id
     try:
         bound = reference_resolution.bind(session, collection_id, declaration.dotted)
     except QueryError as error:
-        if error.code == "COLLECTION_NOT_FOUND":
-            rows = reference_report._field_rows(session, collection_id, declaration.sources,
-                                               declaration.values, with_row_id=True)
-            ids, examples = reference_report._failing_rows(manifest, rows, lambda values: values, _EXAMPLES)
-            return None, {_LIST: {"row_ids": ids, "rows": examples}}, [_LIST], False
-        if error.code in reference_report._UNAVAILABLE:
+        if error.code not in reference_report._UNAVAILABLE:
+            raise
+        rows = reference_report._field_rows(session, collection_id, declaration.sources,
+                                           declaration.values, with_row_id=True)
+        ids, examples = reference_report._failing_rows(manifest, rows, lambda values: values, _EXAMPLES)
+        if not ids:
+            # No row holds a value, so whatever became of the target, no link is left unchecked.
+            return {"rows_with_values": 0, "row_ids": ids, "rows": []}, None, [], False
+        if error.code != "COLLECTION_NOT_FOUND":
             return None, None, [_TARGET], False
-        raise
+        if declaration.collection in file_lists:
+            return None, None, [_FILE_LIST], False
+        return None, {_LIST: {"row_ids": ids, "rows": examples}}, [_LIST], False
     result = reference_report._check_reference(session, manifest, declaration, bound, sample_rows=_EXAMPLES)
     return result, None, [], False
 
 
-def _read_collection(root, store_path, handle, manifest, references, links, finished):
+def _read_collection(root, store_path, handle, manifest, references, links, finished, file_lists):
     """Keep complete fields as they arrive. A moved pin invalidates this attempt's observations."""
     collection_id = manifest.collection_id
     limits = runtime.QueryLimits(profile="row_link_audit")
@@ -180,23 +187,24 @@ def _read_collection(root, store_path, handle, manifest, references, links, fini
     try:
         with reference_report._session(root, store_path, handle, collection_id, limits=limits) as session:
             admitted = session.admit_lookup(collection_id, visit_rows=False)
-            if (admitted.plan.item_key_withheld
-                    or admitted.manifest.manifest_stable_hash != manifest.manifest_stable_hash):
+            if admitted.plan.item_key_withheld:
                 return results, _SOURCE
+            if admitted.manifest.manifest_stable_hash != manifest.manifest_stable_hash:
+                return results, _CHANGED
             for field in (*references, *links):
                 if field in finished:
                     continue
                 declaration = references.get(field)
                 readable = (admitted.plan.admits_reference(declaration) if declaration is not None
-                            else field in admitted.plan.whole_fields)
+                            else links[field][0] in admitted.plan.whole_fields)
                 try:
                     try:
                         if not readable:
                             result = (None, None, [_SOURCE], False)
                         elif declaration is not None:
-                            result = _check_reference(session, manifest, declaration)
+                            result = _check_reference(session, manifest, declaration, file_lists)
                         else:
-                            result = _check_link(session, manifest, field, links[field])
+                            result = _check_link(session, manifest, *links[field], file_lists)
                     except sqlite3.Error as error:
                         session.check()
                         raise runtime._sqlite_refusal(error) from error
@@ -238,13 +246,16 @@ def _scan(root, manifests, unreadable, proof, store_path, handle, budget):
     unchecked = [{"path": entry.path, "reason": _reason(entry)} for entry in unreadable]
     outside, findings, retry = [], [], []
     checked = failed_rows = unopened_rows = 0
+    # The caller may read these lists, but a row link into one resolves only in the store.
+    file_lists = {manifest.collection_id for manifest in manifests if manifest.collection_id not in proof}
 
     def collect(manifest, references, links, done, *, again=False):
         nonlocal checked, failed_rows, unopened_rows
         if budget.remaining() <= 0:
             reason = _TIMED_OUT
         else:
-            results, reason = _read_collection(root, store_path, handle, manifest, references, links, done)
+            results, reason = _read_collection(root, store_path, handle, manifest, references, links, done,
+                                               file_lists)
             done.update(results)
             if reason == _BUSY and not again:
                 retry.append((manifest, references, links, done))
@@ -272,16 +283,13 @@ def _scan(root, manifests, unreadable, proof, store_path, handle, budget):
         unopened_rows += len(unopened)
 
     for manifest in manifests:
-        references, links, hierarchy, presentation_only = _source_fields(manifest)
+        references, links, hierarchy = _source_fields(manifest)
         outside.extend(_entry(manifest, "collection hierarchy", field) for field in hierarchy)
         if manifest.derived or manifest.collection_id not in proof:
             reason = "derived collection" if manifest.derived else "file collection"
-            outside.extend(_entry(manifest, reason, field)
-                           for field in dict.fromkeys((*references, *links, *presentation_only)))
-        else:
-            unchecked.extend(_entry(manifest, "presentation-only link column", field) for field in presentation_only)
-            if references or links:
-                collect(manifest, references, links, {})
+            outside.extend(_entry(manifest, reason, field) for field in dict.fromkeys((*references, *links)))
+        elif references or links:
+            collect(manifest, references, links, {})
 
     if retry and (pause := min(_RETRY_PAUSE, budget.remaining() / 2)) > 0:
         time.sleep(pause)
@@ -305,7 +313,7 @@ def check(root: Path):
         with request_budget.checking_budget(budget):
             try:
                 request_budget.checkpoint()
-                manifests, unreadable = collections.discover_served(root)
+                manifests, unreadable = collections.discover_served(root, authorize_path=_release_filter(root))
                 writer = bound_writer(root)
                 proof = ownership.current(root, conn=None if writer is None else writer.connection,
                                           private=writer is not None and not production_bound(root))

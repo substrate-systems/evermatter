@@ -534,6 +534,22 @@ def test_a_hidden_file_and_an_absent_one_answer_alike(world, monkeypatch, indexe
         assert answer(there) == answer(gone)
 
 
+def test_a_hidden_page_of_a_visible_file_answers_like_no_page(world):
+    for name in ("paged", "alone"):
+        file = world.root / f"Knowledge Base/Evidence/{name}.pdf"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"%PDF-1.4")
+    page(world.root, "Evidence/paged.pdf.md", "Paged", HIDDEN)
+    with world.read_collection(LOG, facade_profile="records") as manifest:
+        pass
+    projector = _LinkProjector.create(world.root, manifest, cold_index="never",
+                                      authorize_path=lambda path: not path.endswith(".md"))
+    for spelling in ("Knowledge Base/Evidence/{}.pdf", "[[Evidence/{}.pdf]]"):
+        for name in ("paged", "alone"):
+            found = projector.resolve(spelling.format(name))
+            assert (found.kind, found.path) == ("page", f"Knowledge Base/Evidence/{name}.pdf")
+
+
 def test_a_restricted_owner_connection_gets_no_field_for_a_page_its_boundary_hides(world, tmp_path, monkeypatch):
     """The owner on a connection that the connector boundary limits must not read a hidden page's ref as text."""
     page(world.root, "Private/Secret.md", "Secret", HIDDEN)

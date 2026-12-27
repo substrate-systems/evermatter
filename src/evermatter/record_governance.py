@@ -1990,20 +1990,26 @@ class _LinkProjector:
         """An explicit file name can open an attachment without the Markdown index.
 
         A file that this reader may not see is passed over, so the link goes on to answer as one to no file does.
+        A captured file has a page beside it (`scan.pdf.md`). That page holds an identity that survives a rename, so
+        while this reader may see it the link names the page, by whichever spelling.
         """
         from .get_page import spellings
 
         suffix = Path(target).suffix
         if not suffix or suffix.lower() == ".md":
             return None
-        for path in spellings(target):
-            try:
-                _, relative = vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
-            except vault.VaultPathError:
-                continue
-            if self._visible(relative):
-                return relative
-        return None
+        paths = spellings(target)
+        if any(self._visible_file(f"{path}.md") is not None for path in paths):
+            return None
+        return next((found for path in paths if (found := self._visible_file(path)) is not None), None)
+
+    def _visible_file(self, path: str) -> str | None:
+        """The vault path of the existing file at `path`, when this reader may see it."""
+        try:
+            _, relative = vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
+        except vault.VaultPathError:
+            return None
+        return relative if self._visible(relative) else None
 
     def _as_wikilink(self, raw: str) -> bool:
         """Decide a bare value as the wikilink `[[raw]]`, as a write does, so a title saved before its page

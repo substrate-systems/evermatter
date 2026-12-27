@@ -10,14 +10,17 @@ The owner-only `maintenance.audit` operation SHALL accept the opt-in category `r
 - **THEN** the audit reports one finding per field with confirmed failures, with its collection title, filled row count, failure count and up to 20 openable row references with bounded examples of their failing values
 - **AND** a withheld row or page counts the same as a missing row or page
 - **AND** an existing file or retired item path that normal resolution accepts counts as reached
+- **AND** a column that only the display declares as a link is checked like a declared link
 
 #### Scenario: Coverage is incomplete
 
 - **WHEN** a field or collection could not be checked
 - **THEN** the first sentence states that the check is incomplete
-- **AND** each gap is listed with its reason, including an unreadable source, an unavailable target, an unready page index, several pages matching a title or a link column declared only for display
+- **AND** each gap is listed with its reason, including an unreadable source, an unavailable target, an unready page index, several pages matching a title, a target list kept in files or a list whose schema changed during the check
 - **AND** missing and withheld target collections read alike, with a separate row count and up to 20 of the caller's rows and values
 - **AND** the first sentence counts those rows apart from links that lead nowhere
+- **AND** a declared reference that no row fills is no gap, whatever became of its target
+- **AND** a target list that cannot be read does not hide confirmed failures to other lists in the same field
 - **AND** a title that several pages share has its own reason, row count and up to 20 of the caller's rows and values
 
 #### Scenario: A collection cannot finish
@@ -32,6 +35,7 @@ The owner-only `maintenance.audit` operation SHALL accept the opt-in category `r
 
 - **WHEN** the audit encounters external links, Planning parent or area, text with no declared target, or references or links in file or derived collections
 - **THEN** the reply names the exclusions separately from unchecked fields and collections
+- **AND** it names a file collection only to a caller who may see it
 - **AND** a link is external when its field declares a kind outside the vault, or when its value starts with a URI scheme that the vault does not own and continues directly after the colon, even when white space follows later; a title with a space after its colon is checked as a title
 - **AND** these exclusions do not make coverage incomplete
 

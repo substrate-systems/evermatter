@@ -17,7 +17,7 @@ only when you pass it in `categories`, for example `list_review_items(categories
 Use `maintenance.audit` with `categories=["row_link_reach"]` to check declared links in stored rows, including child tables.
 Open the listed rows when you can confirm a link needs repair. An incomplete report gives the reasons for any unchecked fields or collections.
 Links to a list that is gone or not open to you appear separately, with the rows that hold them.
-The report lists link columns declared only for display as unchecked. The check excludes external links, text with no declared target, Planning parent and area, and file and derived collections.
+Link columns declared only for display are checked too. A link into a list kept in files is listed as unchecked. The check excludes external links, text with no declared target, Planning parent and area, and file and derived collections.
 For one collection, use `records.inspect` for counts on its declared references.
 
 - **Orphans** — compiled pages with zero inbound links and zero outbound links beyond their `sources` block. Propose: link or archive.

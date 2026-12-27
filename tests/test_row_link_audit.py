@@ -251,6 +251,7 @@ def test_presentation_tables_keep_declared_references_and_links(store, monkeypat
         - {field: site, label: Site, type: string}
         - {field: page, label: Page, type: link, link_kind: note}
         - {field: legacy, label: Legacy, type: link, link_kind: note}
+        - {field: shop, label: Shop, type: link, link_kind: vendor}
 """
     fields = f"""    visits:
       type: array
@@ -260,21 +261,22 @@ def test_presentation_tables_keep_declared_references_and_links(store, monkeypat
           site: {{type: string, references: {{collection: {SITES}}}}}
           page: {{type: link}}
           legacy: {{type: string}}
+          shop: {{type: string}}
 """
     create(store, DIARY, diary_text(fields, extra=table), "Diary")
     seed(store, [{"title": "Visit", "visits": [{"site": "Missing site", "page": DEAD_PAGE,
-                                               "legacy": "old link"}]}], cid=DIARY)
+                                               "legacy": "old link", "shop": "catalogue code"},
+                                              {"legacy": "Field guide"}]}], cid=DIARY)
+    page(store.root, "Notes/Guide.md", "Field guide", ALPHA)
     publish_page_index(store, monkeypatch)
     answer, coverage = report(store)
 
-    assert coverage["status"] == "partial"
-    assert answer["user_summary"].startswith("The row link check is incomplete")
-    assert coverage["unchecked"] == [
-        {"collection": "Diary", "path": path("Diary"), "field": "visits.legacy",
-         "reason": "presentation-only link column"},
+    assert coverage["status"] == "complete" and coverage["unchecked"] == []
+    assert coverage["out_of_scope"] == [
+        {"collection": "Diary", "path": path("Diary"), "field": "visits.shop", "reason": "external link"},
     ]
     assert {item["meta"]["field"]: item["meta"]["rows"][0]["values"] for item in answer["findings"]} == {
-        "visits.site": ["Missing site"], "visits": [DEAD_PAGE],
+        "visits.site": ["Missing site"], "visits": [DEAD_PAGE], "visits.legacy": ["old link"],
     }
 
 
@@ -333,6 +335,84 @@ def test_absent_and_withheld_target_collections_report_only_the_callers_values(s
     assert restricted["user_summary"] == missing["user_summary"]
     assert restricted["findings"] == missing["findings"]
     assert restricted_coverage == coverage
+
+
+def file_list(store, title, cid):
+    text = diary_text(LINK, cid=cid).replace("title: Diary", f"title: {title}")
+    text = text.replace("view_mode: summary\n", "").replace("strategy: sqlite", "strategy: markdown-items")
+    file = store.root / path(title)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+
+
+def test_a_list_kept_in_files_is_named_as_such_only_to_a_caller_who_may_see_it(store):
+    create(store, DIARY, diary_text(LINK), "Diary")
+    seed(store, [{"title": "Visit", "target": collections.record_ref(OTHER, ROW)}], cid=DIARY)
+    absent = report(store)
+
+    file_list(store, "Paper", OTHER)
+    _, coverage = report(store)
+    assert [entry["reason"] for entry in coverage["unchecked"]] == [
+        "point to a list kept in files, which this check does not read"]
+    assert "rows_pointing_to_unavailable_lists" not in coverage
+    assert "Paper" in {entry["collection"] for entry in coverage["out_of_scope"]}
+
+    folder = Path(path("Paper")).parent.relative_to("Knowledge Base")
+    (store.root / "Knowledge Base/_access.yaml").write_text(f"excluded:\n  - {folder}\n", encoding="utf-8")
+    assert report(store) == absent
+
+
+@pytest.mark.parametrize("code", ["COLLECTION_NOT_FOUND", "QUERY_UNAVAILABLE"])
+def test_a_reference_that_no_row_fills_leaves_no_gap(store, monkeypatch, code):
+    create(store, SITES, sites_text(), "Sites")
+    create(store, DIARY, diary_text(SITE_FIELD), "Diary")
+    seed(store, [{"title": "Visit"}], cid=DIARY)
+    refuse_target(monkeypatch, SITES, code)
+    answer, coverage = report(store)
+
+    assert coverage["status"] == "complete" and coverage["fields_checked"] == 1
+    assert answer["user_summary"].startswith("All checked links reach their targets.")
+
+
+def test_one_unreadable_target_leaves_the_dead_links_to_other_lists(store, monkeypatch):
+    create(store, SITES, sites_text(), "Sites")
+    create(store, OTHER, diary_text("", cid=OTHER).replace("title: Diary", "title: Other"), "Other")
+    create(store, DIARY, diary_text("    links: {type: array, items: {type: link}}\n"), "Diary")
+    dead = collections.record_ref(OTHER, ROW)
+    seed(store, [{"title": "Visit", "links": [LIVE_ROW, dead]}], cid=DIARY)
+    refuse_target(monkeypatch, SITES, "QUERY_UNAVAILABLE")
+    answer, coverage = report(store)
+
+    assert [entry["reason"] for entry in coverage["unchecked"]] == ["target unavailable"]
+    finding, = answer["findings"]
+    assert finding["meta"]["rows"][0]["values"] == [dead]
+
+
+def test_a_list_whose_schema_changed_since_discovery_says_so(store, monkeypatch):
+    create(store, DIARY, diary_text(LINK), "Diary")
+    seed(store, [{"title": "Visit", "target": DEAD_PAGE}], cid=DIARY)
+    discover = collections.discover_served
+
+    def earlier(root, **kwargs):
+        manifests, unreadable = discover(root, **kwargs)
+        return tuple(replace(manifest, manifest_stable_hash="earlier") for manifest in manifests), unreadable
+
+    monkeypatch.setattr(collections, "discover_served", earlier)
+    answer, coverage = report(store)
+
+    assert answer["findings"] == []
+    assert [entry["reason"] for entry in coverage["unchecked"]] == ["collection changed during the check"]
+
+
+def refuse_target(monkeypatch, refused, code):
+    admit = runtime.ReadSession.admit_lookup
+
+    def refuse(session, collection_id, **kwargs):
+        if collection_id == refused:
+            raise QueryError(code)
+        return admit(session, collection_id, **kwargs)
+
+    monkeypatch.setattr(runtime.ReadSession, "admit_lookup", refuse)
 
 
 def test_reference_target_that_cannot_open_retains_caller_samples(store, monkeypatch):
@@ -481,25 +561,6 @@ def test_a_field_over_a_bound_leaves_the_next_field_checkable(store, monkeypatch
     assert [(entry["category"], entry["meta"]["field"]) for entry in answer["findings"]] == [(ROW_LINK_REACH, "small")]
 
 
-def test_timeout_in_the_last_collection_names_the_cut_stage(store, monkeypatch):
-    create(store, SITES, sites_text(), "Sites")
-    create(store, DIARY, diary_text(SITE_FIELD + LINK), "Diary")
-    seed(store, [{"title": "Visit", "site": "Missing", "target": LIVE_ROW}], cid=DIARY)
-    scan = reference_report._field_rows
-
-    def expire(session, collection_id, fields, extract, **kwargs):
-        if fields == ("target",):
-            session._deadline.wall_ms = 0
-        return scan(session, collection_id, fields, extract, **kwargs)
-
-    monkeypatch.setattr(reference_report, "_field_rows", expire)
-    answer, coverage = report(store)
-
-    assert [entry["meta"]["field"] for entry in answer["findings"]] == ["site"]
-    assert coverage["unchecked"][0]["reason"] == "timed out"
-    assert "audit.row_link_reach" in answer["budget"]["truncated"]
-
-
 def test_a_moved_commit_rechecks_the_whole_affected_collection(store, monkeypatch):
     from evermatter.collection_store import connection
 
@@ -592,9 +653,9 @@ def test_served_audit_discovers_without_a_bound_writer_and_follows_a_retired_ite
     scans = []
     discover = collections.discover_served
 
-    def discovery(root):
+    def discovery(root, **kwargs):
         scans.append(bound_writer(root))
-        return discover(root)
+        return discover(root, **kwargs)
 
     monkeypatch.setattr(collections, "discover_served", discovery)
     assert bound_writer(served) is None

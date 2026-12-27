@@ -4,9 +4,23 @@ The pages are invented. Their titles carry the punctuation real titles carry: an
 """
 
 import pytest
-from test_collection_link_values import ALPHA, K1, K2, K3, append, link_warnings, page, stored
+from test_collection_link_values import (
+    ALPHA,
+    K1,
+    K2,
+    K3,
+    _by_label,
+    _reply_as,
+    append,
+    link_warnings,
+    page,
+    stored,
+)
 from test_collection_link_values import world as world  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401
+
+from evermatter import memory_refs
+from evermatter.governance.principal import owner_principal
 
 DASHED = "Garden shed — repair and paint review (March 2025)"
 COMMA = "Bike service check and brake tuning, 4 March 2025"
@@ -53,6 +67,24 @@ def test_a_link_to_a_file_is_kept_as_written_without_a_warning(world, link):
     result = append(world, {"page": link})
     assert not link_warnings(result) and "links_without_page" not in result
     assert stored(world)["page"] == link
+
+
+@pytest.mark.parametrize("link", ["Knowledge Base/Evidence/scan.pdf", "Evidence/scan.pdf", "[[Evidence/scan.pdf]]",
+                                  "[[Evidence/scan.pdf|the receipt]]", "[[scan.pdf]]", "scan.pdf"])
+def test_a_link_to_a_captured_file_stores_the_ref_of_its_page(world, link):
+    """The page beside the file holds the identity, so the link still opens after both move."""
+    file = world.root / "Knowledge Base/Evidence/scan.pdf"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"%PDF-1.4")
+    page(world.root, "Evidence/scan.pdf.md", "Scan of the receipt", DASHED_ID)
+    result = append(world, {"page": link})
+    assert not link_warnings(result) and "links_without_page" not in result
+    assert stored(world)["page"] == f"exomem://memory/{DASHED_ID}"
+    for name in ("scan.pdf", "scan.pdf.md"):
+        (file.parent / name).rename(file.parent / name.replace("scan", "receipt"))
+    reply = _reply_as(world, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == memory_refs.memory_ref(DASHED_ID)
+    assert "links_without_page" not in reply
 
 
 def test_a_title_that_names_one_page_still_resolves_after_other_writes(world):
