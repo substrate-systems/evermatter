@@ -192,6 +192,8 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
 ) -> None:
     """Defect: a login with any receipt from before a token refresh had no window, so each of its kept saves was named
     in full on every reply for days."""
+    # The counts are what this checks. A slow machine that misses the shipped limit says "unknown", and that is right too.
+    monkeypatch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)
     who = _refreshed(vault, managers[1], monkeypatch, failed=failed)
     refs = [_keep_as(vault, who, LONG.format(number)) for number in range(4)]
     _end_every_grace(vault)

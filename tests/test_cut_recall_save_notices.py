@@ -23,6 +23,7 @@ from test_dismissal_guidance_places import (  # noqa: F401 - fixtures among them
     _old_failures,
     _recall,
     _refreshed,
+    _roomy,
     _saved,
     drainer,
     managers,
@@ -195,6 +196,17 @@ def _fresh(vault: Path, who, monkeypatch) -> None:
     _new_failures(vault, who, 1, "Fresh notes")
 
 
+def _fresh_elsewhere(vault: Path, who, monkeypatch) -> None:
+    """A new failure that only the notice counts as new: the block gives the caller's own saves."""
+    _new_failures(vault, _login("login-b"), 1, "Fresh notes")
+
+
+def _fresh_elsewhere_restricted(vault: Path, who, monkeypatch) -> None:
+    """The same for a login that gets no names, so its notice shows the new failure in its count alone."""
+    _fresh_elsewhere(vault, who, monkeypatch)
+    monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
+
+
 def _unconfirmed(vault: Path, who, monkeypatch) -> None:
     ref = _keep_as(vault, who, "Maybe lost notes", unknown=True)
     _window_started(vault, ref, write_intake_notice.naming_window_seconds() + 3600)
@@ -234,6 +246,9 @@ def _both_unread(vault: Path, who, monkeypatch) -> None:
 _UNREAD_LINE = write_intake_notice.UNKNOWN_LINE
 STATES = {
     "a failure inside its window": (_fresh, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
+    "a new failure of another sign-in": (_fresh_elsewhere, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
+    "the same for a restricted login": (
+        _fresh_elsewhere_restricted, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
     "an unconfirmed save past the window": (
         _unconfirmed, ("3 saves failed, 1 save not confirmed; ", "ready"), ("1 save not confirmed; ", "ready")),
     "a landed save whose follow-up failed": (_landed, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
@@ -250,17 +265,17 @@ def _in_one_of_the_whole_forms(server, vault: Path, who, monkeypatch) -> dict[st
     read, seen = write_intake_recall.read, []
 
     def keep(*args, **kwargs):
-        seen.append(read(*args, **kwargs))
-        return seen[-1]
+        found = read(*args, **kwargs)
+        # Worded here, inside the call: each surface spells the review's call for itself.
+        seen.append([json.loads(json.dumps(found[0]._add({}, level, released=True)))  # noqa: SLF001
+                     for level in write_intake_recall.LEVELS])
+        return found
 
     monkeypatch.setattr(write_intake_recall, "read", keep)
     reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
-    notices = seen[-1][0]
-    forms = [json.loads(json.dumps(notices._add({}, level, released=True)))  # noqa: SLF001
-             for level in write_intake_recall.LEVELS]
     told = {key: reply[key] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes") if key in reply}
     assert "omitted" in reply and "in 7 days" not in str(reply)
-    assert told in forms
+    assert told in seen[-1]
     return reply
 
 
@@ -290,7 +305,11 @@ def test_another_state_of_saves_keeps_both_notices(
 def test_a_failure_that_no_login_owns_yet_keeps_both_notices(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch, beside: bool,  # noqa: F811
 ) -> None:
+    """Both notices count only failures past their window here, so nothing but the mark in the block keeps them whole."""
     who = _refreshed(vault, managers[1], monkeypatch, failed=True, matched=False)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        ((receipt,),) = conn.execute("SELECT id FROM intake WHERE state = 'failed'").fetchall()
+    _window_started(vault, write_intake.ref_for(receipt), write_intake_notice.naming_window_seconds() + 3600)
     if beside:
         _old_failures(vault, who, 3)
 
@@ -309,7 +328,9 @@ def test_a_recall_gives_the_settle_step_of_three_unconfirmed_saves_once(
     who = _login("login-a")
     refs = {f"Kiln notes {number}": _keep_as(vault, who, f"Kiln notes {number}", unknown=True) for number in range(3)}
 
-    reply = _recall(server, vault, who, fits._small(), max_chars=9000)  # noqa: SLF001
+    packet, size = _roomy()
+
+    reply = _recall(server, vault, who, packet, **size)
 
     lines = reply["save_notice"].splitlines()
     at = lines.index(f"For each of these 3 saves, one by one: {write_intake_settle.unknown_step(None, read_first=True)}")
@@ -332,8 +353,9 @@ def test_a_block_gives_the_step_of_its_unconfirmed_saves_once_beside_other_saves
     _end_every_grace(vault)
     _new_failures(vault, who, 1, "Fresh notes")
     _queued(vault, who, "Queued notes")
+    packet, size = _roomy()
 
-    block = _recall(server, vault, who, fits._small(), max_chars=12000)["unsettled_writes"]  # noqa: SLF001
+    block = _recall(server, vault, who, packet, **size)["unsettled_writes"]
 
     assert block["state"] == "ready", block
     assert len(block["saves"]) == 5
@@ -345,7 +367,7 @@ def test_a_block_gives_the_step_of_its_unconfirmed_saves_once_beside_other_saves
 
     # The target of one of them cannot have changed after it, so its step is another one.
     _set(vault, unsure[0], "read_first = 0")
-    block = _recall(server, vault, who, fits._small(), max_chars=12000)["unsettled_writes"]  # noqa: SLF001
+    block = _recall(server, vault, who, packet, **size)["unsettled_writes"]
 
     assert "next_step" not in block
     steps = {save["ref"]: save["next_step"] for save in block["saves"] if "next_step" in save}
@@ -359,10 +381,10 @@ def test_a_cut_recall_changes_nothing_that_a_later_reply_says(
     """The short sentence is a form of one reply: no count, name or offer is spent by it."""
     who = _login("login-a")
     _old_failures(vault, who, 3)
+    packet, size = _roomy()
 
     def later() -> list[Any]:
-        said = [_saved(server, vault, who, monkeypatch),
-                _recall(server, vault, who, fits._small(), max_chars=12000)]  # noqa: SLF001
+        said = [_saved(server, vault, who, monkeypatch), _recall(server, vault, who, packet, **size)]
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
                 vault, fits._packet()))  # noqa: SLF001
