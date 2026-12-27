@@ -41,9 +41,19 @@ The generated `ask_memory` and legacy `find` signatures SHALL expose one optiona
 
 ## ADDED Requirements
 
+### Requirement: An Owner Whom A Rule Limits Gets No Ranked Next Page
+
+A ranked search SHALL carry no `more_may_match` and no `continuation` for an owner whom an access rule names or whose policy does not compile, because a position would count withheld pages. A ranked `continuation` from such an owner SHALL be refused with `INVALID_CONTINUATION`.
+
+#### Scenario: A rule that names the owner ends ranked paging
+
+- **WHEN** an owner holds a `continuation`, a rule then withholds a folder from the owner, and the owner searches again
+- **THEN** the reply carries no `more_may_match` and no `continuation`
+- **AND** the earlier `continuation` is refused with `INVALID_CONTINUATION`
+
 ### Requirement: A Cut Ranked Page Says More May Match Without A Total
 
-An owner's unrestricted `search_memory` search whose order is ranked, not exact, SHALL NOT state a total. A full first page SHALL carry `more_may_match: true` and lead with "Found <n> matches; more may match." and, when a deeper pool exists, a `continuation`. The first line SHALL stay an outcome; the call that fetches more SHALL be the reply's `next_action`. A first page that is not full SHALL keep "Found <n> matches." and gain no key. An owner whom an access rule names, and an owner under a policy that does not compile, SHALL get no `more_may_match` and no `continuation`, and a ranked `continuation` SHALL be refused with `INVALID_CONTINUATION`, because a position would count withheld pages.
+An owner's unrestricted `search_memory` search whose order is ranked, not exact, SHALL NOT state a total. A full first page SHALL carry `more_may_match: true` and lead with "Found <n> matches; more may match." and, when a deeper pool exists, a `continuation`. The first line SHALL stay an outcome; the call that fetches more SHALL be the reply's `next_action`. A first page that is not full SHALL keep "Found <n> matches." and gain no key.
 
 #### Scenario: A full page says more may match without a count
 
