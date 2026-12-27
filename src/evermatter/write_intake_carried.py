@@ -38,6 +38,9 @@ _KIND_OF_SAVE = frozenset({"operation", "action", "field"})  # nosemgrep: ep-wor
 #: The values of a page edit stand under this argument (`_values`).
 _EDIT = "operation."
 
+#: How an add starts its collection, and why a row changed: the target holds neither beside the values of the row.
+_STARTS, _REASON = "new_collection", "why"
+
 #: The longest text whose lines are compared, in characters. The reply of the save that landed waits for this, so a kept
 #: text or a later one that is longer closes a row only as an equal text.
 LONGEST_COMPARED = 100_000
@@ -66,14 +69,24 @@ def carries(custody: Custody, landed: Mapping[str, Any], kept: Mapping[str, Any]
     def selects(path: str) -> bool:
         return path.removeprefix(_EDIT).removeprefix("edits.") in selectors
 
-    # Only a table row can gain fields without changing the meaning of its other arguments.
-    extras = made.keys() - asked.keys()
+    # Only a table row can gain fields without changing the meaning of its other arguments. How a new collection starts
+    # says nothing about the row that it starts with.
+    extras = made.keys() - asked.keys() - {_STARTS}
     if extras and (custody.profile is None or custody.values is None
                    or any(not name.startswith(f"{custody.values}.") for name in extras)):
         return False
     parts = [part for name, value in asked.items()
              for part in _differing(name, value, made.get(name, _ABSENT))]
     return not parts or len(parts) == 1 and not selects(parts[0].path) and _corrected(parts[0], refused)
+
+
+def says_only_values(custody: Custody, leaf: Mapping[str, Any]) -> bool:
+    """Whether the row that `leaf` names can hold all of it, so a read of the row can stand for the save.
+
+    The reason of a change does not count: where the row holds each value already, no change is left to explain.
+    """
+    return all(name in _KIND_OF_SAVE or name == _REASON or name.startswith(f"{custody.values}.")
+               for name in _values(custody, leaf))
 
 
 def finds_its_place(call: Mapping[str, Any]) -> bool:

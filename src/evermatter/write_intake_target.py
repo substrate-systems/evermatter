@@ -212,6 +212,11 @@ def _check(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[st
     sent = leaf.get(custody.values)
     if not isinstance(sent, Mapping) or not sent:
         return "unknown"
+    from . import write_intake_carried
+
+    # A text, a date or a link beside the values is not read here, so a match would drop it unseen.
+    if not write_intake_carried.says_only_values(custody, leaf):
+        return "unknown"
     wanted = [str(field) for field in sent]
     row = find_row(vault_root, custody, leaf, wanted)
     if row is None:

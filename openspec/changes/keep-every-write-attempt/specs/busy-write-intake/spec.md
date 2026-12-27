@@ -597,6 +597,12 @@ A keyed covered save SHALL store its arguments, up to 4 MiB, and its receipt vau
 - **AND** every field it sent holds exactly the sent value
 - **THEN** the row is applied, marked inferred, and keeps its arguments
 
+#### Scenario: An unknown edit that says more than its fields waits for the owner
+
+- **WHEN** a save with an unknown outcome gave a body, an effective date or a link beside its fields
+- **AND** every field holds exactly the sent value
+- **THEN** the row stays marked outcome unknown with its arguments
+
 #### Scenario: An unknown append waits for the owner
 
 - **WHEN** a covered append ends with `MUTATION_OUTCOME_UNKNOWN`
@@ -1084,7 +1090,7 @@ A successful covered save SHALL use one point lookup for its target and scope in
 
 ### Requirement: A later save supersedes a kept row only when it holds every value of the row
 
-A later save SHALL supersede a kept row only for the same kind of save on the same target, with the same names and equal JSON values. Types, capitals and list order count. Only fields of a table row may be added. The next requirement permits one correction. A row kept without input SHALL be superseded only by its identical call. Identical calls that name a page renamed between them are outside this guarantee.
+A later save SHALL supersede a kept row only for the same kind of save on the same target, with the same names and equal JSON values. Types, capitals and list order count. Only fields of a table row may be added, and how a new collection starts. The next requirement permits one correction. A row kept without input SHALL be superseded only by its identical call. Identical calls that name a page renamed between them are outside this guarantee.
 
 #### Scenario: An unrelated edit of the same page or plan item leaves the row listed
 

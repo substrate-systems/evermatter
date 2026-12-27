@@ -297,8 +297,7 @@ def test_an_add_refused_for_a_missing_collection_closes_when_the_same_add_lands(
     client.land("add_record", {**add, "collection": "Workshop tools"})
     client.land("add_record", {**add, **starts, "collection": "Farm tools"})
 
-    # A call that also says how its collection starts is another call.
-    assert [_open(client.vault, ref) for ref in (existing, started, elsewhere)] == [False, True, True]
+    assert [_open(client.vault, ref) for ref in (existing, started, elsewhere)] == [False, False, True]
 
 
 def test_the_same_change_in_another_place_leaves_the_refused_one_listed(client: _Client) -> None:
