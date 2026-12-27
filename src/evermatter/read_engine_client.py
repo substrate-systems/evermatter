@@ -822,6 +822,9 @@ def read_frame_state(
             # The engine reads the worker's mark from this file inside each window; None means none is shared.
             "custody_mark": session_emission.custody_mark_file(root),
             "underived_cap": derivation.UNDERIVED_CAP,
+            "owner_schema_key": rederive.OWNER_SCHEMA,
+            "link_rows": rederive.INBOUND_LINKS_OWNER_VERSION,
+            "linking_pages": picture_pointers.READ_BUDGET.links,
         },
         "names": {
             "device_names": sorted(vault._RESERVED_DEVICE_NAMES),  # noqa: SLF001
