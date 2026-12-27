@@ -82,7 +82,7 @@ impl Part for Packet {
         }
         if let Some(names) = &recall.names {
             let status = match () {
-                _ if draft.held::<Unread>().is_ok_and(|rows| rows.0) => "incomplete",
+                _ if names.cut || draft.held::<Unread>().is_ok_and(|rows| rows.0) => "incomplete",
                 _ if names.uncovered || recall.filed => "uncovered",
                 _ => "complete",
             };

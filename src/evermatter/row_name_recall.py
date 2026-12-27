@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import chain
 
 from . import bm25, record_word_recall, record_words, records_rows, row_name_index, row_names
 from .query_engine.errors import QueryError
 
 log = logging.getLogger(__name__)
+#: The shares of the block's time by which the walk over the message, and then the choice among its hits, must end. The
+#: choice has time of its own, so a walk that was cut still gives what it found.
+WALK_SHARE, SHARE = 0.15, 0.3
+_NEAREST = ("SELECT coalesce((SELECT key FROM counts WHERE key>=q.value ORDER BY key LIMIT 1),'') FROM json_each(?) q"
+            " ORDER BY q.id")
 
 
 def applies(root):
@@ -24,33 +31,59 @@ class Names:
     collections: dict[str, tuple[str, str]] = field(default_factory=dict)
     stops: frozenset[str] = frozenset()
     weak: str = ""
+    #: Seconds that the lookup took. The word lookup after it gets them back.
+    seconds: float = 0.0
 
 
 INCOMPLETE = Names(record_word_recall.Found(state=record_word_recall.INCOMPLETE))
 
 
 def find(root, texts, reads, seconds) -> Names:
+    started = time.monotonic()
+    return replace(_find(root, texts, reads, started, seconds), seconds=time.monotonic() - started)
+
+
+def _find(root, texts, reads, started, seconds) -> Names:
     if seconds <= 0:
         return INCOMPLETE
     if reads is None:
         from .collection_store import connection
 
         return INCOMPLETE if connection.store_path(root).exists() else Names()
-    until = time.monotonic() + seconds * record_word_recall.SHARE
     try:
         with reads.session(root) as session, row_name_index.snapshot(root, session.connection) as index:
             state = (record_word_recall.INCOMPLETE if index.behind else
                      record_word_recall.UNCOVERED if index.uncovered else record_word_recall.COMPLETE)
             if not index.current:
                 return Names(record_word_recall.Found(state=state))
-            stretches, cut = row_names.stretches(texts, index.stops)
+            stretches, cut = row_names.held_stretches(texts, index.stops, _asks(index.db, started + seconds * WALK_SHARE))
             if cut:
                 state = record_word_recall.INCOMPLETE
+            until = started + seconds * SHARE
             index.db.set_progress_handler(lambda: time.monotonic() >= until, 200)
             return _choose(root, session, index, stretches, until, state)
     except Exception:  # noqa: BLE001 - a missing lookup must not take the reply with it
         log.debug("could not finish looking up row names", exc_info=True)
         return INCOMPLETE
+
+
+def _asks(db, until):
+    """The question of `row_names.held_stretches`, put to the index until the time ends."""
+    db.set_progress_handler(lambda: time.monotonic() >= until, 200)
+
+    def ask(asked, nearest):
+        if time.monotonic() >= until:
+            return False
+        try:
+            found = db.execute(_NEAREST, (json.dumps(asked, ensure_ascii=False),)).fetchall()
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode != sqlite3.SQLITE_INTERRUPT:
+                raise
+            return False
+        nearest.update(zip(asked, chain.from_iterable(found), strict=True))
+        return True
+
+    return ask
 
 
 def _choose(root, session, index, stretches, until, state):
@@ -80,7 +113,7 @@ def _choose(root, session, index, stretches, until, state):
             if stems else frozenset())
     if rare is None:
         state = record_word_recall.INCOMPLETE
-    accepted, weak = [], ""
+    accepted, unproven = [], []
     for key, cid, name, flags, n in hits:
         for span in stretches[key]:
             if time.monotonic() >= until:
@@ -89,11 +122,13 @@ def _choose(root, session, index, stretches, until, state):
             if not strong and (not span.weak or not index.db.execute(
                     "SELECT 1 FROM names WHERE key=? AND collection=? AND field=? AND spelling=? LIMIT 1",
                     (key, cid, name, span.text)).fetchone()):
-                weak = weak or span.text
+                if span.likely:
+                    unproven.append(span)
                 continue
             counted = n > row_names.MAX_ROWS and flags == row_name_index.KEY_PART
             accepted.append((not strong, span, cid, name, key, n, counted))
     accepted.sort(key=lambda hit: (hit[0], hit[1].source, hit[1].start, -hit[1].end, hit[2], hit[3]))
+    weak = min(unproven, key=lambda span: (span.source, span.start, span.end)).text if unproven else ""
     # For stretches with the same start, the longest must be seen first.
     longest = set()
     ends = {}

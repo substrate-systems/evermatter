@@ -1,3 +1,7 @@
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+
 import pytest
 from test_collection_store_writer import CID  # noqa: F401
 from test_collection_store_writer import store as store
@@ -5,7 +9,7 @@ from test_record_memory_query_route import refusal, tool
 from test_records_title_lookup import TWIN, add, create, lookup  # noqa: F401
 from test_records_title_lookup import owner as owner
 
-from evermatter import row_name_index
+from evermatter import records_digest, row_name_index, row_name_recall
 from evermatter.collection_store import connection, runtime
 
 
@@ -13,6 +17,8 @@ from evermatter.collection_store import connection, runtime
 def books(store, monkeypatch):  # noqa: F811
     monkeypatch.setattr(connection, "store_path", lambda _: store.handle.path)
     monkeypatch.setattr(runtime, "admitted", lambda _: True)
+    settings = records_digest.settings_for
+    monkeypatch.setattr(records_digest, "settings_for", lambda root: replace(settings(root), deadline_s=60.0))
     create(store, CID, "Shelf", title_lookup=False, indexed=False)
     create(store, TWIN, "Volumes")
     return store
@@ -51,6 +57,65 @@ def test_behind_declared_answer_and_change_of_source_between_pages(books):
     result = refusal(books, "record_memory", action="find_title", title="The Glass Harbor",
                      limit=1, continuation=first["next_cursor"])
     assert result["code"] == "QUERY_CURSOR_STALE"
+
+
+def damage(root, table):
+    """Overwrite the first page of one table. Opening the index does not read it, so only a lookup meets the damage."""
+    path = row_name_index.sidecar_path(root)
+    with closing(sqlite3.connect(path)) as index:
+        index.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        size, = index.execute("PRAGMA page_size").fetchone()
+        page, = index.execute("SELECT rootpage FROM sqlite_schema WHERE name=?", (table,)).fetchone()
+    with path.open("r+b") as file:
+        file.seek((page - 1) * size)
+        file.write(b"\xff" * size)
+
+
+@pytest.mark.parametrize("table", ["counts", "names"])
+def test_a_damaged_index_leaves_the_declared_titles_and_one_pass_builds_it_again(books, monkeypatch, table):
+    add(books, TWIN, "First")
+    add(books, CID, "Second", "The Lantern's Hour")
+    assert row_name_index.run_pass(books.root)
+    damage(books.root, table)
+    asked = []
+    monkeypatch.setattr(row_name_index, "request_pass", asked.append)
+    found = lookup(books)
+    assert found["coverage"] == "partial" and [row["title"] for row in found["matches"]] == ["The Glass Harbor"]
+    assert "did not fully check" in found["summary"] and asked
+    missed = lookup(books, title="lanterns hour")
+    assert not missed["matches"] and "may still be stored" in missed["summary"]
+    assert row_name_index.run_pass(books.root)
+    with closing(sqlite3.connect(row_name_index.sidecar_path(books.root))) as index:
+        assert index.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    assert [row["title"] for row in lookup(books, title="lanterns hour")["matches"]] == ["The Lantern's Hour"]
+    assert lookup(books)["coverage"] == "complete"
+
+
+def test_a_recall_that_meets_the_damage_asks_for_a_new_index(books, monkeypatch):
+    add(books, CID, "Second", "The Quiet Lantern Hour")
+    assert row_name_index.run_pass(books.root)
+    damage(books.root, "counts")
+    asked = []
+    monkeypatch.setattr(row_name_index, "request_pass", asked.append)
+
+    def find():
+        with records_digest.open_reads(books.root) as reads:
+            return row_name_recall.find(books.root, ("", "the quiet lantern hour"), reads, 60)
+
+    assert find().found.state == "incomplete" and asked
+    assert row_name_index.run_pass(books.root)
+    assert find().groups
+
+
+def test_the_title_as_typed_goes_before_its_form_without_the_article(books):
+    for n in range(6):
+        add(books, CID, str(n), "Long Night")
+    add(books, CID, "own", "The Long Night")
+    assert row_name_index.run_pass(books.root)
+    result = lookup(books, title="The Long Night")
+    assert [row["title"] for row in result["matches"]] == ["The Long Night"] and "shared" not in result
+    assert "skips" not in result["summary"]
+    assert lookup(books, title="Long Night")["shared"][0]["rows"] == 7
 
 
 def test_a_shared_value_counts_by_field_and_gives_each_spelling(books):

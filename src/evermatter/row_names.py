@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 import unicodedata
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 from . import activation_conventions, bm25, text_scripts
 from .record_words import RUN_CHARACTERS_PER_WORD
@@ -25,7 +28,12 @@ def enabled() -> bool:
 
 
 def stopwords(root: Path) -> frozenset[str]:
-    return frozenset(fold(word) for word in activation_conventions.load_conventions(root).conventions.stopwords)
+    return _folded(frozenset(activation_conventions.load_conventions(root).conventions.stopwords))
+
+
+@lru_cache(maxsize=16)
+def _folded(words: frozenset[str]) -> frozenset[str]:
+    return frozenset(map(fold, words))
 
 
 def fold(text: str) -> str:
@@ -60,67 +68,177 @@ class Stretch:
     end: int
     text: str
     real: int
+    #: Written as a weak name must be: with a capital away from the start of a sentence, or as the whole text.
     weak: bool
+    #: Whether a weak name that finds no row here is still worth a title lookup. One common word in small letters is not.
+    likely: bool
 
 
-def _pieces(text: str):
-    """Keep offsets in the original spelling, including marks inside a word."""
-    start, run = None, False
-    for at, c in enumerate(text):
-        # nosemgrep: ep-lexical-intent -- apostrophe signs, punctuation and no words
-        if c in APOSTROPHES or unicodedata.category(c).startswith("M"):
-            continue
-        follows = text_scripts.is_scriptio_continua(c)
-        if start is not None and (run or follows or not c.isalnum()):
-            yield start, at, run
-            start = None
-        if start is None and c.isalnum():
-            start, run = at, follows
-    if start is not None:
-        yield start, len(text), run
+#: How the key of a piece joins the words before it: as further words, as the next character of one unspaced run, or only
+#: by keying the whole stretch, because a character there changes its neighbour.
+_WORDS, _RUN, _WHOLE = range(3)
 
 
-def stretches(texts: Sequence[str], stops: Collection[str]) -> tuple[dict[str, list[Stretch]], bool]:
-    """The lookup never joins the end of the focus to the start of the message."""
-    found: dict[str, list[Stretch]] = {}
-    left, cut = TURN_WORDS, False
-    for source, text in enumerate(texts):
-        pieces = []
-        run_size = 0
-        for start, end, run in _pieces(text):
-            run_size = run_size + 1 if run and pieces and pieces[-1][1] == start else int(run)
-            if not run or run_size % RUN_CHARACTERS_PER_WORD == 1:
-                if not left:
-                    cut = True
-                    break
-                left -= 1
-            # nosemgrep: ep-lexical-intent -- apostrophe signs, punctuation and no words
-            while end > start and text[end - 1] in APOSTROPHES:
-                end -= 1
-            pieces.append((start, end, run))
-        for i, (start, _, _) in enumerate(pieces):
-            before = text[pieces[i - 1][1]:start] if i else ""
-            initial = not i or any(c in ".!?。！？\n" for c in before)
-            size = real = run_size = 0
-            for j in range(i, len(pieces)):
-                at, end, run = pieces[j]
-                run_size = run_size + 1 if run and j > i and pieces[j - 1][1] == at else int(run)
-                if not run or run_size % RUN_CHARACTERS_PER_WORD == 1:
-                    size += 1
-                if size > MAX_WORDS:
-                    break
-                apostrophe = max((k for k in range(at, end) if text[k] in APOSTROPHES), default=at)
-                for last in ([apostrophe, end] if apostrophe > at else [end]):
-                    raw = text[start:last]
-                    variants = keys(raw, stops)
-                    if not variants or variants[0].replace(" ", "").isdecimal():
-                        continue
-                    weight = int(run_size % RUN_CHARACTERS_PER_WORD == 1) if run else int(fold(text[at:last]) not in stops)
-                    weak = (raw.lower() == raw.upper() or
-                            (any(c.isupper() for c in raw) and (not initial or (i == 0 and j + 1 == len(pieces) and not cut))))
-                    found.setdefault(variants[0], []).append(Stretch(source, start, last, raw, real + weight, weak))
-                real += int(run_size % RUN_CHARACTERS_PER_WORD == 1) if run else int(fold(text[at:end]) not in stops)
-    return found, cut
+class _Piece(NamedTuple):
+    """One spaced word, or one character of an unspaced run, with its marks: offsets in the original spelling."""
+
+    start: int
+    end: int
+    run: bool
+    #: None when the piece is too long for a key.
+    key: str | None
+    joins: int
+    #: Where its last apostrophe stands, 0 for none.
+    quote: int
+
+
+@lru_cache(maxsize=1)
+def _splitter() -> re.Pattern[str]:
+    signs = re.escape(APOSTROPHES)
+    more = signs + bm25._mark_class()
+    continua = text_scripts.continua_character_class()
+    # One apostrophe is a letter to Python. It goes on a piece and never starts one. The first form is the third for a
+    # plain word, which needs no look at each character.
+    return re.compile(f"[0-9A-Za-z]++(?![^\\x00-\\x7f]|[{signs}])|(?![{signs}])(?:(?P<run>(?=[{continua}])[^\\W_][{more}]*)"
+                      f"|[^\\W_](?:(?![{continua}])[^\\W_]|[{more}])*)")
+
+
+@lru_cache(maxsize=16384)
+def _form(found: str, run: bool) -> tuple[int, str | None, bool, int]:
+    """The length of one piece without the apostrophes at its end, its key, whether a piece that touches it can change
+    that key, and where its last apostrophe stands."""
+    if found.isascii() and found.isalnum() and len(found) <= MAX_CHARS:
+        return len(found), found.lower(), False, 0
+    raw = found.rstrip(APOSTROPHES)
+    quote = max(0, *(raw.rfind(sign) for sign in APOSTROPHES))
+    if len(raw) > MAX_CHARS:
+        return len(raw), None, True, quote
+    folded, key = fold(raw), next(iter(keys(raw, ())), "")
+    if not key or "\u1161" <= key[0] <= "\u11ff":
+        steady = False  # Such a second letter of a Hangul syllable takes the one before it in.
+    elif run:
+        steady = (key == folded and text_scripts.is_scriptio_continua(key[0])
+                  and len(bm25._scanner()[2].findall(key)) == 1)
+    else:
+        steady = not text_scripts.contains_scriptio_continua(folded)
+    return len(raw), key, not steady, quote
+
+
+def _pieces(text: str, left: int) -> tuple[list[_Piece], int, bool]:
+    """The pieces of the first `left` words of `text`, how many words are left after them, and whether that cut it."""
+    pieces: list[_Piece] = []
+    new = tuple.__new__  # A long text has many pieces, and the class's own constructor is slow.
+    end = size = 0
+    run_before = loose_before = False
+    for found in _splitter().finditer(text):
+        start, run = found.start(), found.lastindex is not None
+        size = size + 1 if run and pieces and end == start else int(run)
+        if not run or size % RUN_CHARACTERS_PER_WORD == 1:
+            if not left:
+                return pieces, 0, True
+            left -= 1
+        length, key, loose, quote = _form(found[0], run)
+        if not pieces or start == end + 1 and text[end] == " ":
+            joins = _WORDS
+        elif end == start or not (gap := text[end:start].translate(_REMOVE)):
+            joins = _WHOLE if loose or loose_before else _RUN if run and run_before else _WORDS
+        else:
+            joins = (_WORDS if gap.isascii() or len(gap) > MAX_CHARS or not any(c.isalnum() for c in fold(gap))
+                     else _WHOLE)
+        end, run_before, loose_before = start + length, run, loose
+        pieces.append(new(_Piece, (start, end, run, key, joins, quote and start + quote)))
+    return pieces, left, False
+
+
+def held_stretches(texts: Sequence[str], stops: Collection[str], ask: Callable[[list[str], dict[str, str]], bool],
+                   ) -> tuple[dict[str, list[Stretch]], bool]:
+    """The stretches of `texts` whose key an index holds, by key in the order of the text, and whether that is not all.
+
+    `ask` writes for each key the first key of the index that is not before it, and says whether it could answer all. The
+    walk takes a further word only while some key of the index begins with the words so far, so a long text costs few
+    questions. It never joins the end of one text to the start of the next.
+    """
+    read, whole, left, cut = [], [], TURN_WORDS, False
+    for text in texts:
+        pieces, left, short = _pieces(text, left)
+        cut = cut or short
+        read.append(pieces)
+        whole.append(not cut)
+    held: list[tuple[int, int, int, int, int, str]] = []
+    nearest: dict[str, str] = {}
+    # Each open stretch: its text, its first and last piece, its key, its size in words, the pieces of its last run, and
+    # the characters that its key holds of that run, 0 when they are unknown.
+    quoted = any(piece.quote for pieces in read for piece in pieces)
+    # Most pieces begin no key, so they are asked for first and open no stretch.
+    finished = ask(list({piece.key for pieces in read for piece in pieces if piece.key}), nearest)
+    begins = {key for key, found in nearest.items() if found.startswith(key)} | {None, ""}
+    level = [(source, at, at, piece.key, 1, int(piece.run), int(piece.run))
+             for source, pieces in enumerate(read) for at, piece in enumerate(pieces)
+             if piece.key in begins or piece.quote or at + 1 < len(pieces) and pieces[at + 1].joins == _WHOLE]
+    while level and finished:
+        wanted = dict.fromkeys([stretch[3] for stretch in level])
+        # A last word is also tried without what follows its last apostrophe.
+        shorter = [(source, first, last, quote, key) for source, first, last, *_ in level * quoted
+                   if (quote := read[source][last].quote)
+                   for key in keys(texts[source][read[source][first].start:quote], ())]
+        wanted.update((stretch[4], None) for stretch in shorter)
+        fresh = [key for key in wanted if key and key not in nearest]
+        finished = not fresh or ask(fresh, nearest)
+        held += [(source, read[source][first].start, quote, first, last, key)
+                 for source, first, last, quote, key in shorter if nearest.get(key) == key]
+        longer = []
+        for source, first, last, key, size, run, joined in level:
+            found = nearest.get(key, "") if key else ""
+            pieces = read[source]
+            if key and not found.startswith(key) and (last + 1 == len(pieces) or pieces[last + 1].joins != _WHOLE):
+                continue
+            if key and found == key:
+                held.append((source, pieces[first].start, pieces[last].end, first, last, key))
+            if last + 1 == len(pieces):
+                continue
+            start, end, runs, own, joins, _quote = pieces[last + 1]
+            # A run of one character is keyed by it, and a longer one by its pairs, so "ab" goes on from "a" without a space.
+            alone = joins == _RUN and joined < 2
+            if key and not alone and joins != _WHOLE and found != key and found[len(key)] != " ":
+                continue
+            run = int(runs) + (run if runs and pieces[last].end == start else 0)
+            size += not runs or run % RUN_CHARACTERS_PER_WORD == 1
+            begin = pieces[first].start
+            if size > MAX_WORDS or start - begin > MAX_CHARS:
+                continue
+            if own is None or end - begin > MAX_CHARS:
+                key, joined = None, int(runs)
+            elif joins == _WHOLE or joins == _RUN and not joined:
+                key, joined = next(iter(keys(texts[source][begin:end], ())), ""), 0
+            elif joins == _RUN:
+                key, joined = f"{key}{own}" if alone else f"{key} {pieces[last].key}{own}", joined + 1
+            else:
+                key, joined = f"{key} {own}" if key and own else key or own, int(runs)
+            longer.append((source, first, last + 1, key, size, run, joined))
+        level = longer
+    stretches: dict[str, list[Stretch]] = {}
+    for source, _start, end, first, last, key in sorted(held):
+        if not key.replace(" ", "").isdecimal():
+            stretches.setdefault(key, []).append(
+                _stretch(source, texts[source], read[source], first, last, end, stops, whole[source]))
+    return stretches, cut or not finished
+
+
+def _stretch(source: int, text: str, pieces: list[_Piece], first: int, last: int, end: int, stops: Collection[str],
+             whole: bool) -> Stretch:
+    real = run = 0
+    for at in range(first, last + 1):
+        piece = pieces[at]
+        run = int(piece.run) + (run if piece.run and at > first and pieces[at - 1].end == piece.start else 0)
+        real += (run % RUN_CHARACTERS_PER_WORD == 1 if piece.run
+                 else fold(text[piece.start:end if at == last else piece.end]) not in stops)
+    start = pieces[first].start
+    raw = text[start:end]
+    # nosemgrep: ep-lexical-intent -- the signs that end a sentence, and no words
+    initial = not first or any(c in ".!?。！？\n" for c in text[pieces[first - 1].end:start])
+    alone = not first and last + 1 == len(pieces) and whole
+    weak = raw.lower() == raw.upper() or any(c.isupper() for c in raw) and (not initial or alone)
+    return Stretch(source, start, end, raw, real, weak, real > 1 or weak or alone)
 
 
 @dataclass(frozen=True)

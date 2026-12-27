@@ -594,7 +594,8 @@ def _found_nothing_unfinished(packet: Mapping[str, Any], fired: frozenset[str], 
     )
 
 
-def weak_title(packet):
+def weak_title(packet: Mapping[str, Any]) -> str | None:
+    """The words of the message that look like a name in Records, when recall found nothing at all."""
     title = (packet.get("generation") or {}).get("weak_row_name")
     if title and not (found_leads(packet) or _found_rows(packet) or _found_rows(packet, served=False)
                       or _about_unshown(packet, _LIMIT_WORDS_UNSHOWN) or _records_without_room(packet)):
@@ -610,13 +611,14 @@ def _user_summary(
         return _abstained_summary(packet.get("abstention"), fired, empty_turn=empty_turn) + _agenda_line(packet)
     rows = " ".join(sentence.replace("<titles>", _join_names(titles)) for sentence, titles in (
         (_SUMMARY_ROWS, _found_rows(packet)), (_SUMMARY_ROWS_UNREAD, _found_rows(packet, served=False))) if titles)
+    if unfinished and not rows:
+        # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches". It stands
+        # before a sentence on names in Records, which is about one part of what was not searched.
+        return _SUMMARY_UNFINISHED + _agenda_line(packet)
     if weak_title(packet):
         return _SUMMARY_WEAK_NAME + _agenda_line(packet)
     if not rows and not found_leads(packet) and "names_unchecked" in fired and "words_unshown" not in fired:
         return _LIMIT_NAMES_UNCHECKED + _agenda_line(packet)
-    if unfinished and not rows:
-        # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
-        return _SUMMARY_UNFINISHED + _agenda_line(packet)
 
     leads = _leads(packet)
     if leads:
@@ -705,6 +707,8 @@ def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     if unfinished:
         read_next_action.attach_unfinished(packet, found_rows=bool(
             _found_rows(packet) or _found_rows(packet, served=False) or _about_unshown(packet, _LIMIT_WORDS_UNSHOWN)))
+    elif title := weak_title(packet):
+        read_next_action.attach_title(packet, title)
     if PARSER_PASS_LANE in (packet.get("degraded") or ()):
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
     # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.

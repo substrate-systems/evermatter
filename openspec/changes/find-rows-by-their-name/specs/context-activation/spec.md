@@ -36,7 +36,7 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 
 ### Requirement: A weak name counts only as it is written
 
-A name is strong when it has three words that are no stopwords, or two of which one is uncommon in the vault. Every other name is weak, and SHALL find its row only when the turn writes it exactly as the row does, with a capital letter, and not at the start of a sentence. A turn or focus that is only the name SHALL pass at its start. Neither is tested in a script without capitals. When only these tests fail and recall found nothing else, the next step SHALL be the title lookup.
+A name is strong when it has three words that are no stopwords, or two of which one is uncommon in the vault. Every other name is weak, and SHALL find its row only when the turn writes it exactly as the row does, with a capital letter, and not at the start of a sentence. A turn or focus that is only the name SHALL pass at its start. Neither is tested in a script without capitals.
 
 #### Scenario: A title that is also a verb
 
@@ -53,15 +53,29 @@ A name is strong when it has three words that are no stopwords, or two of which 
 - **WHEN** the turn is "Quillmere?", or the caller's focus is "Quillmere", and a row has that title
 - **THEN** recall serves the row
 
-#### Scenario: The name in small letters
-
-- **WHEN** the turn is "have we watched quillmere?", a row is titled "Quillmere", and recall finds nothing else
-- **THEN** the next step names the title lookup, and the reply does not say that nothing matches
-
 #### Scenario: A title of common words
 
 - **WHEN** a row is titled "Two Weeks" and the turn says "back in two weeks"
 - **THEN** the name brings no row
+
+### Requirement: A likely weak name points at the title lookup
+
+When only the tests of a weak name fail and recall found nothing else, the reply SHALL name the title lookup in place of a plain search step, with the search as the second try. It SHALL replace no other step. A weak name of one word SHALL do so only when the turn writes it with a capital inside a sentence, or holds nothing but that name.
+
+#### Scenario: An everyday word in small letters
+
+- **WHEN** the turn is "is the shop open?", a row is titled "Open", and recall finds nothing else
+- **THEN** the reply and its next step are the same as without that row
+
+#### Scenario: The message is only the name in small letters
+
+- **WHEN** the turn is "quillmere?", a row is titled "Quillmere", recall finds nothing else, and its next step would be the search
+- **THEN** the next step names the title lookup and then the search, and the reply does not say that nothing matches
+
+#### Scenario: Recall offers the owner's skills
+
+- **WHEN** the turn is "quillmere?" and the next step is the check of the owner's skills
+- **THEN** that step stays
 
 ### Requirement: A row found by name comes first and stays bounded
 
@@ -84,12 +98,22 @@ A row found by its name SHALL come before rows that are only new, and after thos
 
 ### Requirement: Recall says when names were not checked
 
-When the lookup of names was cut by time or left out, or its index has not read a commit yet, `limits` SHALL say that names in Records were not checked in full. For a collection that the index never covers, `limits` SHALL say so when recall found nothing. The reply SHALL then not say that memory holds nothing on the subject.
+When the lookup of names was cut by time or left out, or its index has not read a commit yet, `limits` SHALL say that names in Records were not checked in full. For a collection that the index never covers, `limits` SHALL say so when recall found nothing. The reply SHALL then not say that memory holds nothing on the subject. A recall that ran out of time SHALL say that first.
 
 #### Scenario: The index is behind
 
 - **WHEN** a commit has changed rows that the index has not read
 - **THEN** `limits` says that names in some Records were not checked, and gives the call that checks
+
+#### Scenario: The recall ran out of time
+
+- **WHEN** a recall ran out of time, found nothing, and did not check the names in full
+- **THEN** its first sentence says that the search did not finish, and `limits` names the unchecked names
+
+#### Scenario: The name stands in a long message
+
+- **WHEN** a turn has more than 512 words, or its lookup ran out of time, and a name was found before that
+- **THEN** recall serves the row, and `limits` says that names were not checked in full
 
 #### Scenario: One collection is kept in files
 

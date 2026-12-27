@@ -34,6 +34,11 @@
 - **WHEN** a row was just saved in a collection with a declared title index, and the index of names has not read it yet
 - **THEN** the lookup returns the row with its declared details
 
+#### Scenario: A title whose form without the article is shared
+
+- **WHEN** six rows hold "Long Night", one row holds "The Long Night", and the owner looks up "The Long Night"
+- **THEN** the reply returns that one row
+
 #### Scenario: Many rows hold the value
 
 - **WHEN** more than five rows hold the value in a field that is neither key nor declared title
@@ -67,6 +72,11 @@ The lookup SHALL prove collection-wide row admission before seeking titles, inde
 
 - **WHEN** the unrestricted owner looks up "the lanterns hour", the declared index holds "The Lantern's Hour", and the index of names has not read the last commit
 - **THEN** the reply reports partial coverage, says that the title can still be stored, and advises to try again
+
+#### Scenario: The index of names is damaged
+
+- **WHEN** a lookup of the unrestricted owner meets a damaged page of the index of names
+- **THEN** the same request answers from the declared title indexes and reports the rest as not fully checked, and after one pass the index is whole again
 
 #### Scenario: The named collection does not exist or is withheld
 

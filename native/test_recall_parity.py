@@ -1066,16 +1066,15 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
     assert len(public) >= 6 and any(not turn.isascii() for turn in public)
     glued = ("\u6e2f\u53e3\u7ba1\u7406\u5c40 hours", "harbor\u306e\u6f6e\u4f4d")
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
-    # A message with more words than the lookup of row names reads is Python's too: it says that it did not read all.
-    long = tuple(turn for turn in public if len(turn.split()) > row_names.TURN_WORDS)
-    assert long
-    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), (*long, *glued),
+    # One has more words than the lookup of row names reads. Both engines answer it and say that they did not read all.
+    assert any(len(turn.split()) > row_names.TURN_WORDS for turn in public)
+    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
                steps=fixtures.steps("open", fixtures.NESTED))
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_row_names_hand_the_turn_to_python_even_when_only_a_count_is_due(
-    vault_root, engine, tmp_path, packets, register,  # noqa: F811
+    vault_root, engine, tmp_path, packets, register, monkeypatch,  # noqa: F811
 ):
     manifest = ledger("Visits", "", "a4").replace("[night]", "[keeper, night]").replace(
         "keeper: {type: string}", "keeper: {type: string, required: true}")
@@ -1085,13 +1084,20 @@ def test_row_names_hand_the_turn_to_python_even_when_only_a_count_is_due(
     turns = ["what about North Quay Inn?", "have we watched Quillmere?"]
 
     async def misses(client, engine_client):
-        turn = "have we watched quillmere?"
-        packets.clear()
-        await client.call_tool(*public_call("recall_context", {"turn": turn}))
-        weak = await answered(engine_client, vault_root, turn)
-        assert weak.status == "served", weak.reason
-        assert weak.reply["next_action"]["args"]["title"] == "quillmere"
-        assert weak.reply["next_action"] == packets[-1]["packet"]["next_action"]
+        # A weak name, first with the catalogue that asks for its own step, then without one. An everyday word in small
+        # letters changes nothing, and neither does a capital that only the start of the sentence gives.
+        for catalogue, turn, title in (("on", "quillmere?", None), ("off", "quillmere?", "quillmere"),
+                                       ("off", "what about QUILLMERE?", "QUILLMERE"),
+                                       ("off", "have we watched quillmere?", None), ("off", "Quillmere was busy.", None)):
+            monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", catalogue)
+            packets.clear()
+            await client.call_tool(*public_call("recall_context", {"turn": turn}))
+            weak = await answered(engine_client, vault_root, turn)
+            assert weak.status == "served", (catalogue, turn, weak.reason)
+            expected = packets[-1]["packet"]
+            assert (weak.reply["next_action"].get("args") or {}).get("title") == title, (catalogue, turn)
+            assert [weak.reply.get(name) for name in ("next_action", "user_summary", "limits")] == [
+                expected.get(name) for name in ("next_action", "user_summary", "limits")], (catalogue, turn)
         ordinary = await answered(engine_client, vault_root, "unrelated")
         assert ordinary.status == "served", ordinary.reason
         assert "title" not in ordinary.reply.get("next_action", {}).get("args", {})
