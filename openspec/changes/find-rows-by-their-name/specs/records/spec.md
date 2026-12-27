@@ -24,6 +24,11 @@
 - **WHEN** the unrestricted owner looks up "1984", or a stored title of twelve words
 - **THEN** the reply returns the row that holds it
 
+#### Scenario: A declared title made of signs
+
+- **WHEN** the unrestricted owner looks up "!!!", and a collection with a declared title index stores it
+- **THEN** the lookup returns the row, as it does without the index of names
+
 #### Scenario: A title is looked up right after its save
 
 - **WHEN** a row was just saved in a collection with a declared title index, and the index of names has not read it yet
@@ -46,7 +51,7 @@
 
 ### Requirement: Exact-title lookup reports admitted coverage
 
-The lookup SHALL prove collection-wide row admission before seeking titles, independently of current rows or holds. Coverage SHALL distinguish complete, partial and unavailable reads of the visible native Records collections. One that neither a readable title declaration nor the current index of names covers, or that is stored as files, counts as not checked. A reply that a retry cannot change SHALL name the change that would. Ownership intake SHALL be bounded before manifest bodies are read.
+The lookup SHALL prove collection-wide row admission before seeking titles, independently of current rows or holds. Coverage SHALL distinguish complete, partial and unavailable reads of the visible native Records collections. Not fully checked is one stored as files, for the owner one that the current index of names does not cover, and for others one without a readable declaration. A reply that a retry cannot change SHALL name the change that would. Ownership intake SHALL be bounded before manifest bodies are read.
 
 #### Scenario: A visible collection has mixed row access
 
@@ -57,6 +62,11 @@ The lookup SHALL prove collection-wide row admission before seeking titles, inde
 
 - **WHEN** a visible native Records collection has no title declaration, and the index of row names does not answer for this caller
 - **THEN** the reply reports partial coverage and the number of collections not set up, or, when no collection is set up, names the declaration that would set one up
+
+#### Scenario: The index of names is behind in a declared collection
+
+- **WHEN** the unrestricted owner looks up "the lanterns hour", the declared index holds "The Lantern's Hour", and the index of names has not read the last commit
+- **THEN** the reply reports partial coverage, says that the title can still be stored, and advises to try again
 
 #### Scenario: The named collection does not exist or is withheld
 

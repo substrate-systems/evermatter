@@ -2,7 +2,7 @@
 
 ### Requirement: Recall finds a Records row by its whole name
 
-For the unrestricted owner, recall SHALL serve the current rows whose whole name stands in the turn or the caller's focus, whatever else the turn reached. A name is a short text value that is part of the key or the declared title, or that at most five rows of the collection hold in one field. Its words SHALL stand together and in order, apart from letter case, accents, apostrophes and leading stopwords.
+For the unrestricted owner, recall SHALL serve the current rows whose whole name stands in the turn or the caller's focus, before any that it reached in another way than by the collection's name. A name is a short text value that is the whole key or the declared title, or that at most five rows of the collection hold in one field. Its words SHALL stand together and in order, apart from letter case, accents, apostrophes and leading stopwords.
 
 #### Scenario: A row is named in a question about it
 
@@ -19,6 +19,11 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 - **WHEN** forty rows hold the same city in a field that is neither key nor declared title, and the turn names that city
 - **THEN** the city brings none of them as a row found by name
 
+#### Scenario: One title in many rows of a log
+
+- **WHEN** the key is a title and a date, and twelve rows hold the title that the turn says
+- **THEN** recall gives the collection, the count and the call that lists the twelve rows, and serves none of them as found by name
+
 #### Scenario: A mark inside the name
 
 - **WHEN** a row is named "Dr. Quill's Clinic" and the turn is "when was I last at dr quills clinic"
@@ -31,7 +36,7 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 
 ### Requirement: A weak name counts only as it is written
 
-A name is strong when it has three words that are no stopwords, or two of which one is uncommon in the vault. Every other name is weak, and SHALL find its row only when the turn writes it exactly as the row does, with a capital letter where the script has capitals, and not at the start of a sentence.
+A name is strong when it has three words that are no stopwords, or two of which one is uncommon in the vault. Every other name is weak, and SHALL find its row only when the turn writes it exactly as the row does, with a capital letter, and not at the start of a sentence. A turn or focus that is only the name SHALL pass at its start. Neither is tested in a script without capitals. When only these tests fail and recall found nothing else, the next step SHALL be the title lookup.
 
 #### Scenario: A title that is also a verb
 
@@ -43,6 +48,16 @@ A name is strong when it has three words that are no stopwords, or two of which 
 - **WHEN** the turn is "have we watched Quillmere?" and a row has that title
 - **THEN** recall serves the row
 
+#### Scenario: The message is only the name
+
+- **WHEN** the turn is "Quillmere?", or the caller's focus is "Quillmere", and a row has that title
+- **THEN** recall serves the row
+
+#### Scenario: The name in small letters
+
+- **WHEN** the turn is "have we watched quillmere?", a row is titled "Quillmere", and recall finds nothing else
+- **THEN** the next step names the title lookup, and the reply does not say that nothing matches
+
 #### Scenario: A title of common words
 
 - **WHEN** a row is titled "Two Weeks" and the turn says "back in two weeks"
@@ -50,12 +65,17 @@ A name is strong when it has three words that are no stopwords, or two of which 
 
 ### Requirement: A row found by name comes first and stays bounded
 
-A row found by its name SHALL come before rows that recall serves only for being new, and after those of a collection that the turn named. Recall SHALL serve at most five rows for one name and at most three collections found by name, and SHALL give the count and the `query_records` call for the rest. When a reply has no room for the rows, it SHALL keep the collection's title and that call before any lead that shares only words with the turn, and name the call as the next step.
+A row found by its name SHALL come before rows that are only new, and after those of another collection that the turn named. Recall SHALL serve at most five rows for one name and three collections found by name, with the count and the `query_records` call for the rest. When a reply has no room for the rows, it SHALL keep the collection's title and that call before any lead that shares only words with the turn. That call SHALL be the next step unless a move that ranks above it applies.
 
 #### Scenario: Many rows share a name
 
 - **WHEN** 40 rows hold the name that the turn says
 - **THEN** the entry serves five and names the call that lists all 40
+
+#### Scenario: The turn names the collection and the row
+
+- **WHEN** the turn names both, and five newer rows are in the same collection
+- **THEN** the row found by name comes first
 
 #### Scenario: A small reply
 
@@ -78,7 +98,7 @@ When the lookup of names was cut by time or left out, or its index has not read 
 
 ### Requirement: The setting for row names is on by default
 
-`EVERMATTER_RECALL_ROW_NAMES` SHALL be on unless it is set to `off`. With `off`, recall and title lookup SHALL answer as they do without this capability. An engine that cannot serve a row found by name SHALL hand that recall to one that can.
+`EVERMATTER_RECALL_ROW_NAMES` SHALL be on unless it is set to `off`. With `off`, recall and title lookup SHALL answer as they do without this capability. An engine that cannot serve a row found by name SHALL hand that recall to one that can. Only where the client's wait is measured to be too short for that SHALL it keep its reply and name the title lookup as the next step.
 
 #### Scenario: The setting was off for a while
 

@@ -33,6 +33,6 @@ What closing `fold-record-title-lookup` gives up: restricted callers keep the ti
 What still misses, and is out of scope:
 
 - a name in another inflection or language, or a shortened name ("Lantern" for "The Lantern's Hour");
-- a name of one word, or of common words only, that the turn does not write as the row does. The title lookup finds it;
+- a name of one word, or of common words only, that the turn writes in another way than the row, or that opens a longer sentence. The title lookup finds it, and the reply names it when recall found nothing else;
 - names of more than eight words in recall, and names inside long text;
-- collections kept in files, and recall for restricted callers.
+- collections kept in files or derived from other data, and recall for restricted callers.
