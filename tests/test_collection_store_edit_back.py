@@ -2426,14 +2426,12 @@ X3_LOG = "Knowledge Base/Records/Health/X3/Training Log.md"
 @pytest.fixture
 def served_log(env, capsys, monkeypatch):
     """A migrated vault whose X3 log has a BOM, CRLF lines and a section after its own, served."""
-    from record_fixtures import copy_x3_fixture
+    from record_fixtures import copy_x3_fixture, init_vault_without_lists
     from test_collection_store_migration import migrate, stop_writer
-
-    from evermatter.init import init_vault
 
     monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 0.3)
     root = env
-    init_vault(root)
+    init_vault_without_lists(root)
     copy_x3_fixture(root)
     log = root / X3_LOG
     log.write_bytes(b"\xef\xbb\xbf" + log.read_bytes().replace(b"\n", b"\r\n"))
