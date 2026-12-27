@@ -347,6 +347,20 @@ def test_targeted_paths_keep_parser_and_precedence_without_building_a_resolver(t
         assert canonical == raw
 
 
+def test_a_targeted_miss_that_ends_in_md_builds_no_index(tmp_path, monkeypatch):
+    titled = WikilinkResolver.from_entries(tmp_path, [("Knowledge Base/Notes/shoal-map.md", "Notes/tides.md")])
+
+    def unnecessary_resolver(*_args, **_kwargs):
+        pytest.fail("a targeted lookup built a title index")
+
+    monkeypatch.setattr("evermatter.vault.WikilinkResolver", unnecessary_resolver)
+    missing, warning = normalize_wikilink("Notes/tides.md", tmp_path, targeted_namespace_contains=lambda _key: False)
+    assert missing == "Notes/tides" and warning
+    assert normalize_wikilink(
+        "Notes/tides.md", tmp_path, targeted_namespace_contains=lambda _key: False, resolver_factory=lambda: titled,
+    ) == ("Knowledge Base/Notes/shoal-map", None)
+
+
 def test_targeted_normalization_keeps_bare_name_ambiguity_and_title_lookup(tmp_path):
     resolver = WikilinkResolver.from_entries(tmp_path, [
         ("Knowledge Base/Notes/one.md", "Canonical title"),

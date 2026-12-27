@@ -1793,6 +1793,19 @@ def test_page_reads_show_both_ends_of_stored_links(served, writer):  # noqa: F81
         assert "stored_links_unchecked" not in reply
 
 
+def test_a_failed_link_lookup_does_not_break_the_page_read(served, monkeypatch):  # noqa: F811
+    from evermatter import unit_edges
+
+    def broken(*_args, **_kwargs):
+        raise AssertionError("an invented fault")
+
+    monkeypatch.setattr(unit_edges, "page_links", broken)
+    with library_scope():
+        reply = commands.op_read_memory(served, path=SIGNAL)
+    assert reply["body"]
+    assert reply["stored_links_unchecked"] == unit_edges.PAGE_LINKS_UNCHECKED
+
+
 def test_inbound_keeps_stored_links_apart_from_written_links(served, writer):  # noqa: F811
     _claim_with_stored_links(served, writer, 1)
     target = "Knowledge Base/Notes/Observations/Pier 00.md"

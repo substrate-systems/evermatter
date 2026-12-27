@@ -10203,9 +10203,13 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         ):
             from . import unit_edges
 
-            stored = unit_edges.page_links(
-                vault_root, (result["path"],), follow_corrections=options.get("follow_corrections", True),
-            ).fields()
+            try:
+                stored = unit_edges.page_links(
+                    vault_root, (result["path"],), follow_corrections=options.get("follow_corrections", True),
+                ).fields()
+            except Exception:  # noqa: BLE001 - links never break a page read; the read says that they are not checked
+                log.debug("page links: page read links unavailable", exc_info=True)
+                stored = {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
             if stored:
                 with_links = {}
                 for key, value in result.items():

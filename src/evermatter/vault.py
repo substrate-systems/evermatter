@@ -12765,12 +12765,13 @@ def _normalize_wikilink(
             return _selected([found_candidate], "obsidian rule")
 
     if typed.endswith(".md"):
-        # A shown title may itself end in .md. Every existing resolution wins first.
-        if resolver is None:
-            resolver = resolver_factory() if resolver_factory is not None else WikilinkResolver(vault_root)
-        titled = _stage_candidates(resolver, contains, "title", title_key(typed), visible=visible)
-        if titled:
-            return _selected(titled, "title")
+        # A shown title may itself end in .md. Every existing resolution wins first. Only a targeted caller comes here
+        # without a resolver: one that gave no factory either asked for its path alone, so no index is built for it.
+        titles = resolver_factory() if resolver is None and resolver_factory is not None else resolver
+        if titles is not None:
+            titled = _stage_candidates(titles, contains, "title", title_key(typed), visible=visible)
+            if titled:
+                return _selected(titled, "title")
 
     # Unresolvable — forward reference or genuinely missing target. Return
     # a sensible fallback canonical form so callers can use the result
