@@ -4599,8 +4599,9 @@ def run_child(
                 log.info("media worker: deferred %s after model admission refusal", job.binary_path)
                 return _TRANSIENT_EXIT_CODE
             except asr_runtime.ASRExceedsGpu as exc:
-                if not worker.publish_exceeds_gpu(job, str(exc)):
-                    fail(job, str(exc))
+                error = f"{type(exc).__name__}: {exc}"
+                if not worker.publish_exceeds_gpu(job, error):
+                    fail(job, error)
                 if not needs_room:
                     store.clear_gpu_wait()
                 log.warning("media worker: %s does not fit on the GPU: %s", job.binary_path.name, exc)

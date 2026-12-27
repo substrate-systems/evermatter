@@ -2592,9 +2592,9 @@ def _scan_pages(
     return _scan_directory(vault_root, managed_root(Path(vault_root)), between=between)
 
 
-def ids_in_unreadable_headers(vault_root: Path, ids: Iterable[str]) -> set[str]:
-    """Those of `ids` that stand on an identity line of a page whose identity cannot be read now, as while
-    a person edits its header. A page that only cites an id does not count.
+def ids_still_stated(vault_root: Path, ids: Iterable[str]) -> set[str]:
+    """Those of `ids` that a page outside the trash holds now, or states on an identity line of a header that cannot be
+    read, as while a person edits it. A page that only cites an id does not count.
 
     Raises OSError when the vault cannot be read whole: a folder that cannot be listed, a page whose bytes cannot be
     read, or no page at all, as while its disk is not mounted. Each may hide any id. Only an empty mount point below
@@ -2621,6 +2621,8 @@ def ids_in_unreadable_headers(vault_root: Path, ids: Iterable[str]) -> set[str]:
             continue
         pages += 1
         if row[4] == "valid":
+            if row[1] in lines and not reserved_paths.classify_logical(row[0]).blocked:
+                found.add(row[1])
             continue
         if raw is None:
             raise OSError(f"cannot read {row[0]}")

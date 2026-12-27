@@ -251,15 +251,17 @@ def set_entity(
     name: str,
     entity: str | None,
     *,
+    only_from: str | None = None,
     vault_root: Path | None = None,
 ) -> bool:
-    """Set the profile's `entity` ref, or remove it with None; False when no profile has the name.
+    """Set the profile's `entity` ref, or remove it with None; False when no profile has the name, or when
+    `only_from` is given and the profile links to another page by now.
 
     The caller checks the page (`speaker_links.link`); the store keeps only the ref.
     """
     store = _read_store(path, vault_root=vault_root)
     rec = store.get(name)
-    if not isinstance(rec, dict):
+    if not isinstance(rec, dict) or (only_from is not None and rec.get("entity") != only_from):
         return False
     if entity is None:
         rec.pop("entity", None)

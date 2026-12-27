@@ -3979,6 +3979,8 @@ def test_a_recording_that_needs_more_than_the_whole_gpu_fails_with_its_reason_an
     shown = _parsed_frontmatter(page)  # the page says so too, not only the queue
     assert shown["processing_state"] == "failed" and "8000 MiB in total" in shown["processing_error"]
     assert "EVERMATTER_ASR_DEVICE" in page.read_text(encoding="utf-8")
+    [listed] = media_jobs.status(vault)["jobs"]
+    assert "EVERMATTER_ASR_DEVICE" in listed["next_action"]
     assert media_jobs.status(vault)["gpu_wait"] is None
 
     gpu["sequential_fits"] = True

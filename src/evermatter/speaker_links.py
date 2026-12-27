@@ -141,10 +141,12 @@ def refs_gone(vault_root: Path, refs: Sequence[str]) -> frozenset[str]:
             if all(reserved_paths.classify_logical(path).blocked for path in owners.get(memory_id, ()))
         }
         if gone:
-            stated = memory_refs.ids_in_unreadable_headers(vault_root, set(gone.values()))
+            stated = memory_refs.ids_still_stated(vault_root, set(gone.values()))
             gone = {ref: memory_id for ref, memory_id in gone.items() if memory_id not in stated}
-    except (cli_ops.OpError, memory_refs.ReferenceError, OSError, ValueError, RuntimeError):
-        return frozenset()  # an unread census proves nothing gone
+    except (cli_ops.OpError, memory_refs.ReferenceError, OSError, ValueError, RuntimeError) as error:
+        # An unread census proves nothing gone. Say so: until it succeeds, prints of removed recordings stay.
+        log.warning("voice profiles: nothing is removed, because the vault cannot be read whole (%s)", type(error).__name__)
+        return frozenset()
     return frozenset(gone)
 
 
@@ -155,7 +157,7 @@ def drop_gone(vault_root: Path) -> list[str]:
     links = voice_profiles.entities(store, vault_root=vault_root)
     gone = refs_gone(vault_root, list(links.values()))
     for name, ref in links.items():
-        if ref in gone and voice_profiles.set_entity(store, name, None, vault_root=vault_root):
+        if ref in gone and voice_profiles.set_entity(store, name, None, only_from=ref, vault_root=vault_root):
             dropped.append(name)
     if dropped:
         log.info("voice profiles: dropped %d link(s) to removed pages", len(dropped))

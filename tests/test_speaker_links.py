@@ -170,6 +170,34 @@ def test_a_folder_that_cannot_be_listed_keeps_the_link(vault: Path) -> None:
     assert _link(vault, store) == linked
 
 
+def test_a_page_that_the_first_scan_missed_keeps_the_link(vault: Path, monkeypatch) -> None:
+    """Catches a link deleted because the page's disk came back between the two scans, or its index lagged."""
+    _recording(vault, TIMED)
+    store, path = _linked(vault)
+    linked = _link(vault, store)
+    monkeypatch.setattr(speaker_links.memory_refs, "paths_for_ids_read_only", lambda *_args: {})
+
+    assert speaker_links.drop_gone(vault) == [] and _link(vault, store) == linked
+
+    trashed = vault / "Knowledge Base" / "_trash" / "person.md"
+    trashed.parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).rename(trashed)
+    assert speaker_links.drop_gone(vault) == ["Alice"]
+
+
+def test_a_link_made_during_the_scan_stays(vault: Path, monkeypatch) -> None:
+    """Catches the removal of a link that the person changed to another page meanwhile."""
+    store, _path = _linked(vault)
+    other = "evermatter://memory/6d1c8f52-0a51-4c2e-9a37-2f0d1f6a7b11"
+
+    def gone(_root: Path, refs: list[str]) -> frozenset[str]:
+        voice_profiles.set_entity(store, "Alice", other, vault_root=vault)
+        return frozenset(refs)
+
+    monkeypatch.setattr(speaker_links, "refs_gone", gone)
+    assert speaker_links.drop_gone(vault) == [] and _link(vault, store) == other
+
+
 @pytest.mark.parametrize("ceiling", [0, 1, 4])
 def test_a_speaker_filter_confirms_no_name_of_a_page_the_caller_may_not_see(vault: Path, ceiling: int) -> None:
     """Catches a restricted caller that learns a person's name or alias by guessing it as a speaker."""

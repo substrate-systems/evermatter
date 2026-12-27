@@ -35,7 +35,12 @@ from . import (
     speech_tracks,
 )
 from .asr_facts import AsrFacts
-from .asr_runtime import COMPUTE_RUNTIME_MARKERS, is_compute_runtime_failure
+from .asr_runtime import (
+    COMPUTE_RUNTIME_MARKERS,
+    EXCEEDS_GPU_ACTION,
+    ASRExceedsGpu,
+    is_compute_runtime_failure,
+)
 from .capture_metadata import CaptureFacts
 from .ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts, OcrWords
 from .vault import excluded_path, parse_frontmatter
@@ -4515,6 +4520,8 @@ def _status_job(row: Any) -> dict[str, Any]:
         actions[FAILED] = (
             "repair the CUDA/cuBLAS/cuDNN runtime or explicitly select bounded CPU, then retry"
         )
+    if state == FAILED and error and error.startswith(f"{ASRExceedsGpu.__name__}:"):
+        actions[FAILED] = EXCEEDS_GPU_ACTION
     reason = row["blocked_reason"] if state == BLOCKED else None
     if _presents_as_waiting(state, reason):
         # The tenant sees only that the job waits; doctor reports the reason.
