@@ -1343,7 +1343,7 @@ class EmbeddingIndex:
     """
 
     DISK_BLOCK_ROWS = 2048
-    PAIRWISE_BLOCK_ROWS = 256
+    PAIRWISE_BLOCK_ROWS = 2048
 
     def __init__(self, vault_root: Path, *, path: Path | None = None):
         self.vault_root = vault_root
@@ -3883,7 +3883,12 @@ class EmbeddingIndex:
     def pairwise_current_chunks(
         self, wanted: dict[str, list[str]],
     ) -> tuple[dict[frozenset[str], float], set[str]]:
-        """Exact selected-parent coverage and blocked cosine maxima, no corpus cache."""
+        """The best cosine between each two of `wanted`'s pages, and the pages whose stored rows are its exact chunks.
+
+        One read transaction, by primary key, that touches only these pages' rows and keeps nothing. A page of any
+        length counts with every chunk: vectors are held for two groups of `PAIRWISE_BLOCK_ROWS` rows at a time, and
+        pages that fit one group together are read once.
+        """
         if not self.path.exists():
             return {}, set()
         conn = self._connect()
@@ -3906,27 +3911,41 @@ class EmbeddingIndex:
                 if exact and count == len(chunks) and count:
                     covered.add(path)
 
-            def blocks(path: str):
-                cursor = conn.execute(
-                    "SELECT vector FROM chunks WHERE file_path=? ORDER BY chunk_idx", (path,),
-                )
-                while rows := cursor.fetchmany(self.PAIRWISE_BLOCK_ROWS):
-                    matrix = np.empty((len(rows), width), dtype=np.float32)
-                    for n, (blob,) in enumerate(rows):
-                        matrix[n] = np.frombuffer(blob, dtype=np.float32)
-                    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-                    matrix /= np.maximum(norms, 1e-12)
-                    yield matrix
+            # Each part is a run of one page's rows; the parts keep the pages' order, also from group to group.
+            groups: list[list[tuple[str, int, int]]] = []
+            held = self.PAIRWISE_BLOCK_ROWS
+            for path in sorted(covered) if len(covered) > 1 else ():
+                for start in range(0, len(wanted[path]), self.PAIRWISE_BLOCK_ROWS):
+                    stop = min(start + self.PAIRWISE_BLOCK_ROWS, len(wanted[path]))
+                    if held + stop - start > self.PAIRWISE_BLOCK_ROWS:
+                        groups.append([])
+                        held = 0
+                    groups[-1].append((path, start, stop))
+                    held += stop - start
+
+            def load(group: list[tuple[str, int, int]]) -> list[tuple[str, np.ndarray]]:
+                parts = []
+                for path, start, stop in group:
+                    matrix = np.empty((stop - start, width), dtype=np.float32)
+                    for row, (blob,) in enumerate(conn.execute(
+                        "SELECT vector FROM chunks WHERE file_path=? AND chunk_idx>=? AND chunk_idx<? "
+                        "ORDER BY chunk_idx", (path, start, stop),
+                    )):
+                        matrix[row] = np.frombuffer(blob, dtype=np.float32)
+                    matrix /= np.maximum(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-12)
+                    parts.append((path, matrix))
+                return parts
 
             best: dict[frozenset[str], float] = {}
-            names = sorted(covered)
-            for n, a in enumerate(names):
-                for b in names[n + 1:]:
-                    maximum = -np.inf
-                    for first in blocks(a):
-                        for second in blocks(b):
-                            maximum = np.maximum(maximum, (first @ second.T).max())
-                    best[frozenset((a, b))] = float(maximum)
+            for at, group in enumerate(groups):
+                first = load(group)
+                for other in groups[at:]:
+                    second = first if other is group else load(other)
+                    for a, left in first:
+                        for b, right in second:
+                            if a < b:
+                                pair = frozenset((a, b))
+                                best[pair] = float(np.maximum(best.get(pair, -np.inf), (left @ right.T).max()))
             return best, covered
         finally:
             conn.rollback()

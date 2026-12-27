@@ -1128,8 +1128,11 @@ def pairwise_best_cosine_from_sidecar(
     contributes no pairs and is absent from the returned covered set, and is
     never encoded here. Returns `({}, set())` when embeddings are disabled or
     the sidecar is unavailable, the same no-op contract as the encoding sweep.
-    In a managed runtime it raises `recall_space.CorpusMatrixCold` while the
-    corpus matrix loads in the background, and the pack reports that.
+
+    Every process reads only these pages' rows, by key. None loads the whole
+    corpus matrix for a handful of pages, and none waits for one that loads:
+    the read door's process has a memory limit that the matrix of a large vault
+    exceeds.
     """
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         return {}, set()
@@ -1137,58 +1140,18 @@ def pairwise_best_cosine_from_sidecar(
     if not wanted:
         return {}, set()
     try:
-        import numpy as np
-
-        from . import embeddings, readiness
+        from . import embeddings
 
         # Same span as the encoding sweep on purpose (see
         # `best_cosine_per_file_for_vectors`): `texts=0` is what says it
         # encoded nothing, and `pages` how many packed pages had exact rows.
         with call_spans.span("advisory.best_cosine", {}) as measured:
-            idx = embeddings.get_embedding_index(vault_root)
-            from . import cloud_cell
-            if cloud_cell.resource_policy() == "service-v1":
-                return idx.pairwise_current_chunks(wanted)
-            # A managed service never loads a cold corpus matrix on a request's
-            # thread: a cold one starts the one background load and raises
-            # `CorpusMatrixCold` to the pack, which reports it.
-            resident = idx.require_resident_matrix() if readiness.runtime_managed() else None
-            metadata, matrix = (
-                (resident.metadata, resident.matrix) if resident is not None else idx.all_vectors()
-            )
-            # A lagging matrix still holds the old vectors of a page the sidecar
-            # has since rewritten; such a page contributes no pairs.
-            stale = resident.stale_paths if resident is not None and resident.stale_paths else ()
-            rows_by_page: dict[str, list[tuple[int, int]]] = {}
-            for row, (file_path, chunk_index) in enumerate(metadata):
-                if file_path in wanted and file_path not in stale:
-                    rows_by_page.setdefault(file_path, []).append((chunk_index, row))
-            texts = idx._texts_for(
-                [(fp, ci) for fp, rows in rows_by_page.items() for ci, _row in rows]
-            )
-            vectors: dict[str, np.ndarray] = {}
-            for file_path, rows in rows_by_page.items():
-                rows.sort()
-                chunks = wanted[file_path]
-                if [ci for ci, _row in rows] != list(range(len(chunks))):
-                    continue
-                if [texts.get((file_path, ci)) for ci, _row in rows] != chunks:
-                    continue
-                stacked = np.asarray([matrix[row] for _ci, row in rows], dtype=np.float32)
-                norms = np.linalg.norm(stacked, axis=1, keepdims=True)
-                vectors[file_path] = stacked / np.maximum(norms, 1e-12)
+            best, covered = embeddings.get_embedding_index(vault_root).pairwise_current_chunks(wanted)
             if measured is not None:
                 measured["texts"] = 0
-                measured["pages"] = len(vectors)
-                measured["vectors"] = sum(len(v) for v in vectors.values())
-            best: dict[frozenset[str], float] = {}
-            names = sorted(vectors)
-            for i, a in enumerate(names):
-                for b in names[i + 1 :]:
-                    best[frozenset((a, b))] = float((vectors[a] @ vectors[b].T).max())
-            return best, set(names)
-    except recall_space.CorpusMatrixCold:
-        raise
+                measured["pages"] = len(covered)
+                measured["vectors"] = sum(len(wanted[path]) for path in covered)
+            return best, covered
     except ImportError as e:
         log.debug("pairwise_best_cosine_from_sidecar unavailable (%s)", e)
         return {}, set()

@@ -214,11 +214,11 @@ def test_an_inline_reader_waits_for_the_background_load_instead_of_reading_again
     assert loads == ["exomem-matrix-load"]
 
 
-def test_a_managed_pack_raises_instead_of_loading_a_cold_matrix(
+def test_a_managed_pack_compares_its_pages_without_the_corpus_matrix(
     managed_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A deep ask's pack waited on the very load its own find had just started."""
-    from evermatter import corpus_aware, recall_space
+    """The pack reads the rows of its own pages, so a cold matrix neither delays it nor starts a load."""
+    from evermatter import corpus_aware
 
     index = embeddings.get_embedding_index(managed_vault)
     index.upsert_file(_OTHER_PAGE, ["later session"], _unit_vector()[None, :], 1.0)
@@ -226,13 +226,12 @@ def test_a_managed_pack_raises_instead_of_loading_a_cold_matrix(
     loads = _count_loads(index, monkeypatch)
     pages = [(_PAGE, ["metabolism curriculum"]), (_OTHER_PAGE, ["later session"])]
 
-    with pytest.raises(recall_space.CorpusMatrixCold):
-        corpus_aware.pairwise_best_cosine_from_sidecar(managed_vault, pages)
+    scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(managed_vault, pages)
     _settle(index)
-    after_load = corpus_aware.pairwise_best_cosine_from_sidecar(managed_vault, pages)
 
-    assert loads == ["exomem-matrix-load"]
-    assert after_load[1] == {_PAGE, _OTHER_PAGE}
+    assert covered == {_PAGE, _OTHER_PAGE}
+    assert scores == {frozenset(covered): pytest.approx(1.0)}
+    assert loads == []
 
 
 def test_a_one_shot_caller_keeps_the_dense_lane_by_loading_inline(

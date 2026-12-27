@@ -1,6 +1,6 @@
 """`corpus_aware.pairwise_best_cosine_from_sidecar`: proximity among packed pages
-from the sidecar's own rows, never from an encode. Torch-free: a fake index stands
-in for the sidecar and the encoder is patched to refuse."""
+from the sidecar's own rows, never from an encode. Torch-free: the rows are invented
+and the encoder is patched to refuse."""
 
 from __future__ import annotations
 
@@ -18,20 +18,6 @@ C = "Knowledge Base/Notes/C.md"
 D = "Knowledge Base/Notes/D.md"
 
 
-class _FakeIndex:
-    def __init__(self, rows: list[tuple[str, int, str, list[float]]]):
-        self._rows = rows
-
-    def all_vectors(self):
-        metadata = [(fp, ci) for fp, ci, _text, _vec in self._rows]
-        matrix = np.asarray([vec for _fp, _ci, _text, vec in self._rows], dtype=np.float32)
-        return metadata, matrix
-
-    def _texts_for(self, pairs):
-        wanted = set(pairs)
-        return {(fp, ci): text for fp, ci, text, _vec in self._rows if (fp, ci) in wanted}
-
-
 @pytest.fixture
 def no_encoder(monkeypatch: pytest.MonkeyPatch):
     def refuse(*args, **kwargs):
@@ -43,23 +29,29 @@ def no_encoder(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(embeddings, "get_model", refuse)
 
 
-def _use(monkeypatch: pytest.MonkeyPatch, index: _FakeIndex) -> None:
-    monkeypatch.setattr(embeddings, "get_embedding_index", lambda vault_root: index)
+def _store(vault: Path, rows: list[tuple[str, int, str, list[float]]]) -> None:
+    """Store each page's rows, whose vectors name only their first two numbers."""
+    index = embeddings.get_embedding_index(vault)
+    for page in dict.fromkeys(row[0] for row in rows):
+        own = [(text, vector) for path, _at, text, vector in rows if path == page]
+        vectors = np.zeros((len(own), embeddings.VECTOR_DIM), dtype=np.float32)
+        vectors[:, :2] = [vector for _text, vector in own]
+        index.upsert_file(page, [text for text, _vector in own], vectors, 1.0)
 
 
 def test_pairwise_scores_come_from_stored_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_encoder
 ) -> None:
     b_y = math.sqrt(1 - 0.85**2)
-    index = _FakeIndex(
+    _store(
+        tmp_path,
         [
             (A, 0, "A\n\nfirst", [1.0, 0.0]),
             (A, 1, "A\n\nsecond", [0.0, 1.0]),
             (B, 0, "B\n\nonly", [0.85, b_y]),
             (C, 0, "C\n\nonly", [2.0, 0.0]),  # unnormalised on disk; still cosine 1.0 with A[0]
-        ]
+        ],
     )
-    _use(monkeypatch, index)
     scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(
         tmp_path,
         [(A, ["A\n\nfirst", "A\n\nsecond"]), (B, ["B\n\nonly"]), (C, ["C\n\nonly"])],
@@ -73,15 +65,15 @@ def test_pairwise_scores_come_from_stored_rows(
 def test_a_page_whose_rows_are_not_exact_contributes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_encoder
 ) -> None:
-    index = _FakeIndex(
+    _store(
+        tmp_path,
         [
             (A, 0, "A\n\nfirst", [1.0, 0.0]),
             (B, 0, "B\n\nstale text", [1.0, 0.0]),  # page moved since it was embedded
             (C, 0, "C\n\nonly", [1.0, 0.0]),
             (C, 1, "C\n\nsecond", [0.0, 1.0]),  # one row too many for its current chunking
-        ]
+        ],
     )
-    _use(monkeypatch, index)
     scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(
         tmp_path,
         [
