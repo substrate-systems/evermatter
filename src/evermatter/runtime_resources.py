@@ -668,9 +668,9 @@ class SemanticPreparation:
     def _lower(general: int, vectors: int | None) -> int:
         """The general charge, or the one for a page that is only prepared for vectors where that is less.
 
-        Taking the lower one means that no page is refused which the general charge admits. The one for vectors
-        is measured on each kind of page. The general one was never measured, and it undercounts a page that
-        is mostly links.
+        Taking the lower one means that no page is refused which the general charge admits. Neither is a proof:
+        the one for vectors is measured on the kinds of page that `tests/test_long_pages_get_vectors.py` lists,
+        and the general one undercounts a page that is mostly links.
         """
         return general if vectors is None else min(general, vectors)
 
@@ -680,12 +680,17 @@ class SemanticPreparation:
         `vectors` is for a caller that only prepares the page's vectors. It is charged what reading
         and cutting such a page takes, where that is less than the bound that covers every reader.
         """
-        from . import claims, find_corpus
+        from . import claims, find_corpus, provenance, semantic_blocks
 
         self.source = source.decode("utf-8")
         frontmatter = find_corpus.FRONTMATTER_PATTERN.match(self.source)
-        # The claim reader parses every inline mark of the page, which only the general charge covers.
-        vector_page = _vector_page_bytes(self.source) if vectors and not claims.claim_level_enabled() else None
+        # The claim reader, the reader of an origin comment and the one of block names each parse the Markdown of the
+        # page. The lower charge does not count that, so a page that one of them may parse keeps the general one.
+        parsed = (
+            claims.claim_level_enabled() or provenance.may_have_origin(self.source)
+            or semantic_blocks.may_read_block_names(self.source)
+        )
+        vector_page = _vector_page_bytes(self.source) if vectors and not parsed else None
         self.reserve_parser(self.source, yaml_text=frontmatter.group(1) if frontmatter else None, vector_page=vector_page)
 
     def check_page(self, page: Any, *, vector_dim: int) -> None:

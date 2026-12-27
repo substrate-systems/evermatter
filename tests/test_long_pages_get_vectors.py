@@ -10,7 +10,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from evermatter import embedding_index, embeddings, find_corpus, runtime_resources, semantic_index
+from evermatter import (
+    adopt,
+    embedding_index,
+    embeddings,
+    find_corpus,
+    markdown_regions,
+    preserve,
+    runtime_resources,
+    semantic_blocks,
+    semantic_index,
+)
 from evermatter.vault_store import vectors
 
 HEAD = "---\ntype: insight\ntitle: Long page\n---\n\n"
@@ -25,7 +35,7 @@ KINDS = {
     "headings": "## Decision\n\nx\n",
     "short statements": "- [decision] a\n",
     "headed statements": "## Decision\n- status: active\n",
-    "nested lists": "- a\n    - b\n",
+    "nested lists": "- a\n  - b\n",
     "links": "[[A]] [[B]] [[C]]\n",
     "links between emoji": "😀 [[a]] " * 50 + "\n",
     "table rows": "| a | b |\n",
@@ -37,7 +47,9 @@ KINDS = {
     "Chinese prose with a link": "我们今天开会" * 20 + "[[a]]\n",
     "Russian prose with a link and code": "слово " * 60 + "[[a]] `x`\n",
     "Russian lines in code": "```\nслово слово\n```\n[[a]]\n",
-    "a Russian list with links": "- [decision] " + "слово " * 60 + "[[a]] `x`\n",
+    "timed lines with code": "[00:01] Ann: we `meet` on\tMonday ~5\n",
+    "quoted paragraphs": "> > a\n\n",
+    "a Russian list with links": "- [decision] " + "слово " * 60 + "[[a]]\n",
     **{f"statements ended by {end!a}": "- [decision] a" + end for end in ("\r", "\r\n", "\v", "\x85", "\u2028")},
 }
 
@@ -141,6 +153,64 @@ def test_no_page_is_charged_more_than_every_other_reader_of_it(tmp_path: Path, m
     general = general_charge(source, page, chunks, state.occurrences, timed=timed)
 
     assert all(ours <= theirs for ours, theirs in zip(held, general, strict=True))
+
+
+#: Pages whose Markdown a reader parses while they are prepared for their vectors.
+PARSED = {
+    "an origin comment": "<!-- exomem-origin:v2 -->\n" + "[00:01] Ann: we meet `x` on Monday\n" * 50,
+    "an origin comment in capitals": "<!-- EXOMEM-ORIGIN:v2 -->\n" + "[00:01] Ann: we meet on Monday\n" * 50,
+    "a named section with code": "## Talk\n- id: talk-1\n" + "[00:01] Ann: we meet `x` on Monday ^b\n" * 50,
+    "a named section with quotes": "## Talk\n- id: talk-1\n\n^b\n\n" + "> > a\n\n" * 50,
+}
+
+
+@pytest.mark.parametrize("kind", PARSED)
+def test_a_page_whose_markdown_is_parsed_keeps_the_general_charge_at_every_stage(
+    tmp_path: Path, monkeypatch, kind: str,
+) -> None:
+    source = HEAD + PARSED[kind]
+    page, chunks, state = cut(tmp_path, source)
+
+    held = charges(monkeypatch, source, page, chunks, state.occurrences)
+
+    assert held == general_charge(source, page, chunks, state.occurrences)
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r", "\x85", "\u2028"], ids=ascii)
+@pytest.mark.parametrize("row", ["- id: a", "* ID : a", "+ _id_: a", "  -   - id: a", "-\t__Id -: a", "-\u00a0id:a", "- _-_ id: a"])
+def test_every_section_whose_block_names_are_read_is_known_beforehand(monkeypatch, row: str, line_end: str) -> None:
+    read: list[str] = []
+    names = markdown_regions.obsidian_blocks
+    monkeypatch.setattr(markdown_regions, "obsidian_blocks", lambda body: read.append(body) or names(body))
+    source = line_end.join(["## Talk", row, "", "text ^b", ""])
+
+    semantic_blocks.scan_semantic_blocks(source)
+
+    assert read and semantic_blocks.may_read_block_names(source)
+
+
+def scan_page(text: str) -> str:
+    return preserve._render_sidecar(
+        artifact_name="scan.pdf", scope="Personal", category="documents", date_iso="2026-01-02", text=text,
+        media_type="document", evidence_file="Knowledge Base/Evidence/scan.pdf", extracted_by="ocr",
+        governance_artifact_path="Knowledge Base/Evidence/scan.pdf", governance_artifact_sha256="0" * 64,
+        governance_artifact_size=1,
+    )
+
+
+def imported_page(text: str) -> str:
+    planned = {"title": "Talk", "original_path": "talk.txt", "original_sha256": "0" * 64, "original_bytes": 1}
+    return adopt.render_text_source(planned, text, date_iso="2026-01-02", collection=None)
+
+
+@pytest.mark.parametrize("render", [scan_page, imported_page])
+def test_a_long_scan_or_import_fits_the_preparation_limit(tmp_path: Path, render) -> None:
+    source = render("a line of a scanned document\n" * 12_000)
+
+    assert "`" in source
+    assert charge(tmp_path, source, width=WIDTH) <= (
+        runtime_resources.SEMANTIC_PREPARATION_BYTES - runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES
+    )
 
 
 @pytest.mark.parametrize("line", ["a line\n", "12 " * 400, "\u0430" * 1_000 + "\n"])
