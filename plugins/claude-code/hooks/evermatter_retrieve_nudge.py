@@ -1219,9 +1219,9 @@ def _mcp_activation_text() -> str:
 #: How Claude Code and Codex mark a picture that the person pasted into a prompt.
 _PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
 #: Where that mark is only quoted, such as in a report about pictures: code, a pasted text, a line that quotes another
-#: message, and the mark in quotation marks. No picture comes with it.
+#: message, and the mark in quotation marks. No picture comes with it. A fence or a paste without its end hides nothing.
 _QUOTED_TEXT = re.compile(
-    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`|<pasted_content\b.*?(?:</pasted_content\b[^>\n]{0,200}>|\Z)|^[ \t]*>[^\n]*|[\"'“‘«]\[Image #\d+\]",
+    r"```.*?```|~~~.*?~~~|`[^`\n]*`|<pasted_content\b.*?</pasted_content\b[^>\n]{0,200}>|^[ \t]*>[^\n]*|[\"'“‘«]\[Image #\d+\]",
     re.DOTALL | re.MULTILINE,
 )
 #: Sent only with a prompt that carries a pasted picture: the client keeps the file in a temporary folder, so a picture
