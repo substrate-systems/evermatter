@@ -1,0 +1,436 @@
+"""A store-mode rollback that stops at any point has a way on, and its own command or its own text leads there.
+
+OpenSpec make-vault-store-canonical, "A migration moves a vault into the store and rolls back". The stops are real:
+the operating system kills the process that rolls back. The sweep kills it before each durable step of the rollback.
+"""
+
+from __future__ import annotations
+
+import json
+import multiprocessing
+import os
+import shutil
+import sqlite3
+import sys
+import time
+import traceback
+from contextlib import closing
+
+import pytest
+from hard_kill import KILLED, kill_self
+from test_collection_store_migration import OPERATOR, printed, start_service
+from test_collection_store_s1_gate import _until
+from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
+from test_vault_store_marker import admit_once, as_root
+from test_vault_store_migration import (
+    ALPHA,
+    BETA,
+    GAMMA,
+    RELEASED,
+    SHORT_LEASE_TTL,
+    migrate_apply,
+    queue_change,
+    rollback_apply,
+    store_mode,
+    vault,  # noqa: F401
+)
+
+from evermatter import __main__ as cli
+from evermatter import records, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import capability, connection, replica
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
+from evermatter.held_fs import HeldFsError, is_probe_entry
+from evermatter.vault_store import availability, importer, marker, mode, rollback, write
+
+PERSON = b"# Alpha\n\nThe person's own words.\n"
+VACATED = b"# Beta\n\nThe person's last words on a page that the store then removed.\n"
+QUEUED = b"# Gamma\n\nA page that waited for its file.\n"
+
+
+def _as_the_owners_process(environment, released):
+    os.environ.clear()
+    os.environ.update(environment)
+    records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
+    capability.RELEASED = released
+
+
+# --- the hand-back that a committed rollback still owes the vault's replica ----------------------
+
+#: The last step that the killed rollback finished, and what the vault's replica then says.
+OWED = {"dropped the id": marker.STORE, "took the former replica's name": marker.ABSENT}
+
+
+def _roll_back_and_die(environment, released, export, last):
+    """`rollback --apply` in a fresh interpreter that the system kills after ``last``, past the store commit."""
+    _as_the_owners_process(environment, released)
+    drop, give_up = rollback._drop_id, replica._Publisher.rename
+
+    def unnamed(self, *arguments, **options):
+        give_up(self, *arguments, **options)
+        kill_self()
+
+    def dropped(*arguments):
+        drop(*arguments)
+        if last == "dropped the id":
+            kill_self()
+        replica._Publisher.rename = unnamed
+
+    rollback._drop_id = dropped
+    with library_scope():
+        cli._store_mode_main(["rollback", "--vault", environment["EVERMATTER_VAULT_PATH"], "--apply",
+                              "--export-to", export, "--why", "kill"])
+    os._exit(0)
+
+
+def _stopped_in_its_hand_back(root, export, last):
+    child = multiprocessing.get_context("spawn").Process(target=_roll_back_and_die, args=(
+        {**os.environ, OPERATOR: OPERATOR_SECRET, "EVERMATTER_WRITER_LEASE_TTL": SHORT_LEASE_TTL},
+        RELEASED, str(export), last))
+    child.start()
+    child.join(120)
+    assert child.exitcode == KILLED
+    client = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+    _until(lambda: (client.status().expires_at or 0) < time.time(), seconds=30)
+    assert (mode.state(root), marker.read_replica(root).state) == (mode.FILE_MODE, OWED[last])
+    availability.require_servable(root)
+
+
+@pytest.mark.parametrize("last", OWED)
+def test_the_same_command_finishes_a_rollback_that_died_in_its_hand_back(vault, capsys, tmp_path, last):  # noqa: F811
+    """A command that calls the vault "not in store mode" while its replica still keeps every other state root
+    out, or has no name at all, so the owner of the rollback cannot finish it."""
+    assert migrate_apply(vault) == 0
+    export = tmp_path / "export"
+    _stopped_in_its_hand_back(vault, export, last)
+    capsys.readouterr()
+
+    assert store_mode(vault, "rollback", "--dry-run", operator=False) == 0, capsys.readouterr().err
+    assert printed(capsys)["hand_back_owed"] is True
+    assert rollback_apply(vault, export) == 0, capsys.readouterr().err
+    finished = printed(capsys)
+    assert (finished["status"], finished["vault_marker"]) == ("rolled-back", marker.CLEAR)
+    assert (mode.state(vault), marker.read_replica(vault).state) == (mode.FILE_MODE, marker.CLEAR)
+
+    assert rollback_apply(vault, export) == 1
+    refusal = capsys.readouterr().err
+    assert "VAULT_STORE_NOT_ACTIVE" in refusal and "Start the service" in refusal
+
+
+def test_a_service_start_finishes_the_hand_back_too(vault, tmp_path):  # noqa: F811
+    """An owner who starts the service after the kill, and whose vault then keeps no replica."""
+    assert migrate_apply(vault) == 0
+    _stopped_in_its_hand_back(vault, tmp_path / "export", "took the former replica's name")
+    service = start_service(vault)
+    try:
+        assert marker.read_replica(vault).state == marker.CLEAR
+    finally:
+        service.stop()
+
+
+def _refusals(root, capsys, export):
+    """What the dry run and the apply step print when both refuse."""
+    capsys.readouterr()
+    for command in (lambda: store_mode(root, "rollback", "--dry-run", operator=False),
+                    lambda: rollback_apply(root, export)):
+        assert command() == 1
+        yield capsys.readouterr().err
+
+
+def test_a_state_root_that_never_held_the_store_points_to_the_one_that_does(vault, capsys, tmp_path, monkeypatch):  # noqa: F811
+    """A person whose shell names the wrong state root, and who reads that the vault's files are its pages."""
+    assert migrate_apply(vault) == 0
+    as_root(monkeypatch, tmp_path, "other", state="other-state")
+    for refusal in _refusals(vault, capsys, tmp_path / "export"):
+        assert refusal.startswith("VAULT_STORE_NOT_ACTIVE")
+        assert "Start the service on the state root that holds the store" in refusal
+        assert "nothing to roll back" not in refusal
+
+
+def test_a_store_that_cannot_be_read_is_not_called_finished(vault, capsys, tmp_path):  # noqa: F811
+    """A replica that still says store beside a store that no command can read: "nothing to roll back" is a guess."""
+    assert migrate_apply(vault) == 0
+    copy, store = replica.replica_path(vault), connection.store_path(vault)
+    published = copy.read_bytes()
+    assert rollback_apply(vault, tmp_path / "export") == 0
+    copy.write_bytes(published)
+    for path in store.parent.glob(f"{store.name}*"):
+        path.unlink()
+    store.write_bytes(b"no database " * 1000)
+    for refusal in _refusals(vault, capsys, tmp_path / "again"):
+        assert "the store of this state root cannot be read" in refusal
+        assert "restore the state root from your backup" in refusal
+        assert "nothing to roll back" not in refusal
+
+
+# --- the way on that a refusal names ------------------------------------------------------------
+
+
+def test_a_rollback_onto_an_earlier_export_names_the_way_on(vault, capsys, tmp_path, monkeypatch):  # noqa: F811
+    """A refusal that only says "must be new or empty": the owner deletes the first export, which holds the only
+    copy of the edit that the stopped rollback replaced."""
+    assert migrate_apply(vault) == 0
+    stored = (vault / ALPHA).read_bytes()
+    (vault / ALPHA).write_bytes(PERSON)
+
+    def stop(*_arguments, **_options):
+        raise RuntimeError("stopped before the store commit")
+
+    with monkeypatch.context() as stopping:
+        stopping.setattr(rollback, "_drop_store_mode", stop)
+        with pytest.raises(RuntimeError, match="stopped before the store commit"):
+            rollback_apply(vault, tmp_path / "first", "--export-held")
+    assert (vault / ALPHA).read_bytes() == stored and mode.store_mode_active(vault)
+    capsys.readouterr()
+
+    assert rollback_apply(vault, tmp_path / "first", "--export-held") == 1
+    refusal = capsys.readouterr().err
+    assert "VAULT_STORE_EXPORT_DESTINATION" in refusal
+    assert "Give --export-to a new directory" in refusal and "keep the earlier one" in refusal
+
+    assert rollback_apply(vault, tmp_path / "second", "--export-held") == 0, capsys.readouterr().err
+    assert (vault / ALPHA).read_bytes() == stored
+    assert (tmp_path / "first/held" / ALPHA).read_bytes() == PERSON
+    assert not (tmp_path / "second/held" / ALPHA).exists()
+
+
+@pytest.mark.parametrize("way", ["name put back", "taken in by the store", "both kept"])
+def test_a_page_renamed_before_the_rollback_can_keep_one_name(vault, capsys, tmp_path, way):  # noqa: F811
+    """A refusal whose one remedy brings the old name back beside the new one and does not say so."""
+    assert migrate_apply(vault) == 0
+    body = (vault / BETA).read_bytes()
+    renamed = (vault / BETA).with_name("Beacon.md")
+    (vault / BETA).rename(renamed)
+    capsys.readouterr()
+
+    assert rollback_apply(vault, tmp_path / "refused") == 1
+    refusal = capsys.readouterr().err
+    assert "VAULT_STORE_HELD_ITEMS" in refusal and BETA in refusal
+    assert "renamed comes back under its old name" in refusal
+
+    if way == "name put back":
+        renamed.rename(vault / BETA)
+    elif way == "taken in by the store":  # what a service start does with the files that changed while it was down
+        with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+            store_work = CollectionWriter(vault, handle)
+            importer.Importer(vault, run=lambda work: work(store_work)).sweep()
+    export = tmp_path / "export"
+    assert rollback_apply(vault, export, *(["--export-held"] if way == "both kept" else [])) == 0, (
+        capsys.readouterr().err)
+    left = {path for path in (vault / BETA, renamed) if path.exists()}
+    assert left == {"name put back": {vault / BETA}, "taken in by the store": {renamed},
+                    "both kept": {vault / BETA, renamed}}[way]
+    assert {path.read_bytes() for path in left} == {body}
+    if way == "both kept":
+        assert json.loads((export / "export.json").read_text())["held_deletes"] == [BETA]
+
+
+# --- the sweep ----------------------------------------------------------------------------------
+
+#: The files' durable steps that Python announces before it takes them. The two that it does not announce, the
+#: no-replace rename and the store's commits, are wrapped below. A folder flush changes nothing that a killed
+#: process leaves behind: only a power loss does.
+_FILE_STEPS = frozenset({"os.rename", "os.link", "os.symlink", "os.remove", "os.mkdir", "os.rmdir", "os.truncate"})
+#: The tests that share the sweep. Each takes every n-th step.
+PARTS = 4
+
+
+def _stop_before_step(number):
+    """End this process before its durable step ``number``; the first step is 1."""
+    from evermatter import _held_fs_posix
+
+    taken = [0]
+
+    def step():
+        taken[0] += 1
+        if taken[0] == number:
+            kill_self()
+
+    def announced(event, _arguments):
+        if event in _FILE_STEPS:
+            step()
+
+    native = _held_fs_posix._RENAMEAT2
+
+    def renameat2(*arguments):
+        step()
+        return native(*arguments)
+
+    def traced(statement):
+        if statement.lstrip().upper().startswith(("COMMIT", "VACUUM")):
+            step()
+
+    class Counted(connection._CONNECTION_FACTORY):
+        def __init__(self, *arguments, **options):
+            super().__init__(*arguments, **options)
+            self.set_trace_callback(traced)
+
+    _held_fs_posix._RENAMEAT2 = renameat2
+    connection._CONNECTION_FACTORY = Counted
+    sys.addaudithook(announced)
+
+
+def _forked(work) -> int:
+    """Run ``work`` in a copy of this process and return its exit code."""
+    child = os.fork()
+    if child == 0:
+        try:
+            work()
+            os._exit(0)
+        except BaseException:  # noqa: BLE001 - the copy must never return into its parent's code
+            traceback.print_exc()
+            os._exit(1)
+    return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+
+
+def _command(root, export):
+    """The owner's command: how it ended, and the remedy that a refusal printed."""
+    try:
+        with library_scope():
+            done = rollback.apply_route(root, export_to=export, why="drill", export_held=True, rebuild=False)
+        return done["status"], None
+    except (OpError, connection.CollectionStoreError, HeldFsError) as error:
+        return error.code, getattr(error, "remediation", None)
+
+
+def _files(root):
+    """The vault's files with their bytes, apart from the replica's own folder, the trash, and what a kill leaves
+    of the file system check that each process makes first, whose names every vault scan skips."""
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*"))
+            if path.is_file() and not is_probe_entry(path.name)
+            and not {"_Collections", "_trash"} & set(path.relative_to(root).parts)}
+
+
+def _left_in_the_store(root):
+    """Whether the store file keeps the room of dropped pages, and whether it still records an unfinished swap."""
+    with closing(connection._open_read_only(connection.store_path(root), 5000)[0]) as store:
+        pages, free = (store.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_count", "freelist_count"))
+        pending = store.execute("SELECT 1 FROM store_meta WHERE key = ?", (replica._PENDING,)).fetchone()
+    return free * 10 > pages, pending is not None
+
+
+def _again(root, exports, expected, found):
+    """Run the same command after a stop, follow what it prints, and record what does not hold."""
+    problems = []
+    found["state"], found["replica"] = mode.state(root), marker.read_replica(root).state
+    found["keeps_room"] = freed = _left_in_the_store(root)[0]
+    if found["state"] != mode.STORE_MODE:
+        availability.require_servable(root)
+    first, second = exports
+    answer, remedy = _command(root, first)
+    found["same_command"] = answer
+    if answer == "VAULT_STORE_EXPORT_DESTINATION":
+        if not remedy:
+            problems.append("the refusal of a used export directory names no way on")
+        answer, remedy = _command(root, second)
+    elif answer == "VAULT_STORE_NOT_ACTIVE" and found["replica"] == marker.CLEAR:
+        # What is left is the clean-up of the swap, which the service start that the refusal names runs.
+        if freed:
+            problems.append("the store file keeps the room of the pages that it dropped")
+        with library_scope():
+            admit_once(root)
+        answer = "rolled-back"
+    if answer != "rolled-back":
+        problems.append(f"the command does not finish: {answer}")
+    if (mode.state(root), marker.read_replica(root).state) != (mode.FILE_MODE, marker.CLEAR):
+        problems.append(f"left {mode.state(root)} with a replica that is {marker.read_replica(root).state}")
+    if any(_left_in_the_store(root)) or list(replica.replica_path(root).parent.glob(f"{replica.WORKSPACE_PREFIX}*")):
+        problems.append("the rollback's own clean-up is not finished")
+    files = _files(root)
+    kept = set(files.values()) | {path.read_bytes() for place in (root, *exports) if place.exists()
+                                  for path in place.rglob("*") if path.is_file()}
+    problems += [f"lost {name}" for name, body in (("the edit", PERSON), ("the vacated edit", VACATED))
+                 if body not in kept]
+    slots = set()
+    for summary in (export / "export.json" for export in exports):
+        if summary.exists():
+            slots |= set(json.loads(summary.read_text())["pages_custody"].values())
+    problems += [f"{rel} differs" for rel in expected if files.get(rel) != expected[rel]]
+    problems += [f"{rel} is left over" for rel in files.keys() - expected.keys() - slots]
+    found["problems"] = problems
+
+
+def _sweep(environment, released, base, part, answer):
+    """Stop the rollback of one vault before every ``PARTS``-th durable step, from ``part`` on."""
+    _as_the_owners_process(environment, released)
+    connection.load_store_libraries()
+    root, before = base / "vault", base / "before"
+    placed = ("vault", "state", "lease-service")
+    exports = (base / "first", base / "second")
+    for name in placed:
+        if (base / name).exists():
+            shutil.copytree(base / name, before / name, symlinks=True)
+
+    def restored():
+        for path in (*(base / name for name in placed), *exports):
+            shutil.rmtree(path, ignore_errors=True)
+        for path in before.iterdir():
+            shutil.copytree(path, base / path.name, symlinks=True)
+        lease_ended()
+
+    def lease_ended():  # a killed owner keeps its lease until it expires, which this need not wait for
+        with closing(sqlite3.connect(base / "coordinator.sqlite", timeout=30)) as leases, leases:
+            leases.execute("UPDATE leases SET holder = NULL, expires_at = NULL")
+
+    def recorded(work, path):
+        found: dict = {}
+        code = _forked(lambda: (work(found), path.write_text(json.dumps(found))))
+        return json.loads(path.read_text()) if code == 0 else {"problems": [f"the next run ended with {code}"]}
+
+    restored()
+    reference = base / "expected"
+    assert _forked(lambda: _finish_once(root, exports[0], reference)) == 0
+    expected = {path.relative_to(reference).as_posix(): path.read_bytes()
+                for path in reference.rglob("*") if path.is_file()}
+    stops = []
+    for number in range(1 + part, 100_000, PARTS):
+        restored()
+
+        def stopped(number=number):
+            _stop_before_step(number)
+            _command(root, exports[0])
+
+        code = _forked(stopped)
+        if code == 0:
+            break  # the rollback ended before this step, so each earlier one of this part was stopped once
+        lease_ended()
+        found = recorded(lambda found: _again(root, exports, expected, found), base / "found.json")
+        stops.append({"step": number, "code": code, **found})
+    answer.write_text(json.dumps(stops))
+
+
+def _finish_once(root, export, reference):
+    """The files that a rollback which nothing stops leaves in the vault."""
+    status, remedy = _command(root, export)
+    assert status == "rolled-back", (status, remedy)
+    for rel, body in _files(root).items():
+        path = reference / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep forks, and wraps Linux's no-replace rename")
+@pytest.mark.parametrize("part", range(PARTS))
+def test_a_rollback_stopped_before_any_durable_step_is_finished_by_its_own_command(vault, tmp_path, part):  # noqa: F811
+    """A stop after which the same command refuses without a working way on, loses a person's words, leaves the
+    vault half in store mode, or leaves files that a rollback which nothing stops does not leave."""
+    assert migrate_apply(vault) == 0
+    queue_change(vault, puts=(write.PagePut(GAMMA, QUEUED),))
+    (vault / ALPHA).write_bytes(PERSON)
+    (vault / BETA).write_bytes(VACATED)
+    queue_change(vault, deletes=(write.PageDelete(BETA),))
+    answer = tmp_path / "stops.json"
+    child = multiprocessing.get_context("spawn").Process(
+        target=_sweep, args=({**os.environ, OPERATOR: OPERATOR_SECRET}, RELEASED, tmp_path, part, answer))
+    child.start()
+    child.join(170)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        pytest.fail("the sweep did not end")
+    assert child.exitcode == 0
+    stops = json.loads(answer.read_text())
+    assert [stop for stop in stops if stop["problems"] or stop["code"] != KILLED] == []
+    assert {stop["state"] for stop in stops} >= {mode.STORE_MODE, mode.FILE_MODE}, "the sweep must meet both sides"
