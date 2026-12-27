@@ -52,27 +52,36 @@ def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
                     *([images["file"]] if images else [])]
 
 
-def hits(answer: read_engine_client.EngineReply) -> list[str]:
-    """The page or dataset of each hit, as the search's log row names them. Passes a reply that shows a hit that no
-    record names: nothing here could decide its release. A search that finds nothing has none, and leaves."""
-    logged = [row["path"] for intent in answer.intents if intent["kind"] == "query_log" for row in intent["top_k"]]
-    if len(logged) != len(answer.reply["hits"]) or not {record["path"] for record in answer.records}.issuperset(logged):
-        raise Pass("unrecorded")
-    return logged
+def logged_paths(answer: read_engine_client.EngineReply) -> list[str] | None:
+    """The page or dataset of each hit in the order the search logged it."""
+    logs = [intent for intent in answer.intents if isinstance(intent, dict) and intent.get("kind") == "query_log"]
+    if len(logs) != 1 or not isinstance(top := logs[0].get("top_k"), list) or logs[0].get("n_results") != len(top):
+        return None
+    if any(not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in top):
+        return None
+    return [row["path"] for row in top]
+
+
+def commits_in(view: Any) -> tuple[int, int]:
+    """The last commit of a page and of a collection in one opened store, which counts them apart. The engine's own
+    revision is the second."""
+    from .collection_store import schema
+
+    [collections] = view.connection.execute(
+        "SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = ?", (schema.META_COMMIT_SEQ,)).fetchone()
+    return view.revision, collections
 
 
 def commits(root: Path) -> tuple[int, int] | None:
-    """The last commit of a page and of a collection, which the store counts apart. None when the vault is in files."""
-    from .collection_store import connection, schema
+    """``commits_in`` the current store. None when the vault is in files."""
+    from .collection_store import connection
     from .vault_store import mode, read
 
     try:
         if not mode.store_mode_for_reads(root):
             return None
         with read.snapshot(root) as view:
-            [collections] = view.connection.execute(
-                "SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = ?", (schema.META_COMMIT_SEQ,)).fetchone()
-            return view.revision, collections
+            return commits_in(view)
     except connection.CollectionStoreError:
         raise Pass("store_closed") from None
 
