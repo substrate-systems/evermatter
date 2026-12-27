@@ -4,6 +4,7 @@ Two vaults differ in the files of the closed folders alone. Each reading mode mu
 owner and for a restricted caller, when the folders were closed from the start and when they are closed after every mode
 has read them. The commands and their modes come from the registry. A new mode is asked without arguments, and the test
 fails until one of its questions gives another answer while the folders are open, or `UNMOVED` says why none does.
+`test_reading_modes_are_named.py` asks each pull request to name a new mode here, so that this module runs with it.
 """
 
 from __future__ import annotations
@@ -227,6 +228,18 @@ def _of(command: str, name: str, *values: str) -> tuple[str, ...]:
     return tuple(f"{command} {name}={value}" for value in values)
 
 
+#: The modes that need no argument to answer from the pages.
+PLAIN = {
+    "attention", "inspect_name_drift", "list_trash", "manage_memory_file operation=trash-list", "memory_settings", "overview",
+    "read_agenda", "record_memory detail=full", "review_memory mode=dispositions", "viewer_map",
+    *(f"{command} detail={value}" for command in ("audit", "maintain_memory", "review_memory") for value in ("actionable", "full")),
+    *_of("maintain_memory", "mode", "backfill-ids", "capture-metadata", "collections-cutover", "collections-store", "fix",
+         "reconcile", "rewrite-identity", "rollback-identity", "tag-variants"),
+    *(f"{command} output_format={value}" for command in ("plan_memory", "record_memory") for value in ("csv", "json", "markdown")),
+    *_of("plan_memory", "hierarchy_mode", "ancestors", "descendants", "none"),
+    *_of("plan_memory", "lifecycle", "active", "all", "archived"),
+    *_of("schema_memory", "detail", "counts", "keys"), *_of("schema_memory", "operation", "census", "inspect"),
+}
 #: The modes that answer alike while the folders are open, with the reason. The test asks them after the closing too.
 UNMOVED = {
     **_all("it previews or checks a write, and test_access_doors.py asks the writes for each kind of place",
