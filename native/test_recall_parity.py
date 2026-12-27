@@ -1066,10 +1066,9 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
     assert len(public) >= 6 and any(not turn.isascii() for turn in public)
     glued = ("\u6e2f\u53e3\u7ba1\u7406\u5c40 hours", "harbor\u306e\u6f6e\u4f4d")
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
-    # A message with more words than the lookup of row names reads is Python's too: it says that it did not read all.
-    long = tuple(turn for turn in public if len(turn.split()) > row_names.TURN_WORDS)
-    assert long
-    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), (*long, *glued),
+    # One has more words than the lookup of row names reads. Both engines answer it and say that they did not read all.
+    assert any(len(turn.split()) > row_names.TURN_WORDS for turn in public)
+    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
                steps=fixtures.steps("open", fixtures.NESTED))
 
 
