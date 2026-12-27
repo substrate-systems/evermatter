@@ -12,10 +12,10 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .. import record_formats, request_budget
+from .. import read_door, record_formats, request_budget
 from .. import structured_collections as collections
 from ..collection_store import connection, derived_rows, governance, reader_gate, typed_storage
 from ..governance import membership
@@ -847,7 +847,8 @@ def query_snapshot(
                 page_size = conn.execute("PRAGMA temp.page_size").fetchone()[0]
                 # The connection's own temp views already hold pages; the budget is what a query may add to them.
                 held_pages = conn.execute("PRAGMA temp.page_count").fetchone()[0]
-                conn.execute(f"PRAGMA temp.max_page_count={held_pages + max(1, limits.max_temp_bytes // page_size)}")
+                if not read_door.private_copy():
+                    conn.execute(f"PRAGMA temp.max_page_count={held_pages + max(1, limits.max_temp_bytes // page_size)}")
                 conn.execute("BEGIN")
                 held_temp_bytes = held_pages * page_size
             except sqlite3.Error as error:
@@ -929,6 +930,8 @@ def read_session(root: Path, store_path: Path, *, limits: QueryLimits | None = N
                  snapshot: QuerySnapshot | None = None, worker_scope: ExitStack | None = None) -> Iterator[ReadSession]:
     """Own a query evaluator and admission on a fresh or already open snapshot."""
     limits = limits or QueryLimits()
+    if read_door.private_copy() and limits.max_temp_bytes > read_door.COMPARE_TEMP_BYTES:
+        limits = replace(limits, max_temp_bytes=read_door.COMPARE_TEMP_BYTES)
     deadline = deadline or Deadline(limits.timeout_ms)
     if snapshot is not None and (snapshot.target != Path(store_path).resolve() or snapshot.profile != limits.profile):
         raise QueryError("QUERY_UNAVAILABLE", "the read snapshot belongs to a different query")
