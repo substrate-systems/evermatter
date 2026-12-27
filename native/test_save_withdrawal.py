@@ -1,0 +1,634 @@
+"""A release drill through the live save route, the owner switch and a new worker."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from test_agenda import dated_plan
+from test_collection_store_writer import CID, manifest_path
+from test_managed_collections_migration import loopback_coordinator
+from test_read_door_recall import recall, saved
+from test_read_door_service import LEASE_CREDENTIAL, created, page_of, store_mode_service
+from test_read_engine import built_engine  # noqa: F401
+from test_save_rebuild import PAGE_FAULTS
+from test_save_route import (
+    FAULTS,
+    INTAKE,
+    STATUS,
+    _confirmed,
+    _made,
+    _observe,
+    _switch,
+    _times,
+    _until_none_waits,
+    open_every_command,
+)
+
+from evermatter import save_route, stored_rows
+from evermatter.collection_store import connection
+
+COMMAND = "add_observation"
+ON = {f"{save_route.SETTING_PREFIX}{COMMAND.upper()}": "on", "EVERMATTER_SAVE_AUDIT": "on",
+      "EVERMATTER_BUSY_INTAKE_AFTER_SECONDS": "600"}
+#: Every command that this release may switch on. One without a save in the second drill fails it.
+KINDS = save_route._OPEN
+#: How many rows and notes the second drill makes beforehand for saves that use one up: more than the core ever left to Python.
+SPARE = 12
+#: The public tool that carries a command, where it has another name.
+TOOLS = {"change_records": "manage_memory"}
+SOUNDINGS, SOUNDINGS_ID = manifest_path().replace("/Work/", "/Soundings/"), CID[:-1] + "9"
+#: The rows of this one are documents, as an older release kept them. The rows of the other two are cells.
+MOORINGS, MOORINGS_ID = manifest_path().replace("/Work/", "/Moorings/"), CID[:-1] + "8"
+pytestmark = pytest.mark.timeout(600, method="signal")
+
+# The shared fault harness already kills the engine around its commit and drops
+# its reply. Add the owner's switch at the existing commit confirmation seam.
+WITHDRAWAL = """
+from evermatter import save_rebuild
+repair = save_rebuild.stage
+
+def pause_after_closing(writer, *args):
+    window = save_rebuild.interval(writer.connection)
+    if window and window.audit_end is not None and Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("hold-repair").exists():
+        return False
+    return repair(writer, *args)
+
+save_rebuild.stage = pause_after_closing
+
+def turn_off(point, engine):
+    if point == "owner-off":
+        save_route.switch(("add_observation",), "off")
+        Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("off-time").write_text(str(__import__("time").monotonic()))
+    else:
+        original_change(point, engine)
+
+original_change, change = change, turn_off
+"""
+
+PROJECTIONS = """
+import json, os, sqlite3
+from pathlib import Path
+from evermatter import artifact_role_state, due_state
+from evermatter.governance.principal import library_scope
+root = Path(os.environ["EVERMATTER_VAULT_PATH"])
+due = due_state.load(root)
+roles, stale = {}, []
+path = artifact_role_state.store_path(root)
+
+def undated(section, key, payload):
+    # The row of a page names the version that it was read from by its time, and the twins save at two times.
+    row = json.loads(payload)
+    if section == "pages" and "generation" in row and row.pop("generation") != artifact_role_state._generation(root, key):
+        stale.append(key)
+    return section, key, json.dumps(row)
+
+if path.exists():
+    with library_scope(), sqlite3.connect(path) as db:
+        roles["rows"] = sorted(undated(*row) for row in db.execute("SELECT section, key, payload FROM rows"))
+        for table in ("edges", "aliases"):
+            roles[table] = sorted(db.execute(f"SELECT * FROM {table}"))
+print(json.dumps({"due": due_state._without_bookkeeping(due) if due else None, "roles": roles, "stale": stale}))
+"""
+
+#: What Python makes of the whole vault for its reminders. A service does so when a caller reads them, and none reads here.
+REMINDERS = """
+import json, os
+from pathlib import Path
+from evermatter import due_state
+from evermatter.governance.principal import library_scope
+with library_scope():
+    due_state.reconcile(Path(os.environ["EVERMATTER_VAULT_PATH"]))
+print(json.dumps(True))
+"""
+
+PLANT_PROJECTION_FAULTS = """
+import json, os, sqlite3
+from pathlib import Path
+from evermatter import artifact_role_state, due_state
+root = Path(os.environ["EVERMATTER_VAULT_PATH"])
+due_path = due_state.state_path(root)
+payload = json.loads(due_path.read_text())
+payload.setdefault("claims", {})["invented-extra-claim"] = {"title": "Incorrect extra claim"}
+due_path.write_text(json.dumps(payload))
+path = artifact_role_state.store_path(root)
+if not path.exists():
+    artifact_role_state.persist(root, {"pages": {}, "origins": {}, "dependencies": {},
+                                      "aliases": {}, "reverse": {}, "support_epoch": 0})
+with sqlite3.connect(path) as db:
+    db.execute("INSERT INTO rows VALUES (?, ?, ?)", ("pages", "invented-extra-role", "{}"))
+print(json.dumps(True))
+"""
+
+#: The service makes the collection with this id as an older release did, and no pass of its own converts it.
+DOCUMENTS = f"""
+from evermatter.collection_store import typed_storage
+convert = typed_storage.migrate_batch
+
+def unless_it_keeps_documents(conn, collection_id, *args, **named):
+    return "ready" if collection_id == "{MOORINGS_ID}" else convert(conn, collection_id, *args, **named)
+
+typed_storage.migrate_batch = unless_it_keeps_documents
+"""
+
+#: The tables with the index keys of a collection's documents. The index of a collection in cells reads the cells.
+KEY_TABLES = """
+def key_tables(db, path):
+    return [name for (name,) in db.execute(
+        "SELECT 'cq_' || replace(m.collection_id, '-', '') || '_' || m.generation FROM query_projection_mappings AS m "
+        "JOIN collections AS c USING (collection_id) WHERE c.encoding = 'json-v1' AND m.state = 'ready' AND c.manifest_path = ?",
+        (path,))]
+"""
+
+#: What Python derives from each row of the three collections, by the row's title: its key is drawn at random.
+ROWS = KEY_TABLES + """
+import json, os
+from contextlib import closing
+from pathlib import Path
+from evermatter.collection_store import connection, typed_storage
+root, found = Path(os.environ["EVERMATTER_VAULT_PATH"]), {}
+with closing(connection.open_reader(connection.store_path(root), governed=False)) as db:
+    for collection, path in db.execute("SELECT collection_id, manifest_path FROM collections").fetchall():
+        for key, values in typed_storage.collection_values(db, collection):
+            row, encoding = db.execute(
+                "SELECT row_id, encoding FROM items WHERE collection_id = ? AND item_key = ?", (collection, key)).fetchone()
+            dates = db.execute("SELECT * FROM item_dates WHERE row_id = ?", (row,))
+            names = [column[0] for column in dates.description]
+            found[f"{path}: {values['title']}"] = {
+                "encoding": encoding,
+                "keys": [kept for table in key_tables(db, path)
+                         for kept in db.execute(f"SELECT keys_json FROM {table} WHERE row_id = ?", (row,))],
+                "values": {name: value for name, value in values.items() if value != key},
+                "dates": [{name: value for name, value in zip(names, one) if name != "row_id"} for one in dates],
+                "references": db.execute("SELECT field_path, match FROM item_references WHERE row_id = ? ORDER BY 1, 2",
+                                         (row,)).fetchall(),
+            }
+print(json.dumps(found))
+"""
+
+#: One wrong row for each kind of save, as a fault of the core would leave it, and the lost links of a page that names a
+#: note which the core made.
+PLANT_KIND_FAULTS = KEY_TABLES + """
+import json, os
+from pathlib import Path
+from evermatter.collection_store import connection
+root = Path(os.environ["EVERMATTER_VAULT_PATH"])
+with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+    with handle.transaction() as tx:
+        for path in json.loads(os.environ["SPOILED_PAGES"]):
+            assert tx.execute("UPDATE pages SET title = 'Wrong title' WHERE path = ?", (path,)).rowcount == 1
+        assert tx.execute("DELETE FROM graph_edges WHERE source_path = ?", (os.environ["SPOILED_LINKS"],)).rowcount > 0
+        for path in json.loads(os.environ["SPOILED_ROWS"]):
+            assert tx.execute("DELETE FROM item_dates WHERE collection_id = "
+                              "(SELECT collection_id FROM collections WHERE manifest_path = ?)", (path,)).rowcount > 0
+            for table in key_tables(tx, path):
+                assert tx.execute(f"DELETE FROM {table}").rowcount > 0
+print(json.dumps(True))
+"""
+
+FILL_LOG = r"""
+import json, os
+from pathlib import Path
+from evermatter import kbdir, layout, vault
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.vault_store import derivation, write
+
+root = Path(os.environ["EVERMATTER_VAULT_PATH"])
+layout.bind(root)
+log = kbdir.managed_join("log.md")
+with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+    (before,) = handle.connection.execute("SELECT body FROM store_pages WHERE path = ?", (log,)).fetchone()
+    ceiling = vault.LOG_ROTATE_BYTES_DEFAULT
+    entry = b"\n## [2024-01-01] observe | Invented tide checks\n\n> The test mark was read.\n"
+    text = before + entry * ((ceiling - len(before) - 768) // len(entry))
+    assert 0 < ceiling - len(text) < 1024
+    writer = CollectionWriter(root, handle)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "seed_drill", puts=(write.PagePut(log, text),)))
+    derivation.drain(root, writer)
+print(json.dumps({"log_bytes": len(text), "rotation_bytes": ceiling}))
+"""
+
+_TWIN_PARTS = ("vault", "state", "lease-service")
+
+
+def _keep_opening(service, opening):
+    """Make both arms start at the same path, with the same store and lease witness."""
+    service.stop()
+    opening.mkdir()
+    for part in _TWIN_PARTS:
+        shutil.copytree(service.root / part, opening / part, symlinks=True)
+    with closing(sqlite3.connect(service.root / "coordinator.sqlite")) as held:
+        with closing(sqlite3.connect(opening / "coordinator.sqlite")) as saved:
+            held.backup(saved)
+
+
+def _derived(service, page):
+    """The whole contents of the fixture page's tables by their natural keys. The store thread writes the rows of a save
+    after its answer, so this waits until none are owed."""
+    with closing(stored_rows.reader(service.state() / connection.STORE_FILENAME)) as conn:
+        service.until(lambda: conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM store_projection_queue) OR EXISTS(SELECT 1 FROM store_derivation_queue)"
+        ).fetchone() == (0,), 60)
+        raw, columns = stored_rows.read(conn, stored_rows.STORE, dict.fromkeys(PAGE_FAULTS))
+    result = {}
+    for address, row in raw.items():
+        if page in address.key or page in row:
+            named = dict(zip(columns[address.sink, address.table], row, strict=True))
+            if address.table == "pages":
+                named.pop("mtime_ns")  # the twins share bytes and have separate file clocks
+            result[address] = named
+    return result
+
+
+@contextmanager
+def _python_from(service, opening, candidate):
+    """Serve the kept opening again with Python alone. What the stopped service had moves to ``candidate``."""
+    candidate.mkdir()
+    for part in _TWIN_PARTS:
+        (service.root / part).rename(candidate / part)
+        shutil.copytree(opening / part, service.root / part, symlinks=True)
+    with loopback_coordinator(opening, LEASE_CREDENTIAL) as url:
+        service.environment["EVERMATTER_WRITER_LEASE_URL"] = url
+        try:
+            service.start()
+            service.owner, service.intake = service.token(), service.run(INTAKE)
+            yield
+        finally:
+            service.stop()
+
+
+def _projection_differences(candidate, other):
+    different = []
+    for section in ("categories", "claims", "bindings", "recurrence"):
+        if (candidate["due"] or {}).get(section) != (other["due"] or {}).get(section):
+            different.append(section)
+    if candidate["roles"] != other["roles"]:
+        different.append("roles")
+    if {*candidate["stale"]} - {*other["stale"]}:
+        different.append("stale")
+    return different
+
+
+def _python_twin(service, opening, candidate, pages, sent):
+    rebuilt = {address: row for page in pages for address, row in _derived(service, page).items()}
+    assert rebuilt
+    service.stop()
+    projections = service.run(PROJECTIONS)
+    assert projections["due"] is not None, "completion must cover a persisted due projection"
+    assert service.run(PLANT_PROJECTION_FAULTS)
+    planted = _projection_differences(projections, service.run(PROJECTIONS))
+    assert planted == ["claims", "roles"], planted
+    print(f"DUE-COMPARISON components={len(planted)} faults_seen={len(planted)}")
+    with _python_from(service, opening, candidate):
+        for key, path, text in sent:
+            _observe(service, path, text, key)
+        _until_none_waits(service)
+        assert _made(service)["core"] == 0
+        expected = {address: row for page in pages for address, row in _derived(service, page).items()}
+        differences = [address for address in rebuilt.keys() | expected.keys()
+                       if rebuilt.get(address) != expected.get(address)]
+        assert not differences, [_apart(address, rebuilt.get(address), expected.get(address)) for address in differences[:4]]
+        service.stop()
+        assert service.run(REMINDERS)
+        reminders = service.run(PROJECTIONS)
+        assert reminders["due"] is not None and reminders["roles"]
+        apart = _projection_differences(projections, reminders)
+        assert not apart, f"The projections differ in {apart}: " + json.dumps(
+            [{part: (arm["due"] or {}).get(part) for part in apart} for arm in (projections, reminders)])[:1500]
+        return len(expected), len({address.table for address in expected})
+
+
+def _until_store(service, state, seconds):
+    """Wait until the store says ``state`` of its rebuild. A wait that ends too late tells what the rebuild still owes."""
+    try:
+        service.until(lambda: service.run(STATUS)["store"]["state"] == state, seconds)
+    except AssertionError as error:
+        error.add_note(f"The rebuild stands at {json.dumps(service.run(STATUS)['store'])}")
+        raise
+
+
+def test_owner_off_during_a_save_and_restart_during_its_rebuild(tmp_path, built_engine):  # noqa: F811
+    with store_mode_service(tmp_path / "cell", built_engine) as service:
+        open_every_command(service)
+        packages = next((service.root / "release").glob("lib/python*/site-packages"))
+        faults = FAULTS.replace('"involvement", "stuck"), []', '"involvement", "stuck", "owner-off"), []')
+        (packages / "save_faults.py").write_text(faults + WITHDRAWAL)
+        service.start()
+        service.owner, service.intake = service.token(), service.run(INTAKE)
+        page = created(service, "Invented tide checks", "Keep a list of tide observations.")["path"]
+        chart = created(service, "Invented tide chart", "A chart of high water.")["path"]
+        plans, today = manifest_path("planning"), datetime.now(UTC).date()
+        reminder = "Read the invented tide chart"
+        saved(service, "manage_memory", {"operation": "plans.create", "arguments": {
+            "manifest_path": plans, "why": "Track invented work.",
+            "manifest_text": dated_plan().replace("strategy: markdown-items", "strategy: sqlite"),
+        }})
+        saved(service, "add_plan_item", {"collection": plans, "why": "Queue the invented reminder.", "item": {
+            "title": reminder, "kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week",
+            "window_start": str(today - timedelta(days=1)), "window_end": str(today + timedelta(days=1)),
+        }})
+        due_today = recall(service, "What is due today?")
+        service.until(lambda: reminder in due_today().text, 45)
+        opening = tmp_path / "opening"
+        service.stop()
+        log = service.run(FILL_LOG)
+        assert 0 < log["rotation_bytes"] - log["log_bytes"] < 1024
+        _keep_opening(service, opening)
+        service.start(**ON)
+        service.owner, service.intake = service.token(), service.run(INTAKE)
+
+        sent = []
+
+        def core_accepted() -> bool:
+            before = _made(service)["core"]
+            key = f"opening-{len(sent)}"
+            statement = f"At invented station {len(sent)}, see [[Invented tide chart]]."
+            _observe(service, page, statement, key)
+            sent.append((key, page, statement))
+            _until_none_waits(service)
+            return _made(service)["core"] > before
+
+        try:
+            service.until(core_accepted, 120)
+        except AssertionError as error:
+            error.add_note(f"The saves of this worker by writer: {dict(_made(service))}")
+            raise
+        opened = service.run(STATUS)["store"]
+        assert (opened["state"], opened["commands"]) == ("open", [COMMAND])
+
+        lost = "The engine's answer dropped after it saved."
+        (service.root / "fault").write_text("lost")
+        _observe(service, page, lost, key="lost-answer")
+        sent.append(("lost-answer", page, lost))
+        assert _times(service, page, lost) == 1
+        service.until(core_accepted, 120)
+
+        held = service.root / "hold-repair"
+        held.touch()
+        core_before_off = _made(service)["core"]
+        (service.root / "fault").write_text("owner-off")
+        statement = "The operator withdrew the engine during its save."
+        off = service.root / "off-time"
+        next_text = "Python saved while the repair was held."
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            calls = [pool.submit(_observe, service, page, statement, "withdrawn-save") for _ in range(2)]
+            service.until(off.exists, 10)
+            reply = _observe(service, chart, next_text, key="python-next")
+            elapsed = time.monotonic() - float(off.read_text())
+            assert reply.get("state") != "queued", reply
+            for call in calls:
+                try:
+                    call.result()
+                except httpx.HTTPError:
+                    # A lost connection is retried below with the same save key.
+                    pass
+        assert elapsed < 5, f"Python's next save took {elapsed:.3f}s from off"
+        assert _made(service)["core"] == core_before_off
+        _observe(service, page, statement, key="withdrawn-save")
+        sent.extend((("withdrawn-save", page, statement), ("python-next", chart, next_text)))
+        assert _times(service, page, statement) == 1
+        assert _times(service, chart, next_text) == 1
+        _until_store(service, "rebuilding", 30)
+        owed = service.run(STATUS)["store"]
+        assert owed["audit_start"] == opened["audit_start"]
+        assert owed["audit_end"] > owed["audit_start"]
+        assert owed["completed_at"] is None
+
+        # Hard restart, so coverage cannot come from an orderly shutdown flush.
+        worker = service.pid("worker")
+        os.kill(worker, signal.SIGKILL)
+        service.until(lambda: service.pid("worker") not in (0, worker)
+                      and service.get("/health/ready").status_code == 200, 120)
+        assert service.run(STATUS)["store"]["audit_end"] == owed["audit_end"]
+        held.unlink()
+        _until_store(service, "completed", 120)
+        finished = service.run(STATUS)["store"]
+        assert finished["audit_end"] == finished["audit_through"]
+        service.until(lambda: reminder in recall(service, "What is due today?")().text, 45)
+        for _key, path, text in sent:
+            # A save writes the whole path of a page into a link, so the text is looked for up to its link.
+            assert _times(service, path, text.partition("[[")[0]) == 1
+        compared_rows, compared_tables = _python_twin(service, opening, tmp_path / "mixed", (page, chart), sent)
+        print(json.dumps({"drill": "live-off-restart", "distinct_saves": len(sent),
+                          "audit_rows": finished["audit_end"] - finished["audit_start"],
+                          "next_python_seconds": elapsed,
+                          "compared_rows": compared_rows, "compared_tables": compared_tables,
+                          "reminders_survived": 1}))
+
+
+def _dated(title, identity, indexes="", fields="") -> str:
+    """A dated collection whose rows also name a page."""
+    return (f"---\ntype: collection\nexomem_id: {identity}\ntitle: {title}\nsemantic_profile: records\n"
+            "collection_version: 1\nschema_version: 1\nlifecycle: active\ndated: {starts: begins}\n"
+            f"storage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n{indexes}item_schema:\n  natural_key: [title]\n"
+            "  fields:\n    title: {type: string, required: true}\n    begins: {type: date}\n    chart: {type: link}\n"
+            f"{fields}---\n")
+
+
+def _save(service, command, arguments, key):
+    """The answer to a save once it is applied. A busy service refuses it for a while."""
+    replies = []
+
+    def done() -> bool:
+        replies.append(_confirmed(lambda: service.mcp(command, arguments, service.owner, key=key)))
+        return "error" not in replies[-1]
+
+    try:
+        service.until(done, 120)
+    except AssertionError as error:
+        error.add_note(f"{command} said {replies[-1:]}")
+        raise
+    _until_none_waits(service)
+    return replies[-1]
+
+
+def _unclocked(value):
+    """``value`` without the times that it holds and without the digests that follow from them."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        value = re.sub(r"\d{4}-\d\d-\d\d[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.\d+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?", "<time>", value)
+        # Each program draws the id of a page that it makes.
+        value = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<id>", value)
+        # A whole digest, or its first 16 digits, as a graph node keeps them of the text of its page.
+        return re.sub(r"\b[0-9a-f]{16}(?:[0-9a-f]{48})?\b", "<digest>", value)
+    return value
+
+
+def _kinds(service, pages):
+    """What is derived from the pages and the rows, in the terms in which two runs at two times agree."""
+    found = {}
+    for page in pages:
+        for address, row in _derived(service, page).items():
+            key = (address.table, *(str(_unclocked(part)) for part in address.key))
+            found[key] = {name: _unclocked(value) for name, value in row.items()}
+    return found, service.run(ROWS)
+
+
+def _apart(key, found, expected):
+    """The columns in which a rebuilt row and Python's row differ."""
+    if found is None or expected is None:
+        return key, "only in Python's twin" if found is None else "only in the rebuild"
+    return key, {name: (found.get(name), expected.get(name)) for name in found.keys() | expected.keys()
+                 if found.get(name) != expected.get(name)}
+
+
+def _id_of(service, collection, title, query="query_records"):
+    """The id by which a caller names the row with this title, at the version that it has now."""
+    rows = service.mcp(query, {"collection": collection, "limit": 100}, service.owner)["rows"]
+    return next(row["id"] for row in rows if row["title"] == title)
+
+
+@pytest.mark.timeout(1200, method="signal")
+def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_engine):  # noqa: F811
+    """Catches a command whose rows stay as the core left them after its owner took the commands back, a page whose
+    rows the core wrote because it links to a note that the core made, and an edit of the core that the owner cannot undo."""
+    with store_mode_service(tmp_path / "cell", built_engine) as service:
+        open_every_command(service)
+        packages = next((service.root / "release").glob("lib/python*/site-packages"))
+        (packages / "save_faults.py").write_text(FAULTS + DOCUMENTS)
+        service.start()
+        service.owner, service.intake = service.token(), service.run(INTAKE)
+        page = created(service, "Invented tide checks", "Keep a list of tide observations.")["path"]
+        created(service, "Invented tide chart", "A chart of high water.")
+        plans = manifest_path("planning")
+        for operation, path, text in (
+                ("plans.create", plans, dated_plan().replace("strategy: markdown-items", "strategy: sqlite")),
+                ("records.create", SOUNDINGS, _dated("Soundings", SOUNDINGS_ID)),
+                ("records.create", MOORINGS, _dated(
+                    "Moorings", MOORINGS_ID, "indexes:\n  by_depth:\n    keys: [{field: depth, direction: desc}, {field: begins}]\n",
+                    "    depth: {type: number}\n    gear: {type: object}\n"))):
+            saved(service, "manage_memory", {"operation": operation, "arguments": {
+                "manifest_path": path, "why": "Track invented work.", "manifest_text": text}})
+        begun = _save(service, "save_episode", {
+            "subject": "Tide survey", "summary": "Set out the invented tide marks.", "worked_on": ["Set the marks"],
+        }, "survey-begins")
+        recap = begun["source"]["path"]
+        # It names the notes that the drill makes later, so a save of one of them derives this page again.
+        names = " and ".join(f"[[Invented tide log {number}]]" for number in range(SPARE))
+        index = created(service, "Invented tide index", f"Read {names}.")["path"]
+        for number in range(SPARE):
+            created(service, f"Early tide table {number}", f"Table {number} was read from the pier.")
+            _save(service, "add_record", {"collection": SOUNDINGS, "why": "Record an invented sounding.", "item": {
+                "title": f"Kept sounding {number}", "begins": "2030-01-01", "chart": "[[Invented tide chart]]"}}, f"kept-{number}")
+        _save(service, "add_plan_item", {"collection": plans, "why": "Queue the invented outing.", "item": {
+            "title": "Kept outing", "kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week",
+            "window_start": "2030-01-02", "window_end": "2030-01-03"}}, "kept-outing")
+
+        calls = (
+            (COMMAND, lambda number: {
+                "note": page, "category": "finding", "unlinked_reason": "An invented remark stands alone.",
+                "text": f"At invented station {number}, see [[Invented tide chart]]."}),
+            ("save_episode", lambda number: {
+                "subject": "Tide survey", "summary": f"Read the invented tide marks, round {number}.",
+                "worked_on": ["Read the marks"], "episode": begun["episode"]}),
+            ("add_record", lambda number: {
+                "collection": SOUNDINGS, "why": "Record an invented sounding.",
+                "item": {"title": f"Sounding {number}", "begins": "2030-01-02", "chart": "[[Invented tide chart]]"}}),
+            ("add_record", lambda number: {
+                "collection": MOORINGS, "why": "Record an invented mooring.",
+                "item": {"title": f"Mooring {number}", "begins": "2030-01-04", "chart": "[[Invented tide chart]]", "depth": 12.5,
+                         "gear": {"chain": {"links": 40, "ends": [None, 1.0]}, "Buoy": "red"}}}),
+            ("add_plan_item", lambda number: {
+                "collection": plans, "why": "Queue the invented outing.",
+                "item": {"title": f"Outing {number}", "kind": "outcome", "status": "active", "commitment": "committed",
+                         "horizon": "week", "window_start": "2030-01-02", "window_end": "2030-01-03"}}),
+            ("create_note", lambda number: {
+                "title": f"Invented tide log {number}", "type": "insight", "unlinked_reason": "An invented log stands alone.",
+                "content": f"Log {number} of [[Invented tide chart]].\n\n## Observations\n- [finding] High water at {number}.\n"}),
+            ("edit_note", lambda number: {
+                "note": page, "action": "replace_text", "why": "An invented change.",
+                "old_text": f"Keep {number or 'a'} list of tide observations.", "new_text": f"Keep {number + 1} list of tide observations.",
+                "unlinked_reason": "An invented remark stands alone."}),
+            ("supersede_note", lambda number: {
+                "note": f"Early tide table {number}", "title": f"Later tide table {number}", "why": "An invented change.",
+                "content": f"Table {number} was read from the quay.\n\n## Observations\n- [finding] Low water at {number}.\n",
+                "unlinked_reason": "An invented table stands alone."}),
+            ("edit_record", lambda number: {
+                "collection": SOUNDINGS, "why": "Correct an invented sounding.", "changes": {"begins": f"2030-02-{number + 1:02}"},
+                "record": _id_of(service, SOUNDINGS, f"Kept sounding {number}")}),
+            ("edit_plan_item", lambda number: {
+                "collection": plans, "why": "Move the invented outing.", "changes": {"window_end": f"2030-01-{number + 4:02}"},
+                "plan_item": _id_of(service, plans, "Kept outing", "query_plan_items")}),
+            ("change_records", lambda number: {"operation": "records.retract", "arguments": {
+                "collection": SOUNDINGS, "why": "Take back an invented sounding.",
+                "item_id": _id_of(service, SOUNDINGS, f"Kept sounding {SPARE - 1 - number}")}}),
+        )
+        assert {command for command, _ in calls} == {*KINDS}
+        opening = tmp_path / "opening"
+        _keep_opening(service, opening)
+        on = {**ON, **{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in KINDS}}
+        service.running(**on)
+        service.owner, service.intake = service.token(), service.run(INTAKE)
+
+        sent, bodies = [], []
+        for command, arguments in calls:
+            def by_the_core(command=command, arguments=arguments) -> bool:
+                before, number = _made(service, command)["core"], sum(each[1] == command for each in sent)
+                if command == "edit_note":
+                    bodies.append(page_of(service, page)["body"])
+                _save(service, TOOLS.get(command, command), arguments(number), f"kind-{len(sent)}")
+                sent.append((f"kind-{len(sent)}", command, arguments, number))
+                return _made(service, command)["core"] > before
+
+            try:
+                service.until(by_the_core, 120)
+            except AssertionError as error:
+                error.add_note(f"The saves of {command} by writer: {dict(_made(service, command))}")
+                raise
+        opened = service.run(STATUS)["store"]
+        assert (opened["state"], opened["commands"]) == ("open", sorted(KINDS))
+
+        # The last save of each of these two commands was the core's.
+        last = {command: number for _, command, _, number in sent}
+        made = [page_of(service, f"{title} {last[command]}")["path"]
+                for command, title in (("create_note", "Invented tide log"), ("supersede_note", "Later tide table"))]
+        spoiled_pages = (page, recap, *made)
+        service.stop()
+        service.environment |= {"SPOILED_PAGES": json.dumps(spoiled_pages), "SPOILED_LINKS": index,
+                                "SPOILED_ROWS": json.dumps([plans, SOUNDINGS, MOORINGS])}
+        assert service.run(PLANT_KIND_FAULTS)
+        service.start(**on)
+        pages = (*spoiled_pages, index)
+        spoiled, rows = _kinds(service, pages)
+        assert [row["title"] for (table, *_), row in spoiled.items() if table == "pages"].count("Wrong title") == len(spoiled_pages)
+        assert rows and not any(row["dates"] or row["keys"] for row in rows.values())
+
+        _switch(service, "off")
+        _until_store(service, "completed", 120)
+        finished = service.run(STATUS)["store"]
+        assert (finished["owes"], finished["skipped"], finished["stopped"]) == ([], {}, None)
+        rebuilt = _kinds(service, pages)
+        documents = [row for title, row in rebuilt[1].items() if title.startswith(MOORINGS)]
+        assert documents and all(row["encoding"] == "json-v1" and row["keys"] for row in documents), documents
+
+        # The last change of the edited note was the core's too. Its owner puts the earlier text back.
+        undone = service.mcp("read_page", {"page": page, "part": "history"}, service.owner)["revision_history"]["revisions"][0]
+        assert page_of(service, page)["body"] != bodies[-1]
+        _save(service, "edit_note", {"note": page, "action": "revert", "revision": undone["version"],
+                                     "why": "Take back an invented change.",
+                                     "unlinked_reason": "An invented remark stands alone."}, "take-back")
+        assert page_of(service, page)["body"] == bodies[-1]
+        service.stop()
+
+        with _python_from(service, opening, tmp_path / "mixed"):
+            for key, command, arguments, number in sent:
+                _save(service, TOOLS.get(command, command), arguments(number), key)
+            assert not any(_made(service, command)["core"] for command in KINDS)
+            for found, expected in zip(rebuilt, _kinds(service, pages), strict=True):
+                assert expected
+                different = [key for key in found.keys() | expected.keys() if found.get(key) != expected.get(key)]
+                assert not different, [_apart(key, found.get(key), expected.get(key)) for key in different[:4]]
+        print(json.dumps({"drill": "one-of-each-kind", "saves": len(sent), "page_rows": len(rebuilt[0]),
+                          "collection_rows": len(rebuilt[1])}))
