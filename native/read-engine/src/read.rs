@@ -29,7 +29,7 @@ use crate::fold;
 use crate::held::{self, Root};
 use crate::json::J;
 use crate::loose::{self, Files, Title, Wanted};
-use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
+use crate::protocol::{unported, Reason, Record, Reply, Request, Status, Timings};
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
 use crate::silence::{self, Silence};
@@ -503,12 +503,15 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
 fn arguments(args: &Value) -> Result<(String, Part), Reason> {
     let args = args.as_object().ok_or(Reason::ArgsUnported)?;
     let given = |name: &str| args.get(name).filter(|value| !value.is_null());
-    if given("more").is_some() || !args.keys().all(|key| matches!(key.as_str(), "page" | "part" | "more" | "options")) {
-        return Err(Reason::ArgsUnported);
+    if let Some(key) = args.keys().find(|key| !matches!(key.as_str(), "page" | "part" | "more" | "options")) {
+        return Err(unported(key));
+    }
+    if given("more").is_some() {
+        return Err(unported("more"));
     }
     let mut asked = Part::Text(None);
     if let Some(options) = given("options") {
-        let options = options.as_object().filter(|options| options.len() <= 1).ok_or(Reason::ArgsUnported)?;
+        let options = options.as_object().ok_or(Reason::ArgsUnported)?;
         for (option, value) in options {
             asked = match (option.as_str(), value) {
                 ("unit_ref", Value::String(reference)) => Part::Unit(reference.to_owned()),
@@ -519,8 +522,11 @@ fn arguments(args: &Value) -> Result<(String, Part), Reason> {
                     let offset = offset.as_u64().and_then(|offset| usize::try_from(offset).ok());
                     Part::Text(Some(offset.ok_or(Reason::ArgsUnported)?))
                 }
-                _ => return Err(Reason::ArgsUnported),
+                (name, _) => return Err(unported(name)),
             };
+        }
+        if options.len() > 1 {
+            return Err(unported("options"));
         }
     }
     let part = match (given("part").map(Value::as_str), asked) {
@@ -528,6 +534,8 @@ fn arguments(args: &Value) -> Result<(String, Part), Reason> {
         (Some(Some("units")), Part::Text(None)) => Part::Units,
         // Python shows the one unit, whatever part the read names beside it.
         (Some(Some("units")), Part::Unit(reference)) => Part::Unit(reference),
+        (Some(Some(part @ ("brief" | "history"))), _) => return Err(unported(part)),
+        (Some(Some("units")), _) => return Err(unported("options")),
         _ => return Err(Reason::ArgsUnported),
     };
     let page = given("page").and_then(Value::as_str).ok_or(Reason::ArgsUnported)?;
@@ -2382,25 +2390,26 @@ mod tests {
         ] {
             assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Ok(("a".into(), part)));
         }
-        for options in [
-            serde_json::json!({"include_raw": true, "frontmatter_only": false}),
-            serde_json::json!({"frontmatter_only": "true"}),
-            serde_json::json!({"frontmatter_only": true, "links": true}),
-            serde_json::json!({"for_edit": true}),
-            serde_json::json!({"offset": -1}),
-            serde_json::json!({"offset": 1.0}),
-            serde_json::json!({"offset": true}),
-            serde_json::json!("frontmatter_only"),
+        for (options, reason) in [
+            (serde_json::json!({"include_raw": true, "frontmatter_only": false}), "args_unported_options"),
+            (serde_json::json!({"frontmatter_only": "true"}), "args_unported"),
+            (serde_json::json!({"frontmatter_only": true, "links": true}), "args_unported_links"),
+            (serde_json::json!({"for_edit": true}), "args_unported"),
+            (serde_json::json!({"offset": -1}), "args_unported"),
+            (serde_json::json!({"offset": 1.0}), "args_unported"),
+            (serde_json::json!({"offset": true}), "args_unported"),
+            (serde_json::json!("frontmatter_only"), "args_unported"),
         ] {
-            assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Err(Reason::ArgsUnported));
+            let refused = read(serde_json::json!({"page": "a", "options": options})).unwrap_err();
+            assert_eq!(refused.as_str(), reason, "{options}");
         }
         for (options, part) in [
             (serde_json::json!({}), Ok(Part::Units)),
             (serde_json::json!({"frontmatter_only": false}), Ok(Part::Units)),
             (serde_json::json!({"unit_ref": "u"}), Ok(Part::Unit("u".into()))),
-            (serde_json::json!({"frontmatter_only": true}), Err(Reason::ArgsUnported)),
-            (serde_json::json!({"include_raw": true}), Err(Reason::ArgsUnported)),
-            (serde_json::json!({"offset": 0}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"frontmatter_only": true}), Err(unported("options"))),
+            (serde_json::json!({"include_raw": true}), Err(unported("options"))),
+            (serde_json::json!({"offset": 0}), Err(unported("options"))),
         ] {
             let asked = read(serde_json::json!({"page": "a", "part": "units", "options": options}));
             assert_eq!(asked, part.map(|part| ("a".to_owned(), part)));

@@ -410,12 +410,12 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             refused = {
                 "missing path": ({"page": f"{INSIGHTS}/No such page.md"}, {}, "name_unresolved"),
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
-                "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
-                "history": ({"page": path, "part": "history"}, {}, "args_unported"),
+                "continuation": ({"page": path, "more": "next"}, {}, "args_unported_more"),
+                "history": ({"page": path, "part": "history"}, {}, "args_unported_history"),
                 "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
                     **state["read"], "units": None}}}, "registry_skew"),
-                "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
-                "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported"),
+                "brief": ({"page": path, "part": "brief"}, {}, "args_unported_brief"),
+                "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported_links"),
                 "not the owner": ({"page": path}, {"principal": lambda who: {**who, "is_owner": False}}, "not_owner"),
                 "a ceiling": (
                     {"page": path},
