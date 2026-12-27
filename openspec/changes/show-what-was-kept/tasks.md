@@ -13,13 +13,18 @@
 - [x] 3.3 Add the operation with its reply, limits and refusals, in memories kept in files and in the store.
 - [x] 3.4 Test closed folders, removed and moved facts and pages, rows that are gone, imports, other logins, the owner inside a read of the store, archives, bare dates, the time zone and a record that cannot be read. Test each row of the table of marks in decision 3: a queued note followed by its own call and by a corrected note, a queued fact followed by a different one, and a refused fact followed by its own call and by another change on its page.
 - [x] 3.5 Measure the reply on a large made-up memory.
-- [x] 3.6 Real assistant: the proof of the design. The marks are met; the design names what the runs did not show.
+- [ ] 3.6 Real assistant: the proof of the design. The marks for saved items are met. Still open: an assistant with the connector alone finds the operation after a search miss.
 - [x] 3.7 Check each row's admission in both storage kinds and count only readable import destinations.
 - [x] 3.8 Record duplicate merges as changes and state which saves the list can miss.
 - [x] 3.9 Write vault-relative headings and show uncertainty for ambiguous older headings.
 - [x] 3.10 Distinguish unreadable history, missing rows and recorded removals.
 - [x] 3.11 Order by instant and preserve the day of a date-only entry.
 - [x] 3.12 Resume the same snapshot with a continuation, bound names and batch row reads per collection.
+- [x] 3.13 Give each page and fact the release decision of a read, with tests of a rule that names the owner and of a damaged policy for plain, merged, moved, deleted, gone, imported and replaced pages.
+- [x] 3.14 Put questions about the saves of a day into the gate of closed folders, over a log that holds saves in them.
+- [x] 3.15 Limit an unreadable collection in files to its own rows, and follow the page of an unknown operation.
+- [x] 3.16 Read the log through the record of a change of layout, with a test on a real one.
+- [x] 3.17 Test that the log dates a row by the owner's day.
 
 ## 4. Delivery
 

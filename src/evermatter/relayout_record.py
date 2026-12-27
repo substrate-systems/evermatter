@@ -89,6 +89,14 @@ class Relayouts:
 
     by_id: dict[str, tuple[str, ...]] = field(default_factory=dict)
     by_new_path: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The new path of each old path, a map for each relayout that stands, oldest first.
+    steps: tuple[dict[str, str], ...] = ()
+
+    def place_today(self, path: str) -> str:
+        """Where the relayouts brought the page that stood at `path`. A path that no row names stays as it is."""
+        for step in self.steps:
+            path = step.get(path, path)
+        return path
 
     def claims(self, exomem_id: str | None, held: Iterable[str]) -> Iterator[str]:
         """The old paths that rows claim for one page: by its id, then by a path it holds."""
@@ -208,16 +216,19 @@ def parse(text: str | None) -> Relayouts:
         return EMPTY
     by_id: dict[str, list[str]] = {}
     by_new_path: dict[str, list[str]] = {}
+    steps: list[dict[str, str]] = []
     for relayout in document["relayouts"].values():
         if not isinstance(relayout, dict) or relayout.get("reverted") is True:
             continue
         rows = relayout.get("rows")
+        steps.append(step := {})
         for row in rows if isinstance(rows, list) else ():
             if not isinstance(row, dict):
                 continue
             old, new = _clean(row.get("old_path")), _clean(row.get("new_path"))
             if old is None or new is None or old == new:
                 continue
+            step[old] = new
             identity = memory_refs.normalize_id(row.get("exomem_id"))
             if identity is not None:
                 by_id.setdefault(identity, []).append(old)
@@ -226,6 +237,7 @@ def parse(text: str | None) -> Relayouts:
     return Relayouts(
         {key: tuple(dict.fromkeys(value)) for key, value in by_id.items()},
         {key: tuple(dict.fromkeys(value)) for key, value in by_new_path.items()},
+        tuple(steps),
     )
 
 

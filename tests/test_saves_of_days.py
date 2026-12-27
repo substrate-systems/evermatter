@@ -16,6 +16,7 @@ from _vault_backend import vault_backend as vault_backend
 
 from evermatter import (
     add,
+    commands,
     page_ids,
     saves_of_days,
     saves_of_days_reply,
@@ -23,7 +24,9 @@ from evermatter import (
     time_zone_setting,
 )
 from evermatter import vault as vault_module
-from evermatter.governance.principal import library_scope
+from evermatter.cli_ops import OpError
+from evermatter.governance import policy
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
 
 KB = "Knowledge Base"
 NOW = dt.datetime(2026, 12, 26, 12, 0, tzinfo=dt.UTC)
@@ -69,8 +72,8 @@ class Memory:
         self.entry(date, "observe", key, body if head is None else f"{body} Unit {head}.")
 
     def row(self, date: str, row_key: str, *, before: str | None = None, after: str | None = "a" * 64,
-            path: str = FIRINGS_PATH) -> None:
-        event = {"collection_id": FIRINGS, "item_key": row_key, "manifest_path": path,
+            path: str = FIRINGS_PATH, collection: str = FIRINGS) -> None:
+        event = {"collection_id": collection, "item_key": row_key, "manifest_path": path,
                  "before_item_hash": before, "after_item_hash": after}
         self.entry(date, "record_memory", "Records/Firings/_collection", f"Records {json.dumps(event)}", machine=True)
 
@@ -82,6 +85,28 @@ class Memory:
         else:
             path.write_text(self.log, encoding="utf-8", newline="\n")
         prepare_vault(self.root)
+
+    def unknown(self, date: str, key: str) -> None:
+        """An entry of an operation that no version of today writes."""
+        self.log = self.log.replace("---\n", f"---\n\n## [{date}] polish | {key}\n\n> x\n", 1)
+
+    def rule(self, selector: str, ceiling: int = 0) -> None:
+        """A rule of the owner about the owner: pages that `selector` names are released up to `ceiling`."""
+        governance = policy.governance_root(self.root)
+        for folder, text in (("scopes", f"id: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Private\n{selector}\n"),
+                             ("rules", "id: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: [01ARZ3NDEKTSV4RRFFQ69G5FAV]\n"
+                                       f"audience: owner\nceiling: {ceiling}\n")):
+            (governance / folder).mkdir(parents=True, exist_ok=True)
+            (governance / folder / "private.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+
+    def refuses(self, key: str) -> bool:
+        """Whether the owner's own read of a page is refused."""
+        with request_scope(owner_principal(surface="mcp")), backend_writer(self.root):
+            try:
+                answer = commands.op_get(self.root, f"{KB}/{key}.md")
+            except (OpError, ValueError, OSError):
+                return True
+        return "content" not in answer and "body" not in answer
 
     def ask(self, first: str | None = "2026-12-24", last: str | None = None, now: dt.datetime = NOW) -> dict:
         with library_scope():
@@ -464,6 +489,110 @@ def test_a_closed_folder_is_neither_named_nor_counted(memory: Memory) -> None:
     assert [_shown(item) for item in said["items"]] == [("kept", "note", "Clay", None)]
 
 
+SILENT = "No saves are recorded for that day."
+
+
+def _everything_private(memory: Memory) -> None:
+    """All that the log can say of private pages: kept, merged, moved, deleted, gone, imported and unknown. One page is open."""
+    secret, trashed = "tags: [secret]\n", f"{KB}/_Trash/2026-12-25/Thrown.md"
+    memory.page("Notes/Insights/Clay")
+    memory.page("Notes/Private/Letter", "- [rule] Tell nobody. ^nobody\n", extra=secret)
+    for key in ("Merged", "Moved", "Imported"):
+        memory.page(f"Notes/Private/{key}", extra=secret)
+    memory.page("_Trash/2026-12-25/Thrown", extra=secret)
+    memory.entry("2026-12-24T07:00:00Z", "note", "Notes/Insights/Clay")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Private/Letter")
+    memory.fact("2026-12-24T08:10:00Z", "Notes/Private/Letter", memory.heads("Notes/Private/Letter")[0])
+    memory.entry("2026-12-24T08:20:00Z", "fold-duplicate", "Notes/Private/Merged")
+    memory.entry("2026-12-24T08:30:00Z", "note", "Notes/Insights/Before")
+    memory.entry("2026-12-24T08:40:00Z", "note", "Notes/Private/Thrown")
+    memory.entry("2026-12-24T08:50:00Z", "note", "Notes/Private/Lost")
+    memory.entry("2026-12-24T09:00:00Z", "adopt-copy", "Notes/Private", provenance={
+        "version": 1, "import_chunk": "one", "paths": [f"{KB}/Notes/Private/Imported.md"]})
+    memory.unknown("2026-12-24T09:10:00Z", f"./{KB}/Notes/Private/Letter")
+    memory.entry("2026-12-25T08:00:00Z", "move_file", "Notes/Private/Moved", _moved(
+        "Moved", f"{KB}/Notes/Insights/Before.md", f"{KB}/Notes/Private/Moved.md"))
+    memory.entry("2026-12-25T08:10:00Z", "delete_file (trash)", "Notes/Private/Thrown", _moved(
+        "Trashed", f"{KB}/Notes/Private/Thrown.md", trashed))
+
+
+@pytest.mark.parametrize("selector", ['paths: ["Notes/Private/**"]', "tags: [secret]"], ids=["path", "tag"])
+def test_a_page_that_a_rule_withholds_from_the_owner_is_neither_named_nor_counted(memory: Memory, selector: str) -> None:
+    """Catches a list that names what `read_memory` says does not exist."""
+    _everything_private(memory)
+    memory.serve()
+    assert "note" in memory.ask()["outcome"] and len(memory.ask()["items"]) > 5
+    memory.rule(selector)
+    assert memory.refuses("Notes/Private/Letter") and not memory.refuses("Notes/Insights/Clay")
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note kept."
+    assert [_shown(item) for item in said["items"]] == [("kept", "note", "Clay", None)]
+
+
+def test_a_damaged_policy_leaves_nothing_to_say(memory: Memory) -> None:
+    _everything_private(memory)
+    memory.serve()
+    memory.rule('paths: ["Notes/Private/**"]', ceiling=9)
+    assert memory.refuses("Notes/Insights/Clay")
+
+    said = memory.ask()
+
+    assert (said["outcome"], said["items"]) == (SILENT, [])
+
+
+def test_a_page_that_a_rule_releases_in_part_keeps_its_facts_to_itself(memory: Memory) -> None:
+    memory.page("Notes/Private/Letter", "- [rule] Tell nobody. ^nobody\n")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Private/Letter")
+    memory.fact("2026-12-24T08:10:00Z", "Notes/Private/Letter", memory.heads("Notes/Private/Letter")[0])
+    memory.serve()
+    memory.rule('paths: ["Notes/Private/**"]', ceiling=5)
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 note kept."
+    assert [_shown(item) for item in said["items"]] == [("kept", "note", "Letter", None)]
+
+
+@pytest.mark.parametrize("withheld", ["replaced", "successor"])
+def test_a_replaced_source_is_silent_when_either_page_is_withheld(memory: Memory, source_schema, withheld: str) -> None:
+    def save(title: str, **fields) -> str:
+        return add.add(memory.root, source_schema, source_type="session", title=title, content=f"{title}.\n", **fields).path
+
+    first = save("Sparrows join the choir")
+    text = (memory.root / first).read_text(encoding="utf-8")
+    last = save("Sparrows and dinner", correction={
+        "supersedes": first, "expected_hash": vault_module.content_hash(text), "reason": "Part of it is left out."})
+    memory.entry("2026-12-24T08:00:00Z", "add", saves_of_days.key_of(first))
+    memory.serve(after_real_saves=True)
+    assert memory.ask()["outcome"] == "On 24 December: 1 note kept."
+    path = {"replaced": first, "successor": last}[withheld]
+    memory.rule(f"paths: [{json.dumps(path.removeprefix(f'{KB}/'))}]")
+
+    said = memory.ask()
+
+    assert (said["outcome"], said["items"]) == (SILENT, [])
+
+
+@pytest.mark.parametrize("folder", [False, True], ids=["page", "folder"])
+def test_an_unknown_operation_is_not_counted_once_its_page_moved_into_a_closed_folder(memory: Memory, folder: bool) -> None:
+    old, new = f"{KB}/Notes/Kiln", f"{KB}/Notes/Private/Kiln"
+    memory.page("Notes/Private/Kiln/Clay")
+    memory.unknown("2026-12-24T08:00:00Z", f"./{old}/Clay")
+    if folder:
+        memory.unknown("2026-12-24T08:10:00Z", f"./{old}")
+        memory.entry("2026-12-25T08:00:00Z", "move_file", "Notes/Private/Kiln", _moved("Moved", old, new, " kind=directory"))
+    else:
+        memory.entry("2026-12-25T08:00:00Z", "move_file", "Notes/Private/Kiln/Clay", _moved(
+            "Moved", f"{old}/Clay.md", f"{new}/Clay.md"))
+    memory.serve()
+    assert memory.ask()["outcome"] == f"On 24 December: {'2 other changes' if folder else '1 other change'}."
+    (memory.root / KB / "_access.yaml").write_text(f"excluded:\n  - {KB}/Notes/Private\n", encoding="utf-8")
+
+    assert memory.ask()["outcome"] == SILENT
+
+
 def test_a_file_of_the_log_that_cannot_be_read_gives_no_numbers(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
     memory.page("Notes/Insights/Clay")
     memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay")
@@ -553,8 +682,34 @@ def test_a_collection_in_files_that_is_closed_moved_or_unreadable(firings: Memor
 
     (firings.root / FIRINGS_PATH).write_bytes(b"---\ntype: collection\n---\n")
     said = firings.ask()
-    assert "number of rows is not known" in said["outcome"]
+    assert said["outcome"] == "The rows of 1 collection are not counted, because it could not be read."
     assert said["items"] == []
+
+
+GLAZES = "00000000-0000-4000-8000-0000000000f2"
+
+
+@pytest.mark.parametrize("closed", ["open", "access", "rule"])
+def test_a_deleted_collection_in_files_leaves_the_count_of_the_others(firings: Memory, closed: str) -> None:
+    """The remark about it goes to a caller who may open the place where it stood, and it never names the collection."""
+    firings.page("Notes/Insights/Clay")
+    firings.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Clay")
+    firings.row("2026-12-24T09:00:00Z", _key(1))
+    firings.row("2026-12-24T10:00:00Z", _key(7), path=f"{KB}/Records/Glazes/_collection.md", collection=GLAZES)
+    if closed == "access":
+        (firings.root / KB / "_access.yaml").write_text(f"excluded:\n  - {KB}/Records/Glazes\n", encoding="utf-8")
+    firings.serve()
+    if closed == "rule":
+        firings.rule('paths: ["Records/Glazes/**"]')
+
+    said = firings.ask()
+
+    remark = " The rows of 1 collection are not counted, because it could not be read." if closed == "open" else ""
+    assert said["outcome"] == f"On 24 December: 1 note and 1 row kept.{remark}"
+    assert [_shown(item) for item in said["items"]] == [
+        ("kept", "row", "Bisque firing", "Firings"), ("kept", "note", "Clay", None)]
+    assert any("could not be read" in limit for limit in said["limits"]) == (closed == "open")
+    assert "Glazes" not in json.dumps(said)
 
 
 def test_a_closed_file_row_leaves_no_name_time_or_count(firings: Memory) -> None:

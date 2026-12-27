@@ -92,10 +92,17 @@ The reply SHALL name unavailable history and withhold its count. A fixed `not_co
 - **WHEN** a row in the history cannot be found in its readable collection and has no removal record
 - **THEN** its item says that the row is not found now
 
+#### Scenario: A collection in files is gone
+
+- **WHEN** one collection in files is gone or cannot be read, and others can be read
+- **THEN** the reply counts the rows of the others
+- **AND** it says, without a name, that one collection is not counted, if the caller may open the place where that one stood
+
 #### Scenario: Coverage and zone
 
 - **WHEN** the operation lists saved things
-- **THEN** it names saves without readable log entries, raw-protected evidence, older imports without paths, waiting uploads, and waiting or failed saves from other sign-ins
+- **THEN** it says that it covers only what the caller may open
+- **AND** it names saves without readable log entries, raw-protected evidence, older imports without paths, waiting uploads, and waiting or failed saves from other sign-ins
 - **AND** it says if it uses UTC because no zone is set
 
 ### Requirement: Each logged operation counts as kept, changed or neither
@@ -122,6 +129,11 @@ One table beside the reader SHALL say whether an operation of the log counts as 
 - **WHEN** a page was moved after the day on which it was saved
 - **THEN** the item shows the page under its present title
 
+#### Scenario: A page that a change of layout moved
+
+- **WHEN** the vault changed its layout after the day on which a page was saved
+- **THEN** the item shows the page under its present title
+
 #### Scenario: A duplicate merge
 
 - **WHEN** a duplicate merges into its retained page or the merge is undone
@@ -135,7 +147,7 @@ One table beside the reader SHALL say whether an operation of the log counts as 
 
 ### Requirement: The saves of a day respect access and removal
 
-Only an unrestricted owner login SHALL receive the list. A refusal SHALL name the queued-write review. Each page, row and import destination SHALL pass its own read check before contributing a name, time or count. The reply SHALL withhold names of missing pages and rows and the titles and reasons of failed saves.
+Only an unrestricted owner login SHALL receive the list. A refusal SHALL name the queued-write review. Each page, row and import destination SHALL get the decision that a read of it by this caller gets. What that read refuses SHALL give no name, time, count or remark. The reply SHALL withhold names of missing pages and rows and the titles and reasons of failed saves.
 
 #### Scenario: A fact's history
 
@@ -151,6 +163,21 @@ Only an unrestricted owner login SHALL receive the list. A refusal SHALL name th
 
 - **WHEN** a page in an excluded folder was saved that day
 - **THEN** the reply neither names nor counts it, for the owner too
+
+#### Scenario: A rule that names the owner
+
+- **WHEN** a rule of the memory withholds a page from the owner, and that page was saved, merged, moved, deleted, imported or replaced
+- **THEN** the reply holds no name, time or count of the page and of its facts
+
+#### Scenario: A damaged policy
+
+- **WHEN** the rules of the memory cannot be read, so that every read is refused
+- **THEN** the reply lists and counts nothing
+
+#### Scenario: An unknown operation on a page that is closed since
+
+- **WHEN** the page of an operation that the table does not name moved into a closed folder
+- **THEN** the reply does not count that operation
 
 #### Scenario: A deleted page
 

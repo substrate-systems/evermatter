@@ -12,9 +12,9 @@ import json
 import re
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import (
     access,
@@ -28,7 +28,6 @@ from . import (
 )
 from .cli_ops import OpError
 from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
-from .kbdir import managed_join
 from .obsidian_links import link_label
 from .saves_of_days import (
     CHANGED,
@@ -39,8 +38,9 @@ from .saves_of_days import (
     Import,
     LogReading,
     Page,
+    Paths,
+    Stamp,
     Thing,
-    key_of,
     read_log,
 )
 from .saves_of_days_rows import Item, Rows
@@ -56,7 +56,7 @@ _CHANGED_KINDS = (("page", "pages"), ("fact", "facts"), ("row", "rows"))  # nose
 
 _LOST_PAGE = "a page that can no longer be found"
 _NOT_COVERED = (
-    "The list can miss saves without a log entry or with an unreadable entry, evidence under raw protection, "
+    "The list covers only what you may open. It can miss saves without a log entry or with an unreadable entry, evidence under raw protection, "
     "older imports without file paths, waiting uploads, and waiting or failed saves from other sign-ins."
 )
 _UNCERTAIN = "The page is not certain."
@@ -79,20 +79,23 @@ def reply(vault_root: Path, first: str | None = None, last: str | None = None,
         last = cursor["to"] if last is None else last
     zone = time_zone_setting.current(root)
     days, today = _asked_days(first, last, zone, now or dt.datetime.now(dt.UTC))
-    excluded = access.outside_excluded(root, None)
-    pages = _Pages(root, excluded or (lambda _path: True))
-
+    paths = None
     try:
-        log = read_log(root, days)
+        paths = Paths(root)
+        log = read_log(root, days, paths)
     except _STORE_READ_FAILURES:
         log = LogReading(whole=False, store_unread=True)
-    rows = saves_of_days_rows.read_rows(root, days, log.rows, pages.open)
+    except (OSError, ValueError):
+        log = LogReading(whole=False)  # Without the record of a relayout no older heading leads to its page.
+    pages = _Pages(root, paths)
+    rows = saves_of_days_rows.read_rows(root, days, log.rows, pages.may_hold, pages.admits_collection)
     start, end = days.bounds()
     queue = write_intake.accepted_saves(root, who, start.timestamp(), end.timestamp())
     try:
+        pages.decide(log.pages)
         kept, changed, removed, items = _read_pages(pages, log.pages)
-        imports = _visible_imports(root, pages, log.imports, log.pages)
-        others = (0 if rows.unread else rows.others) + sum(pages.shows(title) for title in log.others)
+        imports = _visible_imports(pages, log.imports)
+        others = (0 if rows.unread else rows.others) + sum(pages.find(page) is not None for page in log.others)
         if imports:
             kept["file"] += imports.fields()["count"]
             items.append(imports)
@@ -188,40 +191,124 @@ def _date(name: str, value: str) -> dt.date:
         raise OpError("INVALID_DAYS", f"`{name}` is not a date", f"Write `{name}` as year, month and day: 2026-12-24.") from None
 
 
-class _Pages:
-    """Where the pages of the log are now, what they are called, and which of them stand in a closed folder."""
+class _Place(NamedTuple):
+    """Where a page of the log is now, for a caller who may open it. None as the path: it is gone, or not certain."""
 
-    def __init__(self, root: Path, visible: Callable[[str], bool]) -> None:
+    path: str | None
+    #: The paths that this answer rests on. The caller may open each of them.
+    asked: tuple[str, ...]
+    uncertain: bool = False
+
+
+class _Pages:
+    """Where the pages of the log are now and what they are called, for this caller.
+
+    Each path gets the release decision that a read of the page gets. A page that this withholds has no place here, so
+    nothing that is counted or said can come from it. A page that is gone is decided by its last path alone.
+    """
+
+    def __init__(self, root: Path, paths: Paths | None) -> None:
+        from .governance import egress, lifecycle, policy
+
         self._root = root
-        self._visible = visible
+        self._paths = paths
+        self._plane = {"policy": policy.load(root), "tombstones": lifecycle.tombstoned_paths(root)}
+        self._outside = access.outside_excluded(root, None)
+        self._release = egress.stored_row_filter(root)
+        self._held: dict[str, bool] = {}
+        #: The release level of a path: `RELEASE_FLOOR` for a held page that may be named, and its own when it is gone.
+        self._levels: dict[str, int] = {}
+        self._whole: dict[str, bool] = {}
+        self._places: dict[int, _Place | None] = {}
         self._read: dict[str, tuple[Mapping[str, Any], str]] = {}
         self._facts: dict[str, dict[str, str]] = {}
 
-    def open(self, path: str) -> bool:
+    def may_hold(self, path: str) -> bool:
+        """Whether the path alone leaves the page open: no closed folder and no raw protection."""
         from .governance import raw_protection
 
-        return self._visible(path) and not raw_protection.marked(path)
+        return (self._outside is None or self._outside(path)) and not raw_protection.marked(path)
 
-    def shows(self, key: str) -> bool:
-        """Whether a title of the log may be counted, whichever path it stands for."""
-        return all(self.open(path) for path in _places(key))
+    def decide(self, found: Iterable[Page]) -> None:
+        """Decide the pages of a whole list at once, then find each of them."""
+        found = list(found)
+        self._decide([path for page in found for path in self._paths.places(page.key) if self._holds(path)])
+        for page in found:
+            self.find(page)
+        with_facts = [place for page in found if page.facts and (place := self.find(page)) is not None]
+        self._decide_whole([path for place in with_facts for path in place.asked])
 
-    def find(self, page: Page) -> tuple[str | None, bool]:
-        """The present path of a page, or of the page that speaks for a replaced Source; None when there is none."""
-        from .vault_store import read as store_read
+    def _holds(self, path: str) -> bool:
+        if path not in self._held:
+            self._held[path] = self._paths.holds(path)
+        return self._held[path]
 
-        if page.removed:
-            return None, False
-        paths = [path for path in _places(page.key) if store_read.holds_file(self._root, path)]
-        if len(paths) != 1:
-            return None, len(paths) > 1
-        path = paths[0]
-        if not self.open(path):
-            return path, False
+    def _decide(self, paths: Iterable[str]) -> None:
+        from .governance import egress
+
+        held = []
+        for path in dict.fromkeys(paths):
+            if path in self._levels:
+                continue
+            self._levels[path] = egress.LEVEL_NONE
+            if self.may_hold(path) and self._holds(path):
+                held.append(path)
+            elif self.may_hold(path):
+                # Its bytes are gone, so a rule that needs them withholds it.
+                self._levels[path] = egress.release_level_for_path_only(self._root, path, **self._plane)
+        for path in held if self._release is None else egress.admitted(self._release, held):
+            self._levels[path] = egress.RELEASE_FLOOR
+
+    def open(self, path: str) -> bool:
+        from .governance import egress
+
+        self._decide([path])
+        return self._levels[path] >= egress.RELEASE_FLOOR
+
+    def _decide_whole(self, paths: Iterable[str]) -> None:
+        from .governance import egress
+
+        paths = [path for path in dict.fromkeys(paths) if path not in self._whole]
+        held = [path for path in paths if self._holds(path)]
+        whole = egress.release_among(self._root, held, level=egress.LEVEL_FULL, require_unstripped=True) if held else ()
+        for path in paths:
+            self._whole[path] = path in whole if self._holds(path) else self._levels[path] >= egress.LEVEL_FULL
+
+    def whole(self, place: _Place) -> bool:
+        """Whether the caller may read every word there. Else its facts are not even counted."""
+        self._decide_whole(place.asked)
+        return all(self._whole[path] for path in place.asked)
+
+    def find(self, page: Page) -> _Place | None:
+        """The present place of a page, or of the page that speaks for a replaced Source; None when it is withheld."""
+        if id(page) not in self._places:
+            self._places[id(page)] = self._find(page)
+        return self._places[id(page)]
+
+    def _find(self, page: Page) -> _Place | None:
+        last = self._paths.places(page.home)
+        if not all(map(self.may_hold, last)):
+            return None
+        held = tuple(path for path in self._paths.places(page.key) if self._holds(path))
+        # A page in the trash is judged by its copy there and by the path that it had.
+        asked = (*held, *last) if page.removed else held or last
+        if not all(map(self.open, asked)):
+            return None
+        if page.removed or len(held) != 1:
+            return _Place(None, asked, uncertain=not page.removed and len(held) > 1)
         try:
-            return source_corrections.speaking_path(self._root, path), False
+            speaking = source_corrections.speaking_path(self._root, held[0])
         except source_corrections.SourceCorrectionUnavailable:
-            return None, False
+            return None
+        return _Place(speaking, tuple(dict.fromkeys((*held, speaking)))) if self.open(speaking) else None
+
+    def admits_collection(self, page: Page) -> bool:
+        """Whether the caller may know of a collection, at the place where the log leaves its definition."""
+        return self.find(page) is not None
+
+    def stands_at(self, page: Page, path: str | None) -> bool:
+        """Whether a page speaks for itself, and not a Source that replaced it."""
+        return path is None or path in self._paths.places(page.key)
 
     def is_file(self, page: Page, path: str | None) -> bool:
         """Whether a saved thing is a file: its save was one, or the page of a saved Source keeps an original."""
@@ -254,30 +341,18 @@ class _Pages:
         return self._read[path]
 
 
-def _places(key: str) -> tuple[str, ...]:
-    """The paths that a title of the log can stand for: a page or a file, below the managed root or outside it."""
-    if key.startswith("./"):
-        full = key[2:]
-        return f"{full}.md", full
-    below = managed_join(key)
-    return f"{below}.md", below, f"{key}.md", key
-
-
 def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter, int, list[Item]]:
     """The kept and changed things of the log by kind, the number of removed ones, and an item for each."""
     kept: Counter = Counter()
     changed: Counter = Counter()
     removed = 0
     items: list[Item] = []
-    placed = [(page, *pages.find(page)) for page in found
-              if (page.stamp or page.facts) and pages.shows(page.home)]
+    placed = [(page, place) for page in found if (page.stamp or page.facts) and (place := pages.find(page)) is not None]
     # A replaced Source and the page that speaks for it are one saved thing.
-    shown = {path for page, path, _ in placed if page.stamp is not None and path in _places(page.key)}
-    for page, path, uncertain in placed:
-        if path is not None and not pages.open(path):
-            continue
-        speaks_for_another = path is not None and path not in _places(page.key)
-        if page.stamp is not None and not (speaks_for_another and path in shown):
+    shown = {place.path for page, place in placed if page.stamp is not None and pages.stands_at(page, place.path)}
+    for page, place in placed:
+        path, uncertain = place.path, place.uncertain
+        if page.stamp is not None and (pages.stands_at(page, path) or path not in shown):
             shown.add(path)
             if page.removed:
                 removed += 1
@@ -287,7 +362,7 @@ def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter,
                 changed["page"] += 1
             items.append(Item(page.stamp, lambda page=page, path=path, uncertain=uncertain:
                               _page_fields(pages, page, path, uncertain)))
-        for fact in page.facts.values():
+        for fact in page.facts.values() if pages.whole(place) else ():
             gone = page.removed or fact.removed and not _still_there(pages, fact, path)
             if gone:
                 removed += 1
@@ -354,25 +429,16 @@ def _fact_words(content: str) -> str:
     return text
 
 
-def _visible_imports(root: Path, pages: _Pages, imports: Sequence[Import], tracked: Iterable[Page]) -> Item | None:
-    from .governance import egress
-
-    if not imports:
-        return None
-    may_read = egress.release_walk_filter(root)
-    history = {page.origin: page for page in tracked}
-    shown = {}
+def _visible_imports(pages: _Pages, imports: Sequence[Import]) -> Item | None:
+    shown: dict[str, Stamp] = {}
     for entry in imports:
-        for path in entry.paths:
-            key = key_of(path)
-            page = history.get(key, Page(key, key))
-            if not pages.shows(page.home):
+        for page in entry.pages:
+            place = pages.find(page)
+            if place is None or place.path is None:
                 continue
-            current, uncertain = pages.find(page)
-            if current is not None and not uncertain and pages.open(current) and (may_read is None or may_read(current)):
-                previous = shown.get(current)
-                if previous is None or entry.stamp.order > previous.order:
-                    shown[current] = entry.stamp
+            previous = shown.get(place.path)
+            if previous is None or entry.stamp.order > previous.order:
+                shown[place.path] = entry.stamp
     if not shown:
         return None
     return Item(max(shown.values(), key=lambda stamp: stamp.order), lambda: {
@@ -396,8 +462,8 @@ def _lead(when: str, days: Days, log: LogReading, rows: Rows, kept: Counter, cha
         if log.store_unread:
             return f"{when}: the number of saves is not known, because the store could not be read."
         return f"{when}: the number of saves is not known, because a file of the log of saves could not be read."
-    unknown = "The number of rows is not known, because not every collection could be read." if rows.unread else ""
-    if not unknown:
+    unknown = "The number of rows is not known, because the store could not be read." if rows.unread else _missing_rows(rows)
+    if not rows.unread:
         kept["row"], changed["row"] = rows.counts[KEPT], rows.counts[CHANGED]
         removed += rows.counts[REMOVED]
     clauses = [f"{things} {how}" for counts, kinds, how in ((kept, _KEPT_KINDS, KEPT), (changed, _CHANGED_KINDS, CHANGED))
@@ -409,6 +475,12 @@ def _lead(when: str, days: Days, log: LogReading, rows: Rows, kept: Counter, cha
     if clauses:
         return " ".join(filter(None, (f"{when}: {', '.join(clauses)}.", unknown)))
     return unknown or f"No saves are recorded for {'that day' if days.first == days.last else 'those days'}."
+
+
+def _missing_rows(rows: Rows) -> str:
+    if not rows.missing:
+        return ""
+    return f"The rows of {_number(rows.missing, 'collection', 'collections')} are not counted, because {'it' if rows.missing == 1 else 'they'} could not be read."
 
 
 def _when(days: Days, today: dt.date) -> str:
@@ -452,7 +524,9 @@ def _limits(log: LogReading, rows: Rows, zone: time_zone_setting.Zone) -> Iterab
     elif not log.whole:
         yield "A file of the log of saves could not be read, so the list can lack items."
     if rows.unread:
-        yield "A collection could not be read, so the list can lack rows."
+        yield "The store could not be read, so the list can lack rows."
+    elif rows.missing:
+        yield "The rows of a collection that could not be read are not in the list."
     if zone.name is None:
         yield f"The days are in UTC, because {zone.why}."
     yield "Read not_covered before drawing a conclusion about a missing save."

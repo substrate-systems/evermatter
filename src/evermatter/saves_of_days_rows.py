@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import structured_collections as collections
-from .saves_of_days import CHANGED, KEPT, NEITHER, REMOVED, ROW, Days, Row, Stamp, Thing
+from .saves_of_days import CHANGED, KEPT, NEITHER, REMOVED, ROW, Days, Page, Row, Stamp, Thing
 
 #: More rows of one collection than this stand as one item with their number. A bound on the reply's size.
 MOST_ALONE = 10
@@ -50,12 +50,14 @@ class Item(NamedTuple):
 
 @dataclass
 class Rows:
-    """The rows of the asked days. `unread` counts the collections, or the one store of them, that did not answer."""
+    """The rows of the asked days. `unread` says that the store did not answer, so no number of rows is known."""
 
     counts: Counter = field(default_factory=Counter)
     items: list[Item] = field(default_factory=list)
     others: int = 0
-    unread: int = 0
+    unread: bool = False
+    #: The collections in files, each open to the caller, that are gone or did not answer. Their rows are not counted.
+    missing: int = 0
 
     def add(self, title: str, found: Iterable[Thing], labels: Callable[[list], dict], present: Callable) -> None:
         """Count the admitted rows and fetch labels in a batch for rows listed individually."""
@@ -87,8 +89,12 @@ class _StoredRow(Thing):
     row_id: int
 
 
-def read_rows(vault_root: Path, days: Days, logged: Iterable[Row], visible: Callable[[str], bool]) -> Rows:
-    """The rows that the store or the log says were kept or changed in `days`, without those of a closed folder."""
+def read_rows(vault_root: Path, days: Days, logged: Iterable[Row], visible: Callable[[str], bool],
+              admits: Callable[[Page], bool]) -> Rows:
+    """The rows that the store or the log says were kept or changed in `days`, without those of a closed folder.
+
+    `visible` judges a path, and the release decision follows here. `admits` judges a collection that the log names.
+    """
     from .collection_store import connection
     from .query_engine import runtime
 
@@ -106,9 +112,9 @@ def read_rows(vault_root: Path, days: Days, logged: Iterable[Row], visible: Call
         except (runtime.QueryError, connection.CollectionStoreError, connection.CollectionStoreUnavailable,
                 collections.CollectionError, sqlite3.Error, OSError):
             # A file-mode audit can predate a move into the store. Without the store, its projection proves no row.
-            return Rows(unread=1)
+            return Rows(unread=True)
     for collection_id, found in by_collection.items():
-        if visible(found[0].manifest_path):
+        if admits(found[-1].collection):
             _read_files(vault_root, collection_id, found, visible, rows)
     return rows
 
@@ -121,11 +127,11 @@ def _read_store(session: Any, days: Days, logged: Mapping[str, list[Row]], visib
     conn = session.connection
     held = {row[0] for row in conn.execute("SELECT collection_id FROM collections")}
     found: dict[str, dict[int, _StoredRow]] = {}
-    unnamed: Counter = Counter()
-    for collection_id, operation, stamp, row_id, effect, first, retracted in _transactions(conn, days):
+    unnamed: dict[str, list[int]] = {}
+    for txn_id, collection_id, operation, stamp, row_id, effect, first, retracted in _transactions(conn, days):
         how = _operation_count(operation)
         if how is None:
-            unnamed[collection_id] += 1
+            unnamed.setdefault(collection_id, []).append(txn_id)
         elif how == ROW and row_id is not None:
             in_collection = found.setdefault(collection_id, {})
             if effect in ("insert", "update", "resume"):
@@ -141,7 +147,11 @@ def _read_store(session: Any, days: Days, logged: Mapping[str, list[Row]], visib
         manifest = admitted.manifest
         if not visible(manifest.path):
             continue
-        rows.others += unnamed[collection_id]
+        for txn_id in unnamed.get(collection_id, ()):
+            touched = {row_id: _StoredRow(row_id, removed=bool(retracted)) for row_id, retracted in conn.execute(
+                "SELECT DISTINCT e.row_id, r.retracted_txn IS NOT NULL FROM audit_effects e "
+                "LEFT JOIN item_rows r ON r.row_id=e.row_id WHERE e.txn_id=? AND e.row_id IS NOT NULL", (txn_id,))}
+            rows.others += len(_released_rows(session, collection_id, touched, visible)) == len(touched)
         in_collection = found.setdefault(collection_id, {})
         for row in _logged_rows(conn, admitted, logged.get(collection_id, ())):
             earlier = in_collection.setdefault(row.row_id, row)
@@ -164,8 +174,8 @@ def _transactions(conn: sqlite3.Connection, days: Days) -> Iterable[tuple]:
     start, end = start.astimezone(dt.UTC), end.astimezone(dt.UTC)
     inside = []
     row_operations = json.dumps([operation for operation, how in ROW_OPERATIONS.items() if how == ROW])
-    for collection_id, operation, committed_at, row_id, effect, first, retracted in conn.execute(
-            "SELECT t.collection_id, t.operation, t.committed_at, e.row_id, e.effect, e.version_before IS NULL, "
+    for txn_id, collection_id, operation, committed_at, row_id, effect, first, retracted in conn.execute(
+            "SELECT t.txn_id, t.collection_id, t.operation, t.committed_at, e.row_id, e.effect, e.version_before IS NULL, "
             "r.retracted_txn IS NOT NULL "
             "FROM txns t LEFT JOIN audit_effects e ON e.txn_id=t.txn_id "
             "AND t.operation IN (SELECT value FROM json_each(?)) "
@@ -175,7 +185,7 @@ def _transactions(conn: sqlite3.Connection, days: Days) -> Iterable[tuple]:
         if stamp.order < start - _CLOCK_MARGIN:
             break
         if start <= stamp.order < end:
-            inside.append((collection_id, operation, stamp, row_id, effect, first, bool(retracted)))
+            inside.append((txn_id, collection_id, operation, stamp, row_id, effect, first, bool(retracted)))
     return reversed(inside)
 
 
@@ -239,12 +249,17 @@ def _read_files(vault_root: Path, collection_id: str, found: list[Row], visible:
     from .collection_store import receipt_names
 
     default_authorize = record_governance.full_release_filter(vault_root)
+
+    def may_open(path: str) -> bool:
+        return visible(path) and default_authorize(path)
+
+    path = f"{found[-1].collection.key[2:]}.md"
     try:
-        manifest = _file_collection(vault_root, collection_id, found[0].manifest_path)
+        manifest = _file_collection(vault_root, collection_id, path, may_open)
         if manifest is None:
-            rows.unread += 1
+            rows.missing += not _stands_closed(vault_root, collection_id, path)
             return
-        if not (visible(manifest.path) and default_authorize(manifest.path) and visible(manifest.storage.source)):
+        if not visible(manifest.storage.source):
             return
         authorize = record_governance.full_release_filter(vault_root, items_under=manifest.storage.source)
         denied = set()
@@ -260,7 +275,7 @@ def _read_files(vault_root: Path, collection_id: str, found: list[Row], visible:
         present = {record.identity.key: record.values for record in
                    record_formats.read_served_snapshot(vault_root, manifest, authorize_path=admits).records}
     except (collections.CollectionError, OSError, ValueError):
-        rows.unread += 1
+        rows.missing += 1
         return
     released = [row for row in found if row.key in present or
                 (admits(row.canonical_path) if row.canonical_path is not None else not denied)]
@@ -269,11 +284,20 @@ def _read_files(vault_root: Path, collection_id: str, found: list[Row], visible:
              lambda row: row.key in present)
 
 
-def _file_collection(vault_root: Path, collection_id: str, path: str) -> collections.CollectionManifest | None:
-    """The manifest where the entry names it, else wherever the collection is now, None when it is gone."""
+def _stands_closed(vault_root: Path, collection_id: str, path: str) -> bool:
+    """Whether a collection that the caller cannot find stands somewhere. Then the reply says nothing of it."""
+    try:
+        return _file_collection(vault_root, collection_id, path, None) is not None
+    except (collections.CollectionError, OSError, ValueError):
+        return True
+
+
+def _file_collection(vault_root: Path, collection_id: str, path: str,
+                     authorize: Callable[[str], bool] | None) -> collections.CollectionManifest | None:
+    """The manifest where the log leaves it, else wherever the collection is now, None when it is gone."""
     for selector in (path, collection_id):
         try:
-            manifest = collections.resolve_collection(vault_root, selector)
+            manifest = collections.resolve_collection(vault_root, selector, authorize_path=authorize)
         except collections.CollectionError as error:
             if error.code != "COLLECTION_NOT_FOUND":
                 raise
