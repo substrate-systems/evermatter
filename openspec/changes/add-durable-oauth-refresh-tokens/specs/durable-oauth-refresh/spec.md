@@ -78,7 +78,7 @@ When an app's public metadata document or its signing keys cannot be read becaus
 - **THEN** Evermatter uses the stored record, as it does until the first successful read
 
 ### Requirement: A kept app document is bounded
-Evermatter SHALL use a kept document or key for at most 24 hours after its cache period, and each read SHALL wait at most 3 seconds while a copy can stand in. It MUST NOT use a document whose host sent `no-store`, `no-cache`, `must-revalidate` or `proxy-revalidate` this way. A document that is gone, moved, too large or invalid SHALL end the app's access as before, and SHALL remove the kept copy.
+Evermatter SHALL use a kept document or key for at most 24 hours after its cache period, and each read SHALL wait at most 3 seconds while a copy can stand in. After a failed read the copy answers at once for 30 seconds. It MUST NOT use a document or key this way whose host sent `no-store`, `no-cache`, `must-revalidate` or `proxy-revalidate`. A document that is gone, moved, too large or invalid SHALL end the app's access as before, and SHALL remove the kept copy.
 
 #### Scenario: The document is withdrawn
 - **WHEN** the host answers that the document is gone
@@ -86,7 +86,7 @@ Evermatter SHALL use a kept document or key for at most 24 hours after its cache
 - **AND** a later outage of the host does not bring the kept copy back
 
 #### Scenario: A newer document was read but its key host cannot be looked up
-- **WHEN** the host serves a changed document, and the name lookup of its key host fails
+- **WHEN** the host serves a changed document, and the name lookup of its key host fails or takes longer than the wait
 - **THEN** the token endpoint answers 503 and the older copy is removed
 
 ### Requirement: Revocation and signing rotation fail closed

@@ -16,6 +16,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
+from typing import Any
 
 from fastmcp.server.auth.cimd import (
     CIMDAssertionValidator,
@@ -28,7 +29,7 @@ from fastmcp.server.auth.cimd import (
     _CIMDCachePolicy,
 )
 from fastmcp.server.auth.providers.jwt import JWTVerifier
-from fastmcp.server.auth.ssrf import SSRFError, SSRFFetchError
+from fastmcp.server.auth.ssrf import SSRFError, SSRFFetchError, ssrf_safe_fetch_response
 from typing_extensions import override
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,8 @@ RETRY_SECONDS = 30.0
 # A host that is busy, down or turns this service away says nothing about the app.
 _PASSING_STATUS = re.compile(r"HTTP (?:401|403|408|425|429|451|5\d\d) fetching ")
 _LASTING_FAILURE = re.compile(r"(?:HTTP \d+ fetching |Response too large)")
-_KEY_HOST_CHECK = "CIMD jwks_uri failed SSRF validation"
+# With one of these, a host allows no use after the cache period without a new check.
+_CHECK_FIRST = frozenset({"no-store", "no-cache", "must-revalidate", "proxy-revalidate"})
 
 
 class ClientDocumentUnavailable(RuntimeError):
@@ -66,6 +68,11 @@ def _out_of_reach(error: Exception) -> bool:
     return isinstance(cause, SSRFError) and isinstance(cause.__cause__, OSError)
 
 
+def _cache_directives(headers: Mapping[str, str]) -> frozenset[str]:
+    control = next((value for name, value in headers.items() if name.lower() == "cache-control"), "")
+    return frozenset(part.strip().lower() for part in control.split(",") if part.strip())
+
+
 @dataclass
 class _KeptEntry(_CIMDCacheEntry):
     """A cached document with what FastMCP's entry does not record."""
@@ -75,8 +82,8 @@ class _KeptEntry(_CIMDCacheEntry):
     retry_at: float = 0.0
 
 
-# Whether the answer that this task reads carries `must-revalidate`; None before its headers are read.
-_strict_answer: ContextVar[bool | None] = ContextVar("strict_client_document", default=None)
+# The cache directives of the document that this task has just read; None while no answer has arrived.
+_answer_directives: ContextVar[frozenset[str] | None] = ContextVar("client_document_directives", default=None)
 
 
 class LastKnownDocumentFetcher(CIMDFetcher):
@@ -89,16 +96,17 @@ class LastKnownDocumentFetcher(CIMDFetcher):
 
     @override
     def _parse_cache_policy(self, headers: Mapping[str, str], now: float) -> _CIMDCachePolicy:
-        control = next((value for name, value in headers.items() if name.lower() == "cache-control"), "")
-        directives = {part.strip().lower() for part in control.split(",")}
-        _strict_answer.set(not directives.isdisjoint({"must-revalidate", "proxy-revalidate"}))
+        _answer_directives.set(_cache_directives(headers))
         return super()._parse_cache_policy(headers, now)
 
     @override
     def _store_cache_entry(self, client_id_url: str, entry: _CIMDCacheEntry) -> None:
-        strict = _strict_answer.get()
-        if strict is None:  # "Not modified" without cache headers keeps the rules of the copy it confirms.
-            strict = getattr(self._cache.get(client_id_url), "expires_strictly", False)
+        directives = _answer_directives.get() or frozenset()
+        strict = not directives.isdisjoint(_CHECK_FIRST)
+        confirmed = self._cache.get(client_id_url)
+        if not directives and isinstance(confirmed, _KeptEntry) and entry.doc is confirmed.doc:
+            # "Not modified" without cache directives keeps the rules of the copy it confirms.
+            strict = confirmed.expires_strictly
         values = {field.name: getattr(entry, field.name) for field in fields(_CIMDCacheEntry)}
         super()._store_cache_entry(client_id_url, _KeptEntry(**values, expires_strictly=strict))
 
@@ -106,7 +114,6 @@ class LastKnownDocumentFetcher(CIMDFetcher):
         entry = self._cache.get(client_id_url)
         if (
             not isinstance(entry, _KeptEntry)
-            or entry.must_revalidate
             or entry.expires_strictly
             or now >= entry.expires_at + KEEP_SECONDS
         ):
@@ -119,7 +126,7 @@ class LastKnownDocumentFetcher(CIMDFetcher):
         kept = self._kept(client_id_url, now)
         if kept is not None and now < kept.retry_at:
             return kept.doc
-        _strict_answer.set(None)
+        _answer_directives.set(None)
         try:
             async with asyncio.timeout(REFRESH_WAIT_SECONDS if kept is not None else None):
                 return await super().fetch(client_id_url)
@@ -132,13 +139,13 @@ class LastKnownDocumentFetcher(CIMDFetcher):
             if not _out_of_reach(error):
                 self._remove_cache_entry(client_id_url)
                 raise
-            if str(error).startswith(_KEY_HOST_CHECK):
-                # A newer document was read; only the look-up of its key host failed. An older copy
-                # must not overrule it.
-                self._remove_cache_entry(client_id_url)
-                logger.warning("event=client_document outcome=key_host_unavailable")
-                raise ClientDocumentUnavailable("the app's key host cannot be looked up") from error
             failure = error
+        if _answer_directives.get() is not None:
+            # A newer document arrived; only the look-up of its key host failed or took too long. An older
+            # copy must not overrule it, and without one the next read may take its time.
+            self._remove_cache_entry(client_id_url)
+            logger.warning("event=client_document outcome=key_host_unavailable")
+            raise ClientDocumentUnavailable("the app's key host cannot be looked up") from failure
         if kept is not None:
             kept.retry_at = time.time() + RETRY_SECONDS
             logger.warning(
@@ -157,9 +164,31 @@ class LastKnownKeysVerifier(JWTVerifier):
     """Checks an app's signature, with its last known keys for a limited time while their host is out of reach."""
 
     _retry_at = 0.0
+    #: The host allows no use of the keys after their cache period without a new check.
+    _expires_strictly = False
+
+    @override
+    async def _fetch_jwks(self) -> dict[str, Any]:
+        """FastMCP's own read, which also takes in the host's cache rules."""
+        assert self.jwks_uri is not None
+        response = await ssrf_safe_fetch_response(
+            self.jwks_uri,
+            max_size=65536,
+            timeout=10.0,
+            overall_timeout=30.0,
+            allowed_status_codes={200},
+        )
+        try:
+            keys = json.loads(response.content)
+        except (ValueError, RecursionError) as error:
+            self._jwks_cache = {}
+            raise ValueError("the keys are not valid JSON") from error
+        self._expires_strictly = not _cache_directives(response.headers).isdisjoint(_CHECK_FIRST)
+        return keys
 
     def _kept_key(self, kid: str | None, now: float) -> str | None:
-        if now >= self._jwks_cache_time + self._cache_ttl + KEEP_SECONDS:
+        kept_for = self._cache_ttl + (0 if self._expires_strictly else KEEP_SECONDS)
+        if now >= self._jwks_cache_time + kept_for:
             return None
         if kid:
             return self._jwks_cache.get(kid)
@@ -178,7 +207,7 @@ class LastKnownKeysVerifier(JWTVerifier):
             failure: Exception = error
         except ValueError as error:
             if not _out_of_reach(error):
-                if isinstance(error.__cause__, (SSRFError, SSRFFetchError, json.JSONDecodeError)):
+                if isinstance(error.__cause__, (SSRFError, SSRFFetchError)):
                     self._jwks_cache = {}
                 raise
             failure = error
