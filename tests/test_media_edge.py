@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -285,6 +287,35 @@ def test_each_hide_logs_its_name_and_cell_once_for_the_burst_triage(
     lines = [record.getMessage() for record in caplog.records
              if record.name == "exomem.media_edge" and name_of(data) in record.getMessage()]
     assert len(lines) == 1 and CELL_A in lines[0]
+
+
+def test_each_upload_logs_its_name_cell_and_version(harness: Harness, caplog: pytest.LogCaptureFixture):
+    data = b"an original"
+    caplog.set_level("INFO", logger="exomem.media_edge")
+    version = harness.put(data).json()["version"]
+    lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("stored ")]
+    assert len(lines) == 1 and all(part in lines[0] for part in (name_of(data), CELL_A, version))
+
+
+def test_the_running_process_prints_its_information_lines_and_no_request_address():
+    """Defect: the entry point set up no logging, so the lines that the burst triage reads were dropped."""
+    script = """
+import logging
+from types import SimpleNamespace
+import uvicorn
+from evermatter import media_edge
+media_edge.MediaEdge.from_environment = classmethod(
+    lambda cls: SimpleNamespace(config=SimpleNamespace(port=1, max_requests=1)))
+def run(app, **options):
+    uvicorn.Config(app, **options)
+    media_edge.log.info("condemn hid a-name for cell a-cell")
+    logging.getLogger("httpx").info("an upload address")
+uvicorn.run = run
+media_edge.main()
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=True)
+    assert "condemn hid a-name for cell a-cell" in done.stderr
+    assert "an upload address" not in done.stdout + done.stderr
 
 
 def test_a_version_that_a_newer_upload_superseded_heads_condemned(harness: Harness):

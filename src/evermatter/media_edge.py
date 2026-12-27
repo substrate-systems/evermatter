@@ -561,8 +561,12 @@ class MediaEdge:
     async def _store(self, cell: str, generation: int, key: str, size: int, sha256: str, reader: _Body) -> str:
         part = max(self.config.part_bytes, await self.provider.minimum_part_bytes(), -(-size // MAX_PARTS))
         if size <= part:
-            return await self._store_small(cell, generation, key, size, sha256, reader)
-        return await self._store_large(cell, generation, key, size, sha256, part, reader)
+            version = await self._store_small(cell, generation, key, size, sha256, reader)
+        else:
+            version = await self._store_large(cell, generation, key, size, sha256, part, reader)
+        # The operator matches an upload over an existing name to this line, as each hide to its own.
+        log.info("stored %s for cell %s with version %s", key, cell, version)
+        return version
 
     async def _store_small(self, cell, generation, key, size, sha256, reader: _Body) -> str:
         data = await reader.take(size)
@@ -840,6 +844,10 @@ class MediaEdge:
 def main() -> None:
     import uvicorn
 
+    # Without this the process prints warnings only, and the hides and uploads leave no trace. httpx would
+    # print each upload address, so it stays at warnings.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     app = MediaEdge.from_environment()
     uvicorn.run(app, host="0.0.0.0", port=app.config.port, workers=1,
                 limit_concurrency=app.config.max_requests, timeout_keep_alive=5, access_log=False)
