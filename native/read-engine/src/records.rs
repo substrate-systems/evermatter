@@ -42,8 +42,6 @@ pub(crate) struct State {
     pub(crate) admitted: Vec<String>,
     /// Governance releases every row of every collection to this caller, but for `tombstones`.
     released: bool,
-    /// The vault has no governance policy, so the store's own state names what a caller sees of a collection.
-    policy_empty: bool,
     /// The tombstoned identities, case-folded. Null when Python cannot read them.
     pub(crate) tombstones: Option<Vec<String>>,
     /// The keys (`vault.title_key`) of the records collections that are files, which the store does not list.
@@ -433,7 +431,8 @@ pub(crate) struct Collection {
     pub(crate) source: String,
     pub(crate) kept: Kept,
     pub(crate) manifest_hash: String,
-    /// `tokens.container_hash`: the token that names this state of a collection released whole.
+    /// `tokens.container_hash`: the token that names this state of a collection. The owner, who sees each of its rows,
+    /// gets it beside any policy, and a write compares it (`governance.visible_snapshot`).
     pub(crate) snapshot: String,
     pub(crate) revision: i64,
     pub(crate) natural_key: Vec<String>,
@@ -852,11 +851,8 @@ impl Query<'_> {
         let stored = Stored::open(self.conn, &id, &encoding)
             .map_err(|error| self.failed(error))?
             .ok_or(Reason::CollectionShape)?;
-        let snapshot = if kept == Kept::Summary || self.state.policy_empty {
-            token(&["exomem-collection-generation:v1", &id, &generation.to_string(), audit_head.as_deref().unwrap_or("")])
-        } else {
-            self.visible_snapshot(&id)?
-        };
+        let snapshot =
+            token(&["exomem-collection-generation:v1", &id, &generation.to_string(), audit_head.as_deref().unwrap_or("")]);
         let found = Collection {
             id,
             path,
@@ -877,58 +873,6 @@ impl Query<'_> {
     /// The collection that a title is looked up in. One with a child table goes back to Python.
     fn without_tables(&self, name: &Name) -> Result<Collection, Reason> {
         Some(self.collection(name)?).filter(|found| found.tables.is_empty()).ok_or(Reason::CollectionShape)
-    }
-
-    /// `governance.visible_snapshot` of rows with files under a policy that releases them all: a digest over the
-    /// manifest as a subject of the policy (`CanonicalGrantBasis.fingerprint`) and over the version of each row.
-    fn visible_snapshot(&self, id: &str) -> Result<String, Reason> {
-        let read = |row: &Row| -> rusqlite::Result<Option<J>> {
-            let text = |at: usize| Ok::<_, rusqlite::Error>(J::str(row.get_ref(at)?.as_str()?));
-            let (path, hash) = (text(0)?, text(2)?);
-            let metadata = J::from_canonical(row.get_ref(3)?.as_str()?);
-            let member = |name: &str| metadata.as_ref()?.get(name).cloned();
-            let (Some(projects), Some(tags), Some(classes)) = (member("projects"), member("tags"), member("classes"))
-            else {
-                return Ok(None);
-            };
-            let subject = J::obj([
-                ("path", path.clone()), ("refs", J::Arr(vec![path.clone()])), ("projects", projects), ("tags", tags),
-                ("types", J::Arr(vec![J::str("collection")])), ("classes", classes),
-            ]);
-            Ok(Some(J::obj([
-                // `released` allows no authorization session, which would name the vault here.
-                ("logical_vault_id", J::str("unbound")), ("store_id", text(8)?), ("identity", path),
-                ("version", J::Int(row.get(1)?)), ("payload_hash", hash.clone()), ("subject", subject),
-                ("default_audience", text(7)?), ("manifest_version", J::Int(row.get(1)?)), ("manifest_hash", hash),
-                ("type_name", text(4)?), ("type_version", J::Int(row.get(5)?)), ("declaration_hash", text(6)?),
-                ("domain", J::str("manifest")),
-            ])))
-        };
-        let manifest = self
-            .conn
-            .query_row(
-                "SELECT c.manifest_path,c.manifest_version,m.manifest_hash,m.governance_json,c.type_name,c.type_version,\
-                 t.declaration_hash,json_extract(t.declaration_json,'$.default_audience'),\
-                 (SELECT value FROM store_meta WHERE key='store_id') \
-                 FROM collections c JOIN collection_manifests m \
-                 ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
-                 JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version \
-                 WHERE c.collection_id=?",
-                [id],
-                read,
-            )
-            .map_err(|error| self.failed(error))?
-            .ok_or(Reason::CollectionShape)?;
-        let rows: String = self
-            .conn
-            .query_row(
-                "SELECT json_group_array(json_array(row_id,row_version) ORDER BY row_id) FROM items WHERE collection_id=?",
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(|error| self.failed(error))?;
-        let manifest = token(&["exomem.collection-grant.manifest.v1", &manifest.canonical()]);
-        Ok(token(&["exomem.collection-visible.v1", &format!("[\"{manifest}\",{rows}]")]))
     }
 
     /// Whether every row of the collection is released alike, as `governance._summary_policy_release` decides it.

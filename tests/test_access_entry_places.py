@@ -174,6 +174,15 @@ def test_a_tool_keeps_an_entry_at_both_places(root_vault: Path) -> None:
     assert "no longer closes" in str(refusal("excluded:\n  - Notes\n"))
 
 
+@pytest.mark.parametrize("folder", ["Notes/Diary", "Diary"])
+def test_an_entry_is_reported_only_when_it_closes_neither_of_its_places(root_vault: Path, folder: str) -> None:
+    """The letter case of an entry counts at both places, whether or not a registry names the area."""
+    _write(root_vault, f"{folder}/today.md", "Today.")
+    for entry, reported in (("Notes/Diary", False), ("Notes/diary", True), ("Notes/Elsewhere", False)):
+        _write(root_vault, "_access.yaml", f"excluded:\n  - {entry}\n")
+        assert (access.unread_rules(root_vault) is not None) is reported, entry
+
+
 def test_an_index_from_before_counts_as_current_only_where_no_entry_reads_differently(root_vault: Path) -> None:
     for changed in ("excluded:\n  - Notes/Diary\n", "readonly:\n  - Notes/Diary/Old\n"):
         now, before = _identities(root_vault, changed)

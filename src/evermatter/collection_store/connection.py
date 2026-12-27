@@ -117,6 +117,9 @@ class CollectionStoreError(RuntimeError):
         self.reason = message
 
 
+STORE_BUSY = "COLLECTION_STORE_BUSY"
+
+
 def busy(message: str, *, admission: str | None = None, lead: str | None = None):
     """The one shape of every COLLECTION_STORE_BUSY a caller sees: retryable, nothing committed.
 
@@ -126,7 +129,7 @@ def busy(message: str, *, admission: str | None = None, lead: str | None = None)
     """
     from ..cli_ops import OpError
 
-    error = OpError("COLLECTION_STORE_BUSY", message, "Retry shortly.",
+    error = OpError(STORE_BUSY, message, "Retry shortly.",
                     details={"status": "retryable", "committed": False, **({"lead": lead} if lead else {})})
     error.store_admission = admission
     return error

@@ -1047,7 +1047,7 @@ def records_frame_state(
     )
     from . import structured_collections as collections
     from .collection_store import ownership, title_lookup
-    from .governance import artifact_census, lifecycle, policy
+    from .governance import artifact_census, lifecycle
     from .query_engine import ir
     from .vault_store import mode
 
@@ -1069,7 +1069,6 @@ def records_frame_state(
         "store_mode": mode.store_mode_active(root),
         "admitted": sorted(owned.admitted),
         "released": _released_whole(root),
-        "policy_empty": policy.load(root).empty,
         "tombstones": None if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones
         else sorted(value.casefold() for value in tombstones),
         "file_titles": sorted(vault.title_key(manifest.title) for manifest in files

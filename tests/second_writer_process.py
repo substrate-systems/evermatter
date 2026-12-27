@@ -104,8 +104,14 @@ def swept(vault: Path) -> int:
 
 
 def queue_states(vault: Path) -> list[str]:
-    """What the service says of each save that it queued, and of each that its start ended for a dead process."""
-    return [state for (state,) in intake(vault, "SELECT state FROM intake ORDER BY seq")]
+    """What the service says of each save that it queued, and of each that its start ended for a dead process.
+
+    ``reply lost`` is a save that it calls failed and says is in the store: it landed, and the reply that could name a
+    part that it left out is gone. Any other ``failed`` says that nothing was saved, or that nobody knows."""
+    # The queue says that it landed in the row's error, and a start of the service in its outcome.
+    landed = "1 IN (json_extract(error, '$.committed'), json_extract(outcome, '$.committed'))"
+    word = f"iif(state = 'failed' AND error_code = 'SAVE_INCOMPLETE' AND {landed}, 'reply lost', state)"
+    return [state for (state,) in intake(vault, f"SELECT {word} FROM intake ORDER BY seq")]
 
 
 async def queue(vault: Path, call: Callable[[], Awaitable[Any]]) -> Any:

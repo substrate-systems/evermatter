@@ -54,6 +54,8 @@ READS = {"add_record": "query_records", "add_plan_item": "query_plan_items"}
 PAGE_STEPS = ("journal", "boundary", "before", "after", "pages", "whole", "committed", "advanced")
 ROW_STEPS = ("before", "after", "whole", "committed")
 MADE = ("committed", "advanced")
+#: The saves that may leave a part of their input out, which only their reply says. The note names a project.
+MAY_LEAVE_OUT = ("note", "recap")
 CHAINS = pytest.mark.parametrize(("kind", "step"), [
     pytest.param(kind, step, id=f"{kind}-{step}")
     for kind, call in CALLS.items() for step in (ROW_STEPS if call[0] in READS else PAGE_STEPS)])
@@ -119,6 +121,11 @@ def second_end(step: str) -> str:
     return "settled" if step in MADE else "committed"
 
 
+def ends_as(kind: str, step: str) -> str:
+    """What the service says of a save whose reply died with it. The reply of a save that the core made is in the store."""
+    return "reply lost" if kind in MAY_LEAVE_OUT and step not in MADE else "applied"
+
+
 def held(running: Process, kind: str, token: str) -> tuple[int, list[Any]]:
     return times(running, kind), outcome(running, token)
 
@@ -139,8 +146,7 @@ def test_a_call_that_comes_three_times_over_two_crashes_is_saved_once(core_dies,
         running.ask("call", *call)
     running = restarted()
     # The start ends the claim of the process that died, and keeps for the person what it found.
-    # A recap may have left input out, which only its answer says. Python's answer died with it; the core's is in the store.
-    assert set(running.ask("states")) <= ({"applied", "failed"} if kind == "recap" and step not in MADE else {"applied"})
+    assert set(running.ask("states")) <= {"applied", ends_as(kind, step)}
     assert refusal(reply := running.ask("call", *call)) in (None, LOST_REPLY), reply
     assert refusal(reply) == LOST_REPLY or reply["reply"]["replayed"], "the third call made the save"
     assert held(running, kind, token) == (once, ["saved"])
@@ -165,6 +171,6 @@ def test_a_queued_save_over_two_crashes_is_made_once(core_dies, service, once, k
     while {"queued", "applying"} & set(running.ask("states")) and time.monotonic() < ends:
         time.sleep(0.5)
     assert held(running, kind, token) == (once, ["saved"])
-    assert running.ask("states") == [*earlier, "applied"]
+    assert running.ask("states") == [*earlier, ends_as(kind, step)]
     assert refusal(running.ask("call", *call)) in (None, LOST_REPLY)
     assert held(running, kind, token) == (once, ["saved"])
