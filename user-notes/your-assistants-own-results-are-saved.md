@@ -1,4 +1,4 @@
 ---
 title: Results your assistant writes get saved
 ---
-When your assistant writes a finished report or page into an ordinary folder on your computer in Claude Code, outside a code project, Evermatter now reminds it to save that result, even if its answer to you never mentions the file.
+In Claude Code, Evermatter now reminds your assistant to save a finished report that it wrote into an ordinary folder on your computer, even if its answer never mentions the file.
