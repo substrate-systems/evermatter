@@ -21,4 +21,4 @@
 ## 4. Delivery
 
 - [ ] 4.1 Add the user note, synchronise the requirements and archive the change.
-- [ ] 4.2 Remove the open change `fold-record-title-lookup` and the unused code of its first release, after a check that no stored plan names a fold key. A manifest with `title_lookup` and no index stays valid.
+- [ ] 4.2 Remove the open change `fold-record-title-lookup`. The code of its first release stays for now, because a store reads its index plans with it. It leaves in a pull request of its own, after a check that no stored plan names a fold key. A manifest with `title_lookup` and no index stays valid.
