@@ -438,6 +438,9 @@ def test_the_receipts_recheck_costs_the_same_whatever_the_size_of_the_policy(ser
         monkeypatch.setattr(egress, "emit_boundary_receipt", emit_counting)
         monkeypatch.setattr(unproven_release.UnprovenRelease, "walk_current", walk_watched)
         monkeypatch.setattr(Path, "read_bytes", read_watched)
+        # A first read can open a store reader that later reads take from the pool. That one opening is no cost of
+        # the policy, so it is not counted.
+        read_as(root, GUEST, QUERY)
         counted = []
         for entries in (300, 3_000):
             plans = policy.governance_root(root) / "structured-files"
