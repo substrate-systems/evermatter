@@ -1971,8 +1971,10 @@ async def migrate_copy(copied: Journey) -> dict[str, Any]:
             dry["verdict"] == "migratable" and dry["blocked"] == [] and dry["dry_run"] is True
             and dry["coordinator"]["status"] == "supported"
             and set(proved) == {records, planning, STARTING_PLAN_LIST}
-            and all(row["status"] == "ready" and row["proof"] == "passed" and row["legacy_audit_status"] == "ok"
-                    for row in proved.values())
+            and all(row["status"] == "ready" and row["proof"] == "passed" for row in proved.values())
+            and proved[records]["legacy_audit_status"] == proved[planning]["legacy_audit_status"] == "ok"
+            # `init` writes its list as a plain file, without a create event.
+            and proved[STARTING_PLAN_LIST]["legacy_audit_status"] == "baseline"
             and proved[records]["rows"] == 3 and proved[planning]["rows"] == len(PLAN_ITEMS)
             and proved[STARTING_PLAN_LIST]["rows"] == 0
             and dry["store_collections"] == len(routed_before),
