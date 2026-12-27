@@ -305,7 +305,8 @@ class SourceBroker:
         """The connection as Substrate last told it, asked again when a yes would end before the request goes out."""
         now = self.clock()
         kept = self.kept.get(ask.connection)
-        if kept is not None and kept.until <= now:
+        if kept is not None and (kept.until <= now or kept.ends <= time.time()):
+            # Past its end the kept answer is no longer known to be true: Home can have extended the connection.
             self._forget(ask.connection, kept)
             kept = None
         if kept is not None and kept.until > now + ask.seconds:

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import datetime as dt
 import json
 import logging
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -237,6 +239,19 @@ def test_a_kept_yes_carries_over_a_failure_of_substrate_but_not_for_longer(start
     assert head(ask(app))["result"] == "answered" and len(substrate.asked) == 2
     clock.now += 10
     assert head(ask(app))["result"] == "unknown" and len(origin.requests) == 2
+
+
+def test_a_kept_yes_whose_end_has_passed_is_asked_again(start, origin, substrate):
+    soon = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=1)
+    substrate.connections[LIVE_ID] = live(ACCOUNT, CELL, expires_at=soon.isoformat())
+    app = start()
+    assert head(ask(app, request(ask="connection")))["result"] == "live"
+    time.sleep(1.1)
+    substrate.connections[LIVE_ID] = extended = live(ACCOUNT, CELL)  # the person extended it in Home meanwhile
+
+    again = head(ask(app, request(ask="connection")))
+
+    assert again["result"] == "live" and again["expires_at"] == extended["expires_at"]
 
 
 def test_a_no_is_not_kept(start, substrate):
