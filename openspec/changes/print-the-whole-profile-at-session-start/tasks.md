@@ -34,4 +34,4 @@ Tests come before the code they cover. All fixtures use invented products and li
 - [x] 6.1 Add one file under `user-notes/`.
 - [ ] 6.2 Run the OpenSpec strict gate, the public-artifact gate and the changed test modules, and get the blind review.
 - [ ] 6.3 After the release, read the last 20 `session profile` rows per client whose outcome is not `none`. Report the complete starts under one second, the misses by outcome, and the number of `none` rows beside them. In the client's transcripts, compare the printed product with the folder of each of these starts.
-- [ ] 6.4 Open the change that brings the whole profile through `recall_context`, for clients without hooks, and name it here. Then archive this change.
+- [x] 6.4 Open the change that brings the whole profile through `recall_context`, for clients without hooks, and name it here: `show-the-whole-profile-through-the-connector`. Archive this change after task 6.3.

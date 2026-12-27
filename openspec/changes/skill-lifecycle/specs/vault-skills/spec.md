@@ -181,7 +181,7 @@ A write that sets or changes `disable-model-invocation` or `user-invocable` on a
 
 ### Requirement: A recall after a skill write lists it or says it may be behind
 
-A recall that starts after a skill write that Evermatter committed in this process SHALL list that write, or SHALL serve its skills block `behind` with a `note` naming the call that reads a skill's current text. A file-mode write SHALL fold its `SKILL.md` pages before its reply, without relying on a recall; a failed fold SHALL NOT fail the write. A recall SHALL NOT serve `ready` or `unchanged` while one of the signals below marks its rows.
+A recall that starts after a skill write that Evermatter committed in this process, on a page that the caller may see outside `excluded` folders, SHALL list it, or SHALL serve its skills block `behind` with a `note` naming the call that reads a skill's current text. A file-mode write SHALL fold its `SKILL.md` pages before its reply; a failed fold SHALL NOT fail the write. A recall SHALL NOT serve `ready` or `unchanged` while one of the signals below marks its rows.
 
 #### Scenario: A created skill is listed on the next recall
 
@@ -219,8 +219,13 @@ A recall SHALL serve its skills block in state `behind` on any of three signals:
 
 #### Scenario: A skill page on the pending list
 
-- **WHEN** a skill page is on the context catalogue's pending list, for example after an upgrade's migration or a deferred fold
+- **WHEN** a skill page that the caller may see is on the context catalogue's pending list, for example after an upgrade's migration or a deferred fold
 - **THEN** the skills block is in state `behind` with the note, and the listing leaves that page out until a fold covers it
+
+#### Scenario: A page that the caller may not see gives no signal
+
+- **WHEN** a waiting skill page is one that the caller may not see, or lies in an `excluded` folder
+- **THEN** none of the three signals counts it, and the block is `ready` or `unchanged` as it would be without that page
 
 #### Scenario: Lag on other pages does not mark the listing
 
@@ -390,7 +395,7 @@ State SHALL be `ready` with items, `empty` without, `unchanged` when the caller 
 
 #### Scenario: A listing that may miss a skill write is behind
 
-- **WHEN** the stored rows may not show a skill write that Evermatter committed before the request, because its fold failed or waits, a skill page is still owed to the catalogue, or a store-mode request stopped waiting for a queued `SKILL.md` derivation
+- **WHEN** the stored rows may not show a skill write that Evermatter committed before the request, because its fold failed or waits, a skill page is still owed to the catalogue, or a store-mode request stopped waiting for a queued `SKILL.md` derivation, and the caller may see that page outside the `excluded` folders
 - **THEN** `skills.state` is `behind`, the block lists the stored rows with a `note`, and it is never `unchanged`
 
 #### Scenario: An edited skill reaches the next turn

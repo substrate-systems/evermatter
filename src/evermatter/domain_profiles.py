@@ -16,16 +16,16 @@ import os
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import (
-    access,
     activation,
     activation_conventions,
+    connector_profiles,
     context_catalogue,
     context_roles,
     domain_profile_selection,
@@ -189,15 +189,16 @@ def profile_pages(
     """The caller's profile pages whose topics resolve to one registered domain, in path order.
 
     A page that names two domains, or one the registry does not resolve, supplies nothing here: it is neither a
-    domain's profile nor the global one. A page whose entry may be behind the vault is left out unless `with_pending`.
+    domain's profile nor the global one. A page in an `excluded` folder is a page for no caller. A page whose entry may be behind the vault is left out unless `with_pending`.
     """
     if not caller.domains_admitted:
         return []
     pending = set() if with_pending else set(catalogue.pending())
     pages = []
+    shown = skills_context.session_pages(root, caller)
     for entry in catalogue.entries_by_id(catalogue.profile_ids()):
         request_budget.checkpoint()
-        if not entry.path or entry.path in pending or not caller.sees(entry.path):
+        if not entry.path or entry.path in pending or not shown(entry.path):
             continue
         scope = vocabulary_resolution.profile_scope(taxonomy, entry.topics)
         if scope.kind == vocabulary_resolution.SCOPE_DOMAIN:
@@ -393,7 +394,8 @@ def compile_block(
     bound outside the request's `max_chars`. A profile the caller holds at its current generation is
     `unchanged`: it spends none of the total. A profile that does not fit, or that a domain cap cut, is listed in
     `omitted` by domain, label, page ref and basis, so the agent can read it on demand; the vault holds no limit on
-    how many profiles or levels exist.
+    how many profiles or levels exist. A compact connector recall names the first `connector_profiles.NAMED_MOST` of
+    them, and `omitted_more` counts the others.
 
     Each served or omitted entry carries `basis`, the route that put its domain there. It stays out of the entry's
     generation, so a changed score alone never resends a profile the caller holds.
@@ -407,8 +409,7 @@ def compile_block(
     for page in pages:
         by_domain.setdefault(page.domain, []).append(page)
     conventions = activation_conventions.load_conventions(root).conventions
-    each = max(0, conventions.budget("domain_profile_max_chars") or 0)
-    total = max(0, conventions.budget("profiles_max_chars") or 0)
+    each, total = connector_profiles.budgets(conventions.budget)
     if pages and turn.strip() and reading.evidence == domain_profile_selection.NONE and not reading.subjects:
         # Profiles exist, neither reading could run and no subject is known: the turn's profiles are unknown, not
         # absent. A known subject's profiles are served below with `selection: none`.
@@ -479,6 +480,11 @@ def compile_block(
                 "basis": reading.basis_of(domain, scored=sees_all),
             })
             pinned.extend(units)
+    # Every one of them stays pinned: the count of those without a name rests on their pages too.
+    most = connector_profiles.named_most()
+    if most is not None and (more := len(block["omitted"]) - most) > 0:
+        del block["omitted"][most:]
+        block["omitted_more"] = more
     _define(block, total - used, meanings)
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
@@ -570,14 +576,6 @@ def compile_session_profile(
         catalogue.close()
 
 
-def session_pages(root: Path, caller: Any) -> Callable[[str], bool]:
-    """Whether a path is a page for this caller: what it may see, outside the `excluded` folders.
-
-    No caller, the owner too, has a page in such a folder, although the catalogue may still hold its entry.
-    """
-    return access.outside_excluded(root, caller.sees) or caller.sees
-
-
 def _session_profile(
     root: Path, caller: Any, catalogue: Any, subjects: Sequence[Any], unlisted: bool, today: date,
 ) -> SessionProfile:
@@ -587,10 +585,8 @@ def _session_profile(
         return SessionProfile(session_reply(SESSION_UNAVAILABLE))
     pending = set(catalogue.pending())
     by_domain: dict[str, list[ProfilePage]] = {}
-    shown = session_pages(root, caller)
     for page in profile_pages(root, caller, catalogue, taxonomy, with_pending=True):
-        if shown(page.path):
-            by_domain.setdefault(page.domain, []).append(page)
+        by_domain.setdefault(page.domain, []).append(page)
     waiting = {domain for domain, pages in by_domain.items() if any(page.path in pending for page in pages)}
     topics = dict.fromkeys(topic for subject in subjects for topic in subject.topics)
     products = [d for d in vocabulary_resolution.resolve_topics(taxonomy, tuple(topics)).resolved if d in by_domain]
@@ -670,7 +666,7 @@ def _unknown_pages(root: Path, caller: Any, catalogue: Any, pending: set[str], u
     behind = context_catalogue.unfolded(root, catalogue) if unlisted else pending
     if behind is None:
         return True  # the catalogue is behind by pages that nothing can name
-    return any(map(session_pages(root, caller), catalogue.paths_without_entry(behind)))
+    return any(map(skills_context.session_pages(root, caller), catalogue.paths_without_entry(behind)))
 
 
 def _define_once(meanings: Sequence[dict[str, Any]], room: int) -> list[dict[str, Any]]:
