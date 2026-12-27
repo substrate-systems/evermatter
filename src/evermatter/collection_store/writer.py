@@ -834,6 +834,16 @@ class CollectionWriter:
                 "SELECT 1 FROM items WHERE view_path=? LIMIT 1", (path, path, path),
             ).fetchone() is not None
 
+    @staticmethod
+    def _schema_inspection(field_plan) -> dict[str, Any]:
+        """The key and fields that the caller reads, and the value that links a field of another collection to a row."""
+        from .. import record_governance
+
+        withheld = field_plan.natural_key_withheld
+        link = None if withheld else reference_declarations.link_to(field_plan.manifest)
+        return {**record_governance.inspection_schema(field_plan.manifest, key_withheld=withheld),
+                **({"link": link} if link is not None else {})}
+
     def _link_inspection(self, visible: collections.CollectionManifest) -> dict[str, Any]:
         """The ``links`` section of an inspection: only a collection that declares a link field has one."""
         if not collections.declared_links(visible.schema):
@@ -907,6 +917,7 @@ class CollectionWriter:
                     "inbound": reference_index.inbound(
                         self._operation, self.connection, field_plan.manifest),
                     "contract": record_governance._inspection_contract(field_plan.manifest),
+                    **self._schema_inspection(field_plan),
                     "snapshot": snapshot,
                     "source_versions": [{"path": manifest.path, "hash": manifest.manifest_version.hash},
                                         *({"path": row_source(manifest, item), "hash": item["public_version"]}
@@ -1046,6 +1057,7 @@ class CollectionWriter:
             "inbound": reference_index.inbound(
                 self._operation, self.connection, manifest),
             "contract": record_governance._inspection_contract(manifest),
+            **self._schema_inspection(field_plan),
             "snapshot": visible_snapshot,
             "source_versions": [{"path": v.path, "hash": v.hash} for v in source_versions[:record_governance._MAX_ITEM_ENTRIES]],
             "diagnostics": diagnostics[:64],

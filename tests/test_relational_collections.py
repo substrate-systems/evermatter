@@ -18,6 +18,7 @@ from test_automatic_collection import file_vault as file_vault  # noqa: F401 - t
 from test_automatic_collection import (
     silent_capture as silent_capture,  # noqa: F401 - autouse: capture is silent
 )
+from test_collection_field_admission import GUEST, OWNER
 from test_collection_store_governance import _record_writer
 from test_collection_store_s1_gate import A_PATH
 from test_collection_store_service import _retitle
@@ -1134,3 +1135,59 @@ def test_a_key_that_names_a_field_the_row_does_not_carry_creates_nothing(batches
 
     assert "'species'" in refused["message"] and READINGS_OF not in titles(batches)
 
+
+def described(root, collection, reader=OWNER) -> dict:
+    """The parent as an agent reads it, through the public tool that carries `records.describe`."""
+    command, leaf = public_surface.public_surface().resolve(
+        "inspect_memory", {"operation": "records.describe", "arguments": {"collection": collection}},
+        commands.product_commands_for("mcp"), strict=True, passthrough=frozenset())
+    with request_scope(reader):
+        return writer_lease.invoke_command(command, root, **leaf)
+
+
+def test_a_described_parent_shows_the_link_that_the_next_call_uses(batches):
+    """Defect: describe refused a collection, so an agent learned the parent's key only from its first refused link."""
+    parent, read = described(batches, BATCHES), inspected(batches, BATCHES)
+
+    # The views of the last append may finish publishing between the two reads.
+    settling = {"diagnostics", "projection"}
+    assert parent.keys() == read.keys()
+    assert {name: parent[name] for name in parent.keys() - settling} == {name: read[name] for name in read.keys() - settling}
+    assert parent["natural_key"] == ["fruit", "batch"]
+    assert parent["fields"] == {"fruit": {"type": "string", "required": True},
+                                "batch": {"type": "string", "required": True}, "dried": {"type": "number"}}
+    assert parent["link"] == {"collection": id_of(batches, BATCHES), "key": {
+        "fruit": "<your field for fruit, type string>", "batch": "<your field for batch, type string>"}}
+    receipt = add_reading(batches, {"batch": {**parent["link"], "key": {name: name for name in parent["link"]["key"]}}})
+    assert [link["reference"] for link in inspected(batches, receipt["collection_id"])["references"]] == ["batch"]
+
+
+def test_the_link_of_a_parent_with_one_key_field_is_used_as_it_is(served):
+    parent = described(served, create_child(served, {"run": "r1", "mass": {"value": 2, "unit": "g"}})["collection_id"])
+
+    assert parent["fields"]["mass"] == {"type": "number", "unit": "gram"}
+    receipt = add_reading(served, {"batch": parent["link"]})
+    assert [link["reference"] for link in inspected(served, receipt["collection_id"])["references"]] == ["batch"]
+
+
+def test_a_parent_that_no_link_can_match_shows_its_key_and_no_link(served):
+    served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
+                item={"fruit": "pear", "batch": 1}, new_collection={"natural_key": ["fruit", "batch"]})
+
+    parent = described(served, BATCHES)
+
+    assert parent["natural_key"] == ["fruit", "batch"] and "link" not in parent
+
+
+def test_a_reader_who_may_not_read_a_key_field_sees_no_key_no_name_of_it_and_no_link(served):
+    front = yaml.safe_load(SQLITE_MANIFEST.split("---\n")[1])
+    front["item_schema"]["natural_key"].append("orchard")
+    front["item_schema"]["fields"]["orchard"] = {"type": "string", "required": True, "classification": "location"}
+    served_call(served, "record_memory", action="create", manifest_path=SQLITE_PATH, why=WHY,
+                manifest_text="---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n")
+    assert "orchard" in described(served, SQLITE_PATH)["natural_key"]
+
+    shown = described(served, SQLITE_PATH, GUEST)
+
+    assert shown["fields"] and not {"natural_key", "link"} & set(shown)
+    assert "orchard" not in json.dumps(shown)

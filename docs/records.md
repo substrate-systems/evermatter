@@ -83,7 +83,10 @@ would have made, for the agent to make after you confirm.
 fields together identify that row, the link names the field of the new row that holds each one:
 `"references": {"batch": {"collection": "Batches", "key": {"fruit": "fruit", "batch": "batch"}}}`.
 A title alone is refused for such a parent, with a proposed `key` to check. `options.references`,
-for a field that `new_fields` adds, takes both forms.
+for a field that `new_fields` adds, takes both forms. To get the form before the first call, read
+the parent with `records.describe` and its title: the reply's `link` is the value to use, with a
+place to fill in for each key field when there are several. The reply has no `link` when no link
+can match the parent's rows.
 
 A collection is rarely complete at its first row. When a later fact has no field, such as a
 claim from an outside source, the agent adds the field in the same call that writes the row:
@@ -119,7 +122,7 @@ Read `rows` in a standard `query_records` reply. To include an export, pass a su
 
 | Action | Use it for |
 | --- | --- |
-| `inspect` | Report a collection's contract, direct-edit drift, schema issues, template availability, or bounded audit gaps. It never repairs canonical data. |
+| `inspect` | Report a collection's contract, its natural key and fields, the `link` value that another collection uses to refer to its rows, direct-edit drift, schema issues, template availability, or bounded audit gaps. It never repairs canonical data. |
 | `create` | Create a reviewed collection manifest and optional empty source scaffold. It never silently adopts a tracker. An agent starting a minimal collection on its own passes `automatic`, or lets `add_record` create it with `new_collection`; see [Agent-initiated collections](#agent-initiated-collections). |
 | `query` | Read a bounded current view, filters, aggregation, saved view, continuation, or optional bounded agent history. Derived JSON, Markdown, and CSV output is not persisted. |
 | `append` | Safely add a new item with a concise reason and current container guard. |
@@ -131,7 +134,8 @@ Read `rows` in a standard `query_records` reply. To include an export, pass a su
 | `bulk_upsert` | Import a bounded batch of observations from preserved source references. |
 | `import` | Manage a resumable collection import. |
 | `discard` | Discard a held candidate with a reason. |
-| `describe` / `validate` | Read the contract or validate a proposed collection without committing it. |
+| `describe` | Read the contract that every manifest follows. With a `collection`, it gives the same reply as `inspect`. |
+| `validate` | Validate a proposed collection without committing it. |
 
 ### Read a collection within the reply budget
 

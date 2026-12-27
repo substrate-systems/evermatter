@@ -277,3 +277,21 @@
 #### Scenario: A reference field does not count toward the field bound of a new field
 - **WHEN** an automatic collection declares 24 content fields and `new_fields` adds one field that `options.references` maps to a readable store collection
 - **THEN** the field is added and the row commits
+
+## ADDED Requirements
+
+### Requirement: A described collection shows how to link to it
+
+`describe` SHALL accept an optional `collection` and then answer exactly as `inspect` for it. The inspection of a Records collection SHALL show, from what the caller may read, its `natural_key`, its `fields` with their types, and `link`, the value that a `references` argument takes. It SHALL leave out a natural key that is partly withheld, and SHALL leave out `link` where no reference can match the collection.
+
+#### Scenario: A parent that several fields identify
+- **WHEN** an agent describes a store collection whose natural key has two text fields
+- **THEN** the reply shows both, and `link` holds the collection's id and a `key` with an open place for each field; with the places filled, `add_record` with `new_collection` accepts it
+
+#### Scenario: A parent that no reference can match
+- **WHEN** a natural-key field is a number, or the collection is derived, is a file collection or is a Planning collection
+- **THEN** the reply has no `link`
+
+#### Scenario: A withheld key field
+- **WHEN** the caller may not read one natural-key field
+- **THEN** the reply has no `natural_key` and no `link`, and does not name that field

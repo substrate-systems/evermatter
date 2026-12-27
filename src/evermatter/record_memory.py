@@ -356,6 +356,8 @@ def record_memory(
         "schedule": schedule,
     }
     _validate_arguments(action, values)
+    if action == "describe" and collection is not None:
+        action = "inspect"  # An agent asks either one what a collection holds, so both give the same answer.
     if action == "refresh_source":
         from . import source_refresh
 
@@ -1732,8 +1734,6 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
             parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
             if takers := operation_entries.RECORDS.takers_text(action, surplus):
                 parts.append(takers)
-        if action == "describe" and "collection" in surplus:
-            parts.append("describe explains every manifest, and inspect reads one collection")
         if missing:
             parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
         parts.append(action_argument_contract(action, _ACTION_FIELDS[action], required))
