@@ -19,7 +19,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import __version__, read_door, read_door_control, read_door_process, read_door_serve
+from evermatter import (
+    __version__,
+    read_door,
+    read_door_control,
+    read_door_process,
+    read_door_serve,
+    read_engine_client,
+)
 from evermatter.governance import receipts, store
 from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, LOCK_SECONDS, Door
 from evermatter.read_door_supervisor import ReadDoorSupervisor
@@ -189,6 +196,45 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
         read_door_control._send(door, last)
     serving.join(timeout=60)
     assert checked == [vault] * checks
+
+
+@pytest.mark.parametrize(("slow", "said"), [
+    (None, []),
+    ("door_lease", ["event=read_door_lease_slow door_lease=1.50s last_lease=0.00s report=0.00s open_store=0.00s"]),
+    ("end", ["event=read_door_lease_slow door_lease=0.00s last_lease=1.50s report=0.00s open_store=0.00s"]),
+    ("report", ["event=read_door_lease_slow door_lease=0.00s last_lease=0.00s report=1.50s open_store=0.00s"]),
+    ("open_store", ["event=read_door_lease_slow door_lease=0.00s last_lease=0.00s report=0.00s open_store=1.50s"]),
+])
+def test_a_slow_renewal_says_which_step_took_the_time(vault: Path, monkeypatch, caplog, slow, said) -> None:
+    """Catches a worker that keeps its door waiting and leaves nothing that tells what held it."""
+    clock, renewals = [0.0], []
+
+    def step(name):
+        # The second renewal alone is slow: the first one has no earlier lease to end.
+        if name == slow and len(renewals) == 2:
+            clock[0] += 1.5
+
+    def door_lease(_slots):
+        renewals.append(1)
+        step("door_lease")
+        return SimpleNamespace(lease=None, end=lambda: step("end"), report=lambda _oldest: step("report"))
+
+    monkeypatch.setattr(read_door_control, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(read_engine_client, "open_store", lambda: step("open_store"))
+    monkeypatch.setattr(receipts, "close_exit_gap", lambda _root: None)
+    door, worker = socket.socketpair()
+    with caplog.at_level("INFO", logger=read_door_control.log.name):
+        serving = threading.Thread(
+            target=read_door_control._serve, args=(worker, SimpleNamespace(door_lease=door_lease), lambda: vault))
+        serving.start()
+        with door, door.makefile("rb") as lines:
+            read_door_control._send(door, {"link": "lease", "release": __version__})
+            for _ in range(2):
+                read_door_control._send(door, {"oldest_window": 7.0})
+            read_door_control._send(door, {"goodbye": True})
+            assert len(lines.readlines()) == 3
+        serving.join(timeout=60)
+    assert [record.getMessage() for record in caplog.records if record.name == read_door_control.log.name] == said
 
 
 def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs() -> None:

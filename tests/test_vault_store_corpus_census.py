@@ -286,11 +286,15 @@ def test_an_overlay_edit_rebuilds_the_context(stored, writer, monkeypatch, corpu
     assert_equal(cached, cold(stored, monkeypatch))
 
 
-def test_a_registry_pass_rebuilds_the_context_once_when_it_finishes(
-    stored, writer, monkeypatch, corpus_cache_on  # noqa: F811
+@pytest.mark.parametrize("worker", [True, False])
+def test_finishing_a_registry_pass_keeps_the_worker_corpus_current(
+    stored, writer, monkeypatch, corpus_cache_on, worker  # noqa: F811
 ):
     """Each batch of a pass moves the store revision and changes no page that a build reads; the
     last batch records the overlay that the derived rows now reflect."""
+    from evermatter.collection_store import runtime
+
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", worker)
     monkeypatch.setattr(rederive, "BATCH_PAGES", 4)
     commit_policy(writer, stored, READ_ONLY_NOTES)
     project(writer, stored)
@@ -306,7 +310,7 @@ def test_a_registry_pass_rebuilds_the_context_once_when_it_finishes(
     builds.take()
     assert settle_to_the_end(stored, writer)[-1] == rederive.DONE
     finished = sc.build_corpus_context(stored)
-    assert builds.take()[0] == 1
+    assert builds.take()[0] == (0 if worker else 1)
     assert_equal(finished, cold(stored, monkeypatch))
 
 
