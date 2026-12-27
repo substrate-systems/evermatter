@@ -975,6 +975,8 @@ def test_cellctl_reads_the_vault_store_block_a_cell_answers() -> None:
 
     migrated = {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
     assert cell_readiness.vault_store_state(answer(migrated)) == (cell_readiness.VAULT_MODE_STORE, cell_store.MIGRATED)
+    for left in (3, cell_store.UNKNOWN):
+        assert json.loads(answer({**migrated, "collections_in_files": left}))["vault_store"]["collections_in_files"] == left
     failure = {"mode": mode.FILE_MODE, "last_outcome": cell_store.INTERRUPTED, "retry_after": "a" * 64}
     assert cell_readiness.store_attempt_allowed(answer(failure), cell_store.INTERRUPTED, "a" * 64)
     before_any = {"mode": mode.FILE_MODE, "last_outcome": None}

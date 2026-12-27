@@ -3391,6 +3391,7 @@ def _store_mode_main(argv: list[str]) -> int:
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
     from .held_fs import HeldFsError
+    from .vault_store import default_migration
     from .vault_store import migrate as store_migrate
     from .vault_store import mode as store_mode
     from .vault_store import release as store_release
@@ -3403,7 +3404,7 @@ def _store_mode_main(argv: list[str]) -> int:
                 result = store_mode.status(root)
             elif args.command == "migrate":
                 result = (
-                    store_migrate.apply_route(root, why=args.why, aliases_from=args.aliases_from)
+                    default_migration.migrate_for_owner(root, why=args.why, aliases_from=args.aliases_from)
                     if applying else store_migrate.dry_run(root)
                 )
             elif args.command == "release":
@@ -4179,13 +4180,17 @@ def _cell_init_main(argv: list[str]) -> int:
         _cell_init_failure_line("CELL_INIT_VAULT_INVALID", "vault_path")
         return 1
 
-    from . import cell_init, cloud_cell, privacy_log
+    import logging
+
+    from . import cell_init, cloud_cell, log_events, privacy_log
     from .vault_store import cli_fence
 
     # The same content redaction the server installs (design D3 "Output"): a
     # failure below must never let a query- or path-shaped detail escape
     # through a log line this process emits before it exits.
     privacy_log.install_hosted_log_redaction()
+    # The store step's events carry their cause in fields, which the default output on stderr leaves out.
+    logging.lastResort.setFormatter(log_events.KeyValueFormatter())
 
     try:
         cli_fence.require("cell-init", vault)
@@ -4289,6 +4294,10 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
+    if (reason := report.get("store_mode_reason")) is not None:
+        print("  This vault is in "
+              + ("store mode and ready to use. The move reported: " if report["store_mode"]
+                 else "file mode and ready to use. It is not in store mode because: ") + reason)
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
