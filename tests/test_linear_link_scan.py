@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 from linkify_it import LinkifyIt
 
 from evermatter import (
@@ -260,6 +261,23 @@ def test_scan_cost_grows_with_the_page_not_its_square(
     large = _cost(scan, _repeated(unit, 16_000, end))
     # Four times the text: a linear scan costs about 4 times as much, a quadratic one about 16.
     assert large < 8 * small, f"{small:.6f}s at 4 KB, {large:.6f}s at 16 KB"
+
+
+def test_a_long_line_of_links_takes_its_context_once() -> None:
+    line = "[[a]] " * 200
+    found = vault._scan_wikilinks(line + "\n")
+    assert len(found) == 200 and {context for _lineno, context, _target in found} == {line.strip()[:240]}
+    # The same string, not 200 copies: a copy for each link costs the square of the line.
+    assert len({id(context) for _lineno, context, _target in found}) == 1
+
+
+def test_a_header_of_open_brackets_is_scanned_quickly() -> None:
+    header = "---\nabout: '[[It''s here]]'\nnote: " + "[[a " * 1_000 + "\n---\n"
+    small = "---\nabout: '[[It''s here]]'\nnote: plain\n---\n"
+    assert [target for _lineno, _context, target in vault._scan_wikilinks(small)] == ["It's here"]
+    # The Python scanner reads each open bracket's stack again and takes about twenty times as long.
+    slow = _cost(lambda text: list(yaml.scan(text, Loader=yaml.SafeLoader)), header[4:-5])
+    assert _cost(vault._scan_wikilinks, header) < slow / 3
 
 
 def _review_vault(root: Path, body: str) -> Path:
