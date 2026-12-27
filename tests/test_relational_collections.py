@@ -1016,7 +1016,7 @@ def test_a_parent_whose_key_holds_a_number_is_refused_as_no_target_at_all(served
     refused = refused_reading(served, {"fruit": BATCHES})
 
     assert "must be a string, date or datetime" in refused["message"] and "change the reference" not in refused["message"]
-    assert "its key is fruit, batch, and 'batch' is integer" in refused["message"]
+    assert "its key is fruit, batch, and 'batch' is number" in refused["message"]
 
 
 def test_a_child_key_that_leaves_out_a_mapped_field_is_named_in_the_refusal(batches):
