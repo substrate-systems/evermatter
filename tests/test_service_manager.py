@@ -251,6 +251,9 @@ def test_replacement_is_sequential_and_publishes_only_after_readiness(tmp_path):
 class _StoreDefaultRuntime(_Runtime):
     """A verified target that declares the default store migration."""
 
+    #: What the records say after a move that failed; a test sets another answer or an error.
+    in_store = {"pages": False, "collections": 0}
+
     def __init__(self, *, migration_error=None, plan_error=None, plan=None):
         super().__init__()
         self.migration_error = migration_error
@@ -264,7 +267,7 @@ class _StoreDefaultRuntime(_Runtime):
     async def store_default_plan(self, target):
         self.events.append("store-plan")
         if self.plan_error is not None:
-            raise self.plan_error
+            raise _manager().StoreMoveRefused(str(self.plan_error))
         return self.plan
 
     async def migrate_store_default(self, target, timeout):
@@ -273,6 +276,13 @@ class _StoreDefaultRuntime(_Runtime):
         if self.migration_error is not None:
             raise self.migration_error
         return {"status": "migrated", "downtime": {"expected_seconds": 2.5}}
+
+    async def store_default_outcome(self, target):
+        if "store-migrate" in self.events:
+            assert self.pid == 0, "the records were read while a worker could change them"
+        if isinstance(self.in_store, Exception):
+            raise self.in_store
+        return self.in_store
 
 
 def _store_default_supervisor(tmp_path, *, migration_error=None, plan_error=None, plan=None):
@@ -403,12 +413,14 @@ def test_the_store_migration_probe_gets_a_vault_scale_budget(tmp_path):
 
         async def probe(interpreter, code, *, env=None, timeout=None):
             seen["timeout"] = timeout
+            seen["token"] = env[module.OPERATOR_TOKEN_ENV]
             return b'{"pages": 10, "store_mode": false, "downtime": {"expected_seconds": 2.5}}'
 
         runtime._interpreter_probe = probe
+        runtime._operator_credential = lambda: ("token", None)
         plan = await runtime.store_default_plan({"python": sys.executable, "version": "1.2.3"})
         assert plan["downtime"]["expected_seconds"] == 2.5
-        assert seen["timeout"] == 60
+        assert seen == {"timeout": 60, "token": "token"}
 
     asyncio.run(scenario())
 
@@ -557,6 +569,62 @@ def test_the_owner_can_decline_the_managed_store_migration(tmp_path):
     asyncio.run(scenario())
 
 
+def test_a_declined_upgrade_of_a_vault_in_the_store_says_so(tmp_path):
+    """Defect: the owner read that the vault stays in files, although its pages were in the store."""
+    async def scenario():
+        manager, _ingress, runtime, target = _store_default_supervisor(tmp_path)
+        runtime.in_store = {"pages": True, "collections": 2}
+        result = await manager.upgrade(target, decline_store_migration=True)
+        assert result["handoff"]["vault_store"] == {"state": "already-store"}
+
+    asyncio.run(scenario())
+
+
+def test_a_move_longer_than_its_limit_is_refused_while_the_worker_runs(tmp_path):
+    """Defect: a vault that no upgrade can move in time was down for the whole limit at every upgrade."""
+    async def scenario():
+        module = _manager()
+        manager, _ingress, runtime, target = _store_default_supervisor(tmp_path, plan={
+            "pages": 10**6, "store_mode": False,
+            "downtime": {"expected_seconds": module.STORE_DEFAULT_MIGRATION_SECONDS + 1},
+        })
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        assert "store-migrate" not in runtime.events and runtime.events.count("stop") == 1
+        assert result["handoff"]["vault_store"]["state"] == "refused"
+        assert "store-mode migrate --apply" in result["handoff"]["vault_store"]["reason"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_resume_restores_service_and_does_not_repeat_a_move_that_began(tmp_path, moved):
+    """Defect: a move that kills the supervisor every time ran again at each resume, so nothing ever served."""
+    async def scenario():
+        manager, _ingress, runtime, target = _store_default_supervisor(tmp_path)
+
+        async def dies(target, timeout):
+            raise asyncio.CancelledError
+
+        runtime.migrate_store_default = dies
+        with pytest.raises(asyncio.CancelledError):
+            await manager.upgrade(target)
+
+        plan = {"pages": 10, "downtime": {"expected_seconds": 2.5}, "store_mode": moved}
+        manager, _ingress, runtime, target = _store_default_supervisor(tmp_path, plan=plan)
+        runtime.failure = "start"  # the first resume fails too, and the next one must still not move the vault
+        await manager.start()
+        assert (await manager.upgrade(None, resume=True))["ok"] is False
+        runtime.failure = None
+        result = await manager.upgrade(None, resume=True)
+
+        assert result["ok"] is True, result
+        assert "store-migrate" not in runtime.events
+        assert result["handoff"]["vault_store"]["state"] == ("already-store" if moved else "refused")
+
+    asyncio.run(scenario())
+
+
 def test_a_downtime_estimate_refusal_does_not_stop_or_replace_the_verified_worker(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _store_default_supervisor(
@@ -606,6 +674,104 @@ def test_a_store_migration_refusal_leaves_the_verified_release_serving_file_mode
         assert "not_configured" in result["handoff"]["vault_store"]["reason"]
         assert manager.records.active() == target
         assert ingress.events[-1] == ("resume", "new-upstream")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("in_store", "state"), [
+    ({"pages": False, "collections": 0}, "refused"),
+    ({"pages": False, "collections": 3}, "refused"),
+    ({"pages": True, "collections": 3}, "migrated"),
+    (RuntimeError("the records did not open"), "unknown"),
+])
+def test_a_failed_or_timed_out_store_migration_reports_what_really_moved(tmp_path, in_store, state):
+    """Defect: a migrator that committed and then failed or ran out of time was recorded as a refusal."""
+    async def scenario():
+        manager, _ingress, runtime, target = _store_default_supervisor(
+            tmp_path, migration_error=RuntimeError("default vault-store migration timed out")
+        )
+        runtime.in_store = in_store
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        recorded = result["handoff"]["vault_store"]
+        assert recorded["state"] == state
+        assert recorded["in_store"] == (None if state == "unknown" else in_store)
+        assert "timed out" in recorded["reason"]
+        assert ("the records did not open" in recorded["reason"]) is (state == "unknown")
+        assert runtime.events[-1] == "start"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("target_python", ["hangs", "is missing", "fails", "cannot read the mode", "answers nonsense"])
+def test_a_plan_that_did_not_read_the_mode_never_says_that_the_vault_stays_in_files(tmp_path, monkeypatch, target_python):
+    """Defect: a check that ran out of time was a refusal, and the owner of a stored vault read that it stays in files.
+
+    The interpreters are real processes, so the probe itself times out, does not start, or fails."""
+    module = _manager()
+    script = {
+        "hangs": "exec sleep 30",
+        "fails": "exit 3",
+        "cannot read the mode": """echo '{"unread": "the marker did not open"}'""",
+        "answers nonsense": "echo no",
+    }.get(target_python)
+    interpreter = tmp_path / "python"
+    if script is not None:
+        interpreter.write_text(f"#!/bin/sh\n{script}\n")
+        interpreter.chmod(0o755)
+    monkeypatch.setattr(module, "STORE_PLAN_SECONDS", 1)
+
+    async def scenario():
+        real = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        real._operator_credential = lambda: ("token", None)
+        manager, _ingress, runtime, target = _store_default_supervisor(tmp_path)
+        runtime.store_default_plan = lambda _target: real.store_default_plan({**target, "python": str(interpreter)})
+        result = await manager.upgrade(target)
+        assert result["ok"] is True and "store-migrate" not in runtime.events
+        assert result["handoff"]["vault_store"]["state"] == "unknown"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("token", "keep", "reason"), [
+    ("operator", "", "not_configured"),
+    ("lease", "", "SCHEMA_FENCE_OPERATOR_UNAVAILABLE"),
+    (None, "", "operator credential file missing"),
+    (None, "1", "VAULT_STORE_KEPT_IN_FILES"),
+])
+def test_the_store_plan_brings_back_the_targets_own_refusal(tmp_path, monkeypatch, token, keep, reason):
+    """The real probe in the target's interpreter: its refusal keeps its code, and no pipe or exit status hides it."""
+    from evermatter.init import init_vault
+
+    module = _manager()
+    vault = tmp_path / "vault"
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    init_vault(vault)
+    for name, value in {
+        "EVERMATTER_VAULT_PATH": str(vault),
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:1",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "plan",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("EVERMATTER_VAULT_BACKUP_CONFIG", raising=False)
+    monkeypatch.setenv("EVERMATTER_KEEP_VAULT_IN_FILES", keep)
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: (token, None if token else "operator credential file missing")
+        probe = runtime._interpreter_probe
+
+        async def probe_this_checkout(interpreter, code, **options):
+            # The probe isolates the interpreter from PYTHONPATH, so it would load whatever the venv installed.
+            source = str(Path(module.__file__).parents[1])
+            return await probe(interpreter, f"import sys; sys.path.insert(0, {source!r})\n{code}", **options)
+
+        runtime._interpreter_probe = probe_this_checkout
+        with pytest.raises(RuntimeError, match=reason):
+            await runtime.store_default_plan({"python": sys.executable, "version": "1.2.3"})
 
     asyncio.run(scenario())
 

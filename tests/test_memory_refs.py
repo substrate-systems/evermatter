@@ -57,6 +57,25 @@ def test_a_legacy_bom_negative_row_rebuilds_without_rewriting_the_page(tmp_path:
     assert path.read_bytes() == raw
 
 
+@pytest.mark.parametrize("link_name", ["a-link.md", "z-link.md"])
+def test_a_symbolic_link_to_a_page_does_not_stop_the_rebuild(
+    tmp_path: Path, link_name: str,
+) -> None:
+    """Defect: the link and its page read as one path, and the rebuild inserted that path twice."""
+    notes = tmp_path / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True)
+    page = notes / "page.md"
+    identity = memory_refs.new_id()
+    page.write_text(_page(identity), encoding="utf-8")
+    try:
+        (notes / link_name).symlink_to(page)
+    except OSError:
+        pytest.skip("this account may not create symbolic links")
+    index = memory_refs.ReferenceIndex(tmp_path)
+    assert index.rebuild_all() == {"indexed": 1, "duplicates": 0, "malformed": 0}
+    assert index.ref_for_path("Knowledge Base/Notes/page.md") == memory_refs.memory_ref(identity)
+
+
 def test_an_identity_row_from_a_pages_bytes_equals_the_row_that_the_sidecar_holds(
     tmp_path: Path,
 ) -> None:

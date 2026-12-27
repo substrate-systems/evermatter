@@ -7,6 +7,7 @@ verified vault-store migration; it owns no storage format of its own.
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,16 +15,18 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from .. import cloud_cell, state_paths, vault_backup
+from .. import cloud_cell, state_paths, vault_backup, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import admission as collection_admission
-from ..collection_store import capability, connection, preflight
+from ..collection_store import authority, capability, connection, preflight
+from ..governance.principal import library_scope
 from . import availability, mode, ownership
 from . import migrate as vault_migrate
 
-# A planning rate, not a measurement: the per-page cost of design D15's reference migration with both
-# verifications, rounded up. Task 10.3's managed upgrade of a generated vault stayed below it.
-_PLANNING_SECONDS_PER_PAGE = 0.02
+# A planning rate, not a measurement: what one page costs across both verifications, each of which reads it several
+# times, on a machine that also does other work. It errs high: an outage that ends early costs nobody a wait, and a vault
+# whose estimate is above the supervisor's limit moves by its owner's command instead of timing out at each upgrade.
+_PLANNING_SECONDS_PER_PAGE = 0.06
 # A planning allowance, not a measurement: the stop, the process start, the store's creation and the restart
 # that every upgrade pays whatever the vault's size. Task 10.3's managed upgrade (2026-12-14) showed that they
 # dominate a small vault's downtime, which the per-page rate alone put near zero.
@@ -31,6 +34,10 @@ _FIXED_SECONDS = 30.0
 LOCK_FILENAME = "vault-store-default-migration.lock"
 MIGRATION_IN_PROGRESS = "VAULT_STORE_MIGRATION_IN_PROGRESS"
 BACKUP_INCOMPLETE = "VAULT_STORE_MIGRATION_BACKUP_INCOMPLETE"
+ROLLED_BACK = "VAULT_STORE_ROLLED_BACK"
+KEPT_IN_FILES = "VAULT_STORE_KEPT_IN_FILES"
+#: The owner's lasting "no" in the service's environment. It binds the default move alone, not the owner's command.
+KEEP_FILES_ENV = "EVERMATTER_KEEP_VAULT_IN_FILES"
 
 
 def _page_count(vault_root: Path) -> int:
@@ -46,12 +53,66 @@ def expected_downtime_seconds(pages: int) -> float:
     return round(_FIXED_SECONDS + _PLANNING_SECONDS_PER_PAGE * pages, 1)
 
 
+def refuse_against_the_owner(root: Path) -> None:
+    """An owner who said no, or who went back to files, stays there: only their own command moves the vault.
+
+    A supervisor asks it before the operator credential, so a missing credential never hides the owner's choice.
+    """
+    if cloud_cell.flag_on(os.environ.get(KEEP_FILES_ENV, "")):
+        raise OpError(
+            KEPT_IN_FILES,
+            f"{KEEP_FILES_ENV} keeps this vault in files, so no upgrade moves it; "
+            "when you want that, run `evermatter backup run` and then `evermatter store-mode migrate --apply`",
+        )
+    with library_scope():
+        went_back = mode.rolled_back(root)
+    if went_back:
+        raise OpError(
+            ROLLED_BACK,
+            "this vault went back to files with `store-mode rollback`, so no upgrade moves it again; "
+            "when you want that, run `evermatter backup run` and then `evermatter store-mode migrate --apply`",
+        )
+
+
 def downtime_estimate(vault_root: Path) -> dict:
-    """The page count and expected downtime, without the migration preflight's audit scan."""
+    """The page count and expected downtime of a move that can succeed, or the refusal that it would meet.
+
+    A managed upgrade asks this while the new worker runs, and stops that worker again only for an answer. So
+    it runs the move's own checks, which change nothing, and raises what they raise. Requests wait meanwhile, so
+    the backup's configuration and record, which are local reads, come before the walk, and the repository, which
+    can be remote, comes last. A supervisor of an earlier release calls it by this name too and reads a failed
+    call as a refusal.
+    """
     root = Path(vault_root).resolve()
+    with library_scope():
+        if mode.store_mode_active(root):
+            return _estimate(root)
+        # First, so that nobody configures a backup only to learn that the vault stays on files anyway.
+        refuse_against_the_owner(root)
+        vault_backup.require_recent(root)
+        pages = vault_migrate.preflight(root, creates_store=True)["pages"]
+        preflight.candidates(root)
+        preflight.coordinator_capability()
+        vault_backup.require_ready(root)
+        return _estimate(root, pages=pages)
+
+
+def in_store(vault_root: Path) -> dict:
+    """What the records say lives in the store now: whether the pages do, and how many collections do."""
+    root = Path(vault_root).resolve()
+    with library_scope():
+        marker = authority.read_marker(root)
+        return {
+            "pages": mode.store_mode_active(root),
+            "collections": 0 if marker is None else len(authority.parse_marker(root, marker)["collections"]),
+        }
+
+
+def _estimate(root: Path, *, pages: int | None = None) -> dict:
+    """The page count and expected downtime; it walks the vault only when the caller has not counted the pages."""
     if mode.store_mode_active(root):
         return {"pages": 0, "store_mode": True, "downtime": {"expected_seconds": 0.0}}
-    pages = _page_count(root)
+    pages = _page_count(root) if pages is None else pages
     return {
         "pages": pages,
         "store_mode": False,
@@ -72,7 +133,7 @@ def migration_plan(vault_root: Path) -> dict:
     rows, pending, store_ids = preflight.candidates(root)
     store = connection.store_path(root)
     return {
-        **downtime_estimate(root),
+        **_estimate(root),
         "collections": {
             "pending": len(pending),
             "stored": len(store_ids),
@@ -82,23 +143,27 @@ def migration_plan(vault_root: Path) -> dict:
     }
 
 
-def new_vault_admitted() -> bool:
-    """Whether this process sits in the environment in which store-mode migration admits a new vault."""
-    if (
-        not capability.vault_store_enabled()
-        or capability.vault_store_migration_platform_refusal() is not None
-        or cloud_cell.cloud_mode_enabled()
-    ):
-        return False
+def new_vault_refusal() -> str | None:
+    """Why this process cannot put a new vault in the store, or None when it can."""
+    if not capability.vault_store_enabled():
+        return f"this release has not enabled {capability.VAULT_STORE_V1}"
+    if capability.vault_store_migration_platform_refusal() is not None:
+        return "store mode is not yet supported on this platform"
+    if cloud_cell.cloud_mode_enabled():
+        return "a Cloud cell moves only when its operator starts the move"
     try:
         availability.require_supported_lease()
-    except connection.CollectionStoreError:
-        return False
-    return True
+        # Creating the store sets the coordinator's fence, which only the operator credential may do.
+        writer_lease.configured_schema_fence_operator_client()
+    except (connection.CollectionStoreError, OpError) as error:
+        return str(error)
+    return None
 
 
 def _migrate_store_contents(root: Path, *, why: str, plan: dict, cell_admitted: bool = False) -> dict:
     """Migrate collections and pages after the caller has satisfied this use's backup rule."""
+    # Before the collections move: a refusal that the pages would meet must not leave them behind.
+    vault_migrate.preflight(root, cell_admitted=cell_admitted, creates_store=True)
     store_exists = connection.store_path(root).exists()
     collections_result = None
     collections_migrated = 0
@@ -122,6 +187,7 @@ def _migrate_store_contents(root: Path, *, why: str, plan: dict, cell_admitted: 
             "collections_migrated": collections_migrated,
         },
         "migration": migration,
+        "in_store": in_store(root),
     }
 
 
@@ -135,7 +201,7 @@ def _migration_lock(root: Path) -> FileLock:
 
 
 def _already_store(root: Path) -> dict:
-    return {"status": "already-store", **downtime_estimate(root)}
+    return {"status": "already-store", **_estimate(root)}
 
 
 @contextmanager
@@ -181,17 +247,19 @@ def migrate_on_cell(vault_root: Path, *, why: str) -> dict:
 def migrate_by_default(vault_root: Path, *, why: str) -> dict:
     """Back up, migrate file collections, create the collection store, then migrate the vault.
 
-    Every refusal propagates with the code of the step that produced it. Backup is deliberately
-    first even when a later preflight would refuse: the owner must never be asked to choose
-    between the migration's safety copy and its refusal evidence.
+    Every refusal propagates with the code of the step that produced it. After a rollback it moves
+    nothing. Backup is otherwise deliberately first even when a later preflight would refuse: the
+    owner must never be asked to choose between the migration's safety copy and its refusal evidence.
     """
     root = Path(vault_root).resolve()
     with _migration_owner(root):
         if mode.store_mode_active(root):
             return _already_store(root)
+        refuse_against_the_owner(root)
         plan = migration_plan(root)
-        # The migration runs with the worker stopped under its own deadline, so it never waits for another flight.
-        backup = vault_backup.run_now(root, wait=0)
+        # The migration runs with the worker stopped under its own deadline, so it never waits for another flight
+        # and leaves the backup's upkeep to the service.
+        backup = vault_backup.run_now(root, wait=0, only_backup=True)
         entry = backup.get("backup") if isinstance(backup, dict) else None
         if isinstance(entry, dict):
             state = entry.get("state")

@@ -174,6 +174,28 @@ def _stored_mode(vault_root: Path) -> str | None:
     return None if row is None else row[0]
 
 
+def rolled_back(vault_root: Path) -> bool:
+    """Whether the vault's last mode change was a rollback, so no default step moves it again.
+
+    Only a rollback writes ``file`` into the store's mode row, and the next activation overwrites it. A later
+    `collections export` renames the store beside itself, so the newest such store that has a row still answers.
+    """
+    from ..collection_store.export import EXPORTED
+
+    recorded = _stored_mode(vault_root)
+    if recorded is None:
+        live = connection.store_path(vault_root)
+        for aside in sorted(live.parent.glob(f"{live.name}{EXPORTED}*"), reverse=True):
+            reader, found = connection._open_read_only(aside, connection.BUSY_TIMEOUT_MS)
+            with closing(reader):
+                row = (reader.execute("SELECT mode FROM store_mode WHERE id = 1").fetchone()
+                       if found >= schema.VAULT_STORE_SCHEMA_VERSION else None)
+            if row is not None:
+                recorded = row[0]
+                break
+    return recorded == FILE_MODE
+
+
 def projections_queued(vault_root: Path) -> bool:
     """Whether the vault is in store mode, as ``state`` reads it, and its queue holds an intent.
 
