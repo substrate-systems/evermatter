@@ -152,3 +152,43 @@ def test_a_page_search_image_query_is_refused_while_every_process_admission_is_h
         finally:
             release.set()
         bulk.result()
+
+
+def test_low_memory_skips_picture_search_and_keeps_saves_and_text_search(vault, monkeypatch):
+    from evermatter import commands, preserve
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setattr(runtime_resources, "cgroup_memory_headroom", lambda: 64 * 1024**2)
+    allocations = []
+
+    def allocate():
+        allocations.append(True)
+        raise MemoryError
+
+    monkeypatch.setattr(clip_query, "OnnxClipQueryEncoder", allocate)
+    marker = "picture-notice-sentinel"
+    monkeypatch.setattr(commands, "_SEARCH_NOTICE_PICTURES_SKIPPED", marker, raising=False)
+
+    picture = preserve.preserve_bytes(
+        vault, scope="Rental", category="photos", filename="lantern.png",
+        data=b"picture bytes", text="Lantern on a pier",
+    )
+    vector = np.zeros(embeddings.CLIP_DIM, dtype=np.float32)
+    vector[0] = 1
+    embeddings.get_clip_index(vault).upsert(picture.path, vector, 1.0)
+
+    options = dict(result_level="page", graph=False, rerank=False, explain=True)
+    commands.op_ask_memory(vault, query="brass sextant", **options)
+    assert allocations == [], "a search attempted the model allocation despite low headroom"
+    assert embeddings._CLIP_QUERY_MODEL is None
+
+    text = preserve.preserve_bytes(
+        vault, scope="Rental", category="photos", filename="survey.png",
+        data=b"other picture bytes", text="The brass sextant was calibrated on the pier.",
+    )
+    reply = commands.op_ask_memory(vault, query="brass sextant", detail="full", **options)
+    assert text.sidecar_path in [hit["path"] for hit in reply["hits"]]
+    assert "clip" in reply["degraded"]
+    assert reply["retrieval_profile"]["lanes"]["clip"]["reason"] == "insufficient_memory"
+    assert marker in reply["notice"]
+    assert allocations == []
