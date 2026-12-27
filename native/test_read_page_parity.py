@@ -35,6 +35,7 @@ from evermatter import (
     find,
     kbdir,
     operation_entries,
+    page_ids,
     procedure_approval,
     read_engine_client,
     read_engine_unit_state,
@@ -335,6 +336,7 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "ref": {"page": read["ref"]},
                 "short id": {"page": read["id"]},
                 "page without an id, with odd scalars": {"page": odd},
+                "short id of a page without an id": {"page": page_ids.page_id(None, odd, "0" * 64)},
                 "ref no page holds": {"page": missing},
                 "part text, stated": {"page": path, "part": "text"},
                 "title": {"page": "Retry policy"},
@@ -405,7 +407,17 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                         served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
                         same_reply(oracle, served, f"fresh page by {shape} {extra}")
 
+            living = "Knowledge Base/Entities/People/Rin Fallow.md"
+            await asyncio.to_thread(save, vault_root, living, (
+                "---\ntype: entity\nentity_type: person\nexomem_id: 3c9e5a71-2b4d-4f60-8a1c-6d7e8f901234\ntitle: Rin Fallow\n"
+                "status: active\nbirth_date: 2011~\n---\n\n# Rin Fallow\n\nA fictional person.\n"))
+            await derived(vault_root, living)
+            for extra in ({}, HEADER):
+                assert (await python_read(client, {"page": living, **extra}))["age"].startswith("about ")
+
             refused = {
+                "life dates": ({"page": living}, {}, "page_unported"),
+                "life dates in a header read": ({"page": living, **HEADER}, {}, "page_unported"),
                 "missing path": ({"page": f"{INSIGHTS}/No such page.md"}, {}, "name_unresolved"),
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
