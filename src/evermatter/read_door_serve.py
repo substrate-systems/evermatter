@@ -34,7 +34,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
-from . import cli_ops, read_door, read_engine_client, read_gate, request_budget, runtime_state
+from . import cli_ops, read_door, read_engine_client, read_gate, request_budget, runtime_state, state_paths
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +112,8 @@ class _Held:
     boundary: str
     governance: str
     corrections: tuple[tuple[int, ...] | None, frozenset[str]]
+    cell_origin: Any = None
+    observed_custody: bool = False
 
 
 class Pass(cli_ops.OpError):
@@ -152,6 +154,41 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
     call_ledger.note_implementation("core")
     attempt.served = True
     return result
+
+
+def serve_cell(attempt: read_door.Attempt, command: Any, root: Path, arguments: dict[str, Any],
+               origin: Any) -> dict[str, Any]:
+    """The worker holds its own lease for just this read. No control link or second sign-in.
+
+    The worker's bulk work gives way and the vault's places are resolved once, as for a dispatched command: beside a
+    busy thread, each file call gives up the interpreter lock and waits for it again."""
+    from . import foreground_priority
+
+    if not _places.take(long=False):
+        raise Pass("slots")
+    try:
+        with foreground_priority.request_foreground(), state_paths.resolution_scope():
+            return _serve_leased(attempt, command, root, arguments, origin)
+    finally:
+        _places.give_back(long=False)
+
+
+def _serve_leased(attempt: read_door.Attempt, command: Any, root: Path, arguments: dict[str, Any],
+                  origin: Any) -> dict[str, Any]:
+    from . import writer_lease
+
+    granted = writer_lease.get_manager().door_lease(1)
+    if granted is None:
+        raise Pass("no_lease")
+    try:
+        granted.report(time.monotonic())
+        with read_gate.window(root, read_gate.directory(), granted.lease) as window:
+            if window is None:
+                raise Pass("gate_closed")
+            read_engine_client.open_store()
+            return _serve(attempt, window, granted.lease, command, root, arguments, cell_origin=origin)
+    finally:
+        granted.end()
 
 
 def hand_back(reason: str) -> None:
@@ -247,7 +284,7 @@ def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
 
 
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
-           arguments: dict[str, Any]) -> dict[str, Any]:
+           arguments: dict[str, Any], *, cell_origin: Any = None) -> dict[str, Any]:
     from . import (
         call_ledger,
         published_admission,
@@ -258,23 +295,31 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     from .collection_store import ownership
     from .command_surface import mcp_request_id
     from .governance import companions, egress, receipts
-    from .read_door_process import DOOR
     from .working_set_heat import _observed_client
 
     started = time.monotonic()
-    _forget(root)
+    if cell_origin is None:
+        from .read_door_process import DOOR
+
+        _forget(root)
     records, search, recall = (command.name == name for name in (
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
     asks = _asks(command.name)
+    observed = False
+    if cell_origin is not None and not records:
+        from . import pending_recall
+
+        observed = pending_recall.custody_observed(root)
     held = _Held(
         window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root),
-        source_corrections.receipts_stamp(root))
+        source_corrections.receipts_stamp(root), cell_origin, observed)
     with ownership.read_scope(root) as owners:
         before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
         if recall:
             read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
-        if records and DOOR.listing != "warmed" and any(egress._artifact_texts(answer.reply, False)):  # noqa: SLF001
+        if (records and cell_origin is None and DOOR.listing != "warmed"
+                and any(egress._artifact_texts(answer.reply, False))):  # noqa: SLF001
             # The release step looks up the names in such text, and `_forget` has dropped the door's table of all files.
             # The worker keeps its own.
             raise Pass("names_unlisted")
@@ -423,16 +468,33 @@ def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[st
                 yield (member, index, name), row[name]
 
 
+@state_paths.outside_resolution_scope()  # It decides by the host's configuration as it is now.
 def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
     """The release check (D10): the store, the writer, the connector configuration, the governance and the replaced
     Sources are still the ones that the reply was read under, and nothing is withheld from the caller."""
     from . import source_corrections
     from .governance import policy, raw_protection
     from .governance.principal import effective_principal
-    from .read_door_process import DOOR
 
-    # The lease is renewed while a request runs; a renewal for another writer is not this window's.
-    current = DOOR.link.lease
+    if held.cell_origin is not None:
+        from . import cloud_origin, writer_lease
+        from .governance.principal import cloud_owner_binding_matches
+
+        if (cloud_origin.current() is not held.cell_origin
+                or not cloud_owner_binding_matches(held.cell_origin.origin.cell_id)
+                or not cloud_origin.matches(effective_principal())):
+            raise Pass("login_changed")
+        if attempt.command == "read_memory":
+            from . import pending_recall
+
+            if pending_recall.custody_observed(root) != held.observed_custody:
+                raise Pass("custody_changed")
+        current = held.lease if writer_lease.get_manager().cell_lease_current(held.lease) else None
+    else:
+        from .read_door_process import DOOR
+
+        # A renewal for another writer is not this window's.
+        current = DOOR.link.lease
     if current is None or current.fencing_token != held.lease.fencing_token or not held.window.admits(current):
         raise Pass("gate_moved")
     if read_engine_client.boundary_digest(root) != held.boundary:
@@ -501,6 +563,10 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         if command.name == read_door_search.COMMAND:
             given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
         args, state = _page_frame(command, root, given)
+        if held.observed_custody:
+            # The worker may have observed custody before the HTTP lifespan opened the shared file.
+            # The engine treats a missing proof as unsafe at generation zero.
+            state["read"]["store"]["custody_mark"] = None
         if _asks(command.name) is not None:
             # A recall searches too.
             state["search"], more = read_door_search.frame_state(root)
@@ -514,12 +580,14 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
             more, answers = [*more, *files], read_engine_recall_day.answers(root, args.get("purpose"))
     else:
         waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
-        args, state = _records_frame(root, given, waits_until)
+        args, state = _records_frame(root, given, waits_until, in_worker=held.cell_origin is not None)
     store = connection.store_path(root)
     files = {path.name: read_engine_client.file_identity(path)
              for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
              if path.exists()}
     who = read_engine_client.principal_frame(root, effective_principal())
+    if held.cell_origin is not None and not who["unrestricted"]:
+        raise Pass("restricted")
     asked = time.monotonic()
     attempt.timings["frame"] = (asked - started) * 1000  # of a read that comes too late as well
     budget = attempt.remaining_ms() - reserved_ms
@@ -532,7 +600,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         guard_reserve_ms=0,
         store={
             "root": str(store.parent), "store_id": held.window.store_id, "instance_id": held.window.instance_id,
-            "gate": read_gate.frame_paths(root, runtime_state.worker_directory()), "files": files,
+            "gate": read_gate.frame_paths(root, read_gate.directory()), "files": files,
         },
         digests=digests, state=state, answer=answers, rehearsal=attempt.rehearsal,
     )
@@ -569,9 +637,11 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
         units=read_engine_unit_state.wanted(public))}
 
 
-def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:
+def _records_frame(root: Path, given: dict[str, Any], waits_until: float, *,
+                   in_worker: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads records by. ``waits_until`` ends every wait, and Python then
     answers: the engine gives a whole answer or none."""
+    from . import foreground_priority
     from .collection_store import runtime
     from .command_surface import serves_no_rendered
 
@@ -579,10 +649,13 @@ def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tup
         # The worker counts the notes that wait for a row from what it keeps in memory, and says null when that missed a
         # save. The door sees only the last state on disk, which looks whole.
         raise Pass("full_list")
-    while saves := runtime.owed_to_request(root, given.get("collection")):
+    owed = runtime.owed_in_worker if in_worker else runtime.owed_to_request
+    while saves := owed(root, given.get("collection")):
         if time.monotonic() >= waits_until:
             raise Pass("saves_pending")
-        time.sleep(SAVES_LOOK_SECONDS)
+        # The store thread's saves may need bulk work, which would otherwise wait for this very read.
+        with foreground_priority.awaiting_bulk():
+            time.sleep(SAVES_LOOK_SECONDS)
     if saves is None:
         raise Pass("saves_unknown")
     return given, {"records": read_engine_client.records_frame_state(
