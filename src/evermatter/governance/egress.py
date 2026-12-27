@@ -10746,6 +10746,7 @@ _SCHEME = re.compile(r"(?!file:)[A-Za-z][\w+.-]+:", re.IGNORECASE)
 _ELLIPSIS = ("\u2026", "...")
 #: A wikilink's opening and the page after it, up to a character that no page name holds.
 _OPENED_LINK = re.compile(r"\[\[([^\[\]|#\n]*)")
+_WRITTEN = re.compile(r"\S")
 _BRACKET_OR_CUT = re.compile(r"[\[\]\n\u2026]|\.\.\.")
 #: A character that every reference outside an ordered item key holds, whatever form it is written in.
 _REFERENCE_MARK = re.compile(rf"[\[\]/\\=]|{_ENCODED.pattern}", re.IGNORECASE)
@@ -12027,38 +12028,54 @@ class _ArtifactReferenceGate:
             return index >= 0 and at < whole[index][1]
 
         code: str | None = None
+        # What the links of one line share is found once, so that a line of many cut links is not read again for each.
+        line = stop = last = passage = marked = 0
+        in_path = False
         for match in _OPENED_LINK.finditer(text):
-            page, end = match.group(1), match.end()
-            if not page.strip() or page.startswith("`") or inside(match.start()) or self._in_visible_path(text, match.start()):
+            page, start, end = match.group(1), match.start(), match.end()
+            if not page.strip() or page.startswith("`") or inside(start):
                 continue
-            line = text.find("\n", end)
-            stop = len(text) if line == -1 else line
+            if start >= stop:
+                line = text.rfind("\n", 0, start) + 1
+                stop = len(text) if (found := text.find("\n", end)) == -1 else found
+                last = line + len(text[line:stop].rstrip())
+            if start >= passage:
+                # A code span, or the whole line. A folder's own name can hold a link's brackets.
+                before = text.rfind("`", line, start) + 1 or line
+                passage = stop if (found := text.find("`", start, stop)) == -1 else found
+                in_path = self._is_visible_path(text[before:passage].strip())
+            if in_path:
+                continue
             after = text[end:end + 1]
             if after in ("|", "#"):
                 if self._answered(page.strip(), True):
                     continue
             elif after == "]":
-                if text[end + 1:stop].strip() and not text.startswith(_ELLIPSIS, end + 1):
+                if last > end + 1 and not text.startswith(_ELLIPSIS, end + 1):
                     continue
             elif after == "[":
                 if not page[-1].isspace() and not text.startswith("[[", end):
                     continue
-                stop = end
             if page[0].isspace():
                 code = vault._mask_code_spans(text) if code is None else code
-                if code[match.start()] != "[":
+                if code[start] != "[":
                     continue  # A shell test that goes on in the next line.
-            yield match.start(), match.start() + len(text[match.start():stop].rstrip())
+            if after == "[":
+                yield start, start + len(text[start:end].rstrip())
+            elif last != marked:  # A later link of the line ends where this one ends, and names nothing else.
+                marked = last
+                yield start, last
 
         # Only the start of the text and an ellipsis can hide the brackets that open a link, both or the first of them.
         opened: int | None = 0
         cut, half, depth = 0, None, 0
+        written = _WRITTEN.search(text)  # The first character after `cut` that is no space.
         for match in _BRACKET_OR_CUT.finditer(text):
             letter = match.group()
             if letter == "\n":
                 opened, cut, half, depth = None, -1, None, 0
             elif letter == "[":
-                if (cut != -1 and not text[cut:match.start()].strip()
+                if (cut != -1 and written is not None and written.start() >= match.start()
                         and not text.startswith("[", match.end())):
                     half = match.start()
                 else:
@@ -12069,6 +12086,7 @@ class _ArtifactReferenceGate:
                             and not text.startswith("]", match.end())):
                         yield half, match.start()
                     opened, cut, half, depth = match.end() if opened is None else opened, match.end(), None, 0
+                    written = _WRITTEN.search(text, cut)
             elif half is not None and not depth and not text.startswith("]]", match.start()):
                 half = None
             elif depth:
@@ -12081,12 +12099,8 @@ class _ArtifactReferenceGate:
         if half is not None and text[half + 1:].strip():
             yield half, len(text)
 
-    def _in_visible_path(self, text: str, at: int) -> bool:
-        """Whether the code span at `at`, or its whole line, is the path of a visible artifact. A folder's own name can
-        hold a link's brackets."""
-        start = max(text.rfind("\n", 0, at), text.rfind("`", 0, at)) + 1
-        stops = [stop for mark in "\n`" if (stop := text.find(mark, at)) != -1]
-        written = text[start:min(stops, default=len(text))].strip()
+    def _is_visible_path(self, written: str) -> bool:
+        """Whether `written` is the path of a visible artifact."""
         return "/" in written and len(written) <= self._longest_path() and self._visible_path(written)
 
     def _longest_path(self) -> int:

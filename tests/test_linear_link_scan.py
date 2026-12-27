@@ -147,6 +147,68 @@ def test_a_long_link_target_is_judged_in_linear_time(tmp_path: Path, inside: str
     assert time.process_time() - started < 2
 
 
+class _CutLinks:
+    """The gate's search for cut links, over a vault with a few visible names."""
+
+    _cut_links = egress._ArtifactReferenceGate._cut_links
+    _is_visible_path = egress._ArtifactReferenceGate._is_visible_path
+
+    def _answered(self, page: str, _wikilink: bool) -> bool:
+        return page in ("Ax", "a/Ax", "b")
+
+    def _visible_path(self, path: str) -> bool:
+        return path in ("a/[[b", "a/Ax", "[[b/c")
+
+    def _longest_path(self) -> int:
+        return 12
+
+
+def _opened_and_not_closed(gate: _CutLinks, text: str) -> set[tuple[int, int]]:
+    """The links that `text` opens and does not close, each read by itself: the definition."""
+    found = set()
+    for match in egress._OPENED_LINK.finditer(text):
+        page, (start, end) = match[1], match.span()
+        line = text[end:].split("\n", 1)[0]
+        passage = re.split(r"[\n`]", text[:start])[-1] + re.split(r"[\n`]", text[start:])[0]
+        if not page.strip() or page.startswith("`") or gate._is_visible_path(passage.strip()):
+            continue
+        if line[:1] in ("|", "#") and line and gate._answered(page.strip(), True):
+            continue
+        if line[:1] == "]" and line[1:].strip() and not line[1:].startswith(egress._ELLIPSIS):
+            continue
+        if line[:1] == "[" and not page[-1].isspace() and not line.startswith("[["):
+            continue
+        if page[0].isspace() and vault._mask_code_spans(text)[start] != "[":
+            continue
+        rest = "" if line[:1] == "[" else line
+        found.add((start, start + len((match[0] + rest).rstrip())))
+    return found
+
+
+def test_cut_links_are_marked_as_if_each_were_read_by_itself() -> None:
+    gate, rng, several = _CutLinks(), random.Random(13), 0
+    parts = ("[[", "[[", "[[", "[", "]", "\n", "`", "...", "|", "#", " ", "\r", "a", "Ax", "a/", "b", "/c", "x.md", "!", "\u2028")
+    for _ in range(60_000):
+        # A letter in front, so that the start of the text hides no opening bracket.
+        text = "a" + "".join(rng.choice(parts) for _ in range(rng.randrange(14)))
+        if "]]" in text or "..." in text and "[" in text.replace("[[", ""):
+            continue  # The other half of the search reads these.
+        expected = _opened_and_not_closed(gate, text)
+        found = list(gate._cut_links(text, []))
+        merged = egress._ArtifactReferenceGate._merged
+        assert merged(text, found) == merged(text, list(expected)), repr(text)
+        several += len(expected) > 1
+    assert several > 1_000
+
+
+@pytest.mark.parametrize("opened", ["[[a ", "[[a] ", "`[[a", "[[ ", "[a"])
+def test_many_cut_links_in_one_line_are_found_in_linear_time(opened: str) -> None:
+    text = "a/" + opened * (1_000_000 // len(opened)) + "z"
+    started = time.process_time()
+    list(_CutLinks()._cut_links(text, []))
+    assert time.process_time() - started < 4
+
+
 def test_replacing_found_links_is_sub() -> None:
     pattern = entity_recurrence._MARKDOWN_LINK
     for text in ("", "plain", "[a](b)", "x [a](b)[c](d) [e](f", "[[a]](b) ](c) [d](e)\n"):
