@@ -1758,6 +1758,7 @@ def accept(
             path=str(candidate.get("from") or ""),
             why=why,
             heading="Relations",
+            fixed_section_heading=True,
             section_position="append",
             new_string=bullet,
             expected_hash=expected_hash,

@@ -1196,11 +1196,10 @@ def preserve(
         if top_held and not raw_protection and effect_admitted(top_index):
             current_top, top_guard = read_guarded_text(vault_root, top_index)
             new_top, _trim_note = indexes._prepend_recent_activity(
-                with_newline(current_top, "\n"),
+                current_top,
                 date_iso=date_iso,
                 summary=activity_summary,
             )
-            new_top = with_newline(new_top, document_newline(current_top))
             # Evidence writes don't change Notes/Entities counts, but keeping
             # the sub-index refresh in the path makes drift impossible to
             # accumulate from any write op (cheap walk; no-op if already-fresh).
