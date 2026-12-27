@@ -1033,12 +1033,11 @@ def test_the_checkpoint_reads_the_real_ledger_through_the_rest_door(
     """The payload the hook parses is the one the service actually returns."""
     from starlette.testclient import TestClient
 
-    from evermatter import commands, episode_workflow, server
+    from evermatter import commands, server
     from evermatter import schema as schema_module
     from evermatter.governance.principal import owner_principal, request_scope
 
     monkeypatch.setenv("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", "0")
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD"):
         monkeypatch.delenv(leaky, raising=False)

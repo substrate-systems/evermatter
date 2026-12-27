@@ -303,12 +303,11 @@ def test_the_episode_surface_runs_the_trial_bake_as_a_records_leaf(
     was the fixture's expected red until the episode Records leaf landed
     (close-memory-loop 3.5)."""
 
-    from evermatter import commands, episode_workflow
+    from evermatter import commands
     from evermatter import schema as schema_module
     from evermatter.governance.principal import owner_principal, request_scope
 
     root, world = _copy(built, tmp_path, monkeypatch)
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     before = read_state(root)
     _recap(
         root,

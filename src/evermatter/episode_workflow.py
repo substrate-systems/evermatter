@@ -1,7 +1,7 @@
 """Typed episode candidate operations over existing curation leaves.
 
 The active agent decides every candidate, destination and disposition; this
-module validates, records and (only when enabled) executes them. A candidate
+module validates, records and executes them. A candidate
 names a typed destination for an existing writer -- one closed curation step
 of a kind its route owns (fields checked by `curation.validate_forward_plan`)
 -- never a free-form effect. The `records` route's `append-record` leaf is the
@@ -37,18 +37,12 @@ What each action writes (close-memory-loop task 5.5):
   whose inspected pages changed after its decision is reported stale, with no
   attempt, until the agent reconsiders it (task 3.9).
 
-`EVERMATTER_EPISODE_WORKFLOW` is a feature switch for that executor, not an
-authority boundary. Unless the service environment sets it, `resume` refuses
-with `episode_workflow_disabled` before reading or writing anything. A sealed
-leaf plan is an ordinary curation run, which the same caller can apply through
-`maintain_memory mode=curation apply` whatever the switch says; the episode
-operations grant nothing that apply does not already grant that caller and
-mint no vocabulary or edge authority.
+A sealed leaf is an ordinary curation plan. Resume grants no additional
+authority over the plan, its vocabulary or its edges.
 """
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
@@ -72,8 +66,6 @@ from .governance import egress
 from .governance.principal import effective_principal
 from .vault import content_hash, parse_frontmatter
 
-ENABLE_ENV = "EVERMATTER_EPISODE_WORKFLOW"
-DISABLED_CODE = "episode_workflow_disabled"
 DEFAULT_MAX_LEAVES = 8
 MAX_LEAVES = 16
 _EXECUTABLE = frozenset({"pending", "proven_uncommitted"})
@@ -99,17 +91,6 @@ _MISMATCH = (
 
 def _error(code: str, reason: str) -> model.EpisodeError:
     return model.EpisodeError(code, reason)
-
-
-def enabled() -> bool:
-    """Whether this service may execute episode leaves. Default off.
-
-    An environment setting only: the service operator enables it with `1`,
-    `true`, `yes` or `on`, anything else leaves it off, and no tool call --
-    `configure_memory` included -- can.
-    """
-    value = os.environ.get(ENABLE_ENV)
-    return value is not None and value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _key(episode: Any) -> str:
@@ -279,7 +260,8 @@ def _projection(session: _Session) -> dict[str, Any]:
         "complete": state["complete"],
         "coverage": _coverage(state),
         "coverage_current": "unchecked",
-        "execution": "enabled" if enabled() else "disabled",
+        # Installed capture hooks check this capability before suggesting resume.
+        "execution": "enabled",
     }
 
 
@@ -839,26 +821,6 @@ def disposition(
     return _projection(session)
 
 
-def _refused(key: str) -> dict[str, Any]:
-    return {
-        "operation": "episode_workflow",
-        "action": "resume",
-        "episode": key,
-        "status": "refused",
-        "code": DISABLED_CODE,
-        "reason": (
-            "episode leaf execution is disabled on this service; its operator enables "
-            f"it with {ENABLE_ENV}. Inspect, prepare and disposition remain available."
-        ),
-        "executed": [],
-        "replayed": [],
-        "stale": [],
-        "diverged": [],
-        "reconciled": [],
-        "blocked": [],
-    }
-
-
 def _leaves(state: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     return [
         (candidate["candidate_id"], leaf)
@@ -1075,15 +1037,9 @@ def resume(
 ) -> dict[str, Any]:
     """Reconcile, attest and execute this episode's remaining routed leaves.
 
-    Refused with `episode_workflow_disabled`, before anything is read or
-    written, unless the service enables execution. Otherwise it acts only on
-    the journal state the caller last reviewed: a `journal_digest` other than
-    the current one is refused before any reconcile or attestation.
+    Check the caller's reviewed journal and input before reconciliation.
     """
     key = _key(episode)
-    if not enabled():
-        EpisodeInputOwner(Path(vault_root))._owner()  # noqa: SLF001 - fail closed first
-        return _refused(key)
     if type(input_revision) is not int:
         raise _error("EPISODE_WORKFLOW_INVALID", "resume needs the reviewed input_revision")
     if not isinstance(journal_digest, str):

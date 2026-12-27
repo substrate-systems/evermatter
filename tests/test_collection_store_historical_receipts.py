@@ -16,7 +16,7 @@ from test_collection_store_migration import stop_writer
 from test_collection_store_service import OWNER, call
 from test_episode_records_leaf import COLLECTION, READING, _collection
 
-from evermatter import command_surface, commands, episode_workflow, record_formats, records
+from evermatter import command_surface, commands, record_formats, records
 from evermatter import schema as schema_module
 from evermatter import structured_collections as collections
 from evermatter.collection_store import governance as canonical_governance
@@ -28,9 +28,8 @@ from evermatter.init import init_vault
 
 
 @pytest.mark.parametrize("kind", ["append-record", "update-record"])
-def test_a_file_receipt_survives_migration_and_view_regeneration(env, capsys, monkeypatch, kind):
+def test_a_file_receipt_survives_migration_and_view_regeneration(env, capsys, kind):
     """A historical witness must use the imported byte binding after its file hash disappears."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = env
     init_vault(root)
     _collection(root)
@@ -131,9 +130,8 @@ def test_a_file_receipt_survives_migration_and_view_regeneration(env, capsys, mo
         service.stop()
 
 
-def test_an_old_update_event_cannot_certify_different_bytes_imported_with_its_marker(env, capsys, monkeypatch):
+def test_an_old_update_event_cannot_certify_different_bytes_imported_with_its_marker(env, capsys):
     """A manual edit can retain a valid old marker; row version one alone cannot prove the witness."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = env
     init_vault(root)
     _collection(root)

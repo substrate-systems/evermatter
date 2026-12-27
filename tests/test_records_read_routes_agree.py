@@ -48,7 +48,7 @@ from test_records_reads_last_commit import (
     with_spans,
 )
 
-from evermatter import commands, context_refs, episode_workflow, memory_refs, writer_lease
+from evermatter import commands, context_refs, memory_refs, writer_lease
 from evermatter.governance import receipts
 from evermatter.governance.principal import request_scope
 
@@ -1170,7 +1170,6 @@ def test_a_receipt_store_that_refuses_the_append_withholds_a_restricted_page(ser
 
 
 def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_routes(env, capsys, monkeypatch):  # noqa: F811
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -1224,7 +1223,6 @@ def test_a_restricted_curation_preview_status_and_episode_coverage_answer_the_sa
     from evermatter.governance import authorization_custody, raw_protection
     from evermatter.governance.principal import RequestPrincipal
 
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:

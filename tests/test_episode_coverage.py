@@ -36,11 +36,6 @@ def owner():
         yield
 
 
-@pytest.fixture
-def enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
-
-
 def _episode(vault: Path, **kwargs: object) -> dict:
     return commands.op_episode_memory(
         vault, schema_module.load_source_schema(vault), episode=KEY, **kwargs
@@ -127,7 +122,7 @@ def _canonical_files(vault: Path) -> dict[str, bytes]:
 
 
 def test_the_ledger_separates_attempted_pending_and_covered_through(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     _record(vault)
     assert _episode(vault, action="candidates")["coverage"]["next"] == "none"
@@ -181,7 +176,7 @@ def test_the_ledger_separates_attempted_pending_and_covered_through(
 
 
 def test_the_final_pass_reads_the_input_and_each_receipt_without_writing(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     recap = _record(vault)
     reviewed = _route(
@@ -223,7 +218,7 @@ def test_the_final_pass_reads_the_input_and_each_receipt_without_writing(
 
 
 def test_a_deliberately_omitted_candidate_is_noticed_in_the_final_pass(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     recap = _record(vault)
     # The first plan covers the lamps and silently drops the window decision.
@@ -274,7 +269,7 @@ def test_a_deliberately_omitted_candidate_is_noticed_in_the_final_pass(
     assert recap["source"]["ref"] == passed["input"]["ref"]
 
 
-def test_a_misrouted_synthesis_is_noticed_from_its_receipt(vault: Path, owner, enabled) -> None:
+def test_a_misrouted_synthesis_is_noticed_from_its_receipt(vault: Path, owner) -> None:
     _record(vault)
     lamps = _route(
         vault,
@@ -348,7 +343,7 @@ def test_a_misrouted_synthesis_is_noticed_from_its_receipt(vault: Path, owner, e
 
 
 def test_a_later_correction_invalidates_current_coverage_but_keeps_its_history(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     _record(vault)
     reviewed = _route(
@@ -387,7 +382,7 @@ def test_a_later_correction_invalidates_current_coverage_but_keeps_its_history(
 
 
 def test_a_changed_write_reads_back_changed_and_cannot_be_attested(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     _record(vault)
     reviewed = _route(
@@ -433,7 +428,7 @@ def _withhold_notes_from(vault: Path, audience: str) -> None:
     policy._CACHE.clear()  # noqa: SLF001
 
 
-def test_a_withheld_write_reads_back_exactly_like_a_deleted_one(vault: Path, enabled) -> None:
+def test_a_withheld_write_reads_back_exactly_like_a_deleted_one(vault: Path) -> None:
     with request_scope(RequestPrincipal(audience_id="client-a", surface="mcp")):
         _record(vault)
         for key, slug in (("hidden", "withheld-lamp-note"), ("gone", "deleted-lamp-note")):
@@ -593,7 +588,7 @@ def _chained(vault: Path) -> dict:
 
 
 def test_a_relation_accepted_on_an_earlier_leafs_note_still_attests(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     executed = _chained(vault)
 
@@ -607,7 +602,7 @@ def test_a_relation_accepted_on_an_earlier_leafs_note_still_attests(
     assert attested["covered_through_input_revision"] == 1
 
 
-def test_a_missing_receipt_breaks_the_chain(vault: Path, owner, enabled) -> None:
+def test_a_missing_receipt_breaks_the_chain(vault: Path, owner) -> None:
     from evermatter import curation
 
     executed = _chained(vault)
@@ -623,7 +618,7 @@ def test_a_missing_receipt_breaks_the_chain(vault: Path, owner, enabled) -> None
         _resume(vault, executed, postcommit=True)
 
 
-def test_an_unrecorded_edit_between_leaves_breaks_the_chain(vault: Path, owner, enabled) -> None:
+def test_an_unrecorded_edit_between_leaves_breaks_the_chain(vault: Path, owner) -> None:
     recap = _record(vault)
     _seed_entity(vault)
     _create_thesis(vault, recap["source"]["ref"])
@@ -640,7 +635,7 @@ def test_an_unrecorded_edit_between_leaves_breaks_the_chain(vault: Path, owner, 
 
 
 def test_a_live_page_that_differs_from_the_last_leaf_breaks_the_chain(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     executed = _chained(vault)
     page = vault / THESIS
@@ -711,7 +706,7 @@ def _edit_leaf(vault: Path, page: str) -> dict:
 
 
 def test_a_page_withheld_before_its_attempt_resumes_exactly_like_a_deleted_one(
-    vault: Path, enabled
+    vault: Path
 ) -> None:
     pages = {
         "withheld": _seed_insight(vault, "withheld-dye-note", "5a5a5a5a-1111-4111-8111-111111111111"),
@@ -808,7 +803,7 @@ def _relation_leaf(vault: Path, page: str) -> dict:
 
 @pytest.mark.parametrize("registry_changed", [False, True], ids=["as-sealed", "registry-changed"])
 def test_a_relation_source_withheld_before_its_attempt_resumes_like_a_deleted_one(
-    vault: Path, enabled, registry_changed: bool, monkeypatch: pytest.MonkeyPatch
+    vault: Path, registry_changed: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A page leaf with no bound home: only its own permission check answers.
 
@@ -891,7 +886,7 @@ def test_a_relation_source_withheld_before_its_attempt_resumes_like_a_deleted_on
 
 
 def test_a_page_withheld_after_commit_attests_exactly_like_a_deleted_one(
-    vault: Path, enabled
+    vault: Path
 ) -> None:
     slugs = {"withheld": "withheld-lamp-note", "deleted": "gone-lamp-note"}
     keys = {"withheld": "ep-" + "c3" * 16, "deleted": "ep-" + "d4" * 16}
@@ -947,7 +942,7 @@ def test_a_page_withheld_after_commit_attests_exactly_like_a_deleted_one(
 
 
 def test_an_uncertain_leaf_whose_page_is_withheld_resumes_like_a_deleted_one(
-    vault: Path, enabled, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A crash after the writer committed leaves the leaf uncertain; its page
     withheld afterwards must reconcile exactly as a deleted one does."""
@@ -1059,7 +1054,7 @@ def _sink_page(vault: Path, slug: str = "shed-odds-and-ends") -> str:
 
 
 def test_a_page_receiving_several_candidates_is_flagged_as_a_sink(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     _record(vault)
     page = f"{INSIGHTS}/shed-odds-and-ends.md"
@@ -1095,7 +1090,7 @@ def test_a_page_receiving_several_candidates_is_flagged_as_a_sink(
     assert passed["coverage_current"] == "verified"
 
 
-def test_distinct_pages_are_not_a_sink(vault: Path, owner, enabled) -> None:
+def test_distinct_pages_are_not_a_sink(vault: Path, owner) -> None:
     _record(vault)
     for key, slug in (("a", "lamp-one"), ("b", "lamp-two"), ("c", "lamp-three")):
         _resume(
@@ -1133,7 +1128,7 @@ def test_entity_log_and_hub_pages_are_not_flagged_as_sinks(
 
 
 def test_a_withheld_page_among_several_candidates_is_absent_from_the_sink_report(
-    vault: Path, enabled
+    vault: Path
 ) -> None:
     with request_scope(RequestPrincipal(audience_id="client-a", surface="mcp")):
         _record(vault)

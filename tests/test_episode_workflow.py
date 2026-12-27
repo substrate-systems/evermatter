@@ -1,11 +1,7 @@
 """`episode_memory` candidates: typed operations over existing curation leaves.
 
-Contract: openspec/changes/close-memory-loop tasks 3.3, 3.5, 3.6 and 3.7, with
-the live-enablement gate of task 5.5. A candidate names a typed destination for
-an existing writer (a closed curation step its route owns), never a free-form
-effect. `resume` is the episode's executor and refuses with
-`episode_workflow_disabled` unless the service sets `EVERMATTER_EPISODE_WORKFLOW`,
-a feature switch rather than an authority boundary.
+A candidate binds a change to an existing writer. Resume checks the caller's
+review and reconciles interrupted attempts before running outstanding changes.
 """
 
 from __future__ import annotations
@@ -23,7 +19,6 @@ from evermatter import (
     commands,
     curation,
     episode_store,
-    episode_workflow,
     memory_refs,
     relocate,
     server,
@@ -116,16 +111,6 @@ def owner():
         yield
 
 
-@pytest.fixture
-def enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
-
-
-@pytest.fixture
-def disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(episode_workflow.ENABLE_ENV, raising=False)
-
-
 def _reviewed(vault: Path) -> str:
     """The journal digest a caller holds after re-reading its candidates."""
     return _workflow(vault, action="candidates")["journal_digest"]
@@ -158,18 +143,6 @@ def test_the_operations_are_actions_of_the_generated_episode_command() -> None:
     assert {"candidate", "proposal", "disposition", "reason", "input_revision"} <= params
 
 
-def test_execution_is_off_unless_the_service_enables_it(monkeypatch) -> None:
-    monkeypatch.delenv(episode_workflow.ENABLE_ENV, raising=False)
-    assert episode_workflow.enabled() is False
-    # Only an explicit affirmative switches it on; anything else is off.
-    for value in ("", "0", "false", "off", "no", "disabled", "garbage", "2", "enable"):
-        monkeypatch.setenv(episode_workflow.ENABLE_ENV, value)
-        assert episode_workflow.enabled() is False, value
-    for value in ("1", "true", "TRUE", "Yes", "on", " On "):
-        monkeypatch.setenv(episode_workflow.ENABLE_ENV, value)
-        assert episode_workflow.enabled() is True, value
-
-
 def test_the_advertised_leaf_kinds_exclude_destructive_steps() -> None:
     from typing import get_args
 
@@ -189,7 +162,7 @@ def test_the_advertised_leaf_kinds_exclude_destructive_steps() -> None:
 
 
 def test_prepare_disposition_and_inspect_share_the_curation_leaf(
-    vault: Path, owner, disabled
+    vault: Path, owner
 ) -> None:
     _record(vault)
     prepared = _workflow(
@@ -223,7 +196,7 @@ def test_prepare_disposition_and_inspect_share_the_curation_leaf(
 
     assert _candidate(disposed, "indigo-thesis")["disposition"] == "routed"
     assert _candidate(inspected, "indigo-thesis") == _candidate(disposed, "indigo-thesis")
-    assert inspected["execution"] == "disabled"
+    assert inspected["execution"] == "enabled"
     # The projection carries identities and outcomes, never leaf payloads.
     assert "stable warm bath" not in json.dumps(inspected)
     assert not (vault / "Knowledge Base/Notes/Insights/indigo-vat-thesis.md").exists()
@@ -264,31 +237,27 @@ def test_a_proposal_with_unknown_fields_is_refused(vault: Path, owner) -> None:
         _workflow(vault, action="prepare", candidate="a", proposal=proposal)
 
 
-def test_resume_is_refused_while_disabled_and_writes_nothing(vault: Path, owner, disabled) -> None:
+def test_resume_refuses_a_digest_from_before_routing_without_writing(vault: Path, owner) -> None:
     _record(vault)
-    _workflow(
+    prepared = _workflow(
         vault,
         action="prepare",
-        candidate="indigo-thesis",
+        candidate="bath",
         proposal=_proposal(
-            "focused_note", [_note_leaf("indigo-vat-thesis", "Warm bath.")], title="Indigo"
+            "focused_note", [_note_leaf("bath-setting", "Keep the bath warm.")], title="Bath"
         ),
     )
-    _workflow(
-        vault, action="disposition", candidate="indigo-thesis", disposition="routed", reason="r"
-    )
+    _workflow(vault, action="disposition", candidate="bath", disposition="routed", reason="Keep the setting.")
     files, journal = _canonical_files(vault), _journal(vault)
 
-    refused = _workflow(vault, action="resume", input_revision=1, journal_digest=_reviewed(vault))
+    with pytest.raises(ValueError, match="EPISODE_REVISION_CONFLICT"):
+        _workflow(vault, action="resume", input_revision=1, journal_digest=prepared["journal_digest"])
 
-    assert refused["status"] == "refused"
-    assert refused["code"] == "episode_workflow_disabled"
-    assert refused["executed"] == []
     assert _canonical_files(vault) == files
     assert _journal(vault) == journal
 
 
-def test_workflow_needs_a_recorded_episode_of_this_audience(vault: Path, enabled) -> None:
+def test_workflow_needs_a_recorded_episode_of_this_audience(vault: Path) -> None:
     with request_scope(RequestPrincipal(audience_id="client-a", surface="mcp")):
         _record(vault)
     with request_scope(RequestPrincipal(audience_id="client-b", surface="mcp")):
@@ -301,7 +270,7 @@ def test_workflow_needs_a_recorded_episode_of_this_audience(vault: Path, enabled
                 _workflow(vault, action=action, **extra)
 
 
-def test_an_unresolved_principal_fails_before_anything_is_written(vault: Path, enabled) -> None:
+def test_an_unresolved_principal_fails_before_anything_is_written(vault: Path) -> None:
     with request_scope(owner_principal(surface="mcp")):
         _record(vault)
     journal = _journal(vault)
@@ -342,7 +311,7 @@ def _rest_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 
 def test_three_doors_reach_one_leaf_and_refuse_untyped_fields(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], disabled
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     with request_scope(owner_principal(surface="mcp")):
@@ -350,11 +319,11 @@ def test_three_doors_reach_one_leaf_and_refuse_untyped_fields(
     client = _rest_client(monkeypatch)
     rest = client.post(
         "/api/episode_memory",
-        json={"action": "resume", "episode": KEY, "input_revision": 1, "journal_digest": "0" * 64},
+        json={"action": "candidates", "episode": KEY},
         headers={"Authorization": "Bearer sekret"},
     )
     assert rest.status_code == 200, rest.text
-    assert rest.json()["data"]["code"] == "episode_workflow_disabled"
+    assert rest.json()["data"]["execution"] == "enabled"
     for field in ("effects", "payload", "command"):
         response = client.post(
             "/api/episode_memory",
@@ -395,8 +364,8 @@ def test_three_doors_reach_one_leaf_and_refuse_untyped_fields(
     assert json.loads(out)["data"]["episode"] == KEY
 
 
-def test_an_enabled_resume_reports_its_receipts_through_the_rest_door(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, enabled
+def test_resume_reports_its_receipts_through_the_rest_door(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     with request_scope(owner_principal(surface="mcp")):
@@ -589,7 +558,7 @@ def _link_supplier(vault: Path) -> dict:
 
 
 def test_synthetic_slice_runs_through_existing_writers_with_nothing_unexpressed(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     _seed_entity(vault)
     recap = _record(vault)
@@ -713,7 +682,7 @@ def _fresh_session_index(vault: Path) -> None:
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
-def test_a_fresh_session_activates_bounded_provenance_bearing_context(vault: Path, enabled) -> None:
+def test_a_fresh_session_activates_bounded_provenance_bearing_context(vault: Path) -> None:
     with request_scope(owner_principal(surface="mcp")):
         _seed_entity(vault)
         recap = _record(vault)
@@ -739,7 +708,7 @@ def test_a_fresh_session_activates_bounded_provenance_bearing_context(vault: Pat
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
-def test_a_shared_name_with_two_owners_is_not_resolved_to_either(vault: Path, enabled) -> None:
+def test_a_shared_name_with_two_owners_is_not_resolved_to_either(vault: Path) -> None:
     with request_scope(owner_principal(surface="mcp")):
         _seed_entity(vault)
         _record(vault)
@@ -789,7 +758,7 @@ def test_a_shared_name_with_two_owners_is_not_resolved_to_either(vault: Path, en
 
 
 def test_an_unready_index_says_warming_instead_of_claiming_currentness(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, enabled
+    vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from evermatter import freshness, readiness, working_set_runtime
 
@@ -837,7 +806,7 @@ def _three_notes(vault: Path) -> None:
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 def test_interrupt_reorder_and_resume_reuses_the_original_receipt(
-    vault: Path, owner, enabled, monkeypatch: pytest.MonkeyPatch
+    vault: Path, owner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from test_working_set_carry import seed_ordinary_notes
 
@@ -988,7 +957,7 @@ def test_interrupt_reorder_and_resume_reuses_the_original_receipt(
 
 
 def test_an_uncertain_leaf_is_never_retried_under_a_fresh_identity(
-    vault: Path, owner, enabled, monkeypatch: pytest.MonkeyPatch
+    vault: Path, owner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _record(vault)
     _three_notes(vault)
@@ -1003,7 +972,6 @@ def test_an_uncertain_leaf_is_never_retried_under_a_fresh_identity(
         vault, action="resume", input_revision=1, order=[alpha], journal_digest=_reviewed(vault)
     )
     monkeypatch.undo()
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
 
     assert resumed["executed"] == []
     assert [item["leaf_id"] for item in resumed["blocked"]] == [alpha]
@@ -1029,7 +997,7 @@ def test_an_uncertain_leaf_is_never_retried_under_a_fresh_identity(
 
 
 def test_a_new_input_revision_requires_fresh_dispositions_before_execution(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     _record(vault)
     _three_notes(vault)
@@ -1072,7 +1040,7 @@ def _runs(vault: Path) -> set[str]:
     return {path.name for path in root.iterdir()} if root.is_dir() else set()
 
 
-def test_resume_never_runs_an_effect_nobody_dispositioned(vault: Path, owner, enabled) -> None:
+def test_resume_never_runs_an_effect_nobody_dispositioned(vault: Path, owner) -> None:
     _record(vault)
     disposed = _routed(vault, "indigo", "indigo-note-a")["disposed"]
     # The same candidate is re-prepared as a different note after its review.
@@ -1103,7 +1071,7 @@ def test_resume_never_runs_an_effect_nobody_dispositioned(vault: Path, owner, en
     assert not (vault / INSIGHTS / "indigo-note-b.md").exists()
 
 
-def test_a_stale_binding_is_reported_without_an_attempt(vault: Path, owner, enabled) -> None:
+def test_a_stale_binding_is_reported_without_an_attempt(vault: Path, owner) -> None:
     _record(vault)
     disposed = _routed(vault, "alpha", "alpha-dye-note")["disposed"]
     # The destination appears out of band before resume.
@@ -1133,7 +1101,7 @@ def test_a_stale_binding_is_reported_without_an_attempt(vault: Path, owner, enab
 
 
 def test_a_name_that_one_client_does_not_read_whole_leaves_the_leaf_open_for_another(
-    vault: Path, owner, enabled, monkeypatch
+    vault: Path, owner, monkeypatch
 ) -> None:
     """A refusal after the attempt was marked left the leaf uncertain for every client of the owner."""
     _record(vault)
@@ -1160,7 +1128,7 @@ def test_a_name_that_one_client_does_not_read_whole_leaves_the_leaf_open_for_ano
 
 
 def test_a_stale_unattempted_binding_is_resealed_by_the_same_proposal(
-    vault: Path, owner, enabled, monkeypatch: pytest.MonkeyPatch
+    vault: Path, owner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _record(vault)
     routed = _routed(vault, "alpha", "alpha-dye-note")
@@ -1195,12 +1163,12 @@ def test_a_stale_unattempted_binding_is_resealed_by_the_same_proposal(
     assert [item["leaf_id"] for item in again["executed"]] == [first["leaf_id"]]
 
 
-def test_a_leaf_applied_through_ordinary_curation_reconciles_its_invocation(vault: Path, owner, enabled) -> None:
+def test_a_leaf_applied_through_ordinary_curation_reconciles_its_invocation(vault: Path, owner) -> None:
     _record(vault)
     routed = _routed(vault, "alpha", "alpha-dye-note")
     leaf = _candidate(routed["prepared"], "alpha")["leaves"][0]
     # The sealed plan is an ordinary curation run: the same caller's
-    # `maintain_memory mode=curation apply` can execute it without the switch.
+    # `maintain_memory mode=curation apply` can execute it before the first resume.
     store = curation.CurationStore(vault)
     plan_id, fingerprint = store.identities(leaf["run_id"])
     curation.apply(
@@ -1281,7 +1249,7 @@ def test_prepare_without_journal_room_seals_no_plan(
 
 
 def test_an_attempt_starts_only_with_room_for_its_reconcile(
-    vault: Path, owner, enabled, monkeypatch: pytest.MonkeyPatch
+    vault: Path, owner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _record(vault)
     disposed = _routed(vault, "alpha", "alpha-dye-note")["disposed"]
@@ -1329,7 +1297,7 @@ def _seed_note(vault: Path, slug: str) -> str:
 
 
 def test_a_reseal_onto_changed_content_withdraws_the_disposition(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     _record(vault)
     old = _seed_note(vault, "seed-dye-note")
@@ -1382,7 +1350,7 @@ def test_a_reseal_onto_changed_content_withdraws_the_disposition(
 
 
 def test_a_leaf_committed_elsewhere_then_edited_reports_changed_coverage(
-    vault: Path, owner, enabled
+    vault: Path, owner
 ) -> None:
     _record(vault)
     routed = _routed(vault, "alpha", "alpha-dye-note")
@@ -1454,7 +1422,7 @@ def test_prepare_without_journal_bytes_seals_no_plan(
     assert _runs(vault) == runs
 
 
-def test_native_source_commit_recovers_after_lost_ack_and_input_deletion(vault, owner, enabled, monkeypatch):
+def test_native_source_commit_recovers_after_lost_ack_and_input_deletion(vault, owner, monkeypatch):
     """A committed transfer must recover its same operation after input custody disappears."""
     original = commands.op_preserve_evidence(
         vault, scope="incoming", category="samples", filename="account.bin",
@@ -1497,7 +1465,7 @@ def test_native_source_commit_recovers_after_lost_ack_and_input_deletion(vault, 
     assert current["executed"] == []
 
 
-def test_native_source_commit_recovers_after_lost_ack_and_output_deletion(vault, owner, enabled, monkeypatch):
+def test_native_source_commit_recovers_after_lost_ack_and_output_deletion(vault, owner, monkeypatch):
     """A witnessed commit must keep its history after its preserved original disappears."""
     original = commands.op_preserve_evidence(
         vault, scope="incoming", category="samples", filename="account.bin",
@@ -1537,7 +1505,7 @@ def test_native_source_commit_recovers_after_lost_ack_and_output_deletion(vault,
     assert [item["readback"] for item in covered["receipts"]] == ["unavailable"]
 
 
-def test_a_withheld_preserved_original_reads_back_exactly_like_a_deleted_one(vault, enabled):
+def test_a_withheld_preserved_original_reads_back_exactly_like_a_deleted_one(vault):
     """Coverage must not tell a caller that an original withheld from it still exists."""
     from evermatter.governance import egress, membership, policy
 
@@ -1625,7 +1593,7 @@ def publication_runtime(tmp_path, monkeypatch):
 
 
 def test_cleanup_of_the_runtime_marker_during_staging_still_publishes(
-    vault, owner, enabled, monkeypatch, publication_runtime,
+    vault, owner, monkeypatch, publication_runtime,
 ):
     from evermatter import vault as vault_writes
 
@@ -1648,7 +1616,7 @@ def test_cleanup_of_the_runtime_marker_during_staging_still_publishes(
 
 
 def test_late_native_duplicate_proves_no_effect_and_retries_the_same_operation(
-    vault, owner, enabled, monkeypatch, publication_runtime,
+    vault, owner, monkeypatch, publication_runtime,
 ):
     """A collision after admission must not strand a verified zero-publication attempt."""
     original = commands.op_preserve_evidence(vault, scope="incoming", category="samples", filename="retry.bin", content="Retained retry bytes.")
@@ -1738,7 +1706,7 @@ def _publication_record(vault: Path, leaf: dict, attempt: int) -> Path:
     ("capture-source", False), ("preserve-evidence", False), ("preserve-evidence", True),
 ])
 def test_moved_core_after_partial_native_publication_stays_uncertain(
-    vault, owner, enabled, monkeypatch, kind, restore_intent, publication_runtime,
+    vault, owner, monkeypatch, kind, restore_intent, publication_runtime,
 ):
     """An original that began publishing must never publish again after someone moves its installed core file."""
     from evermatter import vault as vault_writes
@@ -1788,7 +1756,7 @@ def test_moved_core_after_partial_native_publication_stays_uncertain(
 
 @pytest.mark.parametrize("lease", ["uncoordinated", "single-host"])
 def test_native_attempt_stopped_before_first_install_retries_once(
-    vault, owner, enabled, monkeypatch, request, lease, publication_runtime,
+    vault, owner, monkeypatch, request, lease, publication_runtime,
 ):
     """A preservation killed before it began publishing must retry once at its sealed allocation, not stay stuck.
 
@@ -1826,7 +1794,7 @@ def test_native_attempt_stopped_before_first_install_retries_once(
     assert log_after.count(entry) - log_before.count(entry) == 1
 
 
-def test_failed_rollback_then_kill_keeps_native_attempt_uncertain(vault, owner, enabled, monkeypatch):
+def test_failed_rollback_then_kill_keeps_native_attempt_uncertain(vault, owner, monkeypatch):
     """A batch whose rollback left a core path behind must stay uncertain when its failed receipt is lost too."""
     from evermatter import vault as vault_writes
 
@@ -1895,7 +1863,7 @@ def test_publication_runtime_cannot_use_a_temporary_sibling_of_the_vault(tmp_pat
 
 @pytest.mark.parametrize("record", ["missing", "legacy", "transferred", "no-runtime"])
 def test_unproven_publication_record_keeps_native_attempt_uncertain(
-    vault, owner, enabled, monkeypatch, record, publication_runtime,
+    vault, owner, monkeypatch, record, publication_runtime,
 ):
     """An attempt without its publication record, as one from an earlier release, must never be proved unpublished."""
     from evermatter import vault as vault_writes
@@ -1932,8 +1900,8 @@ def test_unproven_publication_record_keeps_native_attempt_uncertain(
     assert not (vault / native["destination"]).exists()
 
 
-def test_ordinary_curation_joins_native_evidence_before_any_episode_attempt(vault, owner, disabled, monkeypatch):
-    """The ordinary curation door must track a native invocation without requiring episode enablement."""
+def test_ordinary_curation_joins_native_evidence_before_any_episode_attempt(vault, owner, monkeypatch):
+    """The ordinary curation door must track a native invocation before the first resume."""
     original = commands.op_preserve_evidence(vault, scope="incoming", category="samples", filename="transfer.bin", content="Retained transfer bytes.")
     _record(vault)
     prepared = _workflow(vault, action="prepare", candidate="evidence", proposal=_proposal("evidence", [
@@ -1956,7 +1924,7 @@ def test_ordinary_curation_joins_native_evidence_before_any_episode_attempt(vaul
     assert (vault / "Knowledge Base/Evidence/study/accounts/transferred.bin").read_bytes() == b"Retained transfer bytes."
 
 
-def test_native_planning_add_update_and_triage_keep_exact_owner_history(vault, owner, enabled):
+def test_native_planning_add_update_and_triage_keep_exact_owner_history(vault, owner):
     """Episode Planning effects must use native defaults, guarded corrections and triage history."""
     from test_planning_mutation import _manifest
 
@@ -1994,7 +1962,7 @@ def test_native_planning_add_update_and_triage_keep_exact_owner_history(vault, o
     assert _candidate(prepared, "plan-add")["leaves"][0]["operation_id"] == _candidate(result, "plan-add")["leaves"][0]["operation_id"]
 
 
-def test_native_store_planning_recovers_canonical_commit_without_item_files(vault, tmp_path, owner, enabled, monkeypatch):
+def test_native_store_planning_recovers_canonical_commit_without_item_files(vault, tmp_path, owner, monkeypatch):
     """A lost store acknowledgement must recover from the canonical transaction before any file view exists."""
     from test_planning_mutation import _manifest
 
@@ -2046,7 +2014,7 @@ def test_native_store_planning_recovers_canonical_commit_without_item_files(vaul
         assert covered["receipts"][0]["path"].startswith("exomem://plan/")
 
 
-def test_material_support_changes_do_not_mint_an_attempted_effect(vault, owner, enabled):
+def test_material_support_changes_do_not_mint_an_attempted_effect(vault, owner):
     """Changing a support label must not disguise an already-attempted mutation as new work."""
     original = commands.op_preserve_evidence(vault, scope="study", category="accounts", filename="support.bin", content="Retained support.")
     _record(vault)
@@ -2070,7 +2038,7 @@ def test_material_support_changes_do_not_mint_an_attempted_effect(vault, owner, 
         _workflow(vault, action="prepare", candidate="supported", proposal=_proposal("focused_note", [leaf], title="Supported account"))
 
 
-def test_planning_source_intent_rechecks_at_the_native_publication_boundary(vault, owner, enabled, monkeypatch):
+def test_planning_source_intent_rechecks_at_the_native_publication_boundary(vault, owner, monkeypatch):
     """A changed intent input during Planning audit preparation must prevent the canonical item write."""
     from test_planning_mutation import _manifest
 
@@ -2106,7 +2074,7 @@ def test_planning_source_intent_rechecks_at_the_native_publication_boundary(vaul
     assert plan_memory.plan_memory(vault, "query", collection=collection)["rows"] == []
 
 
-def test_native_container_coverage_requires_every_preserved_payload(vault, owner, enabled):
+def test_native_container_coverage_requires_every_preserved_payload(vault, owner):
     """Companion edits must preserve coverage, while one missing original member must break it."""
     import io
 
@@ -2138,7 +2106,7 @@ def test_native_container_coverage_requires_every_preserved_payload(vault, owner
     assert _workflow(vault, action="coverage")["coverage_current"] == "changed"
 
 
-def test_native_container_rebuild_cannot_swap_sealed_member_identities(vault, owner, enabled, monkeypatch):
+def test_native_container_rebuild_cannot_swap_sealed_member_identities(vault, owner, monkeypatch):
     """A changed child allocation order must fail before any original or companion is published."""
     import io
     from contextlib import contextmanager

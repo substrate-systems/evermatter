@@ -29,7 +29,7 @@ from test_collection_store_service import OWNER, call
 from test_collection_store_writer import CID, KEY, OTHER
 from test_governance_egress import EXTERNAL, write_rule, write_scope
 
-from evermatter import commands, curation, episode_workflow, records, writer_lease
+from evermatter import commands, curation, records, writer_lease
 from evermatter import schema as schema_module
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
@@ -177,10 +177,9 @@ def sealed_plans(root):
     return sorted(path.relative_to(runs).as_posix() for path in runs.rglob("plan.json")) if runs.is_dir() else []
 
 
-def test_a_fresh_episode_records_leaf_commits_once_through_the_store(env, capsys, monkeypatch):
+def test_a_fresh_episode_records_leaf_commits_once_through_the_store(env, capsys):
     """Defect: a Records leaf sealed against a store collection refuses, or writes the generated
     view file while the store stays unchanged, or commits twice when the run is resumed again."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -208,10 +207,9 @@ def test_a_fresh_episode_records_leaf_commits_once_through_the_store(env, capsys
         service.stop()
 
 
-def test_a_records_leaf_sealed_before_the_migration_commits_once_through_the_store(env, capsys, monkeypatch):
+def test_a_records_leaf_sealed_before_the_migration_commits_once_through_the_store(env, capsys):
     """Defect: a Records leaf sealed against a file collection is refused once the collection
     migrates, or applies blind to the store's guards instead of proving its seal maps to them."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     with request_scope(OWNER):
         container = commands.op_record_memory(root, action="inspect", collection=WORK)["lifecycle_guards"][
@@ -236,10 +234,9 @@ def test_a_records_leaf_sealed_before_the_migration_commits_once_through_the_sto
         service.stop()
 
 
-def test_a_pre_migration_seal_refuses_when_the_store_has_moved_since_and_writes_nothing(env, capsys, monkeypatch):
+def test_a_pre_migration_seal_refuses_when_the_store_has_moved_since_and_writes_nothing(env, capsys):
     """Defect: a seal made against the files applies after the store took another write, so the
     leaf lands on a collection state its reviewer never saw."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     with request_scope(OWNER):
         container = commands.op_record_memory(root, action="inspect", collection=WORK)["lifecycle_guards"][
@@ -263,10 +260,9 @@ def test_a_pre_migration_seal_refuses_when_the_store_has_moved_since_and_writes_
         service.stop()
 
 
-def test_a_run_approved_before_the_migration_resumes_and_commits_once(env, capsys, monkeypatch):
+def test_a_run_approved_before_the_migration_resumes_and_commits_once(env, capsys):
     """Defect: the resume of a Records run approved before the migration refuses for good, or
     records the refusal as the run's final failure, so the run never commits through the store."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     with request_scope(OWNER):
         container = commands.op_record_memory(root, action="inspect", collection=WORK)["lifecycle_guards"][
@@ -308,7 +304,6 @@ class ProcessCut(BaseException):
 def test_a_crash_after_the_store_commit_reconciles_from_the_transaction_row(env, capsys, monkeypatch, cut):
     """Defect: a step the store committed before the process died is retried and writes twice,
     or is failed for lack of a receipt, because nothing but the transaction row remembers it."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -340,7 +335,6 @@ def test_a_crash_after_the_store_commit_reconciles_from_the_transaction_row(env,
 def test_store_commit_without_evidence_file_is_never_proved_uncommitted(env, capsys, monkeypatch):
     """Defect: an episode step that the store committed just before the process died has no evidence
     file, so the next resume proves it published nothing and appends the item a second time."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -377,7 +371,6 @@ def test_store_commit_without_evidence_file_is_never_proved_uncommitted(env, cap
 def test_store_step_without_transaction_retries_same_request(env, capsys, monkeypatch, served):
     """Defect: an episode step that died before its store transaction stays uncertain for good, or
     retries under another request id; read off the store thread, it is proved unpublished blind."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -425,10 +418,9 @@ def test_store_step_without_transaction_retries_same_request(env, capsys, monkey
         service.stop()
 
 
-def test_an_update_record_leaf_applies_a_correction_through_the_store(env, capsys, monkeypatch):
+def test_an_update_record_leaf_applies_a_correction_through_the_store(env, capsys):
     """Defect: a Records correction leaf on a store collection cannot be sealed or applied, so the
     agent that observed the correction has no way to make it."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -444,10 +436,9 @@ def test_an_update_record_leaf_applies_a_correction_through_the_store(env, capsy
         service.stop()
 
 
-def test_an_episode_planning_leaf_prepares_and_commits_through_the_store(env, capsys, monkeypatch):
+def test_an_episode_planning_leaf_prepares_and_commits_through_the_store(env, capsys):
     """Defect: an episode `prepare` of a Planning leaf on a store collection runs off the store
     thread, so the file writer refuses it and the agent cannot record the intended work."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -475,10 +466,9 @@ def test_an_episode_planning_leaf_prepares_and_commits_through_the_store(env, ca
         service.stop()
 
 
-def test_a_curation_with_no_service_refuses_a_store_records_step_and_writes_nothing(env, capsys, monkeypatch):
+def test_a_curation_with_no_service_refuses_a_store_records_step_and_writes_nothing(env, capsys):
     """Defect: a request that reaches a store collection's Records step with no service serving the
     vault writes the generated view files, or records an approval for a run that cannot run."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -493,10 +483,9 @@ def test_a_curation_with_no_service_refuses_a_store_records_step_and_writes_noth
     assert not curation.CurationStore(root).approval_path(run).exists()
 
 
-def test_a_records_leaf_into_a_log_collection_refuses_before_any_seal(env, capsys, monkeypatch):
+def test_a_records_leaf_into_a_log_collection_refuses_before_any_seal(env, capsys):
     """Defect: a leaf into a store collection that keeps one log file seals a witness no single
     item path can name, so its run could never be verified."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -515,10 +504,9 @@ def test_a_records_leaf_into_a_log_collection_refuses_before_any_seal(env, capsy
         service.stop()
 
 
-def test_a_curation_with_no_store_records_step_stays_on_its_file_path(env, capsys, monkeypatch):
+def test_a_curation_with_no_store_records_step_stays_on_its_file_path(env, capsys):
     """Defect: every curation in a migrated vault moves to the store thread, so a page plan waits
     behind store work and runs under a bound store writer it never needed."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -555,10 +543,9 @@ def record_episode_for_external(root):
                                     worked_on=["Logged a work item"])
 
 
-def test_a_withheld_caller_hears_a_store_records_leaf_collection_is_absent(env, capsys, monkeypatch):
+def test_a_withheld_caller_hears_a_store_records_leaf_collection_is_absent(env, capsys):
     """Defect: preparing a Records leaf into a store collection withheld from the caller answers
     differently from a collection that does not exist, so it confirms the withheld one is there."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     write_scope(root, paths="Records/Work/**")
     write_rule(root, ceiling=0)  # withholds Work from EXTERNAL only
@@ -623,11 +610,10 @@ def withhold_from_external(root, paths):
     write_rule(root, ceiling=0)
 
 
-def test_a_curation_leaf_into_a_store_collection_with_no_service_refuses_by_who_may_know_it(env, capsys, monkeypatch):
+def test_a_curation_leaf_into_a_store_collection_with_no_service_refuses_by_who_may_know_it(env, capsys):
     """Defect: with no service serving the vault, the route answers UNAVAILABLE before any visibility
     check, so a caller from whom the collection is withheld hears that it exists, and the owner loses
     the refusal that names the Records action that makes the change."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     write_scope(root, paths="Records/Work/**")
     write_rule(root, ceiling=0)  # withholds Work from EXTERNAL only
@@ -649,11 +635,10 @@ def test_a_curation_leaf_into_a_store_collection_with_no_service_refuses_by_who_
     assert sealed_plans(root) == []
 
 
-def test_a_pre_migration_seal_refuses_when_a_published_view_was_deleted_by_hand(env, capsys, monkeypatch):
+def test_a_pre_migration_seal_refuses_when_a_published_view_was_deleted_by_hand(env, capsys):
     """Defect: the mapping checks that each file view is published but not that each published view is
     a file, so a view deleted by hand hides a row the store holds and the apply commits over a state the
     approver never saw."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     with request_scope(OWNER):
         container = commands.op_record_memory(root, action="inspect", collection=WORK)["lifecycle_guards"][
@@ -695,11 +680,10 @@ def resume_as_external(root):
                       journal_digest=reviewed["journal_digest"])
 
 
-def test_a_collection_partly_withheld_after_preparation_refuses_the_leaf_before_any_attempt(env, capsys, monkeypatch):
+def test_a_collection_partly_withheld_after_preparation_refuses_the_leaf_before_any_attempt(env, capsys):
     """Defect: a caller who may read part of the collection passes the pre-attempt check, the writer
     then refuses the write, and the refusal costs the leaf a terminal failed attempt where file mode
     refuses before any attempt."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -714,9 +698,8 @@ def test_a_collection_partly_withheld_after_preparation_refuses_the_leaf_before_
         service.stop()
 
 
-def test_a_direct_curation_apply_to_a_partly_withheld_collection_refuses_before_approval(env, capsys, monkeypatch):
+def test_a_direct_curation_apply_to_a_partly_withheld_collection_refuses_before_approval(env, capsys):
     """A direct apply must preserve the unapproved run when its collection becomes partly withheld."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -737,11 +720,10 @@ def test_a_direct_curation_apply_to_a_partly_withheld_collection_refuses_before_
         service.stop()
 
 
-def test_a_leaf_committed_to_a_collection_since_partly_withheld_is_not_read_back_as_verified(env, capsys, monkeypatch):
+def test_a_leaf_committed_to_a_collection_since_partly_withheld_is_not_read_back_as_verified(env, capsys):
     """Defect: the store's check of a committed step raises when the caller can read the item but not the
     whole collection, so the final coverage pass ends in a raw error instead of reporting that it cannot
     verify the leaf."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -759,7 +741,6 @@ def test_a_step_committed_in_a_collection_since_partly_withheld_resumes_as_uncer
     """Defect: after a crash between the store commit and the evidence file, a caller who can no longer
     see the whole collection cannot read the step's transaction row, and the resume ends in a raw
     collection error instead of recording the run as blocked."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -778,10 +759,9 @@ def test_a_step_committed_in_a_collection_since_partly_withheld_resumes_as_uncer
         service.stop()
 
 
-def test_a_resume_with_a_page_leaf_and_a_store_records_leaf_commits_each_once(env, capsys, monkeypatch):
+def test_a_resume_with_a_page_leaf_and_a_store_records_leaf_commits_each_once(env, capsys):
     """Defect: running the whole episode resume on the store thread breaks a page leaf that shares it
     with a store Records leaf, or commits either twice."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -811,14 +791,13 @@ def test_a_resume_with_a_page_leaf_and_a_store_records_leaf_commits_each_once(en
         service.stop()
 
 
-def test_a_second_run_of_the_same_sealed_plan_does_not_take_the_first_runs_commit_as_its_own(env, capsys, monkeypatch):
+def test_a_second_run_of_the_same_sealed_plan_does_not_take_the_first_runs_commit_as_its_own(env, capsys):
     """Defect: two runs sealed from one unchanged state on different days share a plan, so they share
     an operation identity; when the first run commits, the second, approved but not yet executed,
     finds that transaction row on its resume and reports its own step recovered-committed, though it
     wrote nothing and its seal is stale."""
     import datetime as dt
 
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     service = migrated(root, capsys)
     try:
@@ -848,7 +827,6 @@ def test_a_prepared_store_leaf_advances_the_commit_generation_once_like_a_page_l
     """Defect: preparing a store leaf takes a second mutation boundary inside the command's own, so the
     commit generation moves twice for a step that writes nothing and every stamp captured before it is
     stale."""
-    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
     background, mutate = threading.local(), preview._mutate
 

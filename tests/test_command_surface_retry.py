@@ -1115,11 +1115,9 @@ def test_a_retry_keeps_the_replayed_field_that_the_reply_defines(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The episode resume reply lists its replayed leaves in `replayed`: the marker must not overwrite it."""
-    from evermatter import episode_workflow
-
     command = SimpleNamespace(
         name="maintain_memory",
-        leaf=lambda vault, **kwargs: episode_workflow._refused("episode-1"),  # noqa: ARG005
+        leaf=lambda vault, **kwargs: {"operation": "episode_workflow", "action": "resume", "replayed": []},  # noqa: ARG005
         read_only=False,
         executor="cell",
     )
