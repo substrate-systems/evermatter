@@ -3,6 +3,7 @@
 import datetime as dt
 
 import pytest
+from record_fixtures import init_vault_without_lists
 from test_collection_store_writer import CID
 from test_collection_store_writer import manifest_path as plan_path
 from test_collection_store_writer import manifest_text as plan_text
@@ -51,7 +52,7 @@ def visits() -> str:
 def vault(tmp_path, monkeypatch):
     """A vault whose store holds a plan and a dated Records collection, read as the owner at a fixed instant."""
     root = tmp_path / "cell"
-    init_vault(root)
+    init_vault_without_lists(root)
     monkeypatch.setattr(agenda, "_now", lambda: NOW)
     owner = owner_principal(surface="mcp")
     with request_scope(owner), connection.open_writer(

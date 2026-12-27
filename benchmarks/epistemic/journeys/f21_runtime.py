@@ -24,6 +24,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from membench.starting_list import remove_starting_list
+
 from ..corpora import no_nudge as corpus
 
 #: The capture kind. `session` is a shipped kind that declares no required URL,
@@ -62,6 +64,7 @@ def seed_runtime_vault(root: Path) -> Path:
         )
     root = Path(root)
     init.init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     authority = state_migration.assert_offline_migration_authority(
         source="epistemic f21 real-runtime corpus seed"
     )

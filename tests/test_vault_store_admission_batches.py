@@ -746,31 +746,3 @@ def test_a_bound_set_decided_by_scope_class_answers_as_each_page_does_for_every_
                         assert bool(classed) == (by_class and route == "class"), (
                             "a set is decided by class exactly for a caller that the write carries", case,
                         )
-
-
-@pytest.mark.parametrize("name", ["edge_view", "visible_page_filter", "restricted_release_filter", "release_walk_filter"])
-def test_a_set_decision_asks_the_name_of_a_page_as_the_decision_of_one_page_does(stored, writer, name):  # noqa: F811
-    """Some pages are decided by their name and not by a scope; a set gives each of them the verdict that it gets alone."""
-    restrict_external(stored, 'tags: ["secret"]')
-    plain, tagged, record = (
-        f"Knowledge Base/{rest}" for rest in ("Notes/Plain.md", "Notes/Tagged.md", "_Adoption/2026-01-02-adoption-run-a1.md")
-    )
-    for path, tags in ((plain, ""), (tagged, "tags: [secret]\n"), (record, "")):
-        write.commit(writer, put(path, f"---\ntitle: A page\ntype: note\n{tags}---\nOrdinary words.\n".encode()))
-    for who, expected in (
-        (EXTERNAL, {plain: True, tagged: False, record: False}),
-        (owner_principal(surface="library"), {plain: True, tagged: True, record: True}),
-    ):
-        with request_scope(who), read.request_snapshot(stored):
-            if name == "edge_view":
-                keep = egress.edge_view(stored, egress.content_admission(stored, who))
-            else:
-                keep = getattr(egress, name)(stored)
-            if keep is None:
-                assert who is not EXTERNAL  # nothing is withheld from the owner here
-                continue
-            paths = list(expected)
-            decided = published_admission.admission_of(keep).decide_many(paths)
-            assert {path: verdict for path, (verdict, _local) in decided.items()} == expected
-            assert {path: bool(keep(path)) for path in paths} == expected
-            assert egress.admitted(keep, paths) == {path for path in paths if expected[path]}

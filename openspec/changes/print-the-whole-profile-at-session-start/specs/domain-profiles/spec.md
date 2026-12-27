@@ -32,6 +32,21 @@ The service SHALL answer `POST /api/session_profile` with only the profiles of t
 - **WHEN** a client calls `recall_context` over REST or the connector
 - **THEN** its reply is the same, byte for byte, as before this path existed
 
+### Requirement: The service log says why a session profile could not be read
+
+When the session profile path answers `unavailable`, the service SHALL write one warning that says which kind of wait or failure stopped the read: a registry, the page index and its state, a page that waits to be indexed, a page that could not be read, a refused release, the used-up time or an error. The warning SHALL name no page, domain, project, folder or repository. The reply SHALL carry no reason, because a page hidden from the caller could be one.
+
+#### Scenario: The page index is not ready
+
+- **WHEN** a session start asks for its profile while the page index is being built
+- **THEN** the reply is `unavailable` without a reason
+- **AND** the service log holds one warning that names the state of the index
+
+#### Scenario: The time runs out
+
+- **WHEN** the read reaches its deadline
+- **THEN** the service log says that the time ran out
+
 ### Requirement: A session profile is whole or says what is missing
 
 The first bound product SHALL be served by whole lines in page order, up to 8,000 characters of printed lines without their references. A further bound product and a parent domain SHALL be served whole or named with their page. A line SHALL hold its sentence with the tags and the `(context)` at its end, and its release SHALL be decided on that whole text. Each profile SHALL carry `live`, `omitted` and `unreadable`.

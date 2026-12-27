@@ -525,6 +525,12 @@ class SessionProfile:
     paths: tuple[str, ...] = ()
     #: Whether the counts were read with unrestricted source access, so that a caller who lost it may not have them.
     full_source: bool = False
+    #: Why no profile could be read, for the service's own log. The reply never carries it: a hidden page could be one.
+    cause: str = ""
+
+
+def _unread(cause: str) -> SessionProfile:
+    return SessionProfile(session_reply(SESSION_UNAVAILABLE), cause=cause)
 
 
 def _printed_chars(label: str, line: Mapping[str, Any]) -> int:
@@ -546,12 +552,11 @@ def compile_session_profile(
     limits = ("domain_profile_max_chars", "profiles_max_chars", "profile_subject_domains_max")
     if not enabled() or any((conventions.budget(limit) or 0) <= 0 for limit in limits):
         return SessionProfile(session_reply(SESSION_OFF))
-    unread = SessionProfile(session_reply(SESSION_UNAVAILABLE))
     subjects, registry_readable = vocabulary_topics.read_working_subjects(
         root, repository=repository, workspace=workspace, repositories=repositories,
     )
     if not registry_readable:
-        return unread
+        return _unread("the project registry is unreadable")
     request_budget.checkpoint()
     state, catalogue, unlisted = context_catalogue.ensure_unlisted(
         root, visible=None if caller.visible is None else egress.page_filter_over(root, caller.visible),
@@ -561,10 +566,10 @@ def compile_session_profile(
         fold=context_catalogue.FOLD_DEFER,
     )
     if catalogue is None:
-        return unread
+        return _unread(f"the page index is {state}")
     try:
         if state != context_catalogue.READY or not catalogue.readable():
-            return unread
+            return _unread(f"the page index is {state}, readable: {catalogue.readable()}")
         return _session_profile(root, caller, catalogue, subjects, unlisted, today or date.today())
     finally:
         catalogue.close()
@@ -584,7 +589,7 @@ def _session_profile(
     taxonomy = source_taxonomy.load_taxonomy(root)
     # A caller that may not read the domain registry is not told about its state.
     if caller.domains_admitted and not taxonomy.readable:
-        return SessionProfile(session_reply(SESSION_UNAVAILABLE))
+        return _unread("the domain registry is unreadable")
     pending = set(catalogue.pending())
     by_domain: dict[str, list[ProfilePage]] = {}
     shown = session_pages(root, caller)
@@ -639,14 +644,14 @@ def _session_profile(
         request_budget.checkpoint()
         if domain in waiting or read_domains.failed(domain):
             if first is None:
-                return SessionProfile(session_reply(SESSION_UNAVAILABLE))
+                return _unread("its page waits to be indexed" if domain in waiting else "its page could not be read")
         elif not read_domains.has(domain):
             continue  # nothing here for this caller: the reply is that of a vault without the page
         first = first or domain
         add(domain, ROLE_PRODUCT)
     if first is None:
         unknown = _unknown_pages(root, caller, catalogue, pending, unlisted)
-        return SessionProfile(session_reply(SESSION_UNAVAILABLE if unknown else SESSION_NONE))
+        return _unread("pages wait to be indexed") if unknown else SessionProfile(session_reply(SESSION_NONE))
     inherited = set(_with_ancestors(taxonomy, [entry["domain"] for entry in served]))
     for domain in parents:
         request_budget.checkpoint()
