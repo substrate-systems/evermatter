@@ -442,7 +442,7 @@ _CLOSERS = ".,;:!?)]}>\"'`*_\u2018\u2019\u201c\u201d"
 _REFERENCE_CHAR = r"""[^\s"'`<>()\[\]{},\u2018\u2019\u201c\u201d]"""
 _STARTS_A_REFERENCE = r"(?<![^\s" + re.escape(_OPENERS) + r"])"
 #: A URL with a scheme, anywhere in the turn.
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://" + _REFERENCE_CHAR + "*")
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*+(?P<url>://" + _REFERENCE_CHAR + r"*)?")
 #: A short list of top-level domains, lowercase as hosts are written. A dotted
 #: name before a slash is a host only with one of these, a `www.` or a port:
 #: `Node.js/React` and `ASP.NET/Core` are prose.
@@ -555,7 +555,10 @@ def subject_text(turn: str) -> str:
     def trailing(reference: str) -> str:
         return reference[len(reference.rstrip(_CLOSERS)) :]
 
-    text = _URL.sub(lambda match: " " + trailing(match.group(0)), str(turn or ""))
+    text = str(turn or "")
+    if "://" in text:
+        # Once a scheme-shaped run fails, no suffix of that run can end in :// either.
+        text = _URL.sub(lambda match: " " + trailing(match[0]) if match["url"] else match[0], text)
 
     def quoted(span: str) -> str:
         content = span[1:-1].strip()
@@ -747,8 +750,8 @@ STOPWORDS: frozenset[str] = frozenset(
 #: A title's leading name before a trailing parenthetical (`Bike (Trek 520,
 #: 2019)`) or a dash qualifier (`Bike - Trek 520`, `Bike — Trek 520`). Matched
 #: on the title's own casing; normalised by the caller.
-_TRAILING_PAREN = re.compile(r"^(?P<name>.+?)\s*\([^()]*\)\s*$")
-_TRAILING_DASH = re.compile(r"^(?P<name>.+?)\s+[-–—]\s+\S.*$")
+_TRAILING_PAREN = re.compile(r"^(?P<name>.+?)(?<!\s)\s*+\([^()]*+\)\s*+$")
+_TRAILING_DASH = re.compile(r"(?<!\s)\s++[-–—](?=(\s++)\S)")
 
 
 def derived_short_name(title: str, *, stopwords: frozenset[str] = STOPWORDS) -> str | None:
@@ -789,10 +792,22 @@ def derived_short_name(title: str, *, stopwords: frozenset[str] = STOPWORDS) -> 
     slot.
     """
     stripped = str(title).strip()
-    match = _TRAILING_PAREN.match(stripped) or _TRAILING_DASH.match(stripped)
-    if match is None:
-        return None
-    lead = match.group("name").strip()
+    match = _TRAILING_PAREN.match(stripped)
+    if match is not None:
+        lead = match["name"]
+    else:
+        # The name ends on the first LF-delimited line and the qualifier starts
+        # on the last. Either whitespace separator can cross a line break.
+        first_lf = stripped.find("\n")
+        last_lf = stripped.rfind("\n")
+        for dash in _TRAILING_DASH.finditer(stripped):
+            if first_lf >= 0 and dash.start() > first_lf:
+                return None
+            if dash.end(1) > last_lf:
+                lead = stripped[:dash.start()]
+                break
+        else:
+            return None
     if not lead or "." in lead or lead.startswith("_"):
         return None
     tokens = tokens_of(lead)

@@ -928,8 +928,9 @@ def _entities_bullet_re(
 # The one row format of a generated folder or type row, `- <name> (<count>)` with an optional ` — description` tail.
 # It reads the module's own closed format, not meaning. `_plain_row` writes it, so every row a refresh writes is a
 # row this reads, and a restricted view drops any other list item that no link or backed row decides.
+# Reject an embedded LF up front, before any candidate count scans its description.
 _PLAIN_FOLDER_BULLET = re.compile(
-    r"^- (?P<name>[^\[\n]*?) \((?P<count>\d+)\)(?P<rest>(?: —[^\n]*)?)[ \t]*\r?$"
+    r"^- (?=[^\n]*+\Z)(?P<name>[^\[\n]*?) \((?P<count>\d++)\)(?P<rest>(?: —[^\n]*+)?)[ \t]*+\r?$"
 )
 
 

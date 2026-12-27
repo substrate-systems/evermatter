@@ -86,7 +86,7 @@ _ORIGIN_COMMENT_RE = re.compile(r"<!--(?P<body>.*?)(?P<end>-->|\Z)", re.DOTALL)
 _ORIGIN_OPENER_RE = re.compile(r"<!--(?=\s*exomem-origin(?:[:\s]|-->|\Z))", re.IGNORECASE)
 # Withholding fails closed: any reserved opener, in code or escaped or not.
 _WITHHELD_OPENER_RE = re.compile(r"<!--(?=\s*exomem-origin)", re.IGNORECASE)
-_ORIGIN_PAYLOAD_RE = re.compile(r"^\s*exomem-origin:v1\s+(.+?)\s*$", re.DOTALL)
+_ORIGIN_PAYLOAD_RE = re.compile(r"^\s*+exomem-origin:v1\s+(\S(?:.*\S)?|.)\s*+\Z", re.DOTALL)
 
 
 # Not frozen: contextlib assigns __traceback__ when an exception leaves a generator context manager.
@@ -703,8 +703,9 @@ def in_carrier(content: str) -> Callable[[int, int], bool]:
     return lambda start, end: any(low < end and start < high for low, high in spans)
 
 
-# A key:value token inside a comment. Value runs to the next whitespace.
-_TAG_RE = re.compile(r"([A-Za-z][\w-]*)\s*:\s*([^\s]+)")
+# A key:value token inside a comment. A bare key is skipped as a whole,
+# since starting at a later letter would read the same missing colon or value.
+_TAG_RE = re.compile(r"([A-Za-z][\w-]*+)(?:\s*+:\s*+(\S++))?")
 
 
 @dataclass
@@ -764,7 +765,8 @@ def _scan_body(
         tags: dict[str, str] = {}
         for comment in comments_by_line.get(lineno, ()):
             for tm in _TAG_RE.finditer(comment.removeprefix("<!--").removesuffix("-->")):
-                tags[tm.group(1)] = tm.group(2)  # last-wins on duplicate keys
+                if tm[2] is not None:
+                    tags[tm[1]] = tm[2]  # last-wins on duplicate keys
         if not tags:
             continue
         if key_f is not None:

@@ -12819,16 +12819,23 @@ def _mask_code_spans(text: str, *, check: Callable[[], None] | None = None) -> s
                 out[i] = " "
         pos = end
     # Inline code: single-line backtick-delimited spans.
-    inline_re = re.compile(r"(`+)([^\n`]+?)\1")
+    start = end = 0
     masked_str = "".join(out)
-    for m in inline_re.finditer(masked_str):
-        if check is not None:
-            check()
-        for i in range(m.start(), m.end()):
-            if check is not None and i % 4096 == 0:
+    for run in re.finditer(r"`++", masked_str):
+        # The old match uses the shorter of the two runs, taking a suffix
+        # of the opener and a prefix of the closer. Any unused closer marks
+        # can open the next span.
+        length = min(end - start, run.end() - run.start())
+        close = run.start()
+        if length and masked_str.find("\n", end, close) < 0:
+            close += length
+            if check is not None:
                 check()
-            if out[i] != "\n":
+            for i in range(end - length, close):
+                if check is not None and i % 4096 == 0:
+                    check()
                 out[i] = " "
+        start, end = close, run.end()
     return "".join(out)
 
 
