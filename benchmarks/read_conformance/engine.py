@@ -31,7 +31,6 @@ from evermatter import (
     find_results,
     memory_refs,
     read_door,
-    read_door_records,
     read_door_serve,
     read_door_state,
     read_engine_client,
@@ -116,9 +115,6 @@ def _opened(vault: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
 
 def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.EngineReply:
     """What the door gets from the engine for a call whose leaf arguments are ``leaf``, or the door's own ``Pass``."""
-    if (name := _COMMANDS[op].name) == read_door_records.COMMAND:
-        if known := read_door_records.known_refusal(read_door_serve._given(name, leaf)):  # noqa: SLF001
-            raise read_door_serve.Pass(known)
     attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS)
     with _opened(vault) as (window, lease):
         held = read_door_serve._Held(  # noqa: SLF001

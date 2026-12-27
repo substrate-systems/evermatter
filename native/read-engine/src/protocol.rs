@@ -110,14 +110,6 @@ pub enum Reason {
     Reranker,
     /// A page's file does not hold the store's bytes yet, and Python names a hit by its file.
     ProjectionBehind,
-    /// The statement is one that Python refuses, or that it bounds in another way than the engine.
-    StatementRefused,
-    /// The statement reads a column that the port does not copy: a link, a reference's target or an instant's day.
-    StatementColumn,
-    /// The statement opens more than one table, and Python plans it with another release of SQLite.
-    SqliteVersion,
-    /// The process that runs a statement did not start, or did not speak as it should.
-    Sandbox,
     /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
     QuestionTooLong,
     /// The collection's storage or schema is one the port does not read.
@@ -186,10 +178,6 @@ impl Reason {
             Reason::MemoryGrant => "memory_grant",
             Reason::Reranker => "reranker",
             Reason::ProjectionBehind => "projection_behind",
-            Reason::StatementRefused => "statement_refused",
-            Reason::StatementColumn => "statement_column",
-            Reason::SqliteVersion => "sqlite_version",
-            Reason::Sandbox => "sandbox",
             Reason::VaultLayout => "vault_layout",
             Reason::HeldFs => "held_fs",
             Reason::Governance => "governance",

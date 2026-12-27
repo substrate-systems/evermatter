@@ -27,7 +27,6 @@ use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Mode, Y};
 
 mod aggregates;
-mod statement;
 mod titles;
 
 /// `state.records` of the frame (`read_engine_client.records_frame_state`): what the reply depends on beside
@@ -65,8 +64,6 @@ pub(crate) struct State {
     titles: Option<titles::Lookup>,
     /// For a query with an aggregate, what its reply depends on.
     aggregate: Option<aggregates::Reduction>,
-    /// For a statement of the caller, what bounds it.
-    sql: Option<statement::Policy>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -152,7 +149,6 @@ pub struct Admitted {
 enum Work {
     Query { args: Box<Args>, collection: Name },
     Title(titles::Wanted),
-    Statement(statement::Wanted),
     List,
 }
 
@@ -196,15 +192,6 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
             return Err(Reason::ArgsUnported);
         }
         return Ok(Admitted { state, today, work: Work::Title(wanted) });
-    }
-    if let (Some(asked), Some(policy)) = (args.other.get("query"), &state.sql) {
-        let wanted = statement::wanted(asked, policy).ok_or(unported("query"))?;
-        // Python takes a statement alone, and refuses even an argument that says what holds without it.
-        args.other.retain(|name, value| name != "query" && !value.is_null());
-        if args != (Args { action: "query".into(), ..Args::default() }) {
-            return Err(Reason::ArgsUnported);
-        }
-        return Ok(Admitted { state, today, work: Work::Statement(wanted) });
     }
     if let Some((name, _)) = args.other.iter().find(|given| !absent(*given)) {
         return Err(unported(name));
@@ -265,8 +252,8 @@ struct Spec {
     _link_kind: Option<IgnoredAny>,
     #[serde(rename = "relation")]
     _relation: Option<IgnoredAny>,
-    /// The field that holds the UTC offset of an instant.
-    offset: Option<String>,
+    #[serde(rename = "offset")]
+    _offset: Option<IgnoredAny>,
     #[serde(rename = "classification")]
     _classification: Option<IgnoredAny>,
     #[serde(rename = "depends_on")]
@@ -1048,15 +1035,15 @@ impl Query<'_> {
         Ok(shown)
     }
 
-    /// Refuse a reply that shows a text of a link which names nothing for sure: Python can add a note on it.
-    fn proved<'v>(&self, shown: impl IntoIterator<Item = &'v J>) -> Result<(), Reason> {
+    /// Refuse a page that shows a text of a link which names nothing for sure: Python can add a note on it.
+    fn proved(&self, parts: &[Shown]) -> Result<(), Reason> {
         let targets = Targets {
             conn: self.conn,
             managed: &self.state.managed_prefix,
             admitted: &self.state.admitted,
             tombstones: self.state.tombstones.as_deref().ok_or(Reason::Governance)?,
         };
-        for value in shown {
+        for (_, value) in parts.iter().flat_map(|part| &part.row) {
             if !self.links.prove(value, &targets).map_err(|error| self.failed(error))? {
                 return Err(Reason::ProjectedLinks);
             }
@@ -1491,9 +1478,6 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
                 Work::Title(wanted) => {
                     titles::serve(&query, admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?, wanted)?
                 }
-                Work::Statement(wanted) => {
-                    statement::serve(&query, admitted.state.sql.as_ref().ok_or(Reason::BadFrame)?, wanted)?
-                }
                 Work::List => unreachable!("a list opens its own reads"),
             }
         }
@@ -1664,7 +1648,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
             break;
         }
     }
-    query.proved(parts.iter().flat_map(|part| part.row.iter().map(|(_, value)| value)))?;
+    query.proved(&parts)?;
 
     envelope.omitted = named(&omitted);
     let sources = |count: usize| -> Vec<J> {

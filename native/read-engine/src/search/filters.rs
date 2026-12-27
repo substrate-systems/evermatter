@@ -104,24 +104,19 @@ impl Filters {
         J::obj([("types", written(0)), ("projects", written(1)), ("tags", written(2))])
     }
 
-    /// What a row `p` of `pages` must hold to pass, as conditions that each start with AND, and their values.
-    pub fn wanted(&self) -> Result<(String, Vec<Sql>), Reason> {
+    /// The pages that pass, or None without a filter (`find._metadata_eligible_filter_paths`).
+    pub fn pages(&self, reader: &Reader, pages: &Pages, scope: &str) -> Result<Option<Eligible>, Reason> {
+        let tests = self.tests()?;
+        if tests.is_empty() {
+            return Ok(None);
+        }
         let mut wanted = String::new();
         let mut values = Vec::new();
-        for (name, column, held) in self.tests()? {
+        for (name, column, held) in tests {
             let marks = vec!["?"; held.len()].join(",");
             let drops = if name == "exclude_file_types" { "NOT " } else { "" };
             wanted += &format!(" AND {drops}EXISTS(SELECT 1 FROM json_each(p.{column}) j WHERE j.value IN ({marks}))");
             values.extend(held.into_iter().map(Sql::Text));
-        }
-        Ok((wanted, values))
-    }
-
-    /// The pages that pass, or None without a filter (`find._metadata_eligible_filter_paths`).
-    pub fn pages(&self, reader: &Reader, pages: &Pages, scope: &str) -> Result<Option<Eligible>, Reason> {
-        let (wanted, values) = self.wanted()?;
-        if wanted.is_empty() {
-            return Ok(None);
         }
         // A page that ranks as its Source is judged by that Source, so the pages of each Source that passes join.
         let sql = format!(

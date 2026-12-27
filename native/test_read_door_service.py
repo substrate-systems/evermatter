@@ -49,7 +49,6 @@ from evermatter import (
 from evermatter.collection_store import capability, connection, custody
 from evermatter.governance.principal import library_scope
 from evermatter.init import init_vault
-from evermatter.query_engine import sql_policy
 from evermatter.read_door import BODY_BYTES, SOCKET_NAME, STATUS_PATH
 from evermatter.recall_canary import CANARY_CLIENT_NAME
 from evermatter.vault_store import mode, rederive
@@ -440,12 +439,6 @@ def query(service):
     return query
 
 
-def stated(service: Service) -> httpx.Response:
-    """A query that brings its own SELECT."""
-    return service.post_mcp("query_records", {"options": {"query": {"version": 1, "sql": (
-        "SELECT slug, word_count FROM \"Publications ledger\" WHERE slug LIKE 'note-%' ORDER BY slug")}}}, service.owner)
-
-
 def test_a_records_query_gets_the_workers_reply(service, query):
     """Catches a records query that the door answers wrongly or loses."""
     service.running(**ON)
@@ -471,15 +464,6 @@ def test_a_records_query_gets_the_workers_reply(service, query):
     })
     assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
     assert "Publications ledger" in replies["list"][2]
-    service.running(**ON)
-    way = lambda: in_time(service, lambda: stated(service))[1]  # noqa: E731
-    if sql_policy.STRICT_NAMES:
-        # The worker keeps a copy of the rows with its first answer. From then on the door's answer is the worker's.
-        service.until(lambda: way() == "served", 60)
-        _, _, told = same_from_both(service, {"statement": ("served", lambda: stated(service))})["statement"]
-        assert '"note-5"' in told and '"cached":true' in told.replace(" ", "")
-    else:
-        assert way() == "args_unported_query", "Python answers no statement before 3.12"
     assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
 
 
@@ -597,10 +581,6 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
     # A worker that has just started may still show the stored text of a link.
     linked = lambda: service.post_mcp("read_page", {"page": linking}, service.owner)  # noqa: E731
     pages = compared(service, "read_memory", linked, "same", "python_cold_titles")
-    if sql_policy.STRICT_NAMES:
-        # The worker keeps the copy of the rows that it made for the first of these, and its second reply says so.
-        for _ in range(2):
-            compared(service, "record_memory", lambda: stated(service), "same")
     records = compared(service, "record_memory", calls["records"], "same")
     # Both processes take the credential out of their replies, so nothing differs and nobody kept more back.
     assert "Deploy token" in str(page_of(service, masked)) and SECRET not in str(page_of(service, masked))

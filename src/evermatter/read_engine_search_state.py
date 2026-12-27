@@ -561,7 +561,7 @@ def reranks(query: str, asked: bool | None) -> bool:
     so each search that may need one counts: a long query, and any where vectors rank (``find_policy.should_rerank``)."""
     from . import find_policy
 
-    if asked is not None or not query.strip() or not _may_rerank():
+    if asked is not None or not _may_rerank():
         return bool(asked)
     return not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") or find_policy.query_word_count(query) >= 5
 

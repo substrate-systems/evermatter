@@ -33,7 +33,6 @@ from evermatter import (
     memory_refs,
     read_door,
     read_door_control,
-    read_door_records,
     read_door_serve,
     read_engine_client,
     read_gate,
@@ -54,7 +53,6 @@ from evermatter.collection_store import connection
 from evermatter.collection_store import runtime as collection_runtime
 from evermatter.governance import artifact_census, egress, principal, raw_protection, receipts
 from evermatter.governance import store as governance_store
-from evermatter.query_engine import sql_policy
 from evermatter.read_door_process import DOOR
 from evermatter.read_door_shadow import Read, Shadow
 
@@ -754,17 +752,6 @@ def test_a_cut_page_that_the_scrub_changed_is_cut_by_the_worker(ask):
     assert ask("record_memory", {"action": "find_title", "title": "Gannet"}, titled)[0] == "scrubbed"
 
 
-@pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="Python answers a statement from 3.12 on")
-@pytest.mark.parametrize(("stands", "way"), [(True, "served"), (False, "copy_absent")])
-def test_the_worker_answers_a_statement_where_it_would_keep_a_new_copy(ask, monkeypatch, stands, way):
-    """Catches an answer that says that a copy was used which nobody made."""
-    monkeypatch.setattr(read_door_records, "copies_stand", lambda _store, _reply: stands)
-    reply = {"mode": "execute", "execution_profile": "interactive", "rows": [],
-             "sources": [{"ref": f"ref:{CID}", "columns": ["vessel"], "cached": True}]}
-    query = {"version": 1, "sql": 'SELECT vessel FROM "Harbor works"'}
-    assert ask("record_memory", {"action": "query", "query": query}, reply)[0] == way
-
-
 @pytest.mark.parametrize(("listing", "way"), [("warmed", "served"), ("none", "names_unlisted"), (None, "names_unlisted")],
                          ids=["control: kept", "none", "unknown"])
 def test_rows_whose_text_may_name_files_are_the_workers_where_the_door_lists_the_vault_for_each_read(
@@ -854,21 +841,6 @@ def test_a_query_waits_for_the_saves_of_its_login_and_python_answers_when_they_t
     assert ask("record_memory", QUERY, reply, spare=0)[0] == "saves_pending" and ask.frames == []
     runtime_state.vault_file(runtime_state.SAVES_FILE, vault).unlink()
     assert ask("record_memory", QUERY, reply)[0] == "saves_unknown"
-
-
-@pytest.mark.parametrize(("arguments", "way"), [
-    ({"action": "inspect"}, "full_list"), ({"action": "inspect", "collection": CID}, "args_unported"),
-    ({"action": "query", "query": {"version": 1, "sql": "SELECT 1", "mode": "explain"}}, "args_unported_query"),
-    ({**QUERY, "limit": 0, "expand_children": False}, "it took a place"),
-])
-def test_a_query_that_the_engine_never_answers_does_not_wait(ask, monkeypatch, arguments, way):
-    """Catches a caller who waits for a save, a place and the engine, only to be sent to the worker."""
-    def slot(*_args, **_how):
-        raise read_door_serve.Pass("it took a place")
-
-    monkeypatch.setattr(read_door_serve, "_slot", slot)
-    # The server hands over each published default too.
-    assert ask("record_memory", {**read_door_serve._defaults("record_memory"), **arguments}, {})[0] == way
 
 
 def test_a_read_during_which_the_lease_coordinator_fails_is_counted_under_its_name(ask):

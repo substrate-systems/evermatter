@@ -9,7 +9,6 @@
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
 mod behind;
-mod browse;
 mod dataset;
 mod excerpt;
 mod filters;
@@ -54,7 +53,6 @@ use crate::resident::pictures::Pictures;
 use crate::resident::{matrix, Resident};
 use crate::store::{Control, Window, STORE_FILE};
 
-use browse::Listed;
 use filters::{Eligible, Filters};
 use frames::Scene;
 use pages::{Page, Pages, Stored};
@@ -130,11 +128,6 @@ pub struct State {
 impl State {
     pub fn units(&self) -> &units::Vocabulary {
         &self.units
-    }
-
-    /// Whether the engine can rank by the vectors that the worker ranks by, if any.
-    pub fn ranks_alike(&self) -> Result<(), Reason> {
-        if self.embeddings == self.vectors.is_some() { Ok(()) } else { Err(Reason::VectorLane) }
     }
 
     /// The day of the request.
@@ -267,6 +260,9 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
         return Err(Reason::RegistrySkew);
     }
     read::governance_inert(vault)?;
+    if search.embeddings != search.vectors.is_some() {
+        return Err(Reason::VectorLane);
+    }
     for overlay in search.overlays.iter().filter(|overlay| overlay.sha256.is_none()) {
         if read::present(&root.join(&overlay.path))? {
             return Err(Reason::RegistrySkew);
@@ -277,22 +273,17 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
 
 /// The decisions that read no store. They run before the window opens.
 pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
-    let (read, mut search) = open(request, &["mcp"])?;
+    let (read, search) = open(request, &["mcp"])?;
+    // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
+    if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
+        return Err(Reason::VectorLane);
+    }
     let asked = arguments(&request.args, search.default_limit)?;
     let mut query = Query::parse(&asked.query, asked.limit, search.release_gate.unwrap_or(0))?;
     query.never_rerank = asked.never_rerank;
     query.full = asked.full;
     query.vault = asked.vault;
     query.filters = asked.filters;
-    if query.lists() {
-        (search.vectors, search.images) = (None, None);
-        return Ok(Admitted { read, search, query, cue: None, vector: None, pictured: None });
-    }
-    search.ranks_alike()?;
-    // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
-    if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
-        return Err(Reason::VectorLane);
-    }
     // A shorter question is reranked when its word and vector ranks disagree, so vectors make each one a case.
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
@@ -330,7 +321,7 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
             // Python takes a null for an argument that was not given, and refuses one under a name that it does not know.
             "query" | "types" | "projects" | "tags" | "file_types" | "filters" | "options" | "limit" | "detail"
                 if value.is_null() => {}
-            "query" => query = Some(value.as_str().ok_or(Reason::ArgsUnported)?),
+            "query" => query = value.as_str(),
             // Zero asks for nothing and a negative limit for one hit: both are rare, and Python answers them.
             "limit" => asked.limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
             "detail" => match value.as_str() {
@@ -358,7 +349,7 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
             _ => return Err(unported(key)),
         }
     }
-    asked.query = query.unwrap_or_default().to_owned();
+    asked.query = query.ok_or(Reason::ArgsUnported)?.to_owned();
     if asked.filters.of_projects() && !asked.query.trim_matches(query::space).is_empty() {
         // Python also says how many matches the filter left out because they belong to no project
         // (`commands._unfiled_matches_notice`), which takes a second search.
@@ -402,7 +393,6 @@ struct Lent {
 }
 
 /// The lanes that ranked, each page by its place from 1.
-#[derive(Default)]
 struct Ranks {
     bm25: HashMap<String, i64>,
     keyword: HashMap<String, i64>,
@@ -449,8 +439,8 @@ pub fn serve(
         window.read(sidecar)?;
     }
     let values = Path::new(&search.values.file);
-    // Python looks for the values of small datasets only for words, and when nothing filters the pages.
-    let valued = !query.lists() && !query.filters.any();
+    // Python looks for the values of small datasets only when nothing filters the pages.
+    let valued = !query.filters.any();
     let kept = valued && window.granted(values);
     if kept {
         window.read(values)?;
@@ -465,22 +455,6 @@ pub fn serve(
     let reader = Reader { conn, control: &control, state };
     current(&reader, search)?;
     let pages = search.pages(&reader);
-    if query.lists() {
-        let run = Run {
-            reader: &reader,
-            search,
-            query,
-            cue: None,
-            pages: &pages,
-            eligible: None,
-            only_visual: false,
-            depth: 0,
-            meaning: None,
-            pictures: None,
-            found: &[],
-        };
-        return run.render(request, run.listed()?, &Ranks::default(), revision);
-    }
     let eligible = query.filters.pages(&reader, &pages, query.scope())?;
     let only_visual = query.filters.only(&search.visual_kinds)?;
     let held = |path: &str| -> Result<bool, Reason> {
@@ -738,29 +712,6 @@ fn quoted(path: &str) -> Option<String> {
 }
 
 impl Run<'_> {
-    /// The hits of a search without words.
-    fn listed(&self) -> Result<Vec<Selected>, Reason> {
-        let Run { reader, query, pages, .. } = *self;
-        let mut selected = Vec::new();
-        for Listed { path, newest, frame } in browse::newest(reader, pages, query)? {
-            let page = pages.page(&path)?;
-            let stored = pages.stored(&path, &page)?;
-            let lent = if newest == path { None } else { Some(pages.lending(&newest, &*pages.page(&newest)?)?) };
-            let excerpt = excerpt::leading(&lent.as_ref().unwrap_or(&stored).text.body);
-            let scene = match frame {
-                None => None,
-                Some(frame) => {
-                    let held = pages.page(&frame)?;
-                    Some(Scene { file: held.media_file.clone().unwrap_or_default(), time: held.frame_ts, page: frame })
-                }
-            };
-            let lender = lent.map(|lent| (newest, lent.revision));
-            let shown = Shown { excerpt, passage: None, said: None, quoted: false };
-            selected.push(Selected { path, page, stored, shown, seen: None, scene, lender });
-        }
-        Ok(selected)
-    }
-
     /// The lanes and the graph's edges at the best pages (`find_candidates.collect_candidates`).
     fn field(
         &self,
@@ -1757,10 +1708,6 @@ mod tests {
         // A list of a project's pages asks for no match, so Python has nothing to say of the ones left out.
         assert!(arguments(&json!({"query": " ", "projects": ["alpha"]}), 15).is_ok());
         assert!(arguments(&json!({"query": "tide", "projects": []}), 15).is_ok());
-        // Without a query, or with a null one, Python lists the newest pages.
-        for args in [json!({"limit": 3}), json!({"limit": 3, "query": null}), json!({"limit": 3, "query": ""})] {
-            assert_eq!(arguments(&args, 15).unwrap(), Asked { query: String::new(), ..tide(3, false).unwrap() }, "{args}");
-        }
         for args in [
             json!({"query": "tide", "types": "alpha"}),
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
@@ -1773,7 +1720,7 @@ mod tests {
             json!({"query": "tide", "options": {"nope": null}}),
             json!({"query": "tide", "options": {"scope": null}}),
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": null}}),
-            json!({"query": 3}),
+            json!({"limit": 3}),
         ] {
             assert_eq!(arguments(&args, 15), Err(Reason::ArgsUnported), "{args}");
         }

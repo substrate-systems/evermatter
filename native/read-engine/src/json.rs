@@ -196,22 +196,6 @@ impl J {
         }
     }
 
-    /// The bytes of `json.dumps(value, ensure_ascii=False)`, which puts a space after each separator (`wire.wire_bytes`).
-    pub fn spaced_bytes(&self) -> usize {
-        fn spaces(value: &J) -> usize {
-            match value {
-                J::Arr(items) => items.len().saturating_sub(1) + items.iter().map(spaces).sum::<usize>(),
-                J::Obj(entries) => {
-                    (2 * entries.len()).saturating_sub(1) + entries.iter().map(|(_, value)| spaces(value)).sum::<usize>()
-                }
-                _ => 0,
-            }
-        }
-        let mut text = String::new();
-        self.write_compact(&mut text, false);
-        text.len() + spaces(self)
-    }
-
     /// The canonical text the store keeps (`records._canonical_json`): compact, keys sorted.
     pub fn canonical(&self) -> String {
         let mut out = String::new();
