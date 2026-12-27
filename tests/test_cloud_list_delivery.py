@@ -575,8 +575,10 @@ def test_a_list_that_the_provider_refuses_gets_the_same_refusal_without_the_prov
 
     error = refused(cloud.deliver, destination="nowhere")
 
-    assert (error.code, str(error), error.remediation) == (personal.code, str(personal), personal.remediation)
-    assert error.details["provider_message"] is None
+    # The whole refusal is the same, but for the provider's own text, which could hold a title from the list.
+    assert json.loads(str(error)) == {**json.loads(str(personal)), "provider_message": None}
+    assert (error.code, error.remediation) == (personal.code, personal.remediation)
+    assert "Sea songs" in str(personal) and "Sea songs" not in str(error)
 
 
 def test_a_cell_that_the_switch_does_not_name_refuses_as_off(cloud, start, origin):
