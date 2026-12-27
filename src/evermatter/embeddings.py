@@ -1252,7 +1252,9 @@ def chunk_text(title: str, body: str) -> list[str]:
     return out
 
 
-def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> list[str] | None:
+def _chunks_for_page(
+    vault_root: Path, page, *, allow_encode: bool = True, score_topics: bool = True
+) -> list[str] | None:
     """Chunking router — the single seam every writer/rebuild path goes through.
 
     Gated (`EVERMATTER_SEMANTIC_SEGMENTS`) audio/video sidecars whose transcript is
@@ -1271,6 +1273,9 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
     matches them. So `allow_encode=False` returns None exactly where the
     segmenter would have run, and the caller decides what a page whose current
     chunking it cannot afford to derive is worth to it.
+
+    `score_topics=False` is for a writer whose reservation cannot hold those
+    vectors: the timed segments are cut without them, and nothing encodes.
     """
     # Frontmatter is optional in the seam's page interface, like media_type below.
     if "declared_passages" in (getattr(page, "frontmatter", None) or {}):
@@ -1316,7 +1321,7 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         if getattr(page, "media_file", None)
         else ss.Events([], [])
     )
-    segs = ss.segment_transcript(transcript, events=events)
+    segs = ss.segment_transcript(transcript, events=events, score_topics=score_topics)
     if segs is None:
         return chunk_text(page.title, page.search_body)
     title = (page.title or "").strip()
@@ -1327,6 +1332,20 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
     if tail.strip():
         out.extend(chunk_text(title, tail))
     return out
+
+
+def _chunks_within_reservation(vault_root: Path, page, preparation: Any, *, vector_dim: int) -> list[str] | None:
+    """The page's chunks, cut inside what `preparation` may hold.
+
+    Timed segmentation encodes while it cuts, so its vectors are reserved first. A transcript with
+    more lines than any turn can hold vectors for is cut without them. It then has rows that a
+    search by meaning finds, each from its own timestamp, where a refusal would leave it with none.
+    """
+    chunks = _chunks_for_page(vault_root, page, allow_encode=False)
+    if chunks is not None:
+        return chunks
+    fits = preparation.reserve_topics(page, vector_dim=vector_dim)
+    return _chunks_for_page(vault_root, page, score_topics=fits)
 
 
 def encode_batch_size(model) -> int:
@@ -2453,13 +2472,11 @@ def _upsert_after_write_status(
             width = identity.dim if identity else recall_space.current_dim()
             preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
         try:
-            chunks = _chunks_for_page(vault_root, page, allow_encode=False) if preparation is not None else None
-            if chunks is None:
-                # Timed segmentation performs inference while chunking. Keep
-                # its conservative vector reservation ahead of that work.
-                if preparation is not None:
-                    preparation.check_page(page, vector_dim=width)
-                chunks = _chunks_for_page(vault_root, page)
+            chunks = (
+                _chunks_for_page(vault_root, page)
+                if preparation is None
+                else _chunks_within_reservation(vault_root, page, preparation, vector_dim=width)
+            )
         except Exception as e:  # noqa: BLE001 - chunk extraction is best-effort
             log.warning("embedding chunks could not be prepared: %s", e)
             failure_code = "embedding_chunking_failed"
@@ -2703,12 +2720,10 @@ def parent_rows_from_source(
         raise ValueError("the page could not be parsed")
     identity = getattr(index, "identity", None)
     width = identity.dim if identity else recall_space.current_dim()
-    preparation.check_page(page, vector_dim=0)  # This chunk pass encodes nothing.
-    chunks = [] if statements_only else _chunks_for_page(vault_root, page, allow_encode=False)
-    if chunks is None:
-        # Timed segmentation encodes while it chunks, so its reservation comes first.
-        preparation.check_page(page, vector_dim=width)
-        chunks = _chunks_for_page(vault_root, page)
+    preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
+    chunks = (
+        [] if statements_only else _chunks_within_reservation(vault_root, page, preparation, vector_dim=width)
+    )
     state = semantic_index.current_parent_index_state(
         vault_root, rel_path, source=preparation.source
     )

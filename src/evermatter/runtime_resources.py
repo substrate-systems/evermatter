@@ -631,6 +631,22 @@ class SemanticPreparation:
         self.reserve_parser(self.source, yaml_text=frontmatter.group(1) if frontmatter else None)
 
     def check_page(self, page: Any, *, vector_dim: int) -> None:
+        self.reserve(self._page_charge(page, vector_dim=vector_dim))
+
+    def reserve_topics(self, page: Any, *, vector_dim: int) -> bool:
+        """Reserve for a chunker that encodes each timed line, or say that no turn can hold its vectors.
+
+        False comes from the bulk limit alone, whatever limit this caller has, so the cut of a page
+        does not depend on who prepares it. A page that fits the bulk limit but not this caller's, or
+        that finds the capacity in use, is refused as `reserve` refuses it: another turn can hold it.
+        """
+        charge = self._page_charge(page, vector_dim=vector_dim)
+        if charge > SEMANTIC_PREPARATION_BYTES - SEMANTIC_SMALL_RESERVE_BYTES:
+            return False
+        self.reserve(charge)
+        return True
+
+    def _page_charge(self, page: Any, *, vector_dim: int) -> int:
         # Before the existing chunker/parser allocates: count an upper bound
         # of paragraphs, hard-split pieces and one possible unit per line.
         # Title duplication is charged at UTF-8 width; strings can use four
@@ -643,7 +659,7 @@ class SemanticPreparation:
         body = page.body or ""
         chunks = body.count("\n") + (len(body) + 249) // 250 + 1
         text_bytes = len(body.encode("utf-8")) + chunks * len((page.title or "").encode("utf-8"))
-        self.reserve(
+        return (
             self.parser_bytes + 4 * text_bytes
             + (chunks + lines) * (4096 + 8 * max(1, vector_dim) * 4)
             + self.reuse_allowance

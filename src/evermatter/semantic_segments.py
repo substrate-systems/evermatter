@@ -15,8 +15,9 @@ Makes the *moment* the retrieval unit for timed media. Three cooperating parts:
    carries the segment's `[timestamp]`, which `find` surfaces as
    `transcript_match_at`.
 
-Soft-fail ladder: full fusion → events-only when embedding fails → `None`
-(caller falls back to the ordinary paragraph chunker).
+Soft-fail ladder: full fusion → events-only when embedding fails, or when the
+caller has no room for the topic vectors → `None` (caller falls back to the
+ordinary paragraph chunker).
 """
 
 from __future__ import annotations
@@ -164,6 +165,9 @@ MAX_SEGMENTS = 256
 OCR_JACCARD_THRESHOLD = 0.5  # below → an OCR-change event
 # Stay under the text chunker's word cap so segment chunks never get truncated.
 MAX_SEG_WORDS_MARGIN = 30
+# What a rendered `[h:mm:ss]` marker takes of the encoder's input, in words: its digits and
+# punctuation are about a token each, and a word is about 4/3 tokens.
+MARKER_WORDS = 6
 
 EmbedFn = Callable[[list[str]], "np.ndarray"]
 
@@ -237,16 +241,38 @@ def _select_boundaries(scores: list[tuple[int, float, float]]) -> list[int]:
     return sorted(accepted)
 
 
-def _force_split_by_words(lines: list[TimedLine], gap_scores: list[float]) -> list[list[TimedLine]]:
+def _spoken_words(line: TimedLine) -> int:
+    return len(line.text.split())
+
+
+def _encoder_words(line: TimedLine) -> int:
+    """The words of the encoder's input that this line takes, its marker and speaker included.
+
+    A character of a script without spaces counts by the paragraph chunker's two caps.
+    """
+    from . import embeddings, text_scripts  # lazy, as in `_max_seg_words`
+
+    words = MARKER_WORDS + len((line.speaker or "").split()) + _spoken_words(line)
+    if text_scripts.contains_scriptio_continua(line.text):
+        unspaced = sum(map(text_scripts.is_scriptio_continua, line.text))
+        words += unspaced * embeddings.MAX_WORDS_PER_CHUNK // embeddings.MAX_UNSPACED_CHARS_PER_CHUNK
+    return words
+
+
+def _force_split_by_words(
+    lines: list[TimedLine],
+    gap_scores: list[float],
+    words_of: Callable[[TimedLine], int] = _spoken_words,
+) -> list[list[TimedLine]]:
     """Split an over-long run of lines at its best interior gap until each part
     fits the word budget — nothing silently truncates."""
-    words = sum(len(li.text.split()) for li in lines)
+    words = sum(words_of(li) for li in lines)
     if words <= _max_seg_words() or len(lines) < 2:
         return [lines]
     import numpy as np
 
     # Best interior gap by score; ties/no-signal → the gap nearest the word midpoint.
-    cum = np.cumsum([len(li.text.split()) for li in lines])
+    cum = np.cumsum([words_of(li) for li in lines])
     target = words / 2.0
     best_gap = None
     best_key = None
@@ -257,8 +283,8 @@ def _force_split_by_words(lines: list[TimedLine], gap_scores: list[float]) -> li
             best_key = key
             best_gap = g
     left, right = lines[: best_gap + 1], lines[best_gap + 1 :]
-    return _force_split_by_words(left, gap_scores[: best_gap + 1]) + _force_split_by_words(
-        right, gap_scores[best_gap + 1 :]
+    return _force_split_by_words(left, gap_scores[: best_gap + 1], words_of) + _force_split_by_words(
+        right, gap_scores[best_gap + 1 :], words_of
     )
 
 
@@ -267,6 +293,7 @@ def segment_transcript(
     *,
     events: Events | None = None,
     embed_fn: EmbedFn | None = None,
+    score_topics: bool = True,
 ) -> list[str] | None:
     """Segment a timed transcript block → list of segment strings (timed lines,
     markers included; the first line's `[ts]` is the segment start).
@@ -274,6 +301,12 @@ def segment_transcript(
     Soft-fail ladder: embedding failure ⇒ events-only boundaries; fewer than
     MIN_TIMED_LINES timed lines, or any other error ⇒ None (the caller falls
     back to the ordinary paragraph chunker).
+
+    The topic scores hold about one vector per timed line at once.
+    `score_topics=False` leaves them out and encodes nothing: the events and the
+    word budget alone place the boundaries. Most segments are then as long as the
+    budget lets them be, so it counts all that the encoder reads. With topic scores
+    it counts the spoken words only, as it did for the rows already published.
     """
     try:
         lines = parse_timed_lines(block)
@@ -282,7 +315,7 @@ def segment_transcript(
         events = events or Events([], [])
         n_gaps = len(lines) - 1
         try:
-            topic = _topic_scores(lines, embed_fn or _default_embed_fn)
+            topic = _topic_scores(lines, embed_fn or _default_embed_fn) if score_topics else [0.0] * n_gaps
         except Exception as e:  # noqa: BLE001 — ladder step: events-only
             log.warning("topic embedding failed (%s); segmenting on events only", e)
             topic = [0.0] * n_gaps
@@ -314,9 +347,10 @@ def segment_transcript(
             prev = g + 1
         runs.append(lines[prev:])
         out: list[list[TimedLine]] = []
+        words_of = _spoken_words if score_topics else _encoder_words
         offset = 0
         for run in runs:
-            out.extend(_force_split_by_words(run, gap_scores[offset : offset + len(run) - 1]))
+            out.extend(_force_split_by_words(run, gap_scores[offset : offset + len(run) - 1], words_of))
             offset += len(run)
         return ["\n".join(_render_line(li) for li in seg) for seg in out if seg]
     except Exception as e:  # noqa: BLE001 — ladder floor: paragraph chunker
