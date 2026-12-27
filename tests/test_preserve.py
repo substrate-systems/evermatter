@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from memory_measurement import run_in_fresh_process
 
-from evermatter import extraction_parts, file_watcher
+from evermatter import due_state, extraction_parts, file_watcher
 from evermatter import preserve as preserve_module
 from evermatter import vault as vault_module
 from evermatter.governance import catalog_publication, companions
@@ -24,6 +24,17 @@ _PRESERVED_NOTES_SENTINEL = "<!-- exomem:sidecar-preserved-notes -->"
 
 def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8")
+
+
+def test_the_page_of_a_kept_file_is_due_from_the_save_on(vault: Path) -> None:
+    """Catches a save that leaves its new Source out of the due items until the next whole count, and one that the count
+    of saves misses."""
+    before = due_state.reconcile(vault)
+    kept = preserve_module.preserve(vault, scope="Rental", category="letters", filename="2026-05-25-key.txt",
+                                    content="The key is under the mat.", today=TODAY)
+    after = due_state.load(vault)
+    assert set(after["categories"]["unprocessed_source"]) - set(before["categories"]["unprocessed_source"]) == {kept.sidecar_path}
+    assert after["emission"]["writes"] == before["emission"]["writes"] + 1
 
 
 def test_preserve_text_artifact_writes_file(vault: Path) -> None:
