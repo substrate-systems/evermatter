@@ -269,7 +269,7 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
     _current(writer, manifest.collection_id, candidates)
     if settlement is None:  # An import's file decides what its rows hold, and a refusal could stop its refresh.
         for candidate in candidates:
-            if (candidate.error is None and candidate.derived and candidate.before is not None
+            if (candidate.error is None and not candidate.conflict and candidate.derived and candidate.before is not None
                     and candidate.before["natural_key"] not in (None, candidate.natural_key)):
                 candidate.error = records._bulk_reject(candidate.index, "RECORD_NATURAL_KEY_CONFLICT",
                                                        records.KEY_MOVED_ON, **candidate.base)
