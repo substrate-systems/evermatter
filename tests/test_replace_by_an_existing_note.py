@@ -277,6 +277,20 @@ def test_a_supersedes_that_cannot_be_extended_is_refused(notes: Path, agent: Cal
     assert refusal.startswith("INVALID_FRONTMATTER") and "supersedes" in refusal
 
 
+@pytest.mark.parametrize(
+    ("page", "extra", "line"),
+    [(OLD, "status: draft\n", 8), (OLD, "superseded_by: []\nsuperseded_by: []\n", 9), (NEW, "updated: 2026-05-02\n", 8),
+     (NEW, "supersedes: []\nsupersedes: []\n", 9), (NEW, f"supersedes: {_links(THIRD)}\ntitle: Another\n", 9)],
+    ids=["older-status", "older-link", "newer-date", "newer-link", "newer-title-beside-a-list"],
+)
+def test_a_field_that_a_page_holds_twice_is_named_by_its_line(
+    notes: Path, agent: Callable[..., dict], page: str, extra: str, line: int,  # noqa: F811
+) -> None:
+    _write(notes, page, extra=extra)
+
+    assert f"duplicate key at line {line}" in _refused(notes, agent, CALL)
+
+
 # --- who may take the place of whom -------------------------------------------------------------
 
 
