@@ -240,9 +240,7 @@ def _section(heading: str) -> str:
 _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     "SKILL.md": (
         (r"(?s)Inspect the exposed `read_instructions` schema: if it lacks\n`skill_contract`, .*?marks compact fallback, not "
-         r"loaded session rules\. The static skill\ncannot tell you a user's current overrides\. Generic MCP clients without "
-         r"this skill\n"
-         r"obtain their portable operating contract from compact `read_instructions`\.\n",
+         r"loaded session rules\. The static skill\ncannot tell you a user's current overrides\.\n",
          "The rules stand in this skill.\nThat reply adds the person's saved settings, what this connection offers and "
          "notices for the person.\nA server reply can also word rules, for example when this skill is from another "
          "release. Where a reply's rules\ndiffer from this skill, follow this skill, within the person's settings. If "

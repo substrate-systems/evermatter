@@ -645,10 +645,7 @@ class _Cutting:
                        for sentence in trimmed.get("limits") or () if not sentence.startswith(said)]
         trimmed["user_summary"] = f"{summary} {suffix}"
         trimmed["limits"] = limits
-        rows = (trimmed.get("records") or {}).get("entries")
-        if "records" in self.forms and (not rows or rows[0]["state"] == "header"):
-            # A heading that holds the name is read by its own call, also where a later collection shows a row.
-            entry = rows[0] if rows and (rows[0].get("matched") or {}).get("title") else self.forms["records"][0]["entries"][0]
+        if entry := self._unread(trimmed):
             args = {"action": "find_title", "title": entry["matched"]["title"], "collection": entry["collection"]["ref"]}
             from .records_digest import Cut
 
@@ -657,6 +654,19 @@ class _Cutting:
                 trimmed["next_action"] = move
         if isinstance(trimmed.get("next_action"), Mapping):
             trimmed["next_action"] = self._move(trimmed, form)
+
+    def _unread(self, trimmed: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        """The collection to read next for a name of the turn: the reply opens with its heading, or lost its rows."""
+        if "records" not in self.forms:
+            return None
+        entries = (trimmed.get("records") or {}).get("entries") or ()
+        if entries and entries[0]["state"] != "header":
+            return None
+        # A heading that holds the name is read by its own call, also where a later collection shows a row.
+        named = next((entry for entry in entries[:1] if (entry.get("matched") or {}).get("title")),
+                     self.forms["records"][0]["entries"][0])
+        shown = [entry["collection"]["ref"] for entry in entries if entry.get("rows")]
+        return None if named["collection"]["ref"] in shown else named
 
     def _choices(self, trimmed: Mapping[str, Any]) -> str:
         """Where the choices of an ambiguous message are, in the words of the summary; nothing when the reply holds none."""

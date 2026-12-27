@@ -66,8 +66,7 @@ vault configuration/registry state changes. Inspect the exposed `read_instructio
 `skill_contract`, request `read_instructions(profile='compact')` directly. Otherwise request session;
 if the server rejects the session profile or argument, request compact once.
 `session_profile_unavailable` marks compact fallback, not loaded session rules. The static skill
-cannot tell you a user's current overrides. Generic MCP clients without this skill
-obtain their portable operating contract from compact `read_instructions`.
+cannot tell you a user's current overrides.
 Use only the tools this connection lists, even when a workflow names another.
 Use `profile="diagnostics"` only when investigating compute, timing, reranking, or
 retrieval configuration.
@@ -118,7 +117,7 @@ cannot be read, obtain the portable compact contract; do not improvise a write.
 
 A file that shows a row of one of the person's collections is saved with its row, and a standing choice (a decision or rule that holds until replaced) that replaces an earlier one is superseded: the capture workflow and [supersession](references/supersession.md#a-standing-choice) give the steps.
 
-Do not invoke tools absent from `available_product_tools`; use the live capability list even when a bundled workflow mentions a withheld operation.
+Do not invoke tools absent from `available_product_tools`.
 
 Use `memory_settings` only for an explicit user request to change saved engagement.
 Call it with nothing to show the settings and what Evermatter is doing now. Recall,
@@ -260,10 +259,11 @@ with its uncertainty, never as fact), a question left open (as an open question,
 including whether something happened), and settled values (in full, not file pointers).
 What the person says about their aims, priorities, the people they know, their belongings
 or their past is saved in the turn they say or show it, even as an aside or only in a picture,
-whatever the task. How to reach a person they know goes on that person's page. A picture they share
-is kept by its exact bytes, with a note of what it means when a later session needs that.
+whatever the task.
 Something the person may do, want or consider beyond the day they say it, however unsure,
 is saved the same way, as an idea with the day they said it, never as decided.
+How to reach a person they know goes on that person's page. A picture they share
+is kept by its exact bytes, with a note of what it means when a later session needs that.
 For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
 Thinking aloud about the task at hand and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope

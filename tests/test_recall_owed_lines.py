@@ -541,6 +541,19 @@ def test_a_collection_that_shows_no_row_goes_before_a_wish_although_it_holds_the
     assert {(1, False), (2, False), (2, True)} <= seen, seen
 
 
+def test_the_next_step_names_no_collection_whose_named_row_the_reply_shows() -> None:
+    """Behind the heading of a collection that the turn names, one whose row is shown whole has nothing left to read."""
+    rows = _named_rows("Attic", "Pantry", said="Dry.", bare=("Attic",))
+    rows["entries"][0] = {**{key: value for key, value in rows["entries"][0].items() if key != "matched"}, "reached_by": "exact_alias"}
+    work = _cutting(_whole_packet(rules=2) | {"records": rows}, half=2)
+
+    without_map = work._compose({**work.full, "map": 0}, recall_fit._WHOLE).reply
+    assert without_map["records"]["entries"][1]["rows"]
+    assert "Pantry" not in str(without_map["next_action"])
+    without_rows = work._compose({**work.full, "records": 0}, recall_fit._WHOLE).reply
+    assert without_rows["next_action"]["args"]["collection"] == "evermatter://memory/pantry"
+
+
 def test_of_collections_that_show_no_row_the_first_keeps_its_call() -> None:
     """A name that many rows share gives headings alone: one stays, with the call that lists the rows."""
     work = _cutting(_whole_packet(rules=2) | {"records": _named_rows("Attic", "Shed", said="", bare=("Attic", "Shed"))}, half=2)
