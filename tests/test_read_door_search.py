@@ -414,6 +414,7 @@ def test_a_whole_search_judges_the_reply_that_a_cut_one_could_not(halves, monkey
     found = halves.counted("ask_memory")
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
     assert found["not_wholly_compared"]["count"] == ("worker_cut" in counts)
+    assert found["undecided"] == ("worker_cut" in counts and len(cut[0]["hits"]) < 3), "a page that only the engine names"
     assert (len(halves.asked), len(halves.repeats)) == (1, 1), "the first reply is judged, after one more search of the worker"
 
 

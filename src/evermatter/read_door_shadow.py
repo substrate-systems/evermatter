@@ -487,16 +487,18 @@ def _no_measure(verdict: str, ours: Answer, theirs: Answer, known: list[str], ke
     Such a worker finds, quotes and orders other things, and the room that this takes or leaves decides what else its reply
     holds and says. So it judges nothing, and a worker that lacks nothing judges the same reply of the engine. Only what the
     caller may not see counts at once: what a release kept back, and a page that only the engine names and that the door's
-    own release did not let go. ``decided`` says that this release let go of all that the result names."""
+    own release did not let go. One that it let go stays undecided until a second read. ``decided`` says that this release
+    let go of all that the result names."""
     notice = notices(ours.result, theirs.result)
     events = [[event for _, event in side.events] for side in (ours, theirs)]
-    beyond = [*([] if decided else _beyond(theirs.result, ours.result, known)),
-              *_beyond(theirs.around, ours.around, known), *_beyond(events[1], events[0], None)]
-    if (alone or not all(map(lets_go or (lambda _name: False), beyond)) or _withheld_there(
+    more = _beyond(theirs.result, ours.result, known)
+    around = [*_beyond(theirs.around, ours.around, known), *_beyond(events[1], events[0], None)]
+    if (alone or not all(map(lets_go or (lambda _name: False), around if decided else [*more, *around])) or _withheld_there(
             reply_judge.only_named(theirs.result, {}), theirs.result, ours.result, known, kept_back)):
         return Compared("differs", tuple(dict.fromkeys((reply_judge.GOVERNANCE, *alone, verdict))), notice)
-    return Compared(verdict, tuple(dict.fromkeys(_differences(ours.result, theirs.result, observed=observed))), notice,
-                    unjudged=True)
+    found = [*([reply_judge.GOVERNANCE] if more or around else []),
+             *_differences(ours.result, theirs.result, observed=observed)]
+    return Compared(verdict, tuple(dict.fromkeys(found)), notice, unjudged=True)
 
 
 def _one_fit(ours: Any, theirs: Any, known: list[str], kept: list[str], *, cut: bool, vocabulary: bool) -> bool:

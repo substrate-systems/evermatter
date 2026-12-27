@@ -1477,7 +1477,8 @@ def summarised(**parts):
 ONE_MORE = {"turn_slice": {"state": "ready", "items": [{"ref": FOG, "title": "Rosters", "match": "semantic"}]}}
 ONE_LESS = {"turn_slice": {"state": "empty", "items": []}}
 CUTS = {"no time": {"request_budget": {"applied": True, "skipped": ["working_set.relevant_due"]}},
-        "a lane that failed": {"missing": [{"role": "turn_slice", "reason": "lane_failed"}]}}
+        "a lane that failed": {"missing": [{"role": "turn_slice", "reason": "lane_failed"}]},
+        "an encoder that was busy": {"turn_slice": {**ONE_LESS["turn_slice"], "semantic_evidence": "busy"}}}
 
 
 @pytest.mark.parametrize("cut", CUTS)
@@ -1487,7 +1488,7 @@ CUTS = {"no time": {"request_budget": {"applied": True, "skipped": ["working_set
 def test_a_whole_recall_judges_the_reply_that_a_cut_one_could_not(recalled, monkeypatch, cut, engine, still_cut, counts):
     """Catches a right engine that counts as wrong because it found one lead more than a worker that ran out of time, and
     says so in its summary. And a wrong engine that the cut excuses for good."""
-    worker, again = summarised(**ONE_LESS, **CUTS[cut]), summarised(**ONE_MORE)
+    worker, again = summarised(**{**ONE_LESS, **CUTS[cut]}), summarised(**ONE_MORE)
     assert worker[1] == [read_door.mark({"kind": read_door.CUT_SEARCH})] and again[1] == []
     assert b"found 2 leads" in worker[0] and b"found 3 leads" in again[0]
     marks = [worker[1], worker[1] if still_cut else again[1]]
@@ -1498,6 +1499,7 @@ def test_a_whole_recall_judges_the_reply_that_a_cut_one_could_not(recalled, monk
     found = recalled.counted("activate_context")
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
     assert found["not_wholly_compared"]["count"] == ("worker_cut" in counts)
+    assert found["undecided"] == ("worker_cut" in counts), "a lead that only the engine names, and that nobody confirmed"
     assert (len(recalled.asked), len(recalled.repeats)) == (1, 1), "the first reply is judged, after one more recall of the worker"
 
 
