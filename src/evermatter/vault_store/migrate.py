@@ -104,8 +104,8 @@ class Staged:
     relation_files: dict[str, tuple[FileFact, int]] = field(default_factory=dict)
     projected_pages: dict[str, FileFact] = field(default_factory=dict)
     skipped: list[ownership.Skipped] = field(default_factory=list)
-    #: The files of removed Sources that came back, which no table takes, with the hash of each.
-    returned: dict[str, str] = field(default_factory=dict)
+    #: The files of removed Sources that came back, which no table takes, with the keys of each (``removal.file_keys``).
+    returned: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     #: Each object the lexical, the graph, the references, then the inbound-link owner created: name -> type, in creation order.
     objects: dict[str, str] = field(default_factory=dict)
     lexical_tables: list[str] = field(default_factory=list)
@@ -303,12 +303,12 @@ def _without_returned(vault_root: Path, conn: sqlite3.Connection, staged: Staged
         if owned.ownership is ownership.Ownership.RELATIONS:
             relations.append((owned, fact, body))
         elif removal.returned_file(conn, owned.rel, fact.sha256, body):
-            staged.returned[owned.rel] = fact.sha256
+            staged.returned[owned.rel] = removal.file_keys(owned.rel, fact.sha256, body)
         else:
             yield owned, fact, body
     for owned, fact, body in relations:
         if removal.returned_file(conn, owned.rel, fact.sha256, body):
-            staged.returned[owned.rel] = fact.sha256
+            staged.returned[owned.rel] = removal.file_keys(owned.rel, fact.sha256, body)
         else:
             yield owned, fact, body
     with recall_policy.held_pass(vault_root):
@@ -322,8 +322,8 @@ def _without_returned(vault_root: Path, conn: sqlite3.Connection, staged: Staged
         except OSError:
             continue
         sha256 = hashlib.sha256(body).hexdigest()
-        if removal.returned_file(conn, rel, sha256, None):
-            staged.returned[rel] = sha256
+        if removal.returned_file(conn, rel, sha256, body):
+            staged.returned[rel] = removal.file_keys(rel, sha256, body)
 
 
 def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revision: int) -> None:
@@ -1182,8 +1182,8 @@ def _install_rows(
         (revision, Origin.MIGRATION.value, why, now),
     )
     rederive.record_derived_from_files(conn, revision)
-    for rel, sha256 in staged.returned.items():
-        removal.note_returned(conn, sha256, rel)
+    for keys in staged.returned.values():
+        removal.note_returned(conn, keys)
     # Lineage is derived from the installed rows, so migration leaves it settled.
     sensitivity_lineage.rebuild(conn, root)
 
@@ -1200,7 +1200,7 @@ def _recheck_files(root: Path, source: sqlite3.Connection, staged: Staged) -> li
     changed, seen, pages = [], set(), []
     for owned, fact, _ in snapshot(root):
         seen.add(owned.rel)
-        if staged.returned.get(owned.rel) == fact.sha256:
+        if (removal.PAGE, fact.sha256) in staged.returned.get(owned.rel, ()):
             continue
         if stored.get(owned.rel) != fact.sha256:
             changed.append(owned.rel)

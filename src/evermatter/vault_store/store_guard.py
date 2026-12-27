@@ -178,7 +178,8 @@ REGISTRY: dict[str, Mapped | Excluded] = {
         "field_spans", "field_span_state", "timeline_points", "typed_encoding_mappings", "typed_field_epochs",
         "typed_value_formats", "version_effective", "version_identity", "version_source_bindings",
         "item_dates", "item_date_state",
-        removal=places.Empty("the owner's own Records, which stay as written, also one that cites the Source", keeps_name=True),
+        # The owner's own statements. A row that cites the Source stays as written, with its history.
+        removal=places.Stays(places.RECORDS),
     ),
 }
 

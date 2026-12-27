@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterable, Iterator
 from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from .. import held_fs, originals
-from . import projector, removal
+from . import projector, removal, removal_stays
 from .removal_work import Task, Unfinished
 
 if TYPE_CHECKING:
@@ -27,8 +28,10 @@ if TYPE_CHECKING:
 #: How long one check waits for a store that may be away. It runs outside the vault boundary.
 PROBE_SECONDS = 2.0
 
-#: Why a copy stays, for the reply: the store has no delete, its own collection deletes the copy, or the owner's choice.
-NO_DELETE, COLLECTED, GIVEN_UP = "no_delete", "collected", "given_up"
+#: Why a copy stays, for the reply.
+NO_DELETE = "Evermatter cannot delete in this store"
+COLLECTED = "the store deletes it once no backup names it"
+GIVEN_UP = "the owner gave this store up"
 
 
 def copies_named(fields: dict[str, Any], confirmed: dict[str, str]) -> list[list[str]]:
@@ -42,6 +45,30 @@ def copies_named(fields: dict[str, Any], confirmed: dict[str, str]) -> list[list
 def _listed(fields: dict[str, Any]) -> tuple[originals.StoredObject, ...]:
     first = originals.stored_reference(fields.get("stored_object"))
     return ((first,) if first else ()) + originals.replica_references(fields.get(originals.REPLICAS))
+
+
+def staying(root: Path, copies: Iterable[list[str]]) -> Iterator[removal_stays.Entry]:
+    """An entry for each of these copies that is in a store without a delete. A store that is away can have one."""
+    from .. import media_store
+
+    for copy in copies:
+        try:
+            why = _no_delete(root, copy[0], media_store.store_for(root, copy[0]))
+        except media_store.MediaStoreError:
+            continue
+        if why is not None:
+            yield _stays(copy, why)
+
+
+def _no_delete(root: Path, store: str, backend: object) -> str | None:
+    """Why a copy stays in ``store``, or None when the store deletes it for a removal."""
+    from .. import media_store
+
+    if getattr(backend, "delete", None) is not None:
+        return None
+    entry = originals.store_entry(media_store._settings(root), store)
+    # The collection of the store that serves eviction deletes a released name.
+    return NO_DELETE if entry is None or not entry.serves_eviction else COLLECTED
 
 
 def replicas(task: Task) -> None:
@@ -117,7 +144,6 @@ def _settle(task: Task, writer: CollectionWriter) -> None:
 
     def settled(work: dict[str, Any]) -> None:
         work.setdefault("versions", [list(copy) for copy in dict.fromkeys(found)])
-        work.setdefault("kept", [])
         del work["copies"]
 
     with writer.handle.transaction(collection_free=True) as tx:
@@ -139,15 +165,14 @@ def _delete(task: Task, store: str, name: str, digest: str) -> str | None:
         backend = media_store.store_for(task.root, store)
         if ledger is not None:
             _forget_damage(ledger, store, name)
-        if (delete := getattr(backend, "delete", None)) is not None:
-            delete(name)
-            return None
-        entry = originals.store_entry(media_store._settings(task.root), store)
-        if ledger is None or entry is None or not entry.serves_eviction:
-            return NO_DELETE
-        # The collection of the store that serves eviction deletes a released name.
-        media_store._release_name(ledger, name)
-        return COLLECTED
+        why = _no_delete(task.root, store, backend)
+        if why is None:
+            backend.delete(name)
+        elif why == COLLECTED:
+            if ledger is None:
+                return NO_DELETE
+            media_store._release_name(ledger, name)
+        return why
 
 
 def _shared(task: Task, ledger: MediaJobStore | None, store: str, name: str, digest: str) -> bool:
@@ -164,7 +189,7 @@ def _shared(task: Task, ledger: MediaJobStore | None, store: str, name: str, dig
                 raise Unfinished("a page that names a copy of the original cannot be read")
             if any((copy.store, copy.object) == (store, name) for copy in _listed(json.loads(fields))):
                 return True
-        filed = bool(removal.filed(conn, (digest,)))
+        filed = bool(removal.filing(conn, (digest,)))
     if filed and ledger is not None:
         # An offload of another filing takes a hold on the copy that it is going to list.
         with closing(ledger._connect(readonly=True)) as conn:
@@ -177,8 +202,13 @@ def _shared(task: Task, ledger: MediaJobStore | None, store: str, name: str, dig
 
 def _settled(work: dict[str, Any], copy: list[str], kept: str | None) -> None:
     work["versions"] = [other for other in work["versions"] if other != copy]
+    work["stays"] = [entry for entry in work["stays"] if entry["at"] != copy[:2]]
     if kept is not None:
-        work["kept"].append([*copy[:2], kept])
+        work["stays"].append(_stays(copy, kept))
+
+
+def _stays(copy: list[str], why: str) -> removal_stays.Entry:
+    return {"kind": removal_stays.REPLICA, "at": copy[:2], "of": copy[2], "why": why}
 
 
 def _forget_damage(ledger: MediaJobStore, store: str, name: str) -> None:
@@ -204,6 +234,6 @@ def give_up(task: Task, store: str) -> None:
     def change(work: dict[str, Any]) -> None:
         lost = [copy for copy in work["versions"] if copy[0] == store]
         work["versions"] = [copy for copy in work["versions"] if copy[0] != store]
-        work["kept"].extend([*copy[:2], GIVEN_UP] for copy in lost)
+        work["stays"].extend(_stays(copy, GIVEN_UP) for copy in lost)
 
     task.update(change)

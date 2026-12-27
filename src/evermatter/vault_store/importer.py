@@ -476,9 +476,11 @@ class Importer:
         return self._removals and disk is not None and facts.stored_sha256 is None and facts.intent is None
 
     @staticmethod
-    def _record_returned(writer: CollectionWriter, rel: str, sha256: str, report: ImportReport) -> None:
+    def _record_returned(
+        writer: CollectionWriter, rel: str, sha256: str, body: bytes | None, report: ImportReport
+    ) -> None:
         with writer.handle.transaction(collection_free=True) as tx:
-            removal.note_returned(tx, sha256, rel)
+            removal.note_returned(tx, removal.file_keys(rel, sha256, body))
         report.returned.append(rel)
 
     def _compact_name_advice(self) -> None:
@@ -1119,7 +1121,7 @@ class Importer:
         if self._may_have_returned(facts, disk) and removal.returned_file(
             writer.connection, rel, disk.sha256, disk.body
         ):
-            self._record_returned(writer, rel, disk.sha256, report)
+            self._record_returned(writer, rel, disk.sha256, disk.body, report)
             return
         if verdict is Verdict.OWN:
             report.unchanged += 1
@@ -1255,7 +1257,7 @@ class Importer:
         except write.StoreConflict:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
         except OpError as refusal:
-            self._not_owned(writer, rel, refusal, report, disk.sha256)
+            self._not_owned(writer, rel, refusal, report, disk)
         else:
             report.imported.append(rel)
 
@@ -1289,7 +1291,7 @@ class Importer:
         except write.StoreConflict:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, None, report)
         except OpError as refusal:
-            self._not_owned(writer, rel, refusal, report, disk.sha256)
+            self._not_owned(writer, rel, refusal, report, disk)
         else:
             report.imported.append(rel)
 
@@ -1315,11 +1317,11 @@ class Importer:
             report.removed.append(rel)
 
     def _not_owned(
-        self, writer: CollectionWriter, rel: str, refusal: OpError, report: ImportReport, sha256: str | None = None
+        self, writer: CollectionWriter, rel: str, refusal: OpError, report: ImportReport, disk: OnDisk | None = None
     ) -> None:
-        if isinstance(refusal, removal.SourceRemoved) and sha256 is not None:
+        if isinstance(refusal, removal.SourceRemoved) and disk is not None:
             # The removal came after this pass began, or the file took the place of another page.
-            self._record_returned(writer, rel, sha256, report)
+            self._record_returned(writer, rel, disk.sha256, disk.body, report)
             return
         if refusal.code != write.NOT_OWNED:
             raise refusal
@@ -1566,16 +1568,22 @@ class Importer:
             rowless_sha256 = disk.sha256
             stale = self._rowless.get(rel) != rowless_sha256
         if stale:
-            if self._removals and disk is not None and self._returned_bytes(rel, disk.sha256):
+            if self._removals and disk is not None and self._returned(rel, disk):
                 # The refresh below derives no row from it (``read.page_source``).
-                self._run(lambda writer: self._record_returned(writer, rel, disk.sha256, report))
+                self._run(lambda writer: self._record_returned(writer, rel, disk.sha256, self._body(rel), report))
             self._note_refresh(rel, rowless_sha256)
         else:
             report.unchanged += 1
 
-    def _returned_bytes(self, rel: str, sha256: str) -> bool:
+    def _returned(self, rel: str, disk: OnDisk) -> bool:
         with read.snapshot(self._root) as view:
-            return removal.returned_file(view.connection, rel, sha256, None)
+            return removal.returned_file(view.connection, rel, disk.sha256, self._body(rel))
+
+    def _body(self, rel: str) -> bytes | None:
+        try:
+            return vault.read_disk_bytes_without_pinning(self._root / rel)
+        except OSError:  # its next sweep reads it
+            return None
 
     def _note_refresh(self, rel: str, rowless_sha256: str | None = None) -> None:
         with self._refresh_lock:

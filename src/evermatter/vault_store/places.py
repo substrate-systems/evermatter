@@ -58,7 +58,7 @@ class Empty:
 
 @dataclass(frozen=True, slots=True)
 class Kept:
-    """A copy that removal does not write again, and how the owner deletes it.
+    """A copy that removal does not write again, and how the owner deletes it. Each removal lists it (`removal_stays`).
 
     The service makes a ``renewed`` copy again by itself, so one that is newer than the cleaning holds nothing.
     """
@@ -68,8 +68,20 @@ class Kept:
     renewed: bool = False
 
 
+#: The kind of `Stays` for the owner's own Records.
+RECORDS = "records"
+
+
+@dataclass(frozen=True, slots=True)
+class Stays:
+    """What the place says of the Source stays. Each removal puts it on its list as an entry of this kind
+    (`removal_stays`)."""
+
+    kind: str
+
+
 #: How a table is cleared. A file takes `Whole` in place of `Rows`.
-Table = Rows | Step | Empty
+Table = Rows | Step | Empty | Stays
 File = Whole | Step | Empty | Kept
 
 
@@ -151,13 +163,14 @@ class Work:
 STEPS: dict[str, Work] = {
     "mentions": Work("the activity log and the index pages", "removal_steps:mentions", keeps_name=True),
     "files": Work("the files in the vault folder", "removal_steps:files", after=("mentions",)),
+    "imports": Work("the copies in finished imports", "removal_steps:imports"),
     "exports": Work("the exports of held edits", "removal_steps:exports"),
     "saves": Work("the saves that wait", "removal_waiting:saves"),
     "uploads": Work("the uploads that wait", "removal_waiting:uploads"),
     "links": Work("the fetches of its link", "removal_waiting:links"),
-    "originals": Work("the stored originals", "removal_steps:originals"),
+    "originals": Work("the stored originals that no other Source keeps", "removal_steps:originals"),
     "media": Work("the previews, the faces and the transcription in progress", "removal_steps:media"),
-    "replicas": Work("the copies in media stores", "removal_replicas:replicas", after=("media",)),
+    "replicas": Work("the copies in media stores that can delete them", "removal_replicas:replicas", after=("media",)),
     "receipts": Work("the answers kept for a repeated request", "removal_steps:receipts"),
     "projections": Work("the copies that a sharing rule releases", "removal_steps:projections"),
     "embeddings": Work("the search by meaning", "removal_steps:embeddings", after=("mentions",)),

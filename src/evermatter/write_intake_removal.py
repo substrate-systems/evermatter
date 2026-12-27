@@ -90,14 +90,13 @@ def capture_digest(identity: object) -> str | None:
     return hashlib.sha256(json.dumps(valid, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def payload_of(rel: str, raw: bytes) -> str | None:
-    """The digest of the text or the original that a removed page holds, also for a retired copy or one in Trash."""
+def payload(rel: str, raw: bytes) -> duplicates.PagePayload | None:
+    """The text or the original that a removed page holds, also for a retired copy or one in Trash."""
     from .kbdir import managed_join
 
     if vault.in_append_only_tree(rel) is None:
         rel = managed_join(f"Sources/{rel.rpartition('/')[2]}")
-    payload = duplicates.derive_page_payload(rel, raw, retired=True)
-    return None if payload is None else payload.sha256
+    return duplicates.derive_page_payload(rel, raw, retired=True)
 
 
 def carries(vault_root: Path, row: Mapping[str, Any], removed: Removed) -> bool:

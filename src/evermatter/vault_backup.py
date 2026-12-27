@@ -1044,6 +1044,12 @@ def _has_snapshot(backup: dict[str, Any] | None) -> bool:
     return bool(backup) and (backup["state"] in (COMPLETE, PARTIAL) or bool(backup.get("ok_at")))
 
 
+def may_exist(vault: Path) -> bool:
+    """Whether a backup of this vault is configured, or its record shows an earlier one. It asks no repository."""
+    record = _read_record(vault)
+    return status(vault)["state"] != NOT_CONFIGURED or (record is not None and _has_snapshot(record.get("backup")))
+
+
 def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: threading.Event | None = None,
               wait: float = 0, waiting: Callable[[], None] | None = None) -> dict[str, Any]:
     """Run each due activity once, in one flight. `force` makes the backup due now. `wait` is how long to wait

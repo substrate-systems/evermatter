@@ -15,7 +15,6 @@ import json
 import logging
 import shutil
 import sqlite3
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -25,8 +24,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import sidecar_store, state_paths
-from . import places, projector, removal, state_registry
+from . import places, projector, removal, removal_stays, state_registry
 from .projector import Runner
+from .removal_stays import REMAINING, REMOVED, UNKNOWN, Place
 
 if TYPE_CHECKING:
     from ..collection_store.store_database import Connection
@@ -34,9 +34,6 @@ if TYPE_CHECKING:
     from .removal import Marker
 
 log = logging.getLogger(__name__)
-
-#: The states of a place (D7).
-REMOVED, REMAINING, UNKNOWN = "removed", "remaining", "unknown"
 
 POLL_SECONDS = 1.0
 #: A removal that waits is tried again after this long, and then after twice as long each time, up to the limit.
@@ -241,7 +238,7 @@ def advance(task: Task) -> bool:
         _clear_files(task, again=True)
         if any(state != REMOVED for name, (state, _) in task.marker.work["places"].items() if name != "replicas"):
             return False
-        task.update(_forget_names)
+        _settle(task)
     if not _done(task, "replicas"):
         return False
     task.update(lambda work: None, state=removal.REMOVED)
@@ -249,15 +246,29 @@ def advance(task: Task) -> bool:
     return True
 
 
-def _forget_names(work: dict[str, Any]) -> None:
-    for name in work.keys() - _KEPT_WORK:
-        del work[name]
-    work["cleaned"] = time.time()
+def _settle(task: Task) -> None:
+    """Look once more at what stays, and then forget each name of the Source. The text is out of every other place."""
+    work, now = task.marker.work, time.time()
+    with task.read() as conn:
+        view = removal_stays.View(task.root, conn, work["where"], task.marker.removed_at, None)
+        shared = list(removal_stays.shared(conn, (sha256 for _, sha256 in task.originals)))
+        copies = removal_stays.on_disk(task.root, work["contents"], {entry["at"] for entry in shared}, now)
+        stays = removal_stays.settled(view, work["stays"], [*shared, *copies])
+
+    def forget(work: dict[str, Any]) -> None:
+        # The owner can give up a media store at any time, which adds an entry.
+        work["stays"] = [*stays, *(entry for entry in work["stays"] if entry not in task.marker.work["stays"])]
+        for name in work.keys() - _KEPT_WORK:
+            del work[name]
+        work["cleaned"] = now
+
+    task.update(forget)
 
 
-#: What stays on the list of work at the end: states, the copies in media stores that could not be deleted, the memory
-#: ids of the pages that cite the Source, and when its text was cleaned out.
-_KEPT_WORK = {"places", "versions", "kept", "citing", "cleaned"}  # nosemgrep: ep-word-set -- keys of this module's own JSON
+#: What stays on the list of work at the end: states, what stays of the Source and in which folders it lay (digests),
+#: the copies that a media store has still to delete, the memory ids of the pages that cite the Source, and when its
+#: text was cleaned out.
+_KEPT_WORK = {"places", "versions", "stays", "where", "citing", "cleaned"}  # nosemgrep: ep-word-set -- keys of this module's own JSON
 
 
 def _done(task: Task, name: str) -> bool:
@@ -450,33 +461,14 @@ def _delete(task: Task, path: Path, how: places.Whole) -> None:
 # ----------------------------------------------------------------------------------------- what the reply reads
 
 
-#: Why a copy in a media store stays (``removal_replicas``).
-_KEPT_COPY = {
-    "no_delete": "Evermatter cannot delete in this store",
-    "collected": "the store deletes it once no backup names it",
-    "given_up": "the owner gave this store up",
-}
+def places_of(
+    root: Path, conn: Connection, marker: Marker, opened: Callable[[str], bool] | None = None,
+    closed: frozenset[str] | None = frozenset(),
+) -> list[Place]:
+    """Each place of a removal with its state, and each thing on its list that still stays, as a check finds it now.
 
-
-@dataclass(frozen=True, slots=True)
-class Place:
-    """One place in the reply: where, its state (D7), why it is not `removed`, and how the owner deletes a copy.
-
-    ``kept`` is a copy that removal leaves alone, and ``ends`` is when it ends by itself. The vault's backups copy a
-    place that is ``backed_up`` again and again.
+    ``opened`` and ``closed`` leave out what a closed folder holds (``removal_stays.View``).
     """
-
-    label: str
-    state: str
-    reason: str | None = None
-    delete: str | None = None
-    kept: bool = False
-    ends: float | None = None
-    backed_up: bool = False
-
-
-def places_of(root: Path, marker: Marker) -> list[Place]:
-    """Each place of a removal with its state, the kept copies included, as the state folder stands now."""
     results = marker.work["places"]
     by_label: dict[str, Place] = {}
 
@@ -491,46 +483,11 @@ def places_of(root: Path, marker: Marker) -> list[Place]:
     for key, entry in state_registry.STATE.items():
         if key in results:
             add(Place(entry.label, *results[key]))
-    for store, name, why in marker.work.get("kept", ()):
-        add(Place(f"the copy in the media store {store}", REMAINING, _KEPT_COPY[why], f"delete the object {name} there",
-                  kept=True))
-    for place in kept_copies(root, marker.removed_at, marker.work.get("cleaned")):
-        add(place)
     for relative in state_registry.unnamed(state_paths.vault_state_dir(root)):
         add(Place(relative, UNKNOWN, "this release has no entry for it"))
-    return list(by_label.values())
-
-
-def kept_copies(root: Path, removed_at: float, cleaned: float | None = None) -> Iterator[Place]:
-    """The copies on this machine that removal leaves alone, as the registries say and the disk stands now."""
-    from .. import reserved_paths
-
-    directory = state_paths.vault_state_dir(root)
-    backed_up = {descriptor.id for descriptor in reserved_paths.non_rebuildable_state_descriptors()}
-
-    def place(entry: places.Files, how: places.Kept, *, held: bool = False) -> Place:
-        return Place(entry.label, REMAINING, how.reason, how.delete, kept=True, backed_up=held)
-
-    for key, path in found(directory):
-        entry = state_registry.STATE[key]
-        if isinstance(entry, places.Files) and isinstance(how := entry.removal, places.Kept):
-            if how.renewed and cleaned is not None and not _older(path, cleaned):
-                continue
-            relative = path.relative_to(directory).as_posix()
-            yield place(entry, how, held=reserved_paths.classify_logical(relative).descriptor_id in backed_up)
-    for pattern, entry in state_registry.TEMPORARY.items():
-        if isinstance(how := entry.removal, places.Kept) and any(
-            _older(path, removed_at) for path in Path(tempfile.gettempdir()).glob(pattern)
-        ):
-            yield place(entry, how)
-
-
-def _older(path: Path, moment: float) -> bool:
-    """Whether the file was there at that moment. One made later cannot hold what was removed."""
-    try:
-        return path.lstat().st_mtime < moment
-    except OSError:
-        return False
+    view = removal_stays.View(
+        root, conn, marker.work["where"], marker.removed_at, marker.work.get("cleaned"), opened, closed)
+    return [*by_label.values(), *removal_stays.look(view, marker.work["stays"])]
 
 
 def names_kept() -> list[str]:
@@ -538,6 +495,6 @@ def names_kept() -> list[str]:
     kept = dict.fromkeys(work.label for work in places.STEPS.values() if work.keeps_name)
     for entry in (*state_registry.STATE.values(), *state_registry.SERVICE.values(), *state_registry.LOGS.values()):
         hows = entry.tables.values() if isinstance(entry, places.Database) else (entry.removal,)
-        if any(isinstance(how, places.Empty) and how.keeps_name for how in hows):
+        if any(isinstance(how, places.Stays) or isinstance(how, places.Empty) and how.keeps_name for how in hows):
             kept[entry.label] = None
     return list(kept)

@@ -24,8 +24,8 @@ from urllib.parse import quote
 from . import access, artifact_recovery, memory_refs, upload_tokens, write_intake_settle
 from .cli_ops import OpError
 from .governance import trusted_views
-from .vault_store import removal, removal_set, removal_work
-from .vault_store.removal_work import REMAINING, REMOVED, UNKNOWN, Place
+from .vault_store import removal, removal_set, removal_stays, removal_work
+from .vault_store.removal_stays import REMAINING, REMOVED, UNKNOWN, Place
 
 #: What the link's signature covers besides the Source. A token made for another use never opens the page.
 _LINK_SCOPE = "source-removal"
@@ -44,7 +44,6 @@ SHOWN = 10
 #: The code of a refusal after which the page shows the list again.
 CHANGED = removal.CODE_CHANGED
 _LINK_HINT = "Ask your assistant for a new link."
-_DAY = 86400.0
 
 
 def unavailable(root: Path) -> OpError | None:
@@ -76,7 +75,7 @@ def gone(root: Path, named: str) -> OpError | None:
     if not _owner_asks():
         return None
     with removal.reader(root) as conn:
-        marker = None if conn is None else removal.find(conn, named)
+        marker = None if conn is None else _find(root, conn, named)
     return None if marker is None else OpError(
         removal.CODE_REMOVED, f"This Source was removed on {_day(marker.removed_at)}.",
         "Call `sources.remove` with the same reference to see what is left of it.",
@@ -95,15 +94,14 @@ def prepare(root: Path, named: str) -> dict[str, Any]:
     path = named if _identity(named) is not None else _path(root, named)
     with removal.reader(root) as conn:
         assert conn is not None
-        try:
-            found = removal_set.read(root, conn, path, opened=_open_places(root))
-        except KeyError:
-            marker = removal.find(conn, named)
-            if marker is None:
+        # A question about a removal that was confirmed looks at the marker alone. The set reads every page of the vault.
+        marker = None if _stored(conn, path) else _find(root, conn, named)
+        if marker is None:
+            try:
+                return _prepared(root, conn, removal_set.read(root, conn, path, opened=_open_places(root)))
+            except KeyError:
                 raise OpError("NOT_FOUND", f"Nothing was removed: no Source has the name {named!r}.",
                               "Pass the reference or the path of the Source that the owner means.") from None
-        else:
-            return _prepared(root, conn, found)
     return _progress(root, marker)
 
 
@@ -111,7 +109,9 @@ def _prepared(root: Path, conn: Connection, found: removal_set.SourceSet) -> dic
     link = _link(found.confirmed.reference)
     opened = _open_places(root)
     notice = NOTICE if opened is None else f"{_CLOSED_PLAN} {NOTICE}"
-    plan = {name: bounded(entries) for name, (_, entries) in _plan(root, conn, found, opened).items()}
+    survey = removal_stays.survey(root, conn, found.confirmed)
+    stays = _stays(root, conn, found, survey, opened)
+    plan = {name: bounded(entries) for name, (_, entries) in _plan(conn, found, survey, stays, opened).items()}
     pages, files = (plan[name]["total"] for name in ("pages_that_go", "files_that_go"))
     return {
         "user_summary": (
@@ -127,8 +127,24 @@ def _prepared(root: Path, conn: Connection, found: removal_set.SourceSet) -> dic
     }
 
 
+def _stays(
+    root: Path, conn: Connection, found: removal_set.SourceSet, survey: removal_stays.Survey,
+    opened: Callable[[str], bool] | None = None,
+) -> list[str]:
+    """What the plan and the page say of each thing that will stay, from the list that the commit writes."""
+    now = time.time()
+    view = removal_stays.View(
+        root, conn, survey.where, now, now, opened, frozenset() if opened is None else removal_stays.closed_now(root),
+        names={sha256: path for path, sha256 in survey.files if opened is None or opened(path)},
+        going=frozenset((*survey.identities, *found.confirmed.originals)),
+    )
+    return [f"{place.label} ({_end(place)}): {place.reason}." + (f" To delete it: {place.delete}." if place.delete else "")
+            for place in removal_stays.look(view, (*survey.store, *survey.disk))]
+
+
 def _plan(
-    root: Path, conn: Connection, found: removal_set.SourceSet, opened: Callable[[str], bool] | None = None
+    conn: Connection, found: removal_set.SourceSet, survey: removal_stays.Survey, stays: list[str],
+    opened: Callable[[str], bool] | None = None,
 ) -> dict[str, tuple[str, list[str]]]:
     """What goes and what stays, for the operation's reply and for the page: a heading and the entries of each list.
 
@@ -151,14 +167,13 @@ def _plan(
     pages = [found.page, *sorted({*confirmed.pages, *confirmed.parts} - {found.page})]
     return {
         "pages_that_go": ("Pages that go", pages),
-        "files_that_go": ("Files that go", [path for path in confirmed.originals if path not in found.shared]),
-        "files_that_stay": ("Files whose content stays, because another Source keeps the same file", [
-            f"{path} (its content stays with {other})" for path, other in sorted(found.shared.items())]),
+        "files_that_go": ("Files that go", [
+            *(path for path in confirmed.originals if path not in found.shared),
+            *(path for path in survey.staged if opened is None or opened(path))]),
         "pages_that_lose_copied_text": ("Pages that stay and lose the text that they copied", [
             put.rel for put in confirmed.rewrites]),
         "cited_by": ("Pages that cite it. They stay, and may still quote it", citing),
-        "copies_that_stay": ("Copies that stay", [
-            f"{place.label} ({_end(place)}): {place.reason}. {place.delete}" for place in _kept(root, time.time())]),
+        "what_stays": ("What stays, or can still hold a copy", stays),
     }
 
 
@@ -224,20 +239,22 @@ def _review(root: Path, reference: str) -> Review:
     with removal.reader(root) as conn:
         if conn is None:
             raise _stale("the vault is not in store mode")
-        try:
-            found = removal_set.read(root, conn, reference, opened=_open_places(root))
-        except KeyError:
-            marker = removal.find(conn, reference)
-        else:
-            plan = _plan(root, conn, found)
+        marker = None if _stored(conn, reference) else _find(root, conn, reference)
+        if marker is None:
+            try:
+                found = removal_set.read(root, conn, reference, opened=_open_places(root))
+            except KeyError:
+                raise _stale("this Source is not there") from None
+            survey = removal_stays.survey(root, conn, found.confirmed)
+            plan = _plan(conn, found, survey, _stays(root, conn, found, survey))
             return Review(
                 "Remove this Source?", f"“{found.title}” goes for good. This cannot be undone. {NOTICE}",
                 [(heading, bounded(entries)) for heading, entries in plan.values() if entries],
                 [Option("Remove this Source", lambda: _remove(root, reference, found))],
-                _digest(found),
+                _digest(found, survey),
             )
-    if marker is None or not (choices := _choices(root, marker, _returned(root, marker))):
-        raise _stale("this Source was already removed" if marker else "this Source is not there")
+    if not (choices := _choices(root, marker, _returned(root, marker))):
+        raise _stale("this Source was already removed")
     return Review(
         "What should happen to these copies?", f"The Source was removed on {_day(marker.removed_at)}. {NOTICE}", [],
         choices, removal.digest(json.dumps([[option.label, option.about] for option in choices])),
@@ -290,11 +307,14 @@ def _returned(root: Path, marker: removal.Marker) -> list[removal.Returned]:
     return removal.returned_files(root) if marker.returned else []
 
 
-def _digest(found: removal_set.SourceSet) -> str:
-    # The shared files too: when the other Source has gone by now, a file that the page showed as staying would go.
+def _digest(found: removal_set.SourceSet, survey: removal_stays.Survey) -> str:
+    # What stays too: when the other Source has gone by now, a file that the page showed as staying would go. The other
+    # copies on this machine come and go with its work and say nothing about this Source, so they do not count.
     pages, originals, rewrites = found.confirmed.content()
+    staged = [entry for entry in survey.disk if entry["kind"] == removal_stays.STAGED]
     return removal.digest(json.dumps([
         pages, originals, {rel: hashlib.sha256(body).hexdigest() for rel, body in rewrites.items()}, found.shared,
+        survey.store, staged, survey.staged,
     ], sort_keys=True))
 
 
@@ -306,7 +326,10 @@ def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
     opened = _open_places(root)
     notice = NOTICE if opened is None else f"{_CLOSED_PROGRESS} {NOTICE}"
     returned = [file for file in _returned(root, marker) if opened is None or opened(file.path)]
-    places = [*removal_work.places_of(root, marker), *_backups(root, marker.removed_at, marker.work.get("cleaned"))]
+    closed = removal_stays.closed_now(root)
+    with removal.reader(root) as conn:
+        assert conn is not None
+        places = removal_work.places_of(root, conn, marker, opened, closed)
     places += [Place(f"the file {file.path}", REMAINING, "a file of a removed Source came back",
                      "open the link to delete it or to keep it as a new Source") for file in returned]
     if marker.state != removal.REMOVED and all(place.kept or place.state == REMOVED for place in places):
@@ -319,9 +342,10 @@ def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
         # Nothing tells where a page without a reference is, so its count could be that of a closed folder.
         cited_by = {**bounded(citing), "without_a_reference": identities.count("") if opened is None else None}
     reply = {
-        "user_summary": f"{_first_sentence(left)} {notice}",
-        # "removed" alone would tell an agent that no copy is left.
-        "state": "cleaning" if marker.state != removal.REMOVED else "copies_remain" if left else "removed",
+        "user_summary": f"{_first_sentence(left, everywhere=opened is None)} {notice}",
+        # "removed" alone would tell an agent that no copy is left anywhere.
+        "state": "cleaning" if marker.state != removal.REMOVED else "copies_remain" if left else (
+            "removed" if opened is None else "removed_outside_closed_folders"),
         "removed_at": _moment(marker.removed_at),
         "left": [_shown(place) for place in left],
         "name_stays": {
@@ -334,71 +358,41 @@ def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
             "places_checked": {place.label: place.state for place in places}, "removal_revision": marker.revision,
         },
     }
-    if marker.reference is not None and _choices(root, marker, returned):
+    # The link names the Source by its page, which a folder can have closed since.
+    if marker.reference is not None and _choices(root, marker, returned) and removal_stays.seen(
+            marker.work["where"], removal.reference_digests(marker.reference), closed):
         link = _link(marker.reference)
         reply["confirm"] = link
         reply["for_the_person"] = f"Open this link, sign in and choose what happens to the copies: {link['url']}"
     return reply
 
 
-def _first_sentence(left: list[Place]) -> str:
+def _first_sentence(left: list[Place], *, everywhere: bool) -> str:
     """The sentence that the agent can repeat. It names each place that still holds the Source, or that nobody could
-    check."""
+    check. Without ``everywhere``, the reply leaves closed folders out, so it cannot speak for them."""
     if not left:
-        return "The Source is removed."
+        return "The Source is removed." if everywhere else (
+            "Outside the folders that the access file closes, the Source is removed.")
     by_end: dict[str, list[str]] = {}
     for place in left:
         by_end.setdefault(_end(place), []).append(place.label)
     named = "; ".join(f"{', '.join(labels)} ({end})" for end, labels in by_end.items())
-    if all(place.kept and place.state == REMAINING for place in left):
-        return f"The Source is removed from Evermatter, and copies remain in these places: {named}."
+    if all(place.kept for place in left):
+        return f"The Source is removed from Evermatter, but these places keep some of it or can still hold a copy: {named}."
     return f"The Source is gone from reading and search, but these places still hold it or could not be checked: {named}."
 
 
 def _end(place: Place) -> str:
+    if place.ends is not None:
+        return place.ends
     if place.state == UNKNOWN:
         return "could not be checked"
-    if place.ends is not None:
-        return f"until {_day(place.ends)} at the latest"
     return "no end date" if place.kept else "end date not known yet"
 
 
 def _shown(place: Place) -> dict[str, Any]:
     shown = {"place": place.label, "state": place.state, "ends": _end(place), "reason": place.reason}
     return {**shown, "to_delete_it": place.delete} if place.delete else shown
-
-
-def _kept(root: Path, now: float) -> list[Place]:
-    """The copies that stay when the Source is removed and its text cleaned ``now``."""
-    return [*removal_work.kept_copies(root, now), *_backups(root, now, now)]
-
-
-def _backups(root: Path, removed_at: float, cleaned: float | None) -> list[Place]:
-    """The vault's own backups, with the latest date that their keep rules allow.
-
-    A backup made before the end of the cleaning still holds the text, so the date counts from that end.
-    """
-    from . import vault_backup
-
-    label = "the backups of this vault"
-    restores = "restoring one brings the Source back until that backup ends"
-    status = vault_backup.status(root)
-    if status["state"] == vault_backup.NOT_CONFIGURED:
-        return []
-    if status["state"] != vault_backup.CONFIGURED:
-        return [Place(label, UNKNOWN, status["message"], "repair the backup configuration and ask again")]
-    place = Place(label, REMAINING, restores, "delete the older backups with the backup tool", kept=True)
-    if cleaned is None:
-        return [replace(place, kept=False, reason=f"a backup made during the cleaning holds it too, and {restores}")]
-    copied = [copy.label for copy in removal_work.kept_copies(root, removed_at, cleaned) if copy.backed_up]
-    if copied:
-        # Each new backup takes the copy along, so no date can be given until the owner has deleted it.
-        copied = " and ".join(dict.fromkeys(copied))
-        return [replace(place, reason=f"each new backup copies {copied}, and {restores}", delete=f"first delete {copied}")]
-    config = vault_backup.load_config(Path(root).resolve())
-    assert config is not None
-    ends = cleaned + _DAY * vault_backup.longest_kept_days(config)
-    return [replace(place, ends=ends)] if ends > time.time() else []
 
 
 # -------------------------------------------------------------------------------------------------------------- helpers
@@ -460,6 +454,19 @@ def _opened(root: Path, link: str) -> str:
 
 def _stale(why: str) -> OpError:
     return OpError("CONFIRM_LINK_STALE", f"Nothing was removed: {why}.", _LINK_HINT)
+
+
+def _find(root: Path, conn: Connection, named: str) -> removal.Marker | None:
+    """The removal of what ``named`` led to. A page that lay in a closed folder is no answer for any caller."""
+    return removal.find(conn, named, closed=removal_stays.closed_now(root))
+
+
+def _stored(conn: Connection, named: str) -> bool:
+    """Whether a page of the store has this reference or path now."""
+    if (identity := _identity(named)) is None:
+        return conn.execute(f"SELECT 1 FROM {trusted_views.source(conn, 'store_pages')} WHERE path = ?",  # noqa: S608
+                            (named,)).fetchone() is not None
+    return bool(_paths(conn, (identity,)))
 
 
 def _marker(root: Path, reference: str) -> removal.Marker:

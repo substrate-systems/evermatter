@@ -169,9 +169,10 @@ def test_an_unfinished_governed_deletion_refuses_the_removal(source, writer, mon
     (SOURCE, SOURCE_TEXT),
     ("Knowledge Base/Notes/Moved elsewhere.md", SOURCE_TEXT),
     (SOURCE.replace("tidal-notes", "Tidal-Notes"), SOURCE_TEXT + b"\nEdited since.\n"),
+    ("Knowledge Base/Notes/Moved elsewhere.md", SOURCE_TEXT + b"\nEdited since.\n"),
 ])
 def test_an_outside_copy_of_a_removed_page_is_refused(source, writer, rel, raw):  # noqa: F811
-    """Defect: a sync tool brings the page back, under a new name or in other letters, and the store adopts it."""
+    """Defect: a sync tool brings the page back, under a new name, in other letters or edited, and the store adopts it."""
     removal.remove(source, confirmed())
     for origin in (write.Origin.OUTSIDE_EDITOR, write.Origin.MIGRATION):
         with pytest.raises(removal.SourceRemoved):
@@ -186,6 +187,31 @@ def test_another_file_at_the_removed_path_is_an_ordinary_page(source, writer):  
     other = b"---\ntitle: Tidal notes\ntype: note\n---\n# Tidal notes\n\nMy own words.\n"
     save(writer, (SOURCE, other), origin=write.Origin.OUTSIDE_EDITOR)
     assert store_rows(source, "SELECT body FROM store_pages WHERE path = ?", SOURCE) == [(other,)]
+
+
+@pytest.mark.parametrize("rel", [SOURCE, "Knowledge Base/Sources/Articles/saved-again.md"])
+def test_the_same_thing_with_a_new_reference_goes_in_from_every_door(source, writer, importing, rel):  # noqa: F811
+    """Defect: the match by the old reference also refuses what the owner saved again on purpose, which has its own."""
+    project(source, writer)
+    removal.remove(source, confirmed())
+    project(source, writer)
+    again = SOURCE_TEXT.replace(ID.encode(), b"0d9f4f5e-5d0e-4c39-8d7c-3a1c4c1f2a77")
+    on_disk(source, rel, again)
+    report = importing.sweep()
+    assert (report.returned, report.imported) == ([], [rel])
+    save(writer, (rel, again + b"\nA line of my own.\n"))
+    assert store_rows(source, "SELECT exomem_id FROM identities WHERE path = ?", rel) == [
+        ("0d9f4f5e-5d0e-4c39-8d7c-3a1c4c1f2a77",)]
+
+
+def test_a_page_that_the_store_holds_can_still_be_edited(source, writer):  # noqa: F811
+    """Defect: a page copied the Source's reference before the removal, and each later edit of it counts as a return."""
+    copy = SOURCE_TEXT + b"\nMy copy.\n"
+    save(writer, ("Knowledge Base/Notes/My copy.md", copy))
+    removal.remove(source, confirmed())
+    save(writer, ("Knowledge Base/Notes/My copy.md", copy + b"\nEdited.\n"), origin=write.Origin.OUTSIDE_EDITOR)
+    assert store_rows(source, "SELECT body FROM store_pages WHERE path = 'Knowledge Base/Notes/My copy.md'") == [
+        (copy + b"\nEdited.\n",)]
 
 
 @pytest.mark.parametrize("change", [
@@ -239,6 +265,8 @@ def indexed(source, rel):
     (SOURCE.replace("tidal-notes", "Tidal-Notes"), SOURCE_TEXT + b"\nEdited since.\n"),
     (ORIGINAL, PDF),
     ("Outside/Tidal notes.md", SOURCE_TEXT),
+    ("Knowledge Base/Notes/Moved elsewhere.md", SOURCE_TEXT + b"\nEdited since.\n"),
+    ("Outside/Moved elsewhere.md", SOURCE_TEXT + b"\nEdited since.\n"),
 ])
 def test_a_file_that_returns_is_reported_and_not_adopted(source, writer, importing, rel, raw):  # noqa: F811
     """Defect: a sync tool brings the file back and the sweep imports it, makes it searchable, writes a page for an
@@ -284,6 +312,24 @@ def test_the_owner_deletes_a_returned_file_only_as_it_was_shown(source, writer, 
     assert not removal.markers(writer.connection)[0].returned
 
 
+def test_a_returned_file_outside_the_pages_can_be_kept_too(source, writer, importing):  # noqa: F811
+    """Defect: the kept file still carries the old reference, so the next sweep reports it again, for ever."""
+    project(source, writer)
+    removal.remove(source, confirmed())
+    project(source, writer)
+    rel = "Outside/Moved elsewhere.md"
+    on_disk(source, rel, SOURCE_TEXT + b"\nEdited since.\n")
+    importing.sweep()
+
+    removal.keep_returned(source, removal.returned_files(source)[0])
+
+    kept = (source / rel).read_bytes()
+    assert ID.encode() not in kept and b"Edited since." in kept
+    assert removal.returned_files(source) == []
+    assert importing.sweep().returned == []
+    assert not removal.markers(writer.connection)[0].returned
+
+
 def test_a_returned_file_kept_as_new_gets_its_own_identity(source, writer, importing):  # noqa: F811
     """Defect: the kept file takes the removed Source's identity, so an old reference opens it as if nothing happened."""
     project(source, writer)
@@ -301,6 +347,17 @@ def test_a_returned_file_kept_as_new_gets_its_own_identity(source, writer, impor
     assert removal.find(writer.connection, f"evermatter://memory/{ID}") is not None
     assert removal.returned_files(source) == []
     assert importing.sweep().returned == []
+
+
+@pytest.mark.parametrize("identity", [ID, "0d9f4f5e-5d0e-4c39-8d7c-3a1c4c1f2a77"])
+def test_a_held_edit_of_a_removed_page_is_told_by_its_reference(source, writer, identity):  # noqa: F811
+    """Defect: the hold of an outside edit asks only for the path or the bytes, so a moved and edited copy is held."""
+    removal.remove(source, confirmed())
+    rel, raw = "Knowledge Base/Notes/Moved elsewhere.md", SOURCE_TEXT.replace(ID.encode(), identity.encode()) + b"\nMine.\n"
+    with writer.handle.transaction(collection_free=True) as tx:
+        projector.record_held(tx, rel, projector.HELD_EDIT, None, None, sha(raw), raw)
+    assert [path for (path,) in store_rows(source, "SELECT path FROM store_held")] == ([] if identity == ID else [rel])
+    assert removal.markers(writer.connection)[0].returned == (identity == ID)
 
 
 def test_an_outside_edit_of_a_removed_page_is_not_held(source, writer):  # noqa: F811
@@ -332,7 +389,11 @@ def test_a_removal_holds_through_file_mode_and_the_next_migration(stored, tmp_pa
     assert rollback_apply(stored, tmp_path / "export") == 0, capsys.readouterr().err
     assert not (stored / SOURCE).exists()
 
-    copies = {SOURCE: SOURCE_TEXT, "Knowledge Base/Notes/Copied.pdf": PDF, "Outside/Tidal notes.md": SOURCE_TEXT}
+    edited = SOURCE_TEXT + b"\nEdited since.\n"
+    copies = {
+        SOURCE: SOURCE_TEXT, "Knowledge Base/Notes/Copied.pdf": PDF, "Outside/Tidal notes.md": SOURCE_TEXT,
+        "Knowledge Base/Notes/Moved elsewhere.md": edited, "Outside/Moved elsewhere.md": edited,
+    }
     for rel, raw in copies.items():
         on_disk(stored, rel, raw)
     build_indexes(stored)

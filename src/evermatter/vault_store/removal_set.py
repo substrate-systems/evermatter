@@ -288,7 +288,8 @@ def _target(vault: _Vault, named: str, opened: Callable[[str], bool] | None) -> 
     # A copy in the Trash carries the same id. The page that is in use stands for the Source.
     page = min((vault.pages[path] for path in paths), key=lambda page: (page.trashed, page.path))
     if (owner := extraction_parts.source_page_for(Path(page.path))) is not None:
-        raise NotASource("this page is one part of a longer Source", f"Name the Source itself: {owner.as_posix()}")
+        where = f": {owner.as_posix()}" if opened is None or opened(owner.as_posix()) else "."
+        raise NotASource("this page is one part of a longer Source", f"Name the Source itself{where}")
     if page.path not in vault.raw:
         raise NotASource("this page is not a saved Source", "Delete any other page in the ordinary way.")
     if page.identity is None:
@@ -429,7 +430,7 @@ def _originals(vault: _Vault, members: set[str]) -> tuple[dict[str, str], dict[s
                 files[original] = rows[original]
         elif binding is not None and (in_trash or not vault.pages[path].trashed):
             if (vault.root / original).is_file():
-                raise OpError("REMOVAL_NOT_READY", f"the store has not recorded {original} yet",
+                raise OpError("REMOVAL_NOT_READY", "the store has not recorded one of its files yet",
                               "Nothing was removed. Ask again in a minute.")
             files[original] = binding.sha256
     wanted = {bindings[path].sha256 for path in members if path in bindings}
