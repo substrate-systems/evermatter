@@ -162,7 +162,7 @@ class WireTool:
                 if value is None or key in route.when or key in route.derived or (decides and key in _RELATION_DECISION):
                     continue
                 if key in route.inverse:
-                    wire[route.inverse[key]] = value
+                    wire[route.inverse[key]] = _spelled_links(value) if key == "relations" else value
                 # A leaf field that `spelled` renames under the bag shares its name with another wire field.
                 elif key in self.model.model_fields and key != route.bag and key not in route.spelled:
                     wire[key] = value
@@ -235,6 +235,11 @@ def _links(links: list[dict[str, Any]] | None) -> list[dict[str, str]] | None:
     return None if links is None else [
         {"kind": link["relation"], "target": link["page"]} for link in links
     ]
+
+
+def _spelled_links(links: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """`_links` read back."""
+    return [{"relation": link.get("kind"), "page": link.get("target")} for link in links]
 
 
 # --- Shared field types ---------------------------------------------------------------------
@@ -869,7 +874,7 @@ def _spell_claim_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         if key in _CLAIM_INVERSE:
             wire[_CLAIM_INVERSE[key]] = value
         elif key == "relations":
-            wire["links"] = [{"relation": link.get("kind"), "page": link.get("target")} for link in value]
+            wire["links"] = _spelled_links(value)
         elif key == "validate_only":
             if value:
                 wire["preview"] = True
