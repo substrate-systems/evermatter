@@ -752,17 +752,14 @@ def test_the_header_of_a_collections_page_leaves_the_workers_receipt(service, be
     ask = {"page": beside_a_collection["asked for"], "options": {"frontmatter_only": True}}
     header = lambda: service.post_mcp("read_page", ask, service.owner)  # noqa: E731
 
-    def left() -> list[list[dict]]:
-        receipts = receipt_count(service)
-        replies.append(in_time(service, lambda: answered(header)))
-        return released(service)[receipts:]
-
-    replies: list[tuple] = []
     service.running(**ON)
-    by_the_door = left()
-    service.running()
-    by_the_worker = left()
-    (through_the_door, way), (alone, _) = replies
+    receipts = receipt_count(service)
+    through_the_door, way = in_time(service, lambda: answered(header))
+    by_the_door = released(service)[receipts:]
+    service.running()  # the worker alone: there is no door to ask for the way that a read went
+    receipts = receipt_count(service)
+    alone = answered(header)
+    by_the_worker = released(service)[receipts:]
     assert way == "served" and through_the_door == alone
     assert by_the_door and by_the_door[-1] == by_the_worker[-1] and '"ref"' in json.dumps(by_the_door)
     service.running(**SHADOW)
