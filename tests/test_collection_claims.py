@@ -1878,6 +1878,23 @@ def test_collection_coverage_reports_unreflected_and_inventory_count(tmp_path: P
     assert row["unreflected"] == 1
 
 
+def test_coverage_still_routes_an_observation_with_a_scalar_tag(tmp_path: Path) -> None:
+    _write_manifest(tmp_path, claims=ACCOUNT_CLAIMS)
+    path, ref = _write_observation(tmp_path)
+    now = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
+    due_state.reconcile(tmp_path, now=now)
+    projection = due_state.load(tmp_path)
+    (entry,) = projection["categories"]["unreflected_observations"][path]["open"]
+    # A scalar tag still matches its declaration even though the batch expects a list.
+    entry["component"]["facets"]["tags"] = "subscriptions"
+    due_state.save(tmp_path, projection)
+
+    coverage = due_state.collection_observation_coverage(
+        tmp_path, MANIFEST_PATH, authorize_path=lambda _: True, now=now
+    )
+    assert coverage["unreflected"] == [ref]
+
+
 def test_collection_coverage_lists_recent_observation_as_pending(tmp_path: Path) -> None:
     from evermatter import temporal
 

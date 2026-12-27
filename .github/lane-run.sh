@@ -1,0 +1,7 @@
+cd "$W"
+export RUNNER_TEMP=${RUNNER_TEMP:-$T}; export GITHUB_PATH=${GITHUB_PATH:-$T/path}; bash scripts/ci-install-age.sh >/dev/null 2>&1; export PATH="$RUNNER_TEMP/age:$PATH"
+bash scripts/ci-install-restic.sh >/dev/null 2>&1; export PATH="$RUNNER_TEMP/restic:$PATH"
+export EVERMATTER_DISABLE_WARMUP=1 EVERMATTER_DISABLE_EMBEDDINGS=1 EVERMATTER_DISABLE_MEDIA_EXTRACTION=1 EVERMATTER_DISABLE_CLIP=1
+python -m pytest -q -n 4 --dist worksteal --timeout 600 --basetemp /tmp/nv tests/test_vault_store_availability.py tests/test_vault_store_default_migration.py tests/test_managed_service_e2e.py tests/test_service_manager.py tests/test_service_upgrade.py tests/test_service_installers.py tests/test_init.py tests/test_init_root.py tests/test_setup_wizard.py tests/test_remote_setup_wizard.py tests/test_unattended_install.py tests/test_unattended_recovery.py tests/test_install_parity.py tests/test_doctor.py tests/test_cell_store.py tests/test_cell_store_collections.py tests/test_cell_store_backup.py tests/test_cell_backup.py tests/test_vault_store_migration.py tests/test_cli_fence_store_pages.py tests/test_collection_store_migration.py tests/test_user_notes.py tests/test_plan_items_in_recall.py tests/test_upgrade_guard.py tests/test_managed_install_rehearsal.py tests/test_vault_store_import_release.py > $T/run.log 2>&1; R=$?
+grep -E '^FAILED|^ERROR|^E  | passed| failed' $T/run.log | cut -c1-300 | tail -60
+echo "== captured text of failures"; grep -A25 "Captured std" $T/run.log | cut -c1-400 | head -120; exit $R
