@@ -43,6 +43,9 @@ def short_deadline(monkeypatch: pytest.MonkeyPatch):
     request_budget.reset_resolution_cache()
 
 
+_warmed: list[bool] = []
+
+
 @pytest.fixture
 def mcp(vault: Path, monkeypatch: pytest.MonkeyPatch):
     # The server first: it takes over the graph rebuild that a seeded vault starts.
@@ -52,6 +55,20 @@ def mcp(vault: Path, monkeypatch: pytest.MonkeyPatch):
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
+    if not _warmed:
+        # The first recall of a process loads much code. Within a short deadline it may never reach the step under test.
+        async def warm() -> None:
+            async with Client(built) as client:
+                await _recall(client)
+
+        with monkeypatch.context() as patch:
+            patch.setenv(request_budget.BUDGET_ENV_VAR, "60")
+            request_budget.reset_resolution_cache()
+            asyncio.run(warm())
+        request_budget.reset_resolution_cache()
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{served_context.sidecar_path(vault)}{suffix}").unlink(missing_ok=True)
+        _warmed.append(True)
     return built
 
 
