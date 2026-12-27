@@ -32,7 +32,7 @@ A dated item adds `window_start` and `window_end` to a list that lacks them. The
 
 ## Risks
 
-- **An empty list that nobody uses.** It is one small file. The agenda does not show it. The recall map and a search name it before it holds an item, which also tells the assistant where a plan goes.
+- **An empty list that nobody uses.** It is one small file. Once the store holds the list, the agenda names it among its plans, with no items. The recall map and a search name it too, which also tells the assistant where a plan goes.
 - **A second list.** A person who creates another list has two. An add must then name its list, as today.
 - **A later move to the store.** A new memory of plain files now holds a collection. So a dry run of that move says `blocked` where no writer coordinator is configured, as it does today for each memory with a list.
 - **Code that expects a new memory without collections.** The tests that create a memory show it.
