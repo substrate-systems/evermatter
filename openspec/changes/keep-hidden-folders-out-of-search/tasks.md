@@ -9,8 +9,12 @@
 - [x] 1.5 Say in the reply to a save or a move that succeeds in a hidden folder that search leaves the page out. Verify the save in both modes and the move in file mode, and that a page in an ordinary folder does not carry the sentence.
 - [x] 1.6 Stop the file-mode watcher from sending a media file in a hidden folder to media processing, and name the exception in the requirement on media events. Verify in file mode that an event for a recording in one queues no media work.
 - [x] 1.7 Add the user note.
-- [x] 1.8 Verify that audit fixes, reconciliation and media and artifact backfills leave hidden files intact in both modes.
-- [x] 1.9 Verify that file-mode moves can recover hidden pages and search works with a dot-named managed folder.
+- [x] 1.8 Verify that audit fixes, reconciliation and media and artifact backfills leave hidden files intact in both modes, and that eviction leaves a hidden original on the disk.
+- [x] 1.9 Verify that file-mode moves can recover hidden pages, and that search and the catalogue work with a dot-named managed folder.
+- [x] 1.10 Verify that work on a named file goes on in a hidden folder: a restore of an original from its own copy, its copy in the media store, the clean-up of a video's frames, and the processing of a saved medium.
+- [ ] 1.11 Admit the frame folder of a dot-named video like a part folder, in Python and in the read engine.
+- [ ] 1.12 Verify in both modes that the path of a hidden page opens it, that its id and title do not, and that a link by title counts as unresolved.
+- [ ] 1.13 Name in the reply to a save the way out that works in the vault's own mode, and prove each way.
 
 ## 2. Release
 

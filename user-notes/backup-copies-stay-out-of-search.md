@@ -1,4 +1,4 @@
 ---
-title: Backup copies stay out of search
+title: Hidden folders stay out of search
 ---
-When another app keeps old copies of your pages in a hidden folder, your assistant no longer finds those copies beside the real pages.
+Your assistant no longer finds pages in folders whose name starts with a dot: old copies that another app keeps there, and pages of your own.

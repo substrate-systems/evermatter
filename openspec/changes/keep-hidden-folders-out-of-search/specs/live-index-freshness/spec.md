@@ -2,7 +2,7 @@
 
 ### Requirement: Indexes Leave Out Hidden Folders
 
-A dot-named folder is hidden except for an extraction's part folder, `.<page>.parts`. Search, the page index, identities, references, skills and ID backfill SHALL use this rule to leave out files below hidden folders in both modes. The managed folder itself is always admitted. Part folders are admitted like other folders.
+A dot-named folder is hidden, except an extraction's part folder, `.<page>.parts`, and a dot-named video's frame folder, `.<video>.frames`. Search, the page list, identities, references, skills and ID backfill SHALL use this rule to leave out files below hidden folders in both modes. The managed folder's own name SHALL NOT count. Only its path SHALL open a page there: its id and its title SHALL NOT, and a link by title SHALL count as unresolved.
 
 #### Scenario: A tool's backup copy of a skill is not searched
 
@@ -19,18 +19,42 @@ A dot-named folder is hidden except for an extraction's part folder, `.<page>.pa
 - **WHEN** the configured managed folder is `.brain` and it holds an ordinary page and a copy below a hidden subfolder
 - **THEN** search can return the ordinary page and leaves out the copy
 
+#### Scenario: A page in a hidden folder is opened
+
+- **WHEN** a page lies in a hidden folder, and no index row of an earlier release is left for it
+- **THEN** its path opens it, its id and its title do not, and an audit reports a link to it by title as unresolved
+
 ### Requirement: Upkeep Leaves Hidden Folders Alone
 
-Audit fixes, reconciliation and media and artifact backfills SHALL leave the files in hidden folders untouched and SHALL create no pages there. Custody walks may still check and copy the original bytes for safekeeping.
+Upkeep that searches the vault by itself (audit fixes, reconciliation, media and artifact backfills, start-up media scans) SHALL leave the files in hidden folders untouched and SHALL create no pages there. Eviction SHALL NOT remove an original there.
 
 #### Scenario: Upkeep runs beside hidden copies
 
 - **WHEN** a hidden folder holds a page needing a fix, an artifact without a page, and a frame picture and its page without a parent video
 - **THEN** audit fixes leave the page intact, backfill creates no page there, and reconcile leaves the picture and its page intact
 
+### Requirement: Work On A Named File Goes On In A Hidden Folder
+
+Work on a file that a person or a governed page names SHALL go on in a hidden folder as in any other. An original there SHALL be checked and copied to the media store. A damaged or missing one SHALL be restored from its own copy. This restore is the one upkeep write to an original that stays, because it puts back the person's own bytes. Deleting a video or processing it again SHALL clear its earlier frames and their pages.
+
+#### Scenario: A damaged original in a hidden folder
+
+- **WHEN** a person saved an original in a hidden folder, its bytes are damaged later, and another stored original holds the same good bytes
+- **THEN** the integrity check restores it from that copy
+
+#### Scenario: A video in a hidden folder is deleted
+
+- **WHEN** a person deletes a video in a hidden folder, or a video whose own name starts with a dot, and it has frames
+- **THEN** its frames and their pages leave with it
+
+#### Scenario: An original in a hidden folder has its copy in the media store
+
+- **WHEN** an original in a hidden folder has a verified copy in the media store, and eviction looks for room
+- **THEN** the original stays on the disk
+
 ### Requirement: File Events Below A Hidden Folder Index Nothing
 
-A file event or a write below a hidden folder SHALL add no row to the word index, the page list, the units, the identities or the vectors. A media file below a hidden folder SHALL start no media processing. An event below a part folder SHALL be handled like an event in any folder.
+A file event or a write below a hidden folder SHALL add no row to the word index, the page list, the units, the identities or the vectors. An event for a media file there SHALL start no media processing by itself. An event below a part folder or a dot-named video's frame folder SHALL be handled like an event in any folder.
 
 #### Scenario: A tool writes into its hidden folder
 
@@ -39,12 +63,21 @@ A file event or a write below a hidden folder SHALL add no row to the word index
 
 ### Requirement: A Save Into A Hidden Folder Says That Search Leaves It Out
 
-When a save or move into a hidden folder succeeds, its reply SHALL say that search leaves the page out and can find it in an ordinary folder. A page in any other folder SHALL NOT get that sentence. An authorized file-mode move out of a hidden folder SHALL work. In store mode a person can move the file in the filesystem and the next import sweep adopts it.
+When a save or move into a hidden folder succeeds, its reply SHALL say that search leaves the page out. It SHALL name `move_file` as the way out only in file mode, where that move works. In store mode it SHALL say that no tool moves the page out, and SHALL name a move in the file system and a save of its text as a new page. A page in any other folder SHALL get no such sentence.
 
 #### Scenario: A page is saved into a hidden folder
 
 - **WHEN** a client creates a page in `Notes/.tool-backups/` and nothing else refuses the save
-- **THEN** the page is on the disk, and the reply's warnings say that search does not find it there and does find it in a folder without the dot
+- **THEN** the page is on the disk, and the reply's warnings say that search does not find it there
+
+#### Scenario: The reply advises only what works
+
+- **WHEN** the same page is saved in a store-mode vault
+- **THEN** the reply does not advise `move_file`, and names the two ways that work
+
+### Requirement: A Page Can Be Moved Out Of A Hidden Folder
+
+In file mode an authorized move of a page out of a hidden folder SHALL work. In store mode a person can move the file in the file system, and the next import sweep SHALL adopt it.
 
 #### Scenario: A person moves a page out of a hidden folder
 
