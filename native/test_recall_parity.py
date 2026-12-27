@@ -467,7 +467,8 @@ def unread(packet: dict) -> set[str]:
     blocks = [packet, *(block for block in packet.values() if isinstance(block, dict))]
     gaps = {gap.get("reason") for block in blocks for gap in block.get("missing") or ()}
     rows = {records_rows.TIMED_OUT} if records_rows.TIMED_OUT in json.dumps(packet.get("records", {})) else set()
-    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows
+    lookups = {key for key in ("record_words", "row_names") if packet.get("generation", {}).get(key) == "incomplete"}
+    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows | lookups
 
 
 def loaded(root: Path) -> None:
