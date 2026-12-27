@@ -469,6 +469,10 @@ class ContextCatalogue:
     def freshness_stamp(self) -> str:
         return self._meta("freshness_key") or ""
 
+    def edges_owed(self) -> bool:
+        """Whether a rebuild met a graph without its edges, and no whole fold has pulled them since."""
+        return self._meta("edges_owed") == "1"
+
     def built_at(self) -> tuple[str, str]:
         """The `freshness_stamp`, and the newest entry that the store's change log had at it (`read.log_entry_at`)."""
         conn = self._connect()
@@ -992,7 +996,12 @@ class ContextCatalogue:
     # -- writes ------------------------------------------------------------- #
 
     def rebuild(self, *, freshness_stamp: str | None = None) -> dict[str, Any]:
-        """Fold every page and replace what is stored."""
+        """Fold every page and replace what is stored.
+
+        `freshness_stamp` is the vault's stamp from before this call. Without it the next reader cannot
+        know that the build is current, and walks the vault again to bring it forward. A build that met a graph
+        without its edges owes them (`edges_owed`), and the next reader has them pulled once more.
+        """
         return self._write(full=True, freshness_stamp=freshness_stamp)
 
     def update(
@@ -1082,7 +1091,9 @@ class ContextCatalogue:
                     # Another writer committed while this fold read the vault: its rows are newer than the ones read here.
                     conn.rollback()
                     continue
-                moved = plan.commit(conn, freshness_stamp=freshness_stamp, log_entry=log_entry)
+                # Rows of a named fold keep the edges as they are, so they also keep what a rebuild owes.
+                owed = None if named is not None else full and plan.edge_state != EDGES_AVAILABLE
+                moved = plan.commit(conn, freshness_stamp=freshness_stamp, log_entry=log_entry, edges_owed=owed)
                 generation = (
                     sidecar_store.bump_meta(conn, "generation") if moved else sidecar_store.read_meta_token(conn)[1]
                 )
@@ -1450,7 +1461,7 @@ class _Fold:
         candidate = Path(path)
         if candidate.is_absolute():
             try:
-                return candidate.relative_to(self.root).as_posix()
+                return vault.relative_posix(candidate, self.root)
             except ValueError:
                 return candidate.as_posix()
         return candidate.as_posix()
@@ -1689,7 +1700,9 @@ class _Fold:
 
     # -- committing --------------------------------------------------------- #
 
-    def commit(self, conn: sqlite3.Connection, *, freshness_stamp: str | None, log_entry: str) -> bool:
+    def commit(
+        self, conn: sqlite3.Connection, *, freshness_stamp: str | None, log_entry: str, edges_owed: bool | None
+    ) -> bool:
         """Apply the fold inside the caller's write transaction. True when any row changed."""
         moved = False
         digests = {
@@ -1717,7 +1730,7 @@ class _Fold:
         if self.only is not None:
             # The state the meta records is the last full or delta fold's: a named fold judged a few rows of it.
             return moved
-        for key, value in self._meta_updates(freshness_stamp, log_entry).items():
+        for key, value in self._meta_updates(freshness_stamp, log_entry, edges_owed).items():
             conn.execute("INSERT OR REPLACE INTO catalogue_meta (key, value) VALUES (?, ?)", (key, value))
         return moved
 
@@ -1744,7 +1757,7 @@ class _Fold:
         conn.executemany("INSERT INTO membership_edges (entry_id, target_path) VALUES (?, ?)", inserted)
         return True
 
-    def _meta_updates(self, freshness_stamp: str | None, log_entry: str) -> dict[str, str]:
+    def _meta_updates(self, freshness_stamp: str | None, log_entry: str, edges_owed: bool | None) -> dict[str, str]:
         updates = {
             "built": _built_basis(),
             "conventions_hash": self.registry.conventions_hash,
@@ -1756,6 +1769,8 @@ class _Fold:
         }
         if self.full:
             updates["entry_tags_filled"] = "1"
+        if edges_owed is not None:
+            updates["edges_owed"] = "1" if edges_owed else ""
         if freshness_stamp is not None:
             updates |= {"freshness_key": freshness_stamp, "freshness_entry": log_entry}
         return updates
@@ -2190,12 +2205,13 @@ def ensure_unlisted(
     `fold` says how far a managed runtime advances a warm catalogue here
     (`FOLD_MODES`). A reader that can serve the rows it has, and has another
     thread to bring them forward, passes `defer`: any movement of the vault
-    then answers unlisted with no fold and no scheduling. The scheduled pass
-    itself passes `background`.
+    then answers unlisted with no fold and no scheduling, apart from the edges
+    that a rebuild owes. The scheduled pass itself passes `background`.
 
     `abstains_on_lag` says the reader answers warming while the catalogue is
     behind by unlisted work, so a background build scheduled for that lag
-    starts without waiting out its gap.
+    starts without waiting out its gap. When its request holds back the index
+    build that it needs too, the fold follows that build.
     """
     if fold not in FOLD_MODES:
         raise ValueError(f"unknown fold mode: {fold!r}")
@@ -2231,12 +2247,17 @@ def ensure_unlisted(
     if not _managed():
         if (
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
-            and not catalogue.pending() and catalogue.tags_filled() and _rules_hold(root, catalogue)
+            # A new project moves the activation index and no page, so the stamp alone does not tell of it.
+            and catalogue.mirrored_activation_token() == json.dumps(list(index.token()))
+            and not catalogue.pending() and catalogue.tags_filled() and not catalogue.edges_owed()
+            and _rules_hold(root, catalogue)
         ):
             return READY, catalogue, index_stale
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
         return READY, catalogue, index_stale or bool(result.get("unavailable"))
+    if index_stale and abstains_on_lag and working_set_runtime.fold_after_held_index(root):
+        return READY, catalogue, True  # its reader needs that index build too, and a fold before it would not mirror it
     unlisted = _advance(root, catalogue, index, freshness_stamp, fold, visible, registry_visible, cold=abstains_on_lag)
     return READY, catalogue, unlisted or index_stale
 
@@ -2257,15 +2278,19 @@ def _advance(
         return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
     if not _rules_hold(root, catalogue):
         return _catch_up(root, freshness_stamp, fold, "rules_moved", cold=cold)
-    if fold == FOLD_BACKGROUND and _edges_owed(root, catalogue):
+    if fold == FOLD_BACKGROUND and _graph_arrived(root, catalogue):
         return _catch_up(root, freshness_stamp, fold, "graph_published", cold=cold)
+    if catalogue.edges_owed():
+        # One more pull, as the reader after a rebuild has always made. The page rows are current, so no reader is told.
+        # A deferring reader asks for it too: its map matches the stamp, so no other pass would ever pay this debt.
+        _catch_up(root, freshness_stamp, FOLD_INLINE if fold == FOLD_DEFER else fold, "edges_owed", cold=cold)
     return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold) and (
         visible is None
         or not view_lag.catalogue_only_withheld(root, catalogue, index, visible, registry_visible=registry_visible)
     )
 
 
-def _edges_owed(root: Path, catalogue: ContextCatalogue) -> bool:
+def _graph_arrived(root: Path, catalogue: ContextCatalogue) -> bool:
     """Whether the last fold found no graph to read membership edges from, and one can be read now.
 
     A graph that a publication brings moves no page, so the freshness delta alone never asks for its edges.
@@ -2493,6 +2518,10 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     replaces a pending pass, so the pass that runs records its newer key.
     """
     def advance() -> None:
+        if reason == "edges_owed":
+            with closing(ContextCatalogue(root)) as catalogue:
+                if not catalogue.edges_owed() and catalogue.freshness_stamp() == freshness_stamp:
+                    return  # asked for while the pass before it ran, which has paid the debt
         if reason is not None:
             _fold_all(root, freshness_stamp, reason)
         else:
@@ -2508,9 +2537,11 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     )
 
 
-def follow_index_build(root: Path) -> None:
+def follow_index_build(root: Path, *, cold: bool = False) -> None:
     """Fold the catalogue to the activation index build that just landed, as the catalogue's own job in the slot.
 
+    `cold` asks for it without its gap, for a request that waits for both; of the builds that are ready the slot runs
+    the index first (`working_set_runtime._schedule_build`).
     The fold reads the key the index records when it runs, since a later build may have recorded a newer one.
     A catalogue that has no sidecar yet is left to the first request that reads it.
     """
@@ -2527,7 +2558,7 @@ def follow_index_build(root: Path) -> None:
         if catalogue is not None:
             catalogue.close()
 
-    working_set_runtime._schedule_build(root, job=fold, label="context catalogue")
+    working_set_runtime._schedule_build(root, job=fold, label="context catalogue", cold=cold)
 
 
 def _fold_all(root: Path, freshness_stamp: str, reason: str) -> dict[str, Any]:
