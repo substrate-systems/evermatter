@@ -4,20 +4,26 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from . import __version__, cloud_cell, read_door, read_engine_client, read_engine_supervisor
+from . import __version__, cloud_cell, log_events, read_door, read_engine_client, read_engine_supervisor
 
 log = logging.getLogger(__name__)
 # Page and row reads need the request reserve, but no encoder or vector cache.
 MEMORY_BYTES = 256 << 20
 #: The commands that a cell may read natively. Search and recall stay on Python.
 COMMANDS = ("read_memory", "record_memory")  # nosemgrep: ep-word-set -- the commands this protocol ports
+
+#: What Rust prints of a panic before its message, which can quote a page. The engine aborts at its first panic.
+_PANIC = re.compile(rb"thread .* panicked at ([\w./@+-]+\.rs:\d+:\d+):\n")
 
 
 class CellEngine(read_engine_supervisor.ReadEngineSupervisor):
@@ -26,6 +32,20 @@ class CellEngine(read_engine_supervisor.ReadEngineSupervisor):
     answering = False
     #: Why the last probe failed, for instance an engine of another release.
     refused: str | None = None
+    #: The cell's log goes to the platform, and its filter sees only what Python logs.
+    STDERR = subprocess.PIPE
+
+    def _started(self, process: subprocess.Popen) -> None:
+        """Read the child's stderr to its end, and log nothing of it but the place of a panic."""
+        def read() -> None:
+            place = None
+            with process.stderr as said:
+                while line := said.readline(4096):
+                    if place is None and (found := _PANIC.fullmatch(line)):
+                        place = found[1].decode("ascii", "replace")
+                        log_events.log_event(log, logging.ERROR, "read_engine_panicked", fields={"place": place})
+
+        threading.Thread(target=read, name="read-engine-stderr", daemon=True).start()
 
     def _environment(self) -> dict[str, str]:
         """A cell's TMPDIR lies on the volume. What the child sorts outside its memory is the person's text, and stays off it."""

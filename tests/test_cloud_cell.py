@@ -9,6 +9,8 @@ the local writer lease) is the standalone path, unmodified.
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 from pathlib import Path
 
 import httpx
@@ -76,6 +78,35 @@ def test_the_engine_of_another_release_is_named_as_the_reason(monkeypatch, tmp_p
         engine._probe()  # noqa: SLF001
     said = cell_read_engine.status()
     assert (said["attached"], said["reason"]) == (False, "engine_version")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no engine there")
+def test_the_log_gets_the_place_of_a_panic_and_nothing_else_of_what_the_child_says(
+    monkeypatch, tmp_path, caplog, capfd,
+) -> None:
+    """Catches page text in the platform's log, and a panic that leaves nothing to find it by."""
+    from evermatter import cell_read_engine, privacy_log
+    from evermatter.log_events import KeyValueFormatter
+
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    privacy_log.install_hosted_log_redaction()
+    child = tmp_path / "child"
+    child.write_text("#!/bin/sh\nprintf \"PRIVATE one\\n\\nthread 'main' (7) panicked at src/page.rs:12:5:\\n"
+                     "PRIVATE two\\nthread 'main' panicked at PRIVATE/three.rs:1:1:\\n\" >&2\nexec cat\n")
+    child.chmod(0o755)
+
+    async def run() -> None:
+        engine = cell_read_engine.CellEngine(tmp_path / "engine", binary=lambda: child, memory_bytes=1 << 30)
+        engine.start()
+        deadline = time.monotonic() + 20
+        while "read_engine_panicked" not in caplog.text and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        await engine.stop()
+
+    asyncio.run(run())
+    said = "\n".join(KeyValueFormatter().format(record) for record in caplog.records)
+    assert "read_engine_panicked" in said and "src/page.rs:12:5" in said, said
+    assert "PRIVATE" not in said + capfd.readouterr().err
 
 
 def _spy_dotenv(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:

@@ -20,7 +20,7 @@ from read_door_service import HEADERS, free_port, make_release, result_of
 from test_cloud_upload_bridge import CELL_ID, LOGIN_A, TOKEN, _mcp_origin
 from test_read_engine import built_engine  # noqa: F401
 
-from evermatter import cloud_cell, read_engine_client
+from evermatter import cell_read_engine, cloud_cell, read_engine_client
 
 pytestmark = pytest.mark.timeout(600, method="signal")
 PAGE = "Tide sample"
@@ -314,6 +314,13 @@ def hold(tx, put, *args, **kwargs):
             time.sleep(0.01)
 write._put_page = hold
 """
+
+
+def test_the_cell_reads_the_place_in_a_real_panic(built_engine):  # noqa: F811
+    """Catches a compiler that words a panic in a new way, so that the cell's log no longer says where it was."""
+    with open("/dev/full", "wb") as full:
+        said = subprocess.run([built_engine, "--version"], stdout=full, stderr=subprocess.PIPE, check=False).stderr
+    assert any(cell_read_engine._PANIC.fullmatch(line) for line in said.splitlines(keepends=True)), said
 
 
 def test_termination_finishes_the_save_and_reaps_the_child(tmp_path, built_engine):  # noqa: F811

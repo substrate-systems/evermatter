@@ -57,6 +57,8 @@ def resident_bytes(pid: int) -> int | None:
 class ReadEngineSupervisor:
     #: What this supervises, as logs and status name it. ``read_door_supervisor`` supervises the door the same way.
     NAME = "engine"
+    #: Where the child's stderr goes: the service's own journal, unless a subclass reads it (``_started``).
+    STDERR: int | None = None
 
     def __init__(
         self,
@@ -237,6 +239,7 @@ class ReadEngineSupervisor:
                 env=self._environment(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
+                stderr=self.STDERR,
                 start_new_session=True,
             )
 
@@ -263,7 +266,11 @@ class ReadEngineSupervisor:
             # One thread blocks in waitid for the engine's life, as asyncio's own child watcher does without pidfd.
             threading.Thread(target=reap, name=f"read-{self.NAME}-reaper", daemon=True).start()
             self.process, self._exited = process, exited
+        self._started(process)
         return exited
+
+    def _started(self, process: subprocess.Popen) -> None:
+        """Act on a new child. The engine's needs nothing."""
 
     async def _run_once(self, binary: Path) -> str:
         """Start one engine and watch it; return why it ended."""
