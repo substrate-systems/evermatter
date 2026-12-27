@@ -1,4 +1,4 @@
 ---
-title: No hourly stop on a busy computer
+title: Fewer long stops on a busy computer
 ---
-On a computer short of memory, Evermatter no longer stands still for a while every hour, and a save it refuses because it is busy keeps its text for you.
+On a computer short of memory, Evermatter now stands still far less often, and a save that it refuses after a long wait keeps its text for you.

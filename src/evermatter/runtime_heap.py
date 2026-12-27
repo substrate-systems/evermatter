@@ -45,10 +45,25 @@ PATIENCE_SECONDS = 3600.0
 STOP_SECONDS = 10.0
 
 
+#: Set while the whole heap is thawed, until the full collection of it has ended.
+_thawed = False
+
+
 def collect_all() -> int:
-    """Collect the frozen objects too. The server freezes again what a long collection leaves."""
+    """Collect the frozen objects too. The server freezes again what is left."""
+    global _thawed
     gc.unfreeze()
+    _thawed = True
     return gc.collect()
+
+
+def _unfrozen() -> int:
+    """How many tracked objects are not frozen.
+
+    The list of them must come and go within one C call. While it exists it holds a reference to each, and a thread that
+    got its turn then would fail to resize the tuple it is building, which it may only do while nobody else holds it.
+    """
+    return next(map(len, map(gc.get_objects, (None,))))
 
 
 def _quiet() -> bool:
@@ -70,9 +85,18 @@ class _Heap:
             return
         if phase == "start":
             self.began = time.perf_counter()
+        elif _thawed:
+            self.settle()
         elif self.began is not None and time.perf_counter() - self.began >= LONG_SECONDS:
-            self.added += len(gc.get_objects())  # the frozen ones are not among them
+            self.added += _unfrozen()
             gc.freeze()
+
+    def settle(self) -> None:
+        """Freeze the whole heap that a collection has just walked, and count from there."""
+        global _thawed
+        self.settled, self.added = _unfrozen(), 0
+        gc.freeze()
+        _thawed = False
 
     def due(self) -> bool:
         if self.added < max(self.settled or 0, WORTH_A_THAW):
@@ -86,11 +110,9 @@ class _Heap:
 
     def thaw(self) -> None:
         before, began = (self.settled or 0) + self.added, time.perf_counter()
-        self.added = 0
         freed = collect_all()
-        self.added += len(gc.get_objects())  # what `keep` has not frozen, as when another thread was just collecting
-        gc.freeze()
-        self.settled, self.added = self.added, 0
+        if _thawed:  # another thread was just collecting, so this collection returned at once
+            self.settle()
         log.info("the heap was thawed and collected in %.2f s: about %d objects before, %d after, %d freed in cycles",
                  time.perf_counter() - began, before, self.settled, freed)
 

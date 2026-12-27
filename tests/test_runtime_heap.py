@@ -27,6 +27,7 @@ def tended(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(runtime_heap, "LONG_SECONDS", 0.0)  # each full collection freezes what it left
     yield
     gc.unfreeze()
+    runtime_heap._thawed = False
 
 
 def _dead_and_frozen() -> weakref.ref[_Page]:
@@ -85,11 +86,54 @@ def test_a_short_collection_freezes_nothing(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_a_thaw_beside_another_collection_freezes_what_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a heap that stays thawed: a collection beside another one returns at once and freezes nothing."""
-    monkeypatch.setattr(runtime_heap, "collect_all", lambda: gc.unfreeze() or 0)
+    monkeypatch.setattr(runtime_heap.gc, "collect", lambda: 0)
     heap = runtime_heap._Heap()
     heap.thaw()
     assert gc.get_freeze_count() > 0
     assert heap.settled and not heap.added
+
+
+def test_an_unload_settles_the_heap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches an unloaded model that adds the whole heap to the sum, so that the next look counts it all."""
+    monkeypatch.setattr(runtime_heap, "LONG_SECONDS", 60.0)
+    heap = runtime_heap._Heap()
+    heap.added = 1_000_000
+    gc.callbacks.append(heap.keep)
+    try:
+        runtime_heap.collect_all()
+    finally:
+        gc.callbacks.remove(heap.keep)
+    assert heap.settled == pytest.approx(gc.get_freeze_count(), rel=0.01)
+    assert not heap.added
+
+
+def test_the_count_disturbs_no_other_thread() -> None:
+    """Catches a request that fails with a SystemError: a tuple it was building was held by the list that is counted."""
+    heap, stopped, failed = runtime_heap._Heap(), threading.Event(), []
+    ballast = [[index] for index in range(200_000)]
+
+    def build() -> None:
+        while not stopped.is_set():
+            try:
+                tuple(index for index in range(200))
+            except SystemError as error:
+                failed.append(error)
+
+    builders = [threading.Thread(target=build, daemon=True) for _ in range(2)]
+    gc.callbacks.append(heap.keep)
+    try:
+        for builder in builders:
+            builder.start()
+        for _ in range(30):
+            gc.unfreeze()
+            gc.collect()
+    finally:
+        stopped.set()
+        for builder in builders:
+            builder.join(30)
+        gc.callbacks.remove(heap.keep)
+    assert ballast and heap.added
+    assert not failed
 
 
 def test_what_a_long_collection_froze_is_added_up() -> None:
