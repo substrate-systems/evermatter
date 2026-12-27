@@ -49,13 +49,7 @@ STOP_SECONDS = 2.0
 _POSITIONS, _ROWS = 1 << 8, 1 << 40
 _LAST_ENTRY = (1 << 63) - 1
 
-# `stems` holds the stems of the value's spaced words. `runs` holds the bigrams of its unspaced runs, and a newline ends
-# each run, because the majority rule is per run and a run without content bigrams still counts as one. Stems hold only
-# letters, digits and marks, so the ascii tokenizer, which folds and splits nothing outside ASCII, keeps each verbatim.
-_SCHEMA = (
-    "CREATE VIRTUAL TABLE entries USING fts5(stems, runs, kind UNINDEXED, changed UNINDEXED, "
-    "tokenize='ascii', detail=none, columnsize=0)",
-    """CREATE TABLE collections (
+COLLECTION_SCHEMA = """CREATE TABLE collections (
         number INTEGER PRIMARY KEY,
         collection TEXT NOT NULL UNIQUE,
         instance TEXT NOT NULL,
@@ -65,7 +59,15 @@ _SCHEMA = (
         manifest_version INTEGER NOT NULL,
         rules TEXT NOT NULL,
         uncovered TEXT
-    ) STRICT""",
+    ) STRICT"""
+
+# `stems` holds the stems of the value's spaced words. `runs` holds the bigrams of its unspaced runs, and a newline ends
+# each run, because the majority rule is per run and a run without content bigrams still counts as one. Stems hold only
+# letters, digits and marks, so the ascii tokenizer, which folds and splits nothing outside ASCII, keeps each verbatim.
+_SCHEMA = (
+    "CREATE VIRTUAL TABLE entries USING fts5(stems, runs, kind UNINDEXED, changed UNINDEXED, "
+    "tokenize='ascii', detail=none, columnsize=0)",
+    COLLECTION_SCHEMA,
 )
 
 
@@ -226,12 +228,16 @@ def indexable_fields(manifest: structured_collections.CollectionManifest) -> lis
             if spec.type == "string" and spec.references is None]
 
 
-def _fields(store: sqlite3.Connection, root: Path, now: State) -> list[tuple[str, bool]]:
+def manifest_at(store: sqlite3.Connection, root: Path, now: State) -> structured_collections.CollectionManifest:
     path, text = store.execute(
         "SELECT c.manifest_path, m.manifest_text FROM collections c JOIN collection_manifests m "
         "ON m.collection_id=c.collection_id WHERE c.collection_id=? AND m.manifest_version=?",
         (now.collection, now.manifest_version)).fetchone()
-    return indexable_fields(structured_collections.parse_manifest_bytes(root, path, text.encode()))
+    return structured_collections.parse_manifest_bytes(root, path, text.encode())
+
+
+def _fields(store: sqlite3.Connection, root: Path, now: State) -> list[tuple[str, bool]]:
+    return indexable_fields(manifest_at(store, root, now))
 
 
 def _batches(store: sqlite3.Connection, collection: str, changed: list[int] | None) -> Iterator[tuple[list[int], list[dict[str, Any]]]]:
@@ -314,6 +320,15 @@ def _go_on(root: Path) -> None:
         raise foreground_priority.BulkCancelled
 
 
+def write_state(index: sqlite3.Connection, now: State, uncovered: str | None) -> int:
+    return index.execute(
+            f"INSERT INTO collections (uncovered, {', '.join(State._fields)}) VALUES (?,?,?,?,?,?,?,?) "  # noqa: S608
+            "ON CONFLICT (collection) DO UPDATE SET uncovered=excluded.uncovered, instance=excluded.instance, "
+            "generation=excluded.generation, head=excluded.head, head_txn=excluded.head_txn, "
+            "manifest_version=excluded.manifest_version, rules=excluded.rules RETURNING number",
+            (uncovered, *now)).fetchone()[0]
+
+
 def _visit(store: sqlite3.Connection, index: sqlite3.Connection, root: Path, now: State, before: _Held | None) -> None:
     """Read one collection into the index and record `now` as the state that was read, in one commit."""
     changed = None if before is None or before.uncovered else _changed(store, before.state, now)
@@ -324,12 +339,7 @@ def _visit(store: sqlite3.Connection, index: sqlite3.Connection, root: Path, now
                              (now.collection, COLLECTION_ROWS + 1)).fetchone()[0]
         uncovered = NO_FIELD if not fields else TOO_MANY_ROWS if rows > COLLECTION_ROWS else None
     with _writing(index):
-        number = index.execute(
-            f"INSERT INTO collections (uncovered, {', '.join(State._fields)}) VALUES (?,?,?,?,?,?,?,?) "  # noqa: S608
-            "ON CONFLICT (collection) DO UPDATE SET uncovered=excluded.uncovered, instance=excluded.instance, "
-            "generation=excluded.generation, head=excluded.head, head_txn=excluded.head_txn, "
-            "manifest_version=excluded.manifest_version, rules=excluded.rules RETURNING number",
-            (uncovered, *now)).fetchone()[0]
+        number = write_state(index, now, uncovered)
         if uncovered or changed is None:
             _drop(index, number * _ROWS, _ROWS)
         if uncovered:
@@ -382,70 +392,74 @@ class _Passes:
     thread: threading.Thread | None = None
 
 
-_SERVED: dict[Path, _Passes] = {}
 _LOCK = threading.Lock()
 
 
-def start(vault_root: Path) -> None:
-    """Serve this vault's word index from this process, and start a pass: the service's start."""
-    root = Path(vault_root).resolve()
-    with _LOCK:
-        _SERVED.setdefault(root, _Passes(root))
-    runtime.follow_commits(request_pass)
-    request_pass(root)
+class PassRunner:
+    """Coalesce requests for one index, with a separate worker for each served store."""
 
+    def __init__(self, name: str, run: Callable):
+        self.name = name
+        self.run = run
+        self.served: dict[Path, _Passes] = {}
 
-def request_pass(vault_root: Path) -> bool:
-    """Start a pass soon: after a commit, or after a recall reply that found the index behind. Never waits.
+    def start(self, vault_root: Path, request: Callable[[Path], bool]) -> None:
+        root = Path(vault_root).resolve()
+        with _LOCK:
+            self.served.setdefault(root, _Passes(root))
+        runtime.follow_commits(request)
+        request(root)
 
-    False where no service of this process serves the vault. Starts that come within `JOIN_SECONDS` of the first make
-    one pass, and a start during a pass makes one more after it. The thread ends with the last pass that was asked for.
-    """
-    with _LOCK:
-        passes = _SERVED.get(Path(vault_root).resolve())
-        if passes is None:
-            return False
-        if passes.asked is None:
-            passes.asked = time.monotonic()
-        if passes.thread is None:
-            thread = threading.Thread(
-                target=owner_local_thread(_run), args=(passes,), name="exomem-record-word-index", daemon=True)
-            try:
-                thread.start()
-            except RuntimeError:
-                # The process has no thread to spare. The pass stays asked for, and the next request tries again.
-                log.warning("the word index pass could not start", exc_info=True)
+    def request_pass(self, vault_root: Path) -> bool:
+        with _LOCK:
+            passes = self.served.get(Path(vault_root).resolve())
+            if passes is None:
                 return False
-            passes.thread = thread
-        return True
+            if passes.asked is None:
+                passes.asked = time.monotonic()
+            if passes.thread is None:
+                thread = threading.Thread(target=owner_local_thread(self._run), args=(passes,), name=self.name, daemon=True)
+                try:
+                    thread.start()
+                except RuntimeError:
+                    log.warning("%s could not start", self.name, exc_info=True)
+                    return False
+                passes.thread = thread
+            return True
 
-
-def stop(vault_root: Path) -> None:
-    """End this vault's passes. A pass in flight ends at its next batch, and the next service start goes on."""
-    with _LOCK:
-        passes = _SERVED.pop(Path(vault_root).resolve(), None)
-        thread = None if passes is None else passes.thread
-    if passes is not None:
-        passes.stop.set()
-    if thread is not None:
-        thread.join(STOP_SECONDS)
-
-
-def _run(passes: _Passes) -> None:
-    while True:
+    def stop(self, vault_root: Path) -> None:
         with _LOCK:
-            if passes.asked is None or passes.stop.is_set():
-                passes.thread = None
-                return
-            wait = passes.asked + JOIN_SECONDS - time.monotonic()
-        if passes.stop.wait(max(0.0, wait)):
-            continue
-        with _LOCK:
-            passes.asked = None
-        try:
-            run_pass(passes.root, stop=passes.stop)
-        except Exception:  # noqa: BLE001 - the index is derived; recall says that it is behind, and the next start tries again
-            log.warning("the word index pass failed", exc_info=True)
+            passes = self.served.pop(Path(vault_root).resolve(), None)
+            thread = None if passes is None else passes.thread
+        if passes is not None:
+            passes.stop.set()
+        if thread is not None:
+            thread.join(STOP_SECONDS)
+
+    def _run(self, passes: _Passes) -> None:
+        while True:
+            with _LOCK:
+                if passes.asked is None or passes.stop.is_set():
+                    passes.thread = None
+                    return
+                wait = passes.asked + JOIN_SECONDS - time.monotonic()
+            if passes.stop.wait(max(0.0, wait)):
+                continue
+            with _LOCK:
+                passes.asked = None
+            try:
+                self.run(passes.root, stop=passes.stop)
+            except Exception:  # noqa: BLE001 - the index is derived; recall says that it is behind, and the next start tries again
+                log.warning("%s failed", self.name, exc_info=True)
+
+
+_runner = PassRunner("exomem-record-word-index", lambda root, stop: run_pass(root, stop=stop))
+_SERVED = _runner.served
+request_pass, stop = _runner.request_pass, _runner.stop
+
+
+def start(vault_root: Path) -> None:
+    _runner.start(vault_root, request_pass)
 
 
 # ------------------------------------------------------------------ the lookup
