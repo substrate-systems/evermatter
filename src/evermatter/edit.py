@@ -1276,6 +1276,10 @@ def _heading_offsets(text: str) -> list[int]:
     return [starts[heading.start] for heading in markdown_regions.BlockStructure(text).headings()]
 
 
+#: The blank lines at the start of a text; a line of spaces is blank in Markdown too.
+_BLANK_LINES = re.compile(r"(?:[ \t]*(?:\r\n|\r|\n))*")
+
+
 def apply_section_edit(
     body: str,
     heading: str,
@@ -1390,7 +1394,7 @@ def apply_section_edit(
     if inserted and after.strip():
         # A heading in the place of what follows is found only when no block of the text above it is still open.
         # The blank lines that follow count: they end a block of HTML.
-        lead = before + inserted + after[:len(after) - len(after.lstrip("\r\n"))]
+        lead = before + inserted + _BLANK_LINES.match(after)[0]
         if not any(starts_at == len(lead) for starts_at in _heading_offsets(f"{lead}# x")):
             raise EditError(
                 code="INVALID_EDIT", missing=[],

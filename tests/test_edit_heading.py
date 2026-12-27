@@ -108,8 +108,8 @@ def test_heading_collision_requires_an_exact_title(vault, heading) -> None:
         with pytest.raises(edit_module.EditError) as refused:
             replace_section()
         assert refused.value.code == "AMBIGUOUS_MATCH"
-        assert "'Field-work'" in refused.value.reason
-        assert "'Field work'" in refused.value.reason
+        assert "'## Field-work'" in refused.value.reason
+        assert "'## Field work'" in refused.value.reason
         assert p.read_bytes() == before
     else:
         replace_section()
@@ -349,6 +349,12 @@ def test_a_closed_block_of_html_is_taken_beside_the_next_section(vault, position
     changed, _ = edit_module.apply_section_edit(body, "First", position, block, vault)
     again, _ = edit_module.apply_section_edit(changed, "First", "append", "A plain line.", vault)
     assert block in again and again.endswith("\n\n## Last\n\nKept below.\n")
+
+
+def test_a_line_of_spaces_ends_a_block_of_html(vault) -> None:
+    body = "# Quay\n \nThe text below.\n"
+    text, _ = edit_module.apply_section_edit(body, "Quay", "prepend", "<x>", vault)
+    assert text == "# Quay\n<x>\n \nThe text below.\n"
 
 
 def test_a_heading_given_with_its_level_names_one_of_two_equal_titles(vault) -> None:
