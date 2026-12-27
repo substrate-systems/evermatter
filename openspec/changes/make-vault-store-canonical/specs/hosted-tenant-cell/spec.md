@@ -206,6 +206,21 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 - **THEN** cell-init returns the vault to plain file mode before it serves, and the strict backup check passes
 - **AND** a retry that the operator names can record its restore point and migrate
 
+### Requirement: A cell finishes a move's collections step before it serves
+
+When a file-mode cell starts and the collections step of an earlier move put its store in place without finishing, cell-init SHALL finish that step before the cell serves, also without a key. A failure to finish it SHALL be logged by its code, SHALL keep the pages served, and SHALL be tried again at the next start. A move SHALL NOT go on to the pages while that step is unfinished.
+
+#### Scenario: A move is killed inside its collections step
+
+- **WHEN** cell-init is killed after the store holds the collections and before its fence, copy or marker is finished, and the cell starts again
+- **THEN** the cell serves its pages from files and its Records and Planning from the store, with every row
+- **AND** a retry that the operator names moves the cell
+
+#### Scenario: The copy of the store fails once
+
+- **WHEN** the disk is full while a move writes the store's copy, and has room again when the same start tries once more
+- **THEN** the move counts as failed and the cell serves its Records and Planning
+
 ### Requirement: Readiness says when a move left collections in files
 
 When a cell's move succeeded but left Records or Planning collections in files, the `vault_store` block SHALL carry `collections_in_files`: their number at the end of the move, or `unknown` when it could not be read. The block SHALL omit it when every collection moved.

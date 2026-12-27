@@ -6,6 +6,7 @@ step that left it in file mode with a store (make-vault-store-canonical, hosted-
 
 from __future__ import annotations
 
+import errno
 import multiprocessing
 import os
 import sqlite3
@@ -20,7 +21,15 @@ from hard_kill import KILLED, kill_self
 from record_fixtures import ledger_item
 from test_cell_store import CELL, FIRST, SECOND, SHIPPED, forget_lease, step
 from test_collection_store_migration import LEDGER_ID, legacy_vault
-from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service, call, store_meta
+from test_collection_store_service import (
+    DAILY,
+    DAILY_PATH,
+    DAILY_TEXT,
+    Service,
+    append_once_served,
+    call,
+    store_meta,
+)
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 
@@ -86,8 +95,7 @@ def served_now(root: Path, *, save: str | None = None, held: bool = False) -> se
     runtime.serve(root, service.manager)
     try:
         if save is not None:
-            call(root, "record_memory", action="append", collection=LEDGER_ID, why="A save on a served cell",
-                 item=ledger_item(slug=save))
+            append_once_served(root, LEDGER_ID, why="A save on a served cell", item=ledger_item(slug=save))
         rows = call(root, "record_memory", action="query", collection=LEDGER_ID)["rows"]
         return {row["slug"] for row in rows}
     finally:
@@ -261,13 +269,87 @@ def test_only_a_lease_that_a_live_process_can_hold_stops_the_page_saves(cell, mo
         assert "Body, saved." in (root / ALPHA).read_text()
 
 
-@pytest.mark.parametrize("left", ["no store", "an interrupted move"])
-def test_a_key_reports_no_unfinished_create_where_there_is_none(cell, monkeypatch, caplog, left):
-    """Defect: every first key of a cell logs a create that it could not finish."""
+def _move_and_die(environment: dict, root: str, host: str, name: str, when: str) -> None:
+    """A cell-init that the system kills in the collections step of a move, before or after ``name``."""
+    os.environ.clear()
+    os.environ.update(environment)
+    from evermatter import records
+
+    records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
+    capability.RELEASED = SHIPPED
+    whole = getattr(admission, name)
+
+    def fatal(*args, **kwargs):
+        if when == "after":
+            whole(*args, **kwargs)
+        kill_self()
+
+    setattr(admission, name, fatal)
+    cell_store.run_in_cell(Path(root), host_root=Path(host), key=f"migrate:{FIRST}")
+
+
+@pytest.mark.parametrize("next_key", [None, "retry"])
+@pytest.mark.parametrize(("name", "when"), [
+    ("_resume_locked", "before"), ("_store_fence", "after"), ("_install_marker", "before"), ("_install_marker", "after"),
+])
+def test_a_move_killed_inside_its_collections_step_keeps_the_records_and_can_be_retried(
+    cell, monkeypatch, name, when, next_key,
+):
+    """Defect: the published store counted every collection as stored, so no start and no retry finished the step,
+    and the cell refused its Records for good."""
     root, host = cell
-    if left == "an interrupted move":
-        step(root, host, f"migrate:{FIRST}", monkeypatch)
-        monkeypatch.setattr(authority, "pending_create", lambda reader: {"kind": "migrate", "expected_marker": None})
+    before = served(root, monkeypatch)
+    _own_process(monkeypatch)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_move_and_die, args=(dict(os.environ), str(root), str(host), name, when))
+    child.start()
+    child.join(300)
+    assert child.exitcode == KILLED
+    assert store_meta(root)[authority.PENDING_CREATE], "the kill came too late to prove anything"
+
+    if next_key is None:
+        report = step(root, host, None, monkeypatch)
+        assert (report["mode"], report["last_outcome"]) == (mode.FILE_MODE, cell_store.INTERRUPTED)
+        assert served(root, monkeypatch, save="after-the-kill") == before | {"after-the-kill"}
+        before |= {"after-the-kill"}
+    retry_after = cell_store.readiness_block(root)["retry_after"]
+    moved = step(root, host, f"migrate:{retry_after}:{SECOND}", monkeypatch)
+    assert moved == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
+    assert served(root, monkeypatch) == before
+
+
+@pytest.mark.parametrize("lasts", [False, True])
+def test_a_move_whose_copy_fails_keeps_the_records_as_soon_as_the_disk_allows(cell, monkeypatch, caplog, lasts):
+    """Defect: one full disk while the copy was written locked the Records, without any kill."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    publish, failed = admission._publish_current_epoch, []
+
+    def full(*args, **kwargs):
+        if lasts or not failed:
+            failed.append(1)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(admission, "_publish_current_epoch", full)
+    report = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert report["mode"] == mode.FILE_MODE and report["last_outcome"] not in (None, cell_store.MIGRATED)
+    unfinished = [record for record in caplog.records
+                  if getattr(record, "event", None) == "cell_store_import_unfinished"]
+    assert bool(unfinished) is lasts
+    monkeypatch.setattr(admission, "_publish_current_epoch", publish)
+    if lasts:
+        step(root, host, None, monkeypatch)
+
+    assert served(root, monkeypatch, save="after-the-room") == before | {"after-the-room"}
+    moved = step(root, host, f"migrate:{report['retry_after']}:{SECOND}", monkeypatch)
+    assert moved == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
+    assert served(root, monkeypatch) == before | {"after-the-room"}
+
+
+def test_a_key_reports_no_unfinished_create_where_there_is_none(cell, caplog):
+    """Defect: every first key of a cell logs a create that it could not finish."""
+    root, _host = cell
     cell_store._finish_pending_create(root)
     assert not [record for record in caplog.records if getattr(record, "event", None) == "cell_store_create_unfinished"]
 
