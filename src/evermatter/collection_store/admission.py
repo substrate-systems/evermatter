@@ -320,6 +320,8 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                         # The renewer reports the new head while this request finishes, so its reply can confirm.
                         manager.request_store_renewal()
             if prepared["status"] == "unavailable":
+                if routine:
+                    _copy_at_once(runtime)
                 return prepared
             if routine:
                 return _finish_routine(session, fence_client, fence, token)

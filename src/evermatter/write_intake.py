@@ -2233,6 +2233,9 @@ def _apply(
 def _apply_in_context(
     vault_root: Path, claim: _Claim, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
 ) -> None:
+    from . import write_intake_kept, write_intake_redeem
+    from .mutation_terminal import whole_landing
+
     outcome = _replay(vault_root, claim, stop=stop)
     requeued = False
     if outcome[0] == APPLIED and (busy := _busy_source_files(claim, outcome[1])):
@@ -2241,13 +2244,17 @@ def _apply_in_context(
         if not requeued:
             cause = outcome[1]["files"][busy[0]].get("code") or "MUTATION_BUSY"
             _with_store_retry(lambda: _give_up_source_rest(vault_root, claim, outcome[1], busy, cause))
-    elif outcome[0] == APPLIED and (incomplete := _incomplete_save(
-        claim.arguments, outcome[1], attached_source=claim.inputs is not None,
-    )) is not None:
-        _with_store_retry(lambda: _finish_failed(vault_root, claim, INCOMPLETE_SAVE, incomplete, effect_proved=True))
     elif outcome[0] == APPLIED:
-        _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
-        _prune_applied(vault_root)
+        result = outcome[1]
+        custody, files = write_intake_kept.save_requirements(command_named(claim.command), claim.arguments)
+        if whole_landing(custody, result, committed=True, full_reply=True, files=files):
+            _with_store_retry(lambda: _finish_applied(vault_root, claim, result))
+            _prune_applied(vault_root)
+        else:
+            incomplete = write_intake_redeem.incomplete_save(
+                claim.arguments, result, attached_source=claim.inputs is not None,
+            ) or write_intake_redeem.lost_reply()
+            _with_store_retry(lambda: _finish_failed(vault_root, claim, INCOMPLETE_SAVE, incomplete, effect_proved=True))
     elif outcome[0] == QUEUED:
         proved_no_effect = len(outcome) == 3 and outcome[2] is True
         requeued = _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait,
@@ -2836,7 +2843,7 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
         from .write_intake_inputs import compact_source_outcome
 
         return compact_source_outcome(result)
-    from .mutation_terminal import unapplied_projection
+    from .mutation_terminal import omitted_input, unapplied_projection
 
     # A large reply keeps its top-level scalars (the summary, state, title and ids) and the parts it did not apply.
     bounded = {
@@ -2846,6 +2853,8 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
     }
     if (unapplied := unapplied_projection(result.get("unapplied"))) is not None:
         bounded["unapplied"] = unapplied
+    if omitted := omitted_input(result):
+        bounded["input_omitted"] = omitted
     return bounded
 
 
@@ -2908,11 +2917,15 @@ def _finish_failed(
     # OpenSpec settle-unknown-save-outcomes, decision 5: a target match cannot settle a claim that still writes.
     unresolved = not confirmed_cleanup and (code == write_intake_access.UNKNOWN_EFFECT or unknown or (
         not (rolled_back or effect_proved) and _commit_marked(vault_root, claim)))
+    from .mutation_terminal import whole_landing
+
     if (unresolved and progress is None and claim.inputs is None
-            and write_intake_unknown.can_infer_replay_effect(vault_root, claim, seconds=_RECEIPT_SNAPSHOT_SECONDS)
-            and write_intake_unknown.target_matches(vault_root, claim.command, claim.arguments, claim.principal)):
-        _finish_applied(vault_root, claim, {"inferred": True, "committed": True})
-        return
+            and write_intake_unknown.can_infer_replay_effect(vault_root, claim, seconds=_RECEIPT_SNAPSHOT_SECONDS)):
+        custody, files = write_intake_kept.save_requirements(command_named(claim.command), claim.arguments)
+        if (whole_landing(custody, committed=True, files=files)
+                and write_intake_unknown.target_matches(vault_root, claim.command, claim.arguments, claim.principal)):
+            _finish_applied(vault_root, claim, {"inferred": True, "committed": True})
+            return
     # Read before the intake's write lock: the key may read a Records collection. A Source with attached files keeps
     # its own next step, so it takes no key. A failure that proves nothing committed keeps the key it gets, and so
     # does one whose effect is unknown, which a later save of its target makes read-first (decision 3).
@@ -3052,12 +3065,14 @@ class OpenReceipt:
     vault_root: Path
     origin: str
     origin_ttl: float
+    custody: Any
+    files: int
     generation: int = 0
 
     def settle(self, result: Any, error: BaseException | None, *, answered: bool) -> None:
         """Apply the end of the request to the receipt. `answered`: the caller has not left, and answers with it.
 
-        A commit ends the receipt as applied, also one whose reply was lost. A refusal that proves nothing committed,
+        A proven whole landing ends the receipt as applied. A refusal that proves nothing committed,
         raised as an `OpError` or as a "CODE: reason" error, ends it only when the caller answers with that refusal
         (the kept input then stands for the save); after the caller left, the drainer's replay under the same
         identity runs the save. Any other end, and a commit that left parts unapplied, leaves the row open with its
@@ -3065,7 +3080,7 @@ class OpenReceipt:
         writes twice.
         """
         from . import write_intake_kept
-        from .mutation_terminal import unapplied_projection
+        from .mutation_terminal import whole_landing
         from .writer_lease import late_reply
 
         if error is None:
@@ -3075,10 +3090,9 @@ class OpenReceipt:
                 # No reply to store: the replay settles the save through its claim and never writes it twice.
                 return self._mark_commit_unconfirmed()
         verdict = None if error is None else write_intake_kept.commit_answer(error)
-        if error is None and not (isinstance(result, Mapping)
-                                  and unapplied_projection(result.get("unapplied")) is not None):
+        if error is None and whole_landing(self.custody, result, committed=True, full_reply=True, files=self.files):
             self._settle_applied(result)
-        elif verdict is True:
+        elif verdict is True and whole_landing(self.custody, committed=True, files=self.files):
             self._settle_applied(saved_without_reply())
         elif verdict is False:
             if answered:
@@ -3545,7 +3559,10 @@ class Admission:
         intake_id = str(reply["queued_write"]["ref"]).removeprefix(REF_PREFIX)
         receipt = None
         if hold and _receipt_request_runs(intake_id):
-            receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl)
+            from .write_intake_kept import save_requirements
+
+            custody, files = save_requirements(self.command, self.arguments)
+            receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl, custody, files)
         title = _stored_title(self.arguments, self.command) or "this save"
         # This call returns an open receipt that can answer the caller's next request.
         reply = {**reply, "committed": None, "user_summary": (
@@ -4544,7 +4561,10 @@ def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
     if row["error_code"] == write_intake_access.COMMITTED_FAILURE_CODE and committed is True:
         # An older cleanup error does not prove the requested write was its batch.
         committed = None
-    return _index_answer(row["id"], FAILED, committed=committed)
+    answer = _index_answer(row["id"], FAILED, committed=committed)
+    if row["error_code"] == INCOMPLETE_SAVE:
+        answer["user_summary"] = "The earlier queued save is incomplete. Check its receipt for what is missing."
+    return answer
 
 
 def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Admission | None:
@@ -4915,17 +4935,20 @@ class UnsettledFacts:
     landed: frozenset[str]
 
 
+_KEPT_CHECK = ("A later save to the same place may already include this input. "
+               "Compare the two before you send it again.")
+
+
 def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0, past: int = 0,
-                        for_person: bool = False, redeem: str | None = "with the call in its entry",
-                        unnamed: int = 0) -> str:
+                        for_person: bool = False, unnamed: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
 
     `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
     that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
-    `for_person` leaves out how the agent redeems a kept save, and `redeem` says where its call stands, None when
-    nowhere. With no names a sentence counts its saves, and `unnamed` says how many of them the reply leaves unnamed.
+    `for_person` leaves out the instructions to the agent. With no names a sentence counts its saves, and `unnamed`
+    says how many of them the reply leaves unnamed.
     """
     sentences = []
     if own:
@@ -4954,12 +4977,11 @@ def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False
         listed = ", ".join(kept_names)
         if kept_names and kept > len(kept_names):
             listed += f" and {kept - len(kept_names)} more"
-        each = _plural(kept, "it", "each one")
-        step = "." if for_person or redeem is None else f": fix what the refusal named, then redeem {each} {redeem}."
         led = f"Not saved earlier: {listed}." if kept_names else (
             f"{kept} earlier {_plural(kept, 'save is', 'saves are')} not saved.")
-        sentences.append(f"{led} The input is kept{step}")
+        sentences.append(f"{led} The input is kept.")
         if not for_person:
+            sentences.append(_KEPT_CHECK)
             it = _plural(kept, "it", "them")
             sentences.append(f"If you sent {it}, tell the person. Otherwise leave {it} out of an answer about "
                              "something else.")
@@ -6438,8 +6460,7 @@ def read(
             APPLYING: "Being applied now, not confirmed yet.",
             APPLIED: "Saved: the queued save was applied.",
             FAILED: "The queued save failed. Check its outcome and the refusal below before sending it again.",
-            KEPT: "Not saved: the save was refused, and its input is kept. Fix what the refusal "
-                  "below names, then redeem it with the call below.",
+            KEPT: f"Not saved: the save was refused, and its input is kept. {_KEPT_CHECK}",
             REDEEMING: "Being redeemed now, not confirmed yet.",
         }
         summary = summaries[view["state"]]

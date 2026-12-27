@@ -646,7 +646,8 @@ def test_a_later_sign_in_of_the_same_client_is_told_which_save_failed(
     notice = _notice_for(vault, _login("login-b"))
 
     assert _counts(notice) == "1 save failed; see review."
-    assert notice.splitlines()[1].startswith('Earlier, "Field notes" was not saved. Use a declared status.')
+    assert notice.splitlines()[1].startswith('Earlier, "Field notes" was not saved.')
+    assert "Compare the two before you send it again. Use a declared status." in notice.splitlines()[1]
     assert notice.splitlines()[-1].startswith(f"Diagnostics: {ref} SCHEMA_ENUM remember \"Field notes\": status:")
 
 
@@ -728,7 +729,8 @@ def test_a_save_that_was_not_confirmed_is_named_apart_and_leaves_once_settled_as
 
     assert _counts(first) == "1 save not confirmed; see review."
     # The row carries no read-first mark, as an earlier release left it, so its line puts the read first.
-    assert 'Not confirmed: "Field notes". It may have landed. "Field notes" may have changed after this save' in first
+    assert 'Not confirmed: "Field notes". It may have landed.' in first
+    assert 'Compare the two before you send it again. "Field notes" may have changed after this save' in first
     assert _notice_for(vault, sender) is None
 
 
@@ -1166,7 +1168,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     notice = _notice_for(vault, sender).splitlines()
 
     said = {line.split('"')[1]: line for line in notice if line.startswith(("Earlier, ", "Not confirmed"))}
-    assert "Correct it and send it again" in said["Refused note"]
+    assert write_intake._KEPT_CHECK in said["Refused note"]  # noqa: SLF001 - match the unsettled block
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
     assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
@@ -1190,6 +1192,18 @@ def test_a_long_remediation_is_named_whole() -> None:
 
     assert len(remediation) > 240
     assert remediation in said[1]
+
+
+def test_the_notice_of_a_partial_batch_only_asks_for_missing_rows() -> None:
+    missing = "Send only the missing rows."
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED,
+        command="record_memory", label="Workshop stock", code=write_intake.INCOMPLETE_SAVE,
+        message="One row was not saved.", remediation=missing, held=None, told_at=None, queued=True,
+    )
+    line = write_intake_notice._named_line(refused, offer=False)
+    assert missing in line
+    assert "Correct it and send it again" not in line
 
 
 def test_a_remediation_past_the_notice_bound_is_not_quoted_at_all() -> None:

@@ -350,6 +350,7 @@ def test_local_backup_checks_the_clean_path_before_resolving_symlinks(vault: Pat
 
 def test_a_local_repository_can_name_the_external_working_directory(vault: Path, configured, monkeypatch) -> None:
     monkeypatch.chdir(vault.parent)
+    monkeypatch.setattr(vault_backup.shutil, "which", lambda name: name)
     configured(repository="local:")
 
     assert vault_backup.status(vault)["state"] == "configured"

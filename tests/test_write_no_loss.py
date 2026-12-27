@@ -488,6 +488,25 @@ def test_a_refused_save_with_upload_keeps_no_row(vault: Path, monkeypatch) -> No
     assert _kept_rows(vault) == []
 
 
+@pytest.mark.parametrize(("tool", "sent"), [
+    ("save_source", {"title": "Board pack", "source_kind": "app-note", "content": "The board meets in the hall."}),
+    ("save_evidence", {"scope": "Hall", "category": "minutes", "name": "board.md", "text": "The board meets in the hall."}),
+    ("save_evidence", {"scope": "Hall", "category": "minutes", "options": {
+        "transcriptions": [{"file_id": "board", "text": "The board meets in the hall."}]}}),
+], ids=["source-text", "evidence-text", "transcription"])
+def test_a_refused_save_with_a_text_beside_its_upload_is_kept_whole(
+    vault: Path, monkeypatch, tool: str, sent: dict,
+) -> None:
+    """Defect: a call that sent a text and an upload was refused for both, and no row kept the text."""
+    call = {**sent, "upload": {"path": "/data/board.pdf"}}
+
+    error = _mcp_call(_mcp(monkeypatch), tool, call)["error"]
+
+    assert error["code"] == "INVALID_ARGUMENT" and error["kept"]["ref"], error
+    (row,) = _kept_rows(vault)
+    assert (row["tool"], row["arguments"]) == (tool, call)
+
+
 def test_an_absorbed_retry_a_queued_save_and_a_refused_replay_keep_no_row(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:
@@ -656,15 +675,14 @@ def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_
     view = write_intake.read(vault, ref=ref)["queued_write"]
     listed = [(item["ref"], item["state"]) for item in write_intake.read(vault)["items"]]
     if stale:
-        # Only a keep that read the row's target recorded it, so only that row is superseded by the other save. With
-        # no recorded version, nothing tells a superseded row's values from the kept ones, so its redeem is
-        # unverified; elsewhere the leaf refuses the stale id.
-        superseded = unread == "version"
-        assert view["superseded"] is superseded
-        assert reply["error"]["code"] == ("KEPT_SAVE_TARGET_UNVERIFIED" if superseded
-                                          else "KEPT_SAVE_TARGET_CHANGED"), reply
-        # No new edit replaces a row already superseded, nor one whose keep recorded no target to match.
-        assert "replaces it" not in reply["error"]["message"]
+        # The other save set other values, so it does not replace the kept edit. Only a keep that read the row's target
+        # recorded it, so only that row knows of the other save. With no recorded version, nothing tells the newer
+        # values from the kept ones, so its redeem is unverified; elsewhere the leaf refuses the stale id.
+        found = unread == "version"
+        assert view["superseded"] is False
+        assert reply["error"]["code"] == ("KEPT_SAVE_TARGET_UNVERIFIED" if found else "KEPT_SAVE_TARGET_CHANGED"), reply
+        # No new edit replaces a row whose keep recorded no target to match.
+        assert ("replaces it" in reply["error"]["message"]) is found
         assert (row["status"], row["word_count"]) == ("draft", 99)
         assert view["state"] == "kept"
     else:

@@ -251,11 +251,14 @@ class NoteResult:
     # and the resulting relation fails to resolve. Declared last so the
     # positional NoteResult(...) construction below stays valid.
     slug: str = ""
+    input_omitted: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         out: dict = {"path": self.path, "ref": self.ref, "warnings": self.warnings}
         if self.slug:
             out["slug"] = self.slug
+        if self.input_omitted:
+            out["input_omitted"] = list(self.input_omitted)
         if self.suggestions:
             out["suggestions"] = self.suggestions
         if self.write_feedback:
@@ -337,6 +340,7 @@ class _PreparedNote:
     finish: _NoteFinish | None = None
     #: The domains this note registers; the committer records them as promotions.
     topic_plan: source_taxonomy.TaxonomyPlan | None = None
+    input_omitted: tuple[str, ...] = ()
 
 
 def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _NavigationPlan:
@@ -1007,6 +1011,7 @@ def _legacy_note(
         suggestions=corpus_suggestions,
         write_feedback=write_feedback,
         slug=filename_slug,
+        input_omitted=adjusted_arguments.get("input_omitted", ()),
     )
 
 
@@ -1163,6 +1168,8 @@ def _validate(
                 ),
             )
         if projects:
+            if adjust is not None and any(named != project for named in projects):
+                adjust["input_omitted"] = ("projects",)
             reasons.append(
                 f"{note_type} uses singular `project`, not `projects`; "
                 "the `projects` arg was ignored"
@@ -1176,6 +1183,8 @@ def _validate(
                 f"{note_type} takes plural `projects`; `project` was applied as projects: [{project}]"
             )
         elif project:
+            if adjust is not None and project not in (projects or ()):
+                adjust["input_omitted"] = ("project",)
             reasons.append(
                 f"{note_type} uses plural `projects`, not `project`; the `project` arg was ignored"
             )
@@ -2650,6 +2659,7 @@ def note(
                 destination,
                 encoded_token,
                 topic_plan=topic_plan,
+                input_omitted=adjusted_arguments.get("input_omitted", ()),
             )
     # Feedback shares the candidate's selected definitions, without a post-commit page reread.
     feedback_registry = semantic_contract._authored_relations(
@@ -2692,6 +2702,7 @@ def note(
             navigation,
             finish,
             topic_plan,
+            adjusted_arguments.get("input_omitted", ()),
         )
     commit_started = time.perf_counter()
     from . import writer_lease
@@ -2724,6 +2735,7 @@ def note(
         committed=committed,
         commit_ms=(time.perf_counter() - commit_started) * 1000.0,
         total_started=write_started,
+        input_omitted=adjusted_arguments.get("input_omitted", ()),
     )
 
 
@@ -2738,6 +2750,7 @@ def _finish_note(
     committed: semantic_writes.CreationCommit,
     commit_ms: float,
     total_started: float,
+    input_omitted: tuple[str, ...] = (),
 ) -> NoteResult:
     """Answer for one committed note: the advisory sweep, the write feedback and the result."""
     from . import writer_lease
@@ -2817,6 +2830,7 @@ def _finish_note(
         feedback,
         committed.as_dict(),
         slug=finish.slug,
+        input_omitted=input_omitted,
     )
 
 
@@ -2881,6 +2895,7 @@ def commit_prepared_notes(
                     committed=outcome,
                     commit_ms=commit_ms,
                     total_started=started,
+                    input_omitted=item.input_omitted,
                 )
             )
         except Exception as error:  # noqa: BLE001 - after the write a failure is this note's own outcome

@@ -121,20 +121,33 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
                 within_window: Callable[[], bool]) -> bool:
     """Write the claim's row; whether the row exists now.
 
-    Commit evidence gives `applied` with no input. A target that holds what the save sent gives
-    `applied`, inferred, with its input. An authoritative absent create target gives a safe resend.
+    Commit evidence clears the input only for an operation that can prove the whole save without its reply.
+    An authoritative absent create target gives a safe resend.
     """
-    from . import cli_ops, write_intake, write_intake_kept, write_intake_settle, writer_lease
+    from . import (
+        cli_ops,
+        write_intake,
+        write_intake_kept,
+        write_intake_redeem,
+        write_intake_settle,
+        writer_lease,
+    )
+    from .mutation_terminal import whole_landing
 
     captured = write_intake_kept.Capture.decode(stored)
+    custody, files = write_intake_kept.save_requirements(write_intake.command_named(captured.command), captured.leaf())
+    whole = whole_landing(custody, committed=True, files=files)
     unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
     ended = cli_ops.public_refusal(unknown) or {}
     target = "unknown" if committed else _target_verdict(vault_root, captured, within_window=within_window)
-    if committed:
+    if committed and whole:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "committed": True})
         attempt = replace(attempt, keeps_input=False)
-    elif target == "match":
+    elif committed:
+        attempt = captured.attempted(write_intake_redeem.lost_reply(), told=False, claim_key=key,
+                                     state=write_intake.FAILED, outcome={"swept": True, "committed": True})
+    elif target == "match" and whole:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "inferred": True})
     elif target == "absent" and within_window():

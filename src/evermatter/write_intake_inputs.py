@@ -132,10 +132,12 @@ def compact_source_outcome(result: Mapping[str, Any]) -> dict[str, Any]:
     compact = {"files": files, "details_omitted": True}
     if type(result.get("mutated")) is bool:
         compact["mutated"] = result["mutated"]
-    from .mutation_terminal import unapplied_projection
+    from .mutation_terminal import omitted_input, unapplied_projection
 
     if (unapplied := unapplied_projection(result.get("unapplied"))) is not None:
         compact["unapplied"] = unapplied
+    if omitted := omitted_input(result):
+        compact["input_omitted"] = omitted
     return compact
 
 

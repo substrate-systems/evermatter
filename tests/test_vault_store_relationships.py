@@ -1365,7 +1365,7 @@ def test_an_update_whose_source_the_page_already_cites_says_so_without_asking_fo
 
     # Changed text is a real write: the page still links to no other note, so it asks once and the retry saves.
     asked = edit("edit_observation", **call, text="Read the tide log.")
-    assert "links to no other page" in asked["error"]["message"], asked
+    assert "leads to a page that exists" in asked["error"]["message"], asked
     assert state() == held
     saved = edit("edit_observation", **call, text="Read the tide log.", unlinked_reason="No note fits.")
     assert "error" not in saved and saved["user_summary"].startswith("Updated"), saved
@@ -1531,7 +1531,8 @@ def test_a_step_on_a_withheld_page_is_refused_alike_whether_or_not_its_text_is_n
                 curation.propose(root, plan, allow_records=True)
             said.append(str(refused.value))
     assert said[0] == said[1], said
-    assert "Tide" not in said[0] and "NOTHING_TO_CHANGE" not in said[0], said
+    # It names the path that the caller sent, as it does for a page that does not exist.
+    assert "unavailable" in said[0] and "NOTHING_TO_CHANGE" not in said[0], said
 
 
 def test_a_sealed_curation_step_with_nothing_left_to_change_fails_and_does_not_block(owner_tide, monkeypatch):
