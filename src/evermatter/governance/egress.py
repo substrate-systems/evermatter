@@ -1430,10 +1430,14 @@ def direct_text_references_verdict(
         if lookup.state != working_set_runtime.LOOKUP_CURRENT:
             # A refusal on staleness owes the stamped build that ends it; this only schedules one.
             working_set_runtime.request_lookup_refresh(root, lookup)
-            # With no live registry or index no build can help, so that refusal is permanent.
             if lookup.state == working_set_runtime.LOOKUP_STALE:
                 return TEXT_LOOKUP_STALE
-            return TEXT_REFUSED
+            # With no live registry or index, as in every stored vault, no build can help, so that refusal is
+            # permanent. A name that nothing can place withholds nothing from a caller that may see every page.
+            if caller_restricted(root, principal=who):
+                return TEXT_REFUSED
+            names.clear()
+    if names:
         checkpoint = lookup.checkpoint
         try:
             resolved = _resolved_prose_names(root, names)
