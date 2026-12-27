@@ -494,14 +494,17 @@ class PreparationCapacityBusy(RuntimeError):
     """Another admitted parent temporarily occupies preparation capacity."""
 
 
-#: Every character at which `str.splitlines` ends a line.
-_LINE_ENDS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+#: The general charge excludes carriage returns, which its readers can normalize on input.
+_GENERAL_LINE_ENDS = "\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+#: The vector charge also covers lines split on a lone carriage return.
+_LINE_ENDS = _GENERAL_LINE_ENDS + "\r"
 
 
-def _source_line_bound(source: str) -> int:
-    # Match str.splitlines' separators without allocating its line list before
-    # the parser reservation. CRLF ends one line, not two.
-    return 1 + sum(source.count(marker) for marker in _LINE_ENDS) - source.count("\r\n")
+def _source_line_bound(source: str, *, lone_cr: bool = False) -> int:
+    lines = 1 + sum(source.count(marker) for marker in _GENERAL_LINE_ENDS)
+    if lone_cr:
+        lines += source.count("\r") - source.count("\r\n")
+    return lines
 
 
 #: What reading and cutting a page for its vectors takes at most: per source byte, per byte of the
@@ -559,7 +562,7 @@ def _vector_page_bytes(source: str) -> int:
         + sum(_PAGE_RELATION_CHARACTER_BYTES * len(row) + _PAGE_RELATION_BYTES * row.count(",") for row in relations)
         + _PAGE_WORD_BYTES * short_words
         + _PAGE_LINK_BYTES * source.count("[[")
-        + _PAGE_LINE_BYTES * _source_line_bound(source)
+        + _PAGE_LINE_BYTES * _source_line_bound(source, lone_cr=True)
         + _PAGE_ENTRY_BYTES * entries
     )
 
@@ -742,7 +745,7 @@ class SemanticPreparation:
         if vectors is not None:
             vectors += titles
             if vector_dim:
-                windows = _source_line_bound(body) + 8
+                windows = _source_line_bound(body, lone_cr=True) + 8
                 vectors += 8 * max(text_in_memory(body), len(body.encode("utf-8")))
                 vectors += windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
         self.reserve(self._lower(general, vectors) + self.reuse_allowance)
