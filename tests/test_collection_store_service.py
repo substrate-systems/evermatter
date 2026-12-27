@@ -5613,6 +5613,32 @@ def test_a_row_whose_claim_stays_unread_passes_no_queued_row(service, monkeypatc
         write_intake.stop(root)
 
 
+@pytest.mark.parametrize("unread", ["completed_claim", "earlier_attempt_committed"])
+def test_a_create_is_saved_once_when_its_earlier_claim_cannot_be_read(service, monkeypatch, unread):
+    """Defect: a create reads its earlier claim before it is sent. A store that could not show the claim in time ended
+    the save in a bare error, and nothing was saved. The save goes on, and the same call again saves nothing more."""
+    root, failed = service.root, []
+    store = writer_lease.get_manager().idempotency
+    read = getattr(store, unread)
+
+    def too_late(*args, **kwargs):
+        if not failed:
+            failed.append(unread)
+            raise TimeoutError("the original mutation claim could not be checked in time")
+        return read(*args, **kwargs)
+
+    def create():
+        return call(root, "record_memory", action="create", manifest_path="Knowledge Base/Records/Health/Daily/_collection.md",
+                    manifest_text=DAILY_TEXT, why="summary", response_detail="full", idempotency_key="unread-claim")
+
+    monkeypatch.setattr(store, unread, too_late)
+    assert operational(create())["status"] == "committed"
+    assert failed == [unread]
+    listed = _collections(root)
+    create()
+    assert _collections(root) == listed and DAILY in listed
+
+
 def test_a_save_the_intake_cannot_queue_waits_out_long_store_work_and_commits(service, monkeypatch):
     """Only the caller can retry a save that the intake never queues, here one with no idempotency identity. A busy
     answer at the intake wait, while the store thread runs other work, would lose a save that lands a moment later."""

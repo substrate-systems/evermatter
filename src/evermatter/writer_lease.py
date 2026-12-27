@@ -12028,11 +12028,16 @@ def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
              or write_intake._REDEEM.get() is not None)  # noqa: SLF001
     if not again and (origin := replay_origin(command, injected, kwargs)) is not None:
         store = get_manager().idempotency
-        if store.completed_claim(origin) is not None:
-            return
+        try:
+            if store.completed_claim(origin) is not None:
+                return
+            again = store.earlier_attempt_committed(origin.key, origin.digest) is not False
+        except (OSError, sqlite3.Error, RuntimeError, OpError):
+            # A claim that a busy store cannot show in time may have landed. The write goes on, and its own claim says.
+            again = True
         # A queued save ran under the identity of its row, so only the intake knows its receipt.
         drainer = write_intake.drainer_for(root)
-        again = store.earlier_attempt_committed(origin.key, origin.digest) is not False or (
+        again = again or (
             drainer is not None and (
                 drainer.retained_origin(origin.intake_key) is not None
                 or drainer.retry_index_may_miss(time.time())
