@@ -975,6 +975,61 @@ def test_no_count_or_list_of_a_search_tells_the_view_of_a_withheld_match(vault, 
     assert beside == alone
 
 
+def _owner_counts(vault, **arguments) -> dict[str, dict]:
+    """What an owner's list of statements and list of categories say, through the command that serves both."""
+    ask = next(command for command in commands.PRODUCT_COMMANDS if command.name == "ask_memory")
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        return {name: writer_lease.invoke_command(ask, vault, query="", **searched, **arguments) for name, searched in (
+            ("matches", {"categories": ["tidefact"], "limit": 5}), ("categories", {"list_categories": True}))}
+
+
+def _tide_pages(vault: Path) -> None:
+    for folder, kind, identity, lines in (
+        ("Insights", "insight", "1" * 12, "- [tidefact] The harbour tide shifts in spring.\n"),
+        ("Patterns", "pattern", "2" * 12,
+         "- [tidefact] The harbour tide floods the pier.\n- [tidefacts] The harbour tide turns at noon.\n")):
+        (vault / f"Knowledge Base/Notes/{folder}/harbour-tides-{folder.lower()}.md").write_text(
+            f"---\ntype: {kind}\ntitle: harbour tides {folder}\nstatus: active\n"
+            f"exomem_id: 11111111-1111-4111-8111-{identity}\n---\n\n# harbour tides {folder}\n\n## Observations\n\n{lines}",
+            encoding="utf-8")
+
+
+def test_a_policy_that_does_not_compile_leaves_the_owner_no_counts(vault, warm_managed_cell):
+    """Such a policy withholds every page, and the counts still named the categories of all of them."""
+    _tide_pages(vault)
+    warm_managed_cell(vault)
+    assert "tidefacts" in json.dumps(_owner_counts(vault))
+    _declare(vault, scope_id="no scope id")
+    warm_managed_cell(vault)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        assert policy.load(vault).blocked
+
+    replies = _owner_counts(vault)
+
+    assert replies["matches"]["total"] == 0 and not replies["matches"]["hits"]
+    assert "near_categories" not in replies["matches"] and not replies["categories"].get("categories_in_use")
+    assert "tidefacts" not in json.dumps(replies)
+
+
+@pytest.mark.parametrize("order", [(None, "marketing"), ("marketing", None)])
+def test_the_counts_of_a_repeated_search_follow_its_declared_purpose(order, vault, warm_managed_cell):
+    """A rule can withhold a page for one purpose only. The kept answer of the search without it was served again."""
+    from test_governance_egress import write_rule, write_scope
+
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE, audience="owner",
+               extra="purpose: marketing\npurpose_condition: matches\n")
+    _tide_pages(vault)
+    warm_managed_cell(vault)
+    for purpose in order:
+        replies = _owner_counts(vault, **({"purpose": purpose} if purpose else {}))
+        shown = 1 if purpose else 2
+        assert (len(replies["matches"]["hits"]), replies["matches"]["total"]) == (shown, shown), purpose
+        assert ("tidefacts" in json.dumps(replies["matches"])) is (purpose is None), purpose
+        assert f"tidefact ({shown})" in replies["categories"]["user_summary"], purpose
+        assert ("tidefacts" in json.dumps(replies["categories"])) is (purpose is None), purpose
+
+
 def test_a_page_with_a_number_sign_in_its_name_is_no_statement_of_another_page(vault):
     """The part before the sign can name an open page. The whole name is a page of its own, so its own text decides."""
     _declare(vault)

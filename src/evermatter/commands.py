@@ -7976,11 +7976,12 @@ def op_ask_memory(
         _refuse_category_list(query, continuation)
         # A passage search has no complete list to count.
         with category_counts_module.requested(counting):
-            settled = (
-                {"user_summary": _CATEGORY_LIST_NOT_COUNTABLE}
-                if result_level == "passage"
-                else _category_list_pool(vault_root, categories, scope)
-            )
+            with principal_module.declared_purpose_scope(purpose):
+                settled = (
+                    {"user_summary": _CATEGORY_LIST_NOT_COUNTABLE}
+                    if result_level == "passage"
+                    else _category_list_pool(vault_root, categories, scope)
+                )
         if isinstance(settled, dict):
             return settled
         # The search counts these categories: an exact union over them runs through the complete list.

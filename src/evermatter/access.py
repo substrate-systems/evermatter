@@ -953,13 +953,16 @@ def names_excluded(vault_root: Path, value: Any) -> bool:
     return indexable is not None and names(value)
 
 
-def open_rows(conn: sqlite3.Connection, vault_root: Path, *columns: str) -> str:
+def open_rows(
+    conn: sqlite3.Connection, vault_root: Path, *columns: str,
+    rules: tuple[str, Callable[[str], bool] | None] | None = None,
+) -> str:
     """A SQL condition that keeps a stored row while each file that `columns` name is outside every `excluded` folder.
 
     A row can be older than the closing of a folder. It is empty while no folder is closed, so such a query stays
-    as it is.
+    as it is. `rules` is an `indexable_filter` that the caller read already, so that both follow one reading.
     """
-    indexable = indexable_filter(vault_root)[1]
+    indexable = (rules or indexable_filter(vault_root))[1]
     if indexable is None:
         return ""
     # A page has many rows, and this one read of the rules gives each path one answer.

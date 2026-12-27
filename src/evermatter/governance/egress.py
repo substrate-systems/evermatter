@@ -5175,6 +5175,22 @@ def _frozen_release_identity(identity: tuple | None) -> str | None:
     )
 
 
+def counted_pages(
+    vault_root: Path, pages: Iterable[str], keep: Callable[[str], bool] | None,
+) -> frozenset[str] | None:
+    """The pages of `pages` whose text a count may cover, or None when it may cover them all.
+
+    For a count or a list of names that no later check of a hit corrects, where the store gave no released set.
+    `keep` is the caller's `page_release_filter`. A store that proves the caller unfiltered needs no decision per
+    page; any other reader, such as one under a policy that does not compile, decides each page here.
+    """
+    from ..vault_store import read as store_read
+
+    if keep is None or store_read.caller_unfiltered(vault_root):
+        return None
+    return frozenset(filter(keep, pages))
+
+
 def page_release_filter(
     vault_root: Path,
     *,

@@ -72,6 +72,7 @@ from .find_types import (
     SemanticUnitHit,
 )
 from .governance import policy as governance_policy
+from .governance import principal as governance_principal
 from .governance import raw_protection
 from .kbdir import managed_form, managed_root, managed_split, managed_splitter, stays_in_vault
 from .published_admission import AdmittedPredicate
@@ -2473,6 +2474,8 @@ def find(
                 prefer_active,
                 resolved_config,
                 _origin_view(vault_root),
+                # A rule can hold for one declared purpose only, so the pages behind an answer follow it.
+                governance_principal.effective_principal().purpose,
                 source_corrections.silence(vault_root),
                 None if listing is None else listing.cache_key(),
             )
@@ -2718,6 +2721,7 @@ def find(
             snapshot.projection_is_lagging("vault") if widen_outside_kb else False,
             resolved_config,
             _origin_view(vault_root),
+            governance_principal.effective_principal().purpose,
             source_corrections.silence(vault_root),
         )
         with _span(timings, "freshness"):
@@ -4733,6 +4737,10 @@ def _find_semantic_units(
         else None
     )
     if listing is not None:
+        if released_parent_paths is None:
+            # A list tells its total and its categories, which the check of each hit does not correct.
+            counted_pages = egress.counted_pages(vault_root, parents, keep)
+            released_parent_paths = None if counted_pages is None else set(counted_pages)
         listing.observe(unit_listing_module.revision(snapshot.for_scope(scope)))
         if _count_plan is not None and not query.strip() and (counting := category_counts_module.current()):
             counting.store = _store_counts(

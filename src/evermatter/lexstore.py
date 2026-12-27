@@ -15651,6 +15651,7 @@ class LexicalStore:
 
     def _countable_units(
         self, conn: sqlite3.Connection, parents: Set[str] | None, released: Set[str] | None,
+        *, rules: tuple[str, Callable[[str], bool] | None] | None = None,
     ) -> tuple[list[str], list[Any]]:
         """The SQL that keeps a count or a list of units to the pages that the caller may know of.
 
@@ -15660,7 +15661,7 @@ class LexicalStore:
         from . import access
 
         bounds, params = _released_bound(parents, released)
-        kept = access.open_rows(conn, self.vault_root, "u.parent_path")
+        kept = access.open_rows(conn, self.vault_root, "u.parent_path", rules=rules)
         return ([*bounds, kept] if kept else bounds), params
 
     def tag_members_by_page(self) -> list[tuple[str, list[str]]] | None:
@@ -15762,6 +15763,7 @@ class LexicalStore:
         access rules; rows are None when the identity equals `held`, so a caller that holds that identity's rows reads no unit.
         """
         from . import access
+        from .governance import egress
 
         if not _catalog_usable():
             return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
@@ -15770,12 +15772,17 @@ class LexicalStore:
             if not conn.in_transaction:
                 conn.execute("BEGIN")
             _admitted, released = self._caller_parents(conn, scope, None, None)
+            if released is None:
+                paths = self._snapshot_recall_rows(conn, scope, self._snapshot_generation(conn)).paths
+                released = egress.counted_pages(
+                    self.vault_root, paths, egress.page_release_filter(self.vault_root, pages=paths))
             # Closing a folder moves no store revision, so the access rules are part of the identity.
-            identity = (self._snapshot_generation(conn), scope, released, access.policy_fingerprint(self.vault_root))
+            rules = access.indexable_filter(self.vault_root)
+            identity = (self._snapshot_generation(conn), scope, released, rules[0])
             if held is not None and identity == held:
                 return identity, None
             col = "in_vault" if scope == "vault" else "in_kb"
-            bounds, params = self._countable_units(conn, None, released)
+            bounds, params = self._countable_units(conn, None, released, rules=rules)
             extra = (
                 f"SELECT parent_path, occurrence_key, json_group_array(category_key) AS labels "
                 f"FROM {lexical_source(conn, UNIT_CATEGORIES)} GROUP BY parent_path, occurrence_key"

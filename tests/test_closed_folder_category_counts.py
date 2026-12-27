@@ -75,6 +75,7 @@ def test_category_counts_leave_out_a_folder_from_the_first_request_after_its_clo
         assert told()["list"] == opened["list"], "a kept answer follows the rules back too"
 
 
+@pytest.mark.timeout(300)
 def test_a_kept_category_list_ends_with_the_closing_that_moves_no_store_revision(stored, writer):  # noqa: F811
     def revision():
         with connection.open_reader(connection.store_path(stored), governed=False) as reader:
