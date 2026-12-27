@@ -18,27 +18,32 @@ The listed `add_observation` description SHALL tell a client that has only the t
 
 ### Requirement: The listed observation tool dates an ended relationship
 
-The listed `add_observation` description SHALL tell the client to send `until` with a relationship that has ended: the stated date, month or year or, when none is stated, the day on which the person said that it was over.
+The listed `add_observation` description SHALL tell the client to send `until` with a relationship that has ended: the stated date, month or year or, when none is stated, `<=` and the day on which the person said that it was over. It SHALL tell the client to save each relationship in its own call, and to send an end that is still to come as its last day.
 
 #### Scenario: An ended relationship becomes history
 - **WHEN** the person says that someone used to work at an existing company and gives no date
-- **THEN** the description leads the client to store the relation with `until` set to the day of the statement, and recall marks it as history after that day
+- **THEN** the description leads the client to send `until` as `<=` and the day of the statement, and recall marks the relation as history on that day, with the date as an upper bound
 
 #### Scenario: Only the year of the end is stated
 - **WHEN** a person says that one resolved Entity supplied another until 2015
 - **THEN** the description leads the client to send `until` as `2015`, and recall marks the relation as history
 
-### Requirement: An end date accepts a month or a year alone
+#### Scenario: One statement holds an old and a current relationship
+- **WHEN** a person says that someone worked at one company until 2015 and now works at another
+- **THEN** the description leads the client to two calls, and only the first carries `until`
 
-An `until` sent with an added or edited observation SHALL accept a calendar month (`YYYY-MM`) or year (`YYYY`) alone. The claim SHALL keep the last day of that period and the `until_precision` that names it. An edit that omits `until`, or sends the date that the claim holds, SHALL keep the stored precision; an edit with another date or an empty `until` SHALL drop it.
+### Requirement: A past end may be known to less than the day
+
+An `until` sent with an added or edited observation SHALL accept, besides a full date, a year (`YYYY`), a month (`YYYY-MM`) or an upper bound (`<=YYYY-MM-DD`). The claim SHALL keep the last day of the period, or the bound, and the `until_precision` that names it. The write SHALL refuse such a form when its history has not begun by the next calendar day, and the refusal SHALL ask for the last day as a full date.
 
 #### Scenario: The relationship ended in the current year
 - **WHEN** a client saves in March 2027 that a person left an organization, with `until` set to `2027`
 - **THEN** the claim holds `until: 2027-12-31` with `until_precision: year`, and readers mark the relation as history on the same day
 
-#### Scenario: The client sends back the date that it read
-- **WHEN** a client edits the text of a claim that ended in a known year and sends the stored date unchanged
-- **THEN** the claim keeps its year precision
+#### Scenario: The end is still to come
+- **WHEN** a client saves in March 2027 that a contract runs until the end of 2028, with `until` set to `2028`
+- **THEN** the write is refused, nothing is stored, and the refusal asks for the last day
+- **AND** the same save with `until` set to `2028-12-31` commits and reads as current
 
 ### Requirement: The listed observation text keeps the observer
 

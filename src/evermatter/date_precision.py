@@ -24,6 +24,8 @@ PACK = "date-precisions.yaml"
 # nosemgrep: ep-word-set -- the two date rows of the unit language, fixed by its spec, not vocabulary.
 DATE_ROWS = ("as_of", "until")
 _START_ROW = DATE_ROWS[0]
+#: Written before a date that an end came on or before.
+UPPER_MARK = "<="
 #: How much of a date is known. Each is implemented in `history_start`.
 # nosemgrep: ep-word-set -- the closed grains of an ISO calendar date, fixed by the calendar.
 _GRAINS = frozenset({"day", "month", "year"})
@@ -123,22 +125,25 @@ def expected_date(row: str, value: object, precision: object) -> date | None:
     return given.replace(month=month, day=calendar.monthrange(given.year, month)[1])
 
 
-def reduced_end(value: object) -> tuple[str, str] | None:
-    """The `until` date and its precision for an end stated as a year or a month alone (`2015`, `2015-03`), else None."""
+def past_end(value: object) -> tuple[str, str] | None:
+    """The `until` date and its precision for an end of which less than the day is known, else None.
+
+    Such an end is a year (`2015`), a month (`2015-03`) or a day that it came on or before (`<=2015-03-31`).
+    """
     text = value.strip() if isinstance(value, str) else ""
-    grain = "year" if len(text) == len("YYYY") else "month"
+    grain, bound = {len("YYYY"): "year", len("YYYY-MM"): "month"}.get(len(text), "day"), "exact"
+    if text.startswith(UPPER_MARK):
+        text, grain, bound = text.removeprefix(UPPER_MARK).strip(), "day", "upper"
+    elif grain == "day":
+        return None
     try:
-        first = date.fromisoformat(f"{text}-01-01" if grain == "year" else f"{text}-01")
+        first = date.fromisoformat(text + {"year": "-01-01", "month": "-01", "day": ""}[grain]).isoformat()
     except ValueError:
         return None
-    if not first.isoformat().startswith(f"{text}-") or len(text) == len("YYYY-MM-DD"):
+    if not first.startswith(text):
         return None
-    key = next(
-        item.key for item in precisions().values()
-        if item.grain == grain and item.bound == "exact" and DATE_ROWS[1] in item.applies_to
-    )
-    ended = expected_date(DATE_ROWS[1], first.isoformat(), key)
-    return None if ended is None else (ended.isoformat(), key)
+    key = next(item.key for item in precisions().values() if (item.grain, item.bound) == (grain, bound))
+    return str(expected_date(DATE_ROWS[1], first, key) or first), key
 
 
 def is_history(until: object, precision: object, today: date) -> bool:

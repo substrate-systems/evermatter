@@ -569,7 +569,7 @@ class AddObservation(Wire):
     verdict: str | None = Field(default=None, description="Your judgement in words, such as refuted; never a number. Needs kind.")
     anchor: str | None = Field(default=None, description="A short name for the line, unique in the note; made when omitted.")
     as_of: str | None = Field(default=None, description="The date this starts to hold. Needs kind.")
-    until: str | None = Field(default=None, description="The date, month or year this stops holding. Needs kind.")
+    until: str | None = Field(default=None, description="The last day this holds. If it has already ended: also the month or year alone, or <= and a day it ended by. Needs kind.")
     check_by: str | None = Field(default=None, description="A date to revisit. Needs kind.")
     unlinked_reason: str | None = _UNLINKED
     review: str | None = _REVIEW
@@ -1642,10 +1642,11 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "When two resolved Entities have a stated, definite relationship, save it in this call. Get the "
           "registered key and direction from inspect_memory with connections.resolve_relation. Set note to the "
           "relation's subject, so that note, relation and page read as stated; text to the full fact; kind to "
-          "'claim'; and links to [{relation: key, page: target}]. If it has ended, set until to the "
-          "stated date, month or year (2015-03-31, 2015-03 or 2015), or with none stated to the day the person said "
-          "so. If the person names another page for the text, save it there too, without this link. Keep denied or "
-          "uncertain ties in text only.",
+          "'claim'; and links to [{relation: key, page: target}]. Make one call per relationship. If it "
+          "has ended, set until to the stated date, month or year ('2015-03-31', '2015-03' or '2015'), or with none "
+          "stated to <= and the day the person said so ('<=2015-03-31'); until ends the whole text and every link, "
+          "so save what is still true in its own call. An end still to come needs its last day. If the person names "
+          "another page for the text, save it there too, without this link. Keep denied or uncertain ties in text only.",
           AddObservation, "write", _add_observation,
           [Route("observe_memory", when={"operation": "add"},
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),

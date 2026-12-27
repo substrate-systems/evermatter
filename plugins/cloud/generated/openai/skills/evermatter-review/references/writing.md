@@ -124,7 +124,7 @@ now a collaborator".
 - `as_of` and `until` stay ISO dates. A precision is `day` (the default), `month` or `year`; `until` also
   takes `on_or_before`. For a month or a year, write the first day in `as_of` and the last day in `until`.
 - A "former" relation with no date: set `until` to the date on which the owner said it was over, with
-  `until_precision: on_or_before`. Invent no other date. The relation is history from that date.
+  `until_precision: on_or_before` (`add_observation` takes both as `until: <=2021-06-30`). Invent no other date. The relation is history from that date.
 - A relation that changes is two units: an ended `colleague_of` and a current `friend_of`. A unit that
   corrects an earlier one uses `supersedes`.
 - When the owner is unsure, write a separate `## Belief` unit that assesses the relation unit. Never put

@@ -1,6 +1,6 @@
 {
   "add_observation": {
-    "description": "Add one observation to an existing page. Keep uncertainty. Do not invent exclusions or instructions. When two resolved Entities have a stated, definite relationship, save it in this call. Get the registered key and direction from inspect_memory with connections.resolve_relation. Set note to the relation's subject, so that note, relation and page read as stated; text to the full fact; kind to 'claim'; and links to [{relation: key, page: target}]. If it has ended, set until to the stated date, month or year (2015-03-31, 2015-03 or 2015), or with none stated to the day the person said so. If the person names another page for the text, save it there too, without this link. Keep denied or uncertain ties in text only. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Add one observation to an existing page. Keep uncertainty. Do not invent exclusions or instructions. When two resolved Entities have a stated, definite relationship, save it in this call. Get the registered key and direction from inspect_memory with connections.resolve_relation. Set note to the relation's subject, so that note, relation and page read as stated; text to the full fact; kind to 'claim'; and links to [{relation: key, page: target}]. Make one call per relationship. If it has ended, set until to the stated date, month or year ('2015-03-31', '2015-03' or '2015'), or with none stated to <= and the day the person said so ('<=2015-03-31'); until ends the whole text and every link, so save what is still true in its own call. An end still to come needs its last day. If the person names another page for the text, save it there too, without this link. Keep denied or uncertain ties in text only. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -72,7 +72,7 @@
         },
         "until": {
           "type": "string",
-          "description": "The date, month or year this stops holding. Needs kind."
+          "description": "The last day this holds. If it has already ended: also the month or year alone, or <= and a day it ended by. Needs kind."
         },
         "check_by": {
           "type": "string",

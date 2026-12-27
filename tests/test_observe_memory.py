@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from evermatter import (
     activation_manifest,
     capabilities,
     commands,
+    date_precision,
     freshness,
     index_paths,
     index_sync,
@@ -1914,7 +1916,7 @@ def test_editing_an_end_keeps_its_precision_only_while_the_end_stays(tmp_path: P
     page = _write_page(tmp_path)
     unit = {"path": PAGE, "category": "rule", "kind": "claim"}
     seen, held = [], {}
-    for step, until in enumerate(("2021", None, "2021-12-31", "2022-05", "2022-06-01", "")):
+    for step, until in enumerate(("2021", None, "2021-12-31", "2022-05", "<=2022-06-01", "2022-06-01", "2022-06-02", "")):
         commands.op_observe_memory(
             tmp_path, **unit, **held, operation="update" if held else "add", content=f"Reading {step}", until=until)
         saved, = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units
@@ -1922,7 +1924,29 @@ def test_editing_an_end_keeps_its_precision_only_while_the_end_stays(tmp_path: P
         seen.append([line for line in page.read_text(encoding="utf-8").splitlines() if line.startswith("- until")])
 
     year = ["- until: 2021-12-31", "- until_precision: year"]
-    assert seen == [year, year, year, ["- until: 2022-05-31", "- until_precision: month"], ["- until: 2022-06-01"], []]
+    by_june = ["- until: 2022-06-01", "- until_precision: on_or_before"]
+    assert seen == [
+        year, year, year, ["- until: 2022-05-31", "- until_precision: month"], by_june, by_june, ["- until: 2022-06-02"], [],
+    ]
+
+
+@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("form", ["{0:%Y}", "{0:%Y-%m}", "<={0:%Y-%m-%d}"])
+def test_an_end_that_is_still_to_come_is_refused_unless_it_is_a_full_date(tmp_path: Path, form, preview) -> None:
+    """A year alone makes a claim history from the start of that year, so "until next year" would hide what still holds."""
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+    later = dt.date.today().replace(day=1) + dt.timedelta(days=400)
+    unit = {"path": PAGE, "category": "rule", "kind": "claim", "content": "The window holds"}
+
+    with pytest.raises(ValueError, match="INVALID_SEMANTIC_UNTIL.*as its last day, YYYY-MM-DD"):
+        commands.op_observe_memory(
+            tmp_path, **unit, operation="validate" if preview else "add", until=form.format(later))
+
+    assert page.read_bytes() == before
+    commands.op_observe_memory(tmp_path, **unit, operation="add", until=later.isoformat())
+    saved, = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units
+    assert saved.until == later.isoformat() and not date_precision.is_history(saved.until, None, dt.date.today())
 
 
 def test_observe_accepts_legacy_vault_reference_inside_governed_kb(

@@ -1771,7 +1771,8 @@ def op_bootstrap(
             "as_of": "ISO calendar date (YYYY-MM-DD) dating the unit's view.",
             "until": (
                 "Last current date (YYYY-MM-DD); activation marks it expired afterward "
-                "and omits it from stance."
+                "and omits it from stance. For a past end, observe_memory also takes "
+                "YYYY-MM, YYYY or <=YYYY-MM-DD and writes the row and its precision."
             ),
             # The accepted values come from the shipped pack, so this line never drifts from it.
             "date_precision": (
@@ -10585,7 +10586,7 @@ def op_observe_memory(
         verdict: Rich verdict in words, never a number; `read_schema` lists them. '' clears.
         check_by: Rich ISO revisit date; '' clears.
         as_of: Rich ISO start date; with no kind, saves in a dated block; '' clears.
-        until: Rich ISO last valid date; with no kind, saves in a dated block; '' clears.
+        until: Rich ISO last valid date, or for a past end YYYY-MM, YYYY or <=date; with no kind, saves in a dated block; '' clears.
         id: Parent-unique anchor; derived on add if omitted.
         unit_ref: Exact home unit ref for embed or move, update or remove, or an existing-unit preview.
             For insert, the new unit goes after this reference or at the end of its default section when omitted.

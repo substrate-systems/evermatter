@@ -3080,12 +3080,22 @@ def _canonical_check_by(value: str) -> str:
 
 def _canonical_date(value: str, key: str) -> str:
     candidate = semantic_units.calendar_date(value)
-    if candidate is None and key == "until" and (reduced := date_precision.reduced_end(value)):
-        return reduced[0]
+    if candidate is None and key == "until" and (ended := date_precision.past_end(value)):
+        # One day of slack: the person's day can be ahead of this machine's.
+        if not date_precision.is_history(*ended, dt.date.today() + dt.timedelta(days=1)):
+            raise ObserveMemoryError(
+                "INVALID_SEMANTIC_UNTIL",
+                f"until {value.strip()} says that this has already ended, and that time has not come yet. "
+                "Send an end that is still to come as its last day, YYYY-MM-DD",
+            )
+        return ended[0]
     if candidate is None:
         message = f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD"
         if key == "until":
-            message += ", or a month or year alone, YYYY-MM or YYYY"
+            message += (
+                "; for what has already ended, also YYYY-MM or YYYY when only the month or year is known, "
+                "or <=YYYY-MM-DD for a day that it ended by"
+            )
         if key == "as_of":
             message += ". If you only know the month or year, omit as_of and put it in the text"
         raise ObserveMemoryError(
@@ -3098,18 +3108,18 @@ def _canonical_date(value: str, key: str) -> str:
 def _with_until_precision(
     rows: tuple[tuple[str, str], ...], supplied: str | None, current: str | None,
 ) -> tuple[tuple[str, str], ...]:
-    """`rows` with the precision that a supplied `until` states: a year or month alone names its own.
+    """`rows` with the precision that a supplied `until` states: a year, a month or an upper bound names its own.
 
     An omitted `until`, or the date the unit already holds, keeps the authored precision. Another date
     or an empty string drops it, because it described the end that the call replaces.
     """
     if supplied is None:
         return rows
-    reduced = date_precision.reduced_end(supplied)
-    if reduced is None and str(supplied).strip() == current:
+    ended = date_precision.past_end(supplied)
+    if ended is None and str(supplied).strip() == current:
         return rows
     kept = tuple(row for row in rows if row[0] != "until_precision")
-    return kept if reduced is None else (*kept, ("until_precision", reduced[1]))
+    return kept if ended is None else (*kept, ("until_precision", ended[1]))
 
 
 def _preserved_metadata(current: Any | None) -> tuple[tuple[str, str], ...]:

@@ -1206,7 +1206,7 @@ def test_a_one_line_observation_that_cites_a_source_lifts_it_to_the_page_in_stor
     assert inbound["count"] >= 1 and note in {item["path"] for item in inbound["inbound"]}, inbound
 
 
-@pytest.mark.parametrize("grain", ["day", "month", "year"])
+@pytest.mark.parametrize("grain", ["day", "month", "year", "on_or_before"])
 def test_an_ended_relationship_saved_in_one_call_reads_as_history_in_store_mode(stored, monkeypatch, grain):  # noqa: F811
     """A client with only the tool list saves "left this year" as one claim with `until`, then checks its save.
 
@@ -1216,6 +1216,7 @@ def test_an_ended_relationship_saved_in_one_call_reads_as_history_in_store_mode(
         "day": ("2020-12-31", "2020-12-31"),
         "month": (f"{today:%Y-%m}", today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()),
         "year": (f"{today:%Y}", f"{today:%Y}-12-31"),
+        "on_or_before": (f"<={today}", today.isoformat()),
     }[grain]
     from test_consolidated_tools import _build, _tool
 
