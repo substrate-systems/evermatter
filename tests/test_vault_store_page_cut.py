@@ -13,6 +13,7 @@ import os
 import sqlite3
 from pathlib import Path
 
+import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_graph_readers import write_pages
 from test_vault_store_migration import (  # noqa: F401
@@ -27,6 +28,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_visibility_parity import delete_pages, external_answer
 from test_vault_store_write_path import revision
 
+from evermatter import semantic_contract, state_paths
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import admitted_view
@@ -276,3 +278,26 @@ def test_a_kept_page_cut_answers_only_under_the_access_file_that_it_was_read_und
     access_file.unlink()
     # With nothing excluded, the key is the one that it always was.
     assert external_named_cut(vault) is before
+
+
+def test_an_exclusion_written_during_a_corpus_build_counts_with_the_next_request(vault):
+    """The build holds the access rules that it read first, and a cut that is taken meanwhile is kept under them."""
+    loft_vault(vault)
+    cuts, real = [], semantic_contract._parse_page_state
+
+    def parse(*args, **kwargs):
+        if not cuts:
+            exclude_loft(vault)
+            cuts.append(read.page_cut(vault, "named_pages"))
+        return real(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch, state_paths.resolution_scope():
+        patch.setattr(semantic_contract, "_parse_page_state", parse)
+        with request_scope(EXTERNAL), read.request_snapshot(vault):
+            semantic_contract.build_corpus_context(vault)
+    assert CIDER in cuts[0].paths
+    with state_paths.resolution_scope():
+        assert external_named_cut(vault).paths == cuts[0].paths - {CIDER}
+    (vault / "Knowledge Base" / "_access.yaml").unlink()
+    with state_paths.resolution_scope():
+        assert external_named_cut(vault).paths == cuts[0].paths

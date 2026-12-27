@@ -26,13 +26,13 @@ from . import find as find_module
 from .kbdir import managed_root, managed_split_parts
 from .memory_refs import IDENTITY_KEYS, normalize_id, read_identity
 from .vault import (
-    _FM_PATTERN,
     PathGuardError,
     PlannedWrite,
     VaultLockError,
     VaultLockTimeout,
     batch_atomic_write,
     content_hash,
+    frontmatter_match,
     parse_frontmatter,
     read_guarded_text,
     resolve_under_vault,
@@ -411,6 +411,23 @@ def ensure_manifest(
         return written
 
 
+def _without_stamped_line(block: str, identity: str) -> str | None:
+    """The block without the id line that a stamp wrote, or None when only a YAML parse can tell.
+
+    A corpus build drops this line from every page, so the common form takes no parse. The line stands alone at the
+    left margin, holds the parsed id as a plain value, and names the block's only id key.
+    """
+    if "\r" in block or block.lstrip().startswith("{") or sum(block.count(key) for key in IDENTITY_KEYS) != 1:
+        return None
+    for key in IDENTITY_KEYS:
+        line = f"{key}: {identity}"
+        before, found, after = f"\n{block}\n".partition(f"\n{line}\n")
+        # An indented line or a blank one could continue the value.
+        if found and after[:1] not in {" ", "\t", "\n"}:
+            return before[1:] + ("\n" if before and after else "") + after[:-1]
+    return None
+
+
 def baseline_hash(raw: str, frontmatter: Mapping[str, Any] | None = None) -> str:
     """The hash that the baseline records and compares: the page's bytes without its id line.
 
@@ -422,15 +439,18 @@ def baseline_hash(raw: str, frontmatter: Mapping[str, Any] | None = None) -> str
     governed move's `moved_from` entry has its own check (`semantic_writes._grandfathered`).
     `frontmatter` is the caller's parse of the same page; without it the page is parsed here.
     """
-    match = _FM_PATTERN.match(raw)
+    match = frontmatter_match(raw)
     # The membership test only skips the parse for a page that has no id line to drop.
     if match is not None and any(key in match.group(1) for key in IDENTITY_KEYS):
         if frontmatter is None:
             frontmatter = parse_frontmatter(raw)[0]
         # A stamp writes a valid id; an empty or malformed value is the owner's, so it stays in
         # the hash, as the manifests that recorded such a page with its line included expect.
-        if read_identity(frontmatter).id is not None:
-            block = episode_capture.rewrite_fields(match.group(1), dict.fromkeys(IDENTITY_KEYS))
+        identity = read_identity(frontmatter).id
+        if identity is not None:
+            block = _without_stamped_line(match.group(1), identity)
+            if block is None:
+                block = episode_capture.rewrite_fields(match.group(1), dict.fromkeys(IDENTITY_KEYS))
             if block is not None:
                 raw = raw[: match.start(1)] + block + raw[match.end(1) :]
     return content_hash(raw)
