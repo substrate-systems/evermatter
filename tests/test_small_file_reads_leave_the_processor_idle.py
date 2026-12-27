@@ -7,33 +7,27 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="only Linux has the way that spins")
+
 READS = """
-import asyncio, json, os, sys, tempfile, time
+import asyncio, json, os, tempfile, time
 import evermatter
 import caio
 from aiofile import async_open
-
-def spent():
-    ticks = 0
-    for thread in os.listdir("/proc/self/task"):
-        with open(f"/proc/self/task/{thread}/stat") as handle:
-            fields = handle.read().rpartition(")")[2].split()
-        ticks += int(fields[11]) + int(fields[12])
-    return ticks / os.sysconf("SC_CLK_TCK")
 
 async def main():
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "one.json")
         with open(path, "w") as handle:
             handle.write("{}")
-        before = spent()
+        before = time.process_time()  # every thread of the process counts, the kernel's polling thread too
         for _ in range(20):
             async with async_open(path, "r") as handle:
                 assert await handle.read() == "{}"
             await asyncio.sleep(0.05)
-        return spent() - before
+        return time.process_time() - before
 
-used = asyncio.run(main()) if sys.platform == "linux" else 0.0
+used = asyncio.run(main())
 print(json.dumps({"way": caio.preferred.__name__, "used": used}))
 """
 
@@ -45,13 +39,12 @@ def _run(**extra):
     return json.loads(done.stdout.splitlines()[-1])
 
 
-def test_reads_of_a_small_file_leave_no_thread_spinning():
-    got = _run()
-    assert got["way"] == "caio.python_aio"
-    # Twenty reads over one second. The spinning thread takes most of that second; ordinary threads take a few hundredths.
-    assert got["used"] < 0.5
+@pytest.mark.parametrize("set_before", [{}, {"CAIO_IMPL": ""}], ids=["nothing", "an empty value"])
+def test_reads_of_a_small_file_leave_no_thread_spinning(set_before):
+    got = _run(**set_before)
+    # Twenty reads over one second: the spinning thread takes most of that second, ordinary threads a few hundredths.
+    assert (got["way"], got["used"] < 0.5) == ("caio.thread_aio", True), got
 
 
 def test_a_way_that_the_operator_chose_stays():
-    pytest.importorskip("caio.thread_aio", exc_type=ImportError)
-    assert _run(CAIO_IMPL="thread")["way"] == "caio.thread_aio"
+    assert _run(CAIO_IMPL="python")["way"] == "caio.python_aio"
