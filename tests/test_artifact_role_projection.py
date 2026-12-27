@@ -1,11 +1,14 @@
 """Role support is represented, current, and relative to the reader."""
 
+import sqlite3
+import threading
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from test_artifact_role_review import ORIGIN, method, pending
 
-from evermatter import audit, due_state, find, semantic_contract
+from evermatter import artifact_role_state, audit, due_state, find, semantic_contract
 
 FAMILIES = ["artifact_role_promotion", "transient_state_review"]
 DEST = "Knowledge Base/Notes/Custom/method.md"
@@ -707,3 +710,20 @@ def test_stored_role_support_rechecks_status_definitions_without_reconcile(tmp_p
         hidden, unknown = artifact_role_state.served(tmp_path, egress.release_walk_filter(tmp_path))
     assert hidden == [] and unknown == dict.fromkeys(FAMILIES, "unknown")
     assert (tmp_path / ORIGIN).read_bytes() == original
+
+
+def test_a_pass_waits_for_the_write_of_another_pass(tmp_path: Path) -> None:
+    """Catches a whole pass that is thrown away because another one was writing the same store for a moment."""
+    index = {"pages": {"a.md": {}}, "origins": {}, "dependencies": {}, "aliases": {}, "reverse": {}, "support_epoch": 1}
+    artifact_role_state.persist(tmp_path, index)
+    other = sqlite3.connect(artifact_role_state.store_path(tmp_path), check_same_thread=False, isolation_level=None)
+    other.execute("BEGIN EXCLUSIVE")
+    ends = threading.Timer(0.5, lambda: other.execute("COMMIT"))
+    ends.start()
+    try:
+        artifact_role_state.persist(tmp_path, {**index, "pages": {"b.md": {}}})
+    finally:
+        ends.join()
+        other.close()
+    with closing(sqlite3.connect(artifact_role_state.store_path(tmp_path))) as held:
+        assert held.execute("SELECT key FROM rows").fetchall() == [("b.md",)]

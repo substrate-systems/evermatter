@@ -603,7 +603,7 @@ def served_rows(
     from .governance.principal import effective_principal, request_scope
 
     try:
-        keep = egress_module.release_walk_filter(
+        keep = egress_module.stored_row_filter(
             Path(vault_root), principal=principal, purpose=purpose
         )
     except Exception:  # noqa: BLE001 - a release plane that cannot decide serves nothing

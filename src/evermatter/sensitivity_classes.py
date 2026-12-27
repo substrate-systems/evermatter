@@ -24,6 +24,8 @@ PACK = "sensitivity-classes.yaml"
 #: The `sensitivity` frontmatter field, which the `page-fields` pack declares a classify-only pointer.
 FIELD = "sensitivity"
 UNKNOWN_CODE = "SENSITIVITY_CLASS_UNKNOWN"
+#: What the refusal of a class also says to the call that declares the row's `sensitivity` field.
+OTHER_COLUMN = "if the value is no privacy label, give the column another name"
 #: The refusal of a write by a caller other than the owner that removes a class label under a class policy.
 REMOVAL_CODE = "SENSITIVITY_REMOVAL_OWNER_ONLY"
 #: The class that stands for "this item's classes cannot be read": its own `sensitivity` field does not
@@ -118,11 +120,27 @@ def validated(
             raise SensitivityError(
                 UNKNOWN_CODE,
                 f"{raw!r} is not a registered sensitivity class. The registered classes are "
-                f"{', '.join(known)}. Save a new one with schema_memory(subject='sensitivity-classes') first, "
-                "or capture without it")
+                f"{', '.join(known)}. When none of them fits, save a new one with "
+                "schema_memory(subject='sensitivity-classes') first")
         if key not in classes:
             classes.append(key)
     return tuple(classes)
+
+
+def takes_list(field: Any) -> bool:
+    """Whether a collection's own `sensitivity` field (a `FieldSpec`, or None) holds its rows' classes. Only an array
+    of strings does: a column of the same name and another type is an ordinary column, and no class."""
+    return field is not None and field.type == "array" and field.items is not None and field.items.type == "string"
+
+
+def is_lone(row: object) -> bool:
+    """Whether a row writes its own `sensitivity` as one string, a list of one where the field takes a list."""
+    return isinstance(row, Mapping) and isinstance(row.get(FIELD), str)
+
+
+def listed(row: Mapping[str, Any]) -> dict[str, Any]:
+    """`row` with its lone class as a list of one."""
+    return {**row, FIELD: [row[FIELD]]}
 
 
 def _example(vault_root: Path | None) -> str:
