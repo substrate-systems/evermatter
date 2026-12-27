@@ -58,7 +58,7 @@ class CursorCodec:
         if not isinstance(token, str) or not 0 < len(token) <= _MAX_TOKEN_BYTES:
             raise ValueError
         # Older continuations were issued without separators.
-        return json.loads(self._cipher.decrypt(token.replace("~", "").encode("ascii")))
+        return json.loads(self._cipher.decrypt(scrubber.out_of_segments(token).encode("ascii")))
 
     def mint(self, binding, *, as_of, boundary, pad_boundary=False):
         payload = {"v": 1, **binding, "as_of": as_of, "boundary": boundary}

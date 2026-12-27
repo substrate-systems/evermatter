@@ -769,14 +769,20 @@ def scrub_json_text(text: str) -> tuple[str, bool]:
 
 
 _SEGMENT_CHARS = 30
+_SEGMENT_SIGN = "~"
 
 
-def in_segments(encoded: str) -> str:
+def in_segments(encoded: str, chars: int = _SEGMENT_CHARS) -> str:
     """base64url text that a caller sends back unchanged, cut into runs that the entropy rule does not take for a credential.
 
-    A reader removes the `~` signs before it decodes.
+    A reader decodes what `out_of_segments` returns.
     """
-    return "~".join(encoded[start:start + _SEGMENT_CHARS] for start in range(0, len(encoded), _SEGMENT_CHARS))
+    return _SEGMENT_SIGN.join(encoded[start:start + chars] for start in range(0, len(encoded), chars))
+
+
+def out_of_segments(text: str) -> str:
+    """The text that `in_segments` cut; text without its signs, such as an older cursor, stays as it is."""
+    return text.replace(_SEGMENT_SIGN, "")
 
 
 def _scrub_string(text: str, structural: bool) -> tuple[str, bool]:

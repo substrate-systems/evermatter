@@ -405,7 +405,7 @@ def _decode_continuation(
     projection_generation: str | None = None,
 ) -> int | str:
     try:
-        encoded = continuation.replace("~", "")
+        encoded = scrubber.out_of_segments(continuation)
         padded = encoded + "=" * (-len(encoded) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
     except (AttributeError, TypeError, ValueError, json.JSONDecodeError) as exc:

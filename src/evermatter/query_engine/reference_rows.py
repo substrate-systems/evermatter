@@ -37,6 +37,9 @@ from .scalars import MISSING, ScalarValueError, scalar_key
 _CHUNK = 256
 # A page also keeps room for its continuation and for the reply's one sentence on row ages.
 _PAGE_RESERVE = cursors._MAX_TOKEN_BYTES + 8 + wire_bytes({"row_ages": record_currency.WHOLE_ROWS_ONLY})
+_EMPTY_PAGE = {"rows": [], "returned": 0, "has_more": False, "next_cursor": None, "truncated": False,
+               "truncation_reason": None}
+_EMPTY_PAGE_BYTES = wire_bytes(_EMPTY_PAGE)
 _ROW_BYTES = 64
 
 
@@ -419,7 +422,7 @@ class _Execution:
     def page(self, rows: list[_Row], render, *, used: int = 0) -> dict:
         """One page of ``rows`` within the row limit and the result byte cap, with its continuation and row ages.
 
-        ``used`` is what the rest of the reply takes from the cap.
+        ``used`` is what a grouped reply without rows takes from the cap.
         """
         ages = row_ages.for_page(self.session, self.collection_id, self.admitted.items)
         out, size, reason = [], used, None
@@ -436,14 +439,33 @@ class _Execution:
                 raise QueryError("QUERY_RESULT_TOO_LARGE")
             out.append(rendered)
             size += cost
+        if reason == "bytes" and used and (whole := self._whole(rows, render, ages, used)) is not None:
+            return whole
         token = None
         if reason is not None:
             self.codec = self.codec or cursors._codec(self.session)
             token = self.codec.mint(self.binding(), as_of=self.frozen.isoformat(),
                                     boundary=rows[len(out) - 1].item_key)
+        return self._reply(out, rows, ages, token, reason)
+
+    @staticmethod
+    def _reply(out: list[dict], rows: list[_Row], ages, token: str | None, reason: str | None) -> dict:
         return {"rows": out, "returned": len(out), "has_more": reason is not None, "next_cursor": token,
                 "truncated": reason is not None, "truncation_reason": reason,
                 **ages.mark(out, [row.row_id for row in rows[:len(out)]])}
+
+    def _whole(self, rows: list[_Row], render, ages, used: int) -> dict | None:
+        """The reply with every row, where all fit once no continuation needs room; else None."""
+        if len(rows) > self.query.page.limit:
+            return None
+        out, size = [], used
+        for row in rows:
+            out.append(render(row))
+            size += wire_bytes(out[-1]) + 2 * (len(out) > 1)
+            if size > MAX_RESULT_BYTES:
+                return None
+        reply = self._reply(out, rows, ages, None, None)
+        return reply if used + wire_bytes(reply) - _EMPTY_PAGE_BYTES <= MAX_RESULT_BYTES else None
 
 
 def _refuse(query, session) -> None:
@@ -644,8 +666,7 @@ def reduce(session, query, bound: dict, inverses: dict | None = None, *,
                 "flagged_rows": flagged, "flagged_scope": "collection",
                 "admitted_rows": admitted.visible_count,
                 "groups": group_rows, "combined": execution.combined()}
-    used = wire_bytes({**envelope, "rows": [], "returned": 0, "has_more": False,
-                       "next_cursor": None, "truncated": False, "truncation_reason": None})
+    used = wire_bytes({**envelope, **_EMPTY_PAGE})
     if used > MAX_RESULT_BYTES - _PAGE_RESERVE:
         raise QueryError("QUERY_RESULT_TOO_LARGE",
                          "the groups alone exceed the result cap; coarsen group_by")

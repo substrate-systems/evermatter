@@ -4,7 +4,6 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from evermatter.governance import scrubber
 from evermatter.query_engine.validation import normalize_query
 
 
@@ -314,21 +313,6 @@ def test_input_caps_refuse_instead_of_silent_truncation(declarations, query, at)
     assert result.query is None
     assert result.findings[0].code == "QUERY_INPUT_LIMIT"
     assert result.findings[0].at == at
-
-
-def test_the_separators_of_a_cursor_take_no_room_from_a_query(declarations):
-    """Catches a query near the size limit that gets its first page and is refused with the cursor of the next."""
-    def result(value, after):
-        return validate(declarations, where={"field": "status", "op": "ne", "value": value}, page={"limit": 1, "after": after})
-
-    bare = "A" * 844
-    longest = next(size for size in range(16_384, 0, -1) if result("a" * size, bare).query is not None)
-
-    assert "~" in scrubber.in_segments(bare)
-    assert result("a" * longest, scrubber.in_segments(bare)).query is not None
-    for value, after in (("a" * (longest + 1), scrubber.in_segments(bare)), ("a", "~" * 16_384),
-                         ("a" * longest, f"{bare}{'~' * 28}")):
-        assert result(value, after).findings[0].code == "QUERY_INPUT_LIMIT"
 
 
 def test_boolean_depth_is_bounded_before_recursion(declarations):

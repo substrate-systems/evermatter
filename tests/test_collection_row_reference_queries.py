@@ -298,6 +298,22 @@ def test_the_rows_of_a_grouped_reply_fill_only_what_its_groups_leave(world, monk
     assert seen == keys
 
 
+@pytest.mark.parametrize("title", ["d" * 8192, "d"])
+def test_a_grouped_reply_that_fits_whole_needs_no_room_for_a_continuation(world, monkeypatch, title):
+    """Catches a complete reply just below the cap that is refused, or loses its last row to a cursor."""
+    for n, text in enumerate((title, "e")):
+        row(world, DIARY, f"00000000-0000-4000-8000-0000000000d{n}", {"title": text, "hours": 9})
+    query = {"where": {"field": "hours", "op": "eq", "value": 9}, "group_by": [{"field": "title"}],
+             "aggregates": {"n": {"op": "count", "where": {"field": "hours", "op": "gt", "value": 2}}},
+             "as_of": "2026-06-01T00:00:00+00:00"}
+    whole = run(world, query)
+    assert (whole["returned"], whole["has_more"]) == (2, False)
+
+    monkeypatch.setattr(reference_rows, "MAX_RESULT_BYTES", max(
+        runtime.wire_bytes(whole), reference_rows._PAGE_RESERVE + runtime.wire_bytes({**whole, "rows": []})))
+    assert run(world, query) == whole
+
+
 def test_a_continuation_resumes_and_stales_only_on_visible_changes(world):
     """Cursor validity must track exactly the rows the caller can see, source or target."""
     query = {"select": ["title"], "related": ["site"], "page": {"limit": 1},
