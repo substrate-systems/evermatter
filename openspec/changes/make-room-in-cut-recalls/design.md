@@ -95,7 +95,7 @@ The comparison reads each notice back into facts. The short sentence gets a read
 
 - **An agent takes the short sentence for unimportant, or repeats it unasked.** The check with a model covers both (task 5.4).
 - **A title is missing where the person would want it.** In a cut recall the title of a new failure gives way to a wish or another owed line, as it did to a find before. The reply to the next save and every recall that is not cut name it, for as long as its window lasts.
-- **Five other open changes hold the same requirements, and a sixth holds the row found by its name.** Task 6.3 names the order of the archives and who refreshes what.
+- **Five other open changes hold the same requirements, and a sixth holds the row found by its name.** `keep-every-write-attempt` holds one of them too, and `land-every-valid-save` archives after it. Task 6.3 names the order of the archives and who refreshes what.
 
 ## Migration
 

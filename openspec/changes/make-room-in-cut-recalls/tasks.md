@@ -20,7 +20,7 @@
 
 - [x] 3.1 `src/evermatter/recall_fit.py`: make the key a step after the owed profile entries, and keep it out of the comparison that decides on the dates of the day. The shortest form is built without it and gets it back when the step is undone, with the keys in the order of the whole block. Verify 2.1 to 2.5.
 - [x] 3.2 Measure on the recorded look-ups with the agenda put in, for ordinary and for long rows, against today. Limits at the default size: the key in at least 85 of 100 replies in each group, and no wish, rule, first lead or second lead lost. At every other size: no such loss, and no reply that becomes a refusal. Record how many replies lose the third lead, a later stance line, an owed profile entry or the dates of the day.
-- [ ] 3.3 The entries of `records` with a row found by its name, in "The complete order". `recall_fit.py`: these entries go after 28, one collection at a time from the end; the first one's collection and call go last. Repeat 3.2 on look-ups that name a row and record the wishes lost.
+- [ ] 3.3 The entries of `records` with a row found by its name, in "The complete order". `recall_fit.py`: these entries go after 28, one collection at a time from the end; the first one's collection and call go last. Repeat 3.2 on look-ups that name a row. At the default size, a look-up that names a row of one collection loses no wish that it held before; losses with more collections, or at a smaller size, are recorded. A missed limit is reported and becomes later work; it holds the release only if a wish is lost without any row or call served in its place.
 
 ## 4. The notices: tests first
 
