@@ -16754,21 +16754,27 @@ class LexicalStore:
             [language, semantic_language_registry.core_registry()]
         ).difference(headings)
         # A block under `Claims` that also writes `category: claims` has the row of one that writes none, but the
-        # written word is a category of its own.
-        unsure |= {
+        # written word is a category of its own. The page's stored summary names the key only where a block wrote
+        # one, so an ordinary `Sources` section leaves its page decided.
+        written = {
             label for label, pairs in headings.items()
             if language.resolve_category(label).resolved not in {category for category, _kind in pairs}
         }
         return [str(path) for (path,) in conn.execute(
             f"SELECT u.parent_path FROM {units} u LEFT JOIN {pages} p ON p.path = u.parent_path "
             f"WHERE u.{col} = 1 AND (p.path IS NULL OR (u.form = 'rich' AND u.kind IN (SELECT value FROM json_each(?))) "
+            "OR (u.form = 'rich' AND u.category = u.kind AND u.kind IN (SELECT value FROM json_each(?)) "
+            "AND instr(p.structure_json, '\"category\":') > 0) "
             f"OR {' OR '.join(reasons)}) "
             f"UNION SELECT u.parent_path FROM {units} u WHERE u.{col} = 1 AND u.anchor IS NOT NULL "
             "GROUP BY u.parent_path, u.anchor HAVING COUNT(*) > 1 "
             f"UNION SELECT u.parent_path FROM {units} u WHERE u.{col} = 1 AND u.parent_ref IN ("
             f"SELECT s.parent_ref FROM {units} s WHERE s.parent_ref IS NOT NULL "
             "GROUP BY s.parent_ref HAVING COUNT(DISTINCT s.parent_path) > 1)",
-            [json.dumps(sorted(unsure), ensure_ascii=False), *params],
+            [
+                json.dumps(sorted(unsure), ensure_ascii=False), json.dumps(sorted(written), ensure_ascii=False),
+                *params,
+            ],
         )], headings
 
     def _unit_counts(

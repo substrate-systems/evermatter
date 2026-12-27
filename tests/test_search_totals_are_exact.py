@@ -153,8 +153,12 @@ def test_counts_of_mixed_pages_agree_with_the_search_and_with_reading_every_page
 
 @needs_fts5
 def test_pages_whose_rows_decide_their_units_are_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Catches a count that reads the common page with a `Claim` heading, which costs a large vault its counts."""
-    made = _vault(tmp_path, "## Claim\n\nIt holds.\n\n- [goal] Inside. ^aa", "- [goal] Outside. ^bb")
+    """Catches a count that reads the common page with a `Claim` or a `Sources` heading, which costs a large vault
+    its counts."""
+    made = _vault(
+        tmp_path, "## Claim\n\nIt holds.\n\n- [goal] Inside. ^aa",
+        "- [goal] Outside. ^bb\n\n## Sources\n\nA book with \"category\": in its title.",
+    )
     listed = _listed(made, categories=["claim", "goal"])
     monkeypatch.setattr(lexstore._SelectedUnits, "served", lambda _view, _rows: iter(()))
 
