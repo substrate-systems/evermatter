@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
-import runpy
+import os
+import sqlite3
+import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from cellctl.manifests import STORE_MIGRATION_ANNOTATION, UPGRADE_TARGET_ANNOTATION
 
-from cloud_rehearsal import build, store_move
+from cloud_rehearsal import build, images, store_move
 from cloud_rehearsal.__main__ import _parser, main
 from cloud_rehearsal.report import StepFailure, StepRecord
 
@@ -86,15 +89,107 @@ def test_a_hold_that_is_not_the_one_asked_for_fails(holds) -> None:
         check(subject(*holds), image="v2", keeps_image=False, action="migrate")
 
 
-@pytest.mark.parametrize(("action", "released"), [("release", True), ("withhold", False)])
-def test_the_image_script_sets_the_capability(tmp_path, monkeypatch, action, released) -> None:
-    package = tmp_path / "evermatter" / "collection_store"
-    package.mkdir(parents=True)
-    (tmp_path / "evermatter" / "__init__.py").touch()
-    start = "frozenset()" if released else "frozenset({VAULT_STORE_CLOUD_V1})"
-    (package / "capability.py").write_text(f"VAULT_STORE_CLOUD_V1 = 'cloud'\nRELEASED = {start}\n")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.delitem(sys.modules, "evermatter", raising=False)
-    monkeypatch.setattr(sys, "argv", ["script", action])
-    runpy.run_path(str(build.RELEASE_STORE_CLOUD_MODULE), run_name="__main__")
-    assert ("cloud" in runpy.run_path(str(package / "capability.py"))["RELEASED"]) is released
+def test_the_cells_start_on_the_published_image_unchanged(monkeypatch) -> None:
+    ran = []
+    monkeypatch.setattr(build, "run", lambda command, **_kwargs: ran.append(command))
+    tag = build.pull_published_cell("r1")
+    assert ran == [["docker", "pull", "--quiet", images.PUBLISHED_CELL], ["docker", "tag", images.PUBLISHED_CELL, tag]]
+    assert "@sha256:" in images.PUBLISHED_CELL and tag.startswith(f"{build.CELL_REPOSITORY}:")
+
+
+def test_a_path_in_the_container_is_found_through_its_closest_mount() -> None:
+    mounts = [{"Destination": "/var/lib", "Source": "/outer"}, {"Destination": "/var/lib/k3s", "Source": "/inner/_data"}]
+    assert store_move.host_path(mounts, "/var/lib/k3s/storage/one") == "/inner/_data/storage/one"
+    with pytest.raises(StepFailure):
+        store_move.host_path(mounts, "/var/library/one")
+
+
+def test_the_broken_header_does_not_parse() -> None:
+    with pytest.raises(yaml.YAMLError):
+        yaml.safe_load(store_move.BROKEN_HEADER.split("---\n")[1])
+
+
+@pytest.fixture
+def stopped_cell(tmp_path) -> dict:
+    """A stopped cell's volume: one indexed page, both broken pages, and an index that is marked as repaired."""
+
+    vault = tmp_path / "vault"
+    old = "Knowledge Base/Notes/old.md"
+    for name in (old, *store_move.BROKEN_PAGES):
+        (vault / name).parent.mkdir(parents=True, exist_ok=True)
+        (vault / name).write_bytes(store_move.BROKEN_HEADER.encode())
+    db = sqlite3.connect(tmp_path / "index.sqlite")
+    db.execute("CREATE TABLE pages(path TEXT PRIMARY KEY, title TEXT, structure_json TEXT)")
+    db.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
+    db.execute("INSERT INTO pages VALUES (?, 'Old', ?)", (old, json.dumps({"source_body_start": 7, "kept": 1})))
+    db.execute("INSERT INTO meta VALUES ('source_body_offset_repair_v1', '1')")
+    db.commit()
+    db.close()
+    return {"volume": str(tmp_path), "index": "index.sqlite", "old_title": "Old", "late_name": "Late.md",
+            "late_text": "late", "broken": store_move.BROKEN_PAGES}
+
+
+def leave_behind(asked: dict) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", "-c", store_move.LEAVE_THE_INDEX_BEHIND, json.dumps(asked)],
+                          capture_output=True, text=True, check=False)
+
+
+def test_a_stopped_cell_is_left_with_a_missed_page_and_an_old_row(stopped_cell, tmp_path) -> None:
+    ran = leave_behind(stopped_cell)
+    assert ran.returncode == 0, ran.stderr
+    assert store_move.left_behind(json.loads(ran.stdout)) == {
+        "missed_page_on_disk": True, "missed_page_index_rows": 0, "old_row_body_offset": None,
+        "repair_marks_removed": 1, "broken_headers_as_written": 2}
+    late = tmp_path / "vault/Knowledge Base/Notes/Late.md"
+    assert late.read_text() == "late" and late.stat().st_uid == os.getuid()
+    db = sqlite3.connect(tmp_path / "index.sqlite")
+    assert [json.loads(shape) for (shape,) in db.execute("SELECT structure_json FROM pages")] == [
+        {"source_body_start": None, "kept": 1}]
+    assert db.execute("SELECT * FROM meta").fetchall() == []
+    db.close()
+
+
+def test_a_cell_without_the_page_to_age_is_not_prepared(stopped_cell) -> None:
+    assert leave_behind({**stopped_cell, "old_title": "Absent"}).returncode != 0
+
+
+@pytest.mark.parametrize("change", [
+    {"missed_page_on_disk": False}, {"missed_page_index_rows": 1}, {"old_row_body_offset": 7},
+    {"broken_headers": {store_move.BROKEN_PAGES[0]: store_move.BROKEN_HEADER.encode().hex(), store_move.BROKEN_PAGES[1]: "00"}},
+])
+def test_a_state_that_was_repaired_before_the_attempt_fails(change) -> None:
+    state = {"missed_page_on_disk": True, "missed_page_index_rows": 0, "old_row_body_offset": None, "repair_marks_removed": 0,
+             "broken_headers": dict.fromkeys(store_move.BROKEN_PAGES, store_move.BROKEN_HEADER.encode().hex())}
+    store_move.left_behind(state)
+    with pytest.raises(StepFailure):
+        store_move.left_behind({**state, **change})
+
+
+def prepare(monkeypatch, stopped_cell: dict, pods: list[list[str]]) -> tuple[store_move.StoreMove, StepRecord]:
+    """Prepare a cell whose pod lists come in this order. The last list repeats."""
+
+    def kube_json(*_args) -> dict:
+        return {"items": pods.pop(0) if len(pods) > 1 else pods[0]}
+
+    def run(command, **_kwargs) -> subprocess.CompletedProcess:
+        assert not pods[0] or len(pods) == 1  # never while the server's own pod is still listed
+        return leave_behind({**json.loads(command[-1]), "old_title": "Old"})
+
+    monkeypatch.setattr(store_move, "run", run)
+    moves = store_move.StoreMove(SimpleNamespace(kube_json=kube_json), store_move.HoldWatch(SimpleNamespace()))
+    moves.pages["B"] = {}
+    record = StepRecord(20, "prepare")
+    place = {name: stopped_cell[name] for name in ("volume", "index")}
+    asyncio.run(moves.leave_the_index_behind(record, SimpleNamespace(label="B", cell_id="b"), place))
+    return moves, record
+
+
+def test_the_cell_is_prepared_after_its_ending_pod_is_gone(monkeypatch, stopped_cell) -> None:
+    moves, record = prepare(monkeypatch, stopped_cell, [["ending"], []])
+    assert record.evidence["B_before_the_attempt"]["missed_page_index_rows"] == 0
+    assert list(moves.pages["B"]) == ["Rehearsal late page B"]
+
+
+def test_a_cell_that_started_meanwhile_was_not_prepared(monkeypatch, stopped_cell) -> None:
+    with pytest.raises(StepFailure, match="started again"):
+        prepare(monkeypatch, stopped_cell, [[], ["next"]])

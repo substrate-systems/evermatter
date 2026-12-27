@@ -148,18 +148,26 @@ def build_cell_image(tag: str, *, labels: list[str] | None = None, source: Path 
     )
 
 
-def release_store_cloud(run_id: str, workdir: Path, base: str, tag: str, *, withhold: bool = False) -> None:
-    """`base` with `vault-store-cloud-v1` released, as the release that enables the batch will be, or withheld,
-    as in a release from before it."""
+def pull_published_cell(run_id: str) -> str:
+    """The published cell image, unchanged, under this run's own tag."""
 
-    context = workdir / ("cell-store-withheld" if withhold else "cell-store-cloud")
+    tag = f"{CELL_REPOSITORY}:{run_id}-published"
+    run(["docker", "pull", "--quiet", images.PUBLISHED_CELL], timeout=1800)
+    run(["docker", "tag", images.PUBLISHED_CELL, tag])
+    return tag
+
+
+def release_store_cloud(run_id: str, workdir: Path, base: str, tag: str) -> None:
+    """`base` with `vault-store-cloud-v1` released, as the release that enables the batch will be."""
+
+    context = workdir / "cell-store-cloud"
     context.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(RELEASE_STORE_CLOUD_MODULE, context / RELEASE_STORE_CLOUD_MODULE.name)
     _derive(
         context, base, tag,
         "USER root\n"
         f"COPY {RELEASE_STORE_CLOUD_MODULE.name} /tmp/{RELEASE_STORE_CLOUD_MODULE.name}\n"
-        f"RUN python3 /tmp/{RELEASE_STORE_CLOUD_MODULE.name} {'withhold' if withhold else 'release'} && rm /tmp/{RELEASE_STORE_CLOUD_MODULE.name}\n"
+        f"RUN python3 /tmp/{RELEASE_STORE_CLOUD_MODULE.name} && rm /tmp/{RELEASE_STORE_CLOUD_MODULE.name}\n"
         "USER 10001:10001\n",
         labels=docker_labels(run_id, image=True),
     )

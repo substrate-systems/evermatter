@@ -375,9 +375,9 @@ async def _run(args: argparse.Namespace) -> int:
         with stage(report, "images"):
             v1, v2, broken = build.build_cell_images(run_id, workdir, prebuilt=args.cell_image)
             if args.store_move:
-                # The baseline every cell starts on: this build without the store capability. v2 releases it.
-                released, v1 = v1, f"{v1}-store-withheld"
-                build.release_store_cloud(run_id, workdir, released, v1, withhold=True)
+                # Every cell starts on a published release, which ships without the store capability. v2 releases it.
+                v1 = build.pull_published_cell(run_id)
+                report.inputs["cell_v1_image_source"] = images.PUBLISHED_CELL
             gateway_tag = build.build_gateway_image(run_id, workdir, source, mode=args.gateway_build)
             cellctl_tag = build.build_cellctl_image(run_id, workdir, mode=args.cellctl_build)
             catalogue_tags = (build.build_catalogue_target_images(run_id, workdir, v1, len(catalogue_prewarm.RELEASES))

@@ -4,8 +4,8 @@
 that is created in the store. This mode proves what an operator relies on for a cell that already holds pages. The
 chart values name the cells, cellctl starts the holds, and every page, row and plan item is read back through the gateway.
 
-Three cells start on a baseline image whose store capability is switched off, as a cell does that still runs an older
-release. A is the canary. The cells keep the P3 storage domain, so each hold takes the stopped backup.
+Three cells start on a published release from before the store capability (`images.PUBLISHED_CELL`) and are updated to
+this build. A is the canary. The cells keep the P3 storage domain, so each hold takes the stopped backup.
 
 - B is named too early, on the baseline image: its attempt fails, it keeps its files and nothing tries again. After the
   update the operator permits a second attempt, which refuses halfway: its collections are in the store and its pages
@@ -14,6 +14,11 @@ release. A is the canary. The cells keep the P3 storage domain, so each hold tak
 - A moves inside its own update.
 - C is named while it waits for the update: it moves inside that update, with one stop and no failed attempt. Later it
   goes back to files with everything it saved in the store, and moves once more on the image it runs.
+
+Every cell also holds what a used cell holds. Two pages have front matter that does not parse, one of them in the trash.
+Each move and the way back must keep their bytes. The first move of A and of C and the fourth attempt of B also find a
+word index that lacks a page and holds one row in the shape of an earlier release. A running server repairs both, so the
+harness writes them into the cell's volume after the hold stopped the server and before the attempt starts.
 
 The proofs name one cell at a time, as an operator does: a named cell that failed or is not settled yet holds back the
 others. A watch records every hold of every cell, so an attempt that nobody asked for fails the run. The harness sets the
@@ -152,6 +157,80 @@ while time.monotonic() < deadline:
 sys.exit("nothing to kill before the deadline")
 """
 
+# A lost line break ran a value into the next key. One such page is in a live folder and one is in the trash.
+BROKEN_HEADER = """---
+type: note
+links:
+- kind: x
+  label: some text readytags: [a, b]
+# comment
+---
+An invented page whose front matter does not parse.
+"""
+BROKEN_PAGES = ("Knowledge Base/Notes/Rehearsal broken header.md", "Knowledge Base/_trash/Rehearsal broken header in the trash.md")
+WRITE_PAGES = """
+import sys
+from pathlib import Path
+text, *names = sys.argv[1:]
+for name in names:
+    page = Path("/data/vault", name)
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_bytes(text.encode())
+"""
+# Where the cell keeps these pages now, and their bytes there. In store mode the files are not read.
+READ_PAGES = """
+import json, sqlite3, sys
+from pathlib import Path
+from evermatter.collection_store import connection
+from evermatter.vault_store import mode
+root, names = Path("/data/vault"), sys.argv[1:]
+if mode.store_mode_active(root):
+    kept_in = "store"
+    store = sqlite3.connect(connection.store_path(root).as_uri() + "?mode=ro", uri=True)
+    rows = {name: store.execute("SELECT body FROM store_pages WHERE path = ?", (name,)).fetchone() for name in names}
+    found = {name: bytes(row[0]).hex() if row else None for name, row in rows.items()}
+else:
+    kept_in = "file"
+    found = {name: (root / name).read_bytes().hex() if (root / name).is_file() else None for name in names}
+print(json.dumps({"kept_in": kept_in, "pages": found}))
+"""
+
+FIND_INDEX = """
+from pathlib import Path
+from evermatter import lexstore
+print(lexstore.lexical_path(Path("/data/vault")).resolve())
+"""
+# Run by root on the runner, on the volume of a cell whose server has stopped. The state is read back with a new
+# connection. A failed attempt of this build can have marked the index as repaired; an index from before it has no mark.
+LEAVE_THE_INDEX_BEHIND = """
+import json, os, sqlite3, sys
+from contextlib import closing
+from pathlib import Path
+asked = json.loads(sys.argv[1])
+vault, index = Path(asked["volume"], "vault"), Path(asked["volume"], asked["index"])
+assert index.is_file(), "the word index is not on this volume"
+with closing(sqlite3.connect(index)) as db, db:
+    ((old, shape),) = db.execute("SELECT path, structure_json FROM pages WHERE title = ?", (asked["old_title"],))
+    shape = json.loads(shape)
+    assert type(shape["source_body_start"]) is int
+    shape["source_body_start"] = None
+    db.execute("UPDATE pages SET structure_json = ? WHERE path = ?", (json.dumps(shape), old))
+    marks = db.execute("DELETE FROM meta WHERE key = 'source_body_offset_repair_v1'").rowcount
+late = (vault / old).with_name(asked["late_name"])
+assert not late.exists()
+late.write_bytes(asked["late_text"].encode())
+owner = vault.stat()
+os.chown(late, owner.st_uid, owner.st_gid)
+with closing(sqlite3.connect(index)) as db:
+    (rows,) = db.execute("SELECT count(*) FROM pages WHERE path = ?", (str(late.relative_to(vault)),)).fetchone()
+    (shape,) = db.execute("SELECT structure_json FROM pages WHERE path = ?", (old,)).fetchone()
+print(json.dumps({
+    "missed_page_on_disk": late.is_file(), "missed_page_index_rows": rows,
+    "old_row_body_offset": json.loads(shape)["source_body_start"], "repair_marks_removed": marks,
+    "broken_headers": {name: (vault / name).read_bytes().hex() for name in asked["broken"]},
+}))
+"""
+
 READINESS_PROBE = """
 import json, urllib.error, urllib.request
 try:
@@ -160,6 +239,30 @@ except urllib.error.HTTPError as error:
     body = error.read()
 print(json.dumps(json.loads(body).get("vault_store")))
 """
+
+
+def host_path(mounts: list[dict[str, Any]], path: str) -> str:
+    """Where a path of a container is on the host, from the mounts that `docker inspect` lists."""
+
+    holders = [mount for mount in mounts if path.startswith(mount["Destination"].rstrip("/") + "/")]
+    if not holders:
+        raise StepFailure("a cell's volume is on no mount of the K3s container")
+    mount = max(holders, key=lambda mount: len(mount["Destination"]))
+    return mount["Source"].rstrip("/") + path[len(mount["Destination"].rstrip("/")):]
+
+
+def left_behind(state: dict[str, Any]) -> dict[str, Any]:
+    """The evidence that a stopped cell's volume holds every prepared case, or a failure that names the missing ones."""
+
+    seen = {key: value for key, value in state.items() if key != "broken_headers"}
+    unchanged = [name for name in BROKEN_PAGES if state["broken_headers"].get(name) == BROKEN_HEADER.encode().hex()]
+    seen["broken_headers_as_written"] = len(unchanged)
+    wanted = {"missed_page_on_disk": True, "missed_page_index_rows": 0, "old_row_body_offset": None,
+              "broken_headers_as_written": len(BROKEN_PAGES)}
+    wrong = [key for key, value in wanted.items() if seen[key] != value]
+    if wrong:
+        raise StepFailure(f"the stopped cell does not hold the prepared state: {', '.join(wrong)}")
+    return seen
 
 
 @dataclass
@@ -400,6 +503,50 @@ class StoreMove:
                                       "python3", "-c", script, *arguments)
         return ran.stdout
 
+    async def index_place(self, tenant: Tenant) -> dict[str, str]:
+        """The cell's volume on the runner, and its word index on that volume. Only a serving pod can tell the second."""
+
+        index = (await self.run_in(tenant, FIND_INDEX)).strip()
+
+        def volume() -> str:
+            claim = self.ctx.kube_json("get", "pvc", "cell-data", "--namespace", namespace_name(tenant.cell_id))
+            spec = self.ctx.kube_json("get", "pv", claim["spec"]["volumeName"])["spec"]
+            mounts = run(["docker", "inspect", "--format", "{{json .Mounts}}", self.ctx.stack.k3s.container]).stdout
+            return host_path(json.loads(mounts), (spec.get("hostPath") or spec["local"])["path"])
+
+        return {"volume": await asyncio.to_thread(volume), "index": index.removeprefix("/data/")}
+
+    async def leave_the_index_behind(self, record: StepRecord, tenant: Tenant, place: dict[str, str]) -> None:
+        """In a hold, once the server is gone: a page that the word index missed, as a save right before the stop
+        leaves it, and a row without its body offset, as earlier releases wrote it."""
+
+        async def stopped() -> bool:
+            # `runtime_pod` leaves out a pod that is still ending, and its server could still repair the index.
+            pods = await asyncio.to_thread(self.ctx.kube_json, "get", "pods", "--namespace",
+                                           namespace_name(tenant.cell_id), "--selector=!exomem.io/cell-job")
+            return not pods["items"]
+
+        title, marker = f"Rehearsal late page {tenant.label}", secrets.token_hex(12)
+        asked = {**place, "old_title": f"Store move {tenant.label} before 1", "late_name": f"{title}.md",
+                 "late_text": f"---\ntype: note\ntitle: {title}\n---\n# {title}\n\n{marker}\n", "broken": BROKEN_PAGES}
+        await wait_until(f"cell {tenant.label}'s server to stop", HOLD_TIMEOUT, stopped, interval=0.5)
+        ran = await asyncio.to_thread(run, ["sudo", "python3", "-I", "-c", LEAVE_THE_INDEX_BEHIND, json.dumps(asked)], check=False)
+        if ran.returncode:
+            raise StepFailure(f"the stopped cell {tenant.label} could not be prepared: {ran.stderr.strip()[-200:]}")
+        record.evidence[f"{tenant.label}_before_the_attempt"] = left_behind(json.loads(ran.stdout))
+        # The attempt runs in the cell's next pod. With none yet, it starts from the state that was just read.
+        if not await stopped():
+            raise StepFailure(f"cell {tenant.label} started again before its volume was prepared")
+        self.pages[tenant.label][title] = marker
+
+    async def broken_headers_whole(self, record: StepRecord, tenant: Tenant, kept_in: str) -> None:
+        found = json.loads(await self.run_in(tenant, READ_PAGES, *BROKEN_PAGES))
+        changed = [name for name in BROKEN_PAGES if found["pages"][name] != BROKEN_HEADER.encode().hex()]
+        if changed or found["kept_in"] != kept_in:
+            raise StepFailure(f"cell {tenant.label} keeps its pages in {found['kept_in']} mode, not {kept_in}, or changed "
+                              f"the bytes of {len(changed)} page(s) whose front matter does not parse")
+        record.evidence[f"{tenant.label}_broken_headers"] = {"kept_in": kept_in, "same_bytes": len(BROKEN_PAGES)}
+
     async def vault_store(self, tenant: Tenant) -> dict[str, Any]:
         return json.loads(await self.run_in(tenant, READINESS_PROBE)) or {}
 
@@ -411,20 +558,24 @@ class StoreMove:
         if (state.get("mode"), state.get("last_outcome")) != (mode, outcome):
             raise StepFailure(f"cell {tenant.label} reports {record.evidence[f'{tenant.label}_vault_store']}, "
                               f"not mode {mode} with outcome {outcome}")
+        await self.broken_headers_whole(record, tenant, mode)
         await self.read_all(tenant)
         await self.save(tenant, stage)
         record.evidence[f"{tenant.label}_pages_read"] = await self.read_all(tenant)
         return state
 
     async def one_hold(self, record: StepRecord, tenant: Tenant, before: int, *, image: str, keeps_image: bool,
-                       action: str | None) -> None:
-        """Wait for exactly one new upgrade hold of this cell to start and end, and check what it was for."""
+                       action: str | None, behind: dict[str, str] | None = None) -> None:
+        """Wait for exactly one new upgrade hold of this cell to start and end, and check what it was for. `behind` is
+        the `index_place` of a cell whose word index the attempt must find behind the files."""
 
         async def begun() -> bool:
             return len(self.watch.of(tenant)) > before
 
         await wait_until(f"cell {tenant.label}'s hold to start", HOLD_TIMEOUT, begun)
         started = time.monotonic()
+        if behind is not None:
+            await self.leave_the_index_behind(record, tenant, behind)
         await self.ctx.wait_cell(tenant.cell_id, _running_ready(image), timeout=MOVE_TIMEOUT, interval=2.0,
                                  description=f"cell {tenant.label} to serve again")
         record.evidence[f"{tenant.label}_hold_seconds"] = round(time.monotonic() - started, 1)
@@ -473,6 +624,7 @@ class StoreMove:
         await self.close_windows()
         self.watch.start()
         for tenant in ctx.tenants:
+            await self.run_in(tenant, WRITE_PAGES, BROKEN_HEADER, *BROKEN_PAGES)
             await self.save(tenant, "before", PAGES_PER_CELL)
             await self.expect(record, tenant, mode="file", outcome=None, stage="baseline")
 
@@ -482,10 +634,7 @@ class StoreMove:
         await self.name_cells(named=(b,))
         await self.open_window(b, record)
         await self.one_hold(record, b, 0, image=ctx.images.cell_v1, keeps_image=True, action="migrate")
-        state = await self.expect(record, b, mode="file", outcome="CELL_STORE_NOT_RELEASED", stage="after the failure")
-        self.retry_after = state.get("retry_after") or ""
-        if not self.retry_after:
-            raise StepFailure("the failed attempt gives the operator no reference for another one")
+        await self.expect(record, b, mode="file", outcome="CELL_STORE_NOT_RELEASED", stage="after the failure")
         # The window is still open and the cell turns idle, so only the failure itself keeps a second attempt away.
         await asyncio.sleep(NO_SECOND_ATTEMPT_SECONDS)
         record.evidence["open_window_after_the_failure_seconds"] = NO_SECOND_ATTEMPT_SECONDS
@@ -497,9 +646,10 @@ class StoreMove:
     # 15
     async def the_canary_moves_inside_its_update(self, record: StepRecord) -> None:
         ctx = self.ctx
+        place = await self.index_place(ctx.a)
         await self.name_cells(named=(ctx.a,))
         await ctx.deploy_release(ctx.images.cell_v2, RELEASE_V2)
-        await self.one_hold(record, ctx.a, 0, image=ctx.images.cell_v2, keeps_image=False, action="migrate")
+        await self.one_hold(record, ctx.a, 0, image=ctx.images.cell_v2, keeps_image=False, action="migrate", behind=place)
         await self.expect(record, ctx.a, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
         await self.rollout_runs()
 
@@ -509,20 +659,27 @@ class StoreMove:
         update. A hold on the old image would fail and would need the operator."""
 
         ctx, c = self.ctx, self.ctx.c
+        place = await self.index_place(c)
         await self.name_cells(named=(c,))
         await self.open_window(c, record)
-        await self.one_hold(record, c, 0, image=ctx.images.cell_v2, keeps_image=False, action="migrate")
+        await self.one_hold(record, c, 0, image=ctx.images.cell_v2, keeps_image=False, action="migrate", behind=place)
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
         await self.close_windows()
         await self.rollout_runs()
 
     # 17
     async def an_update_alone_does_not_repeat_a_failed_move(self, record: StepRecord) -> None:
+        """The published release reports no reference for another attempt. The updated cell must give one for the
+        attempt that failed there."""
+
         ctx, b = self.ctx, self.ctx.b
         await self.name_cells(named=(b,))
         await self.open_window(b, record)
         await self.one_hold(record, b, 1, image=ctx.images.cell_v2, keeps_image=False, action=None)
-        await self.expect(record, b, mode="file", outcome="CELL_STORE_NOT_RELEASED", stage="after the update")
+        state = await self.expect(record, b, mode="file", outcome="CELL_STORE_NOT_RELEASED", stage="after the update")
+        self.retry_after = state.get("retry_after") or ""
+        if not self.retry_after:
+            raise StepFailure("the failed attempt gives the operator no reference for another one")
         await self.close_windows()
 
     # 18
@@ -549,6 +706,7 @@ class StoreMove:
         if state.get("retry_after") in (None, self.retry_after):
             raise StepFailure("this failure gives the operator no new reference")
         self.retry_after = state["retry_after"]
+        await self.broken_headers_whole(record, tenant, "file")
         await self.read_all(tenant)
         await self.save(tenant, stage)
         await self.read_all(tenant)
@@ -582,9 +740,10 @@ class StoreMove:
     # 20
     async def the_operator_permits_another_attempt(self, record: StepRecord) -> None:
         ctx, b = self.ctx, self.ctx.b
+        place = await self.index_place(b)
         await self.name_cells(named=(b,), retry={b.cell_id: self.retry_after})
         await self.open_window(b, record)
-        await self.one_hold(record, b, 4, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
+        await self.one_hold(record, b, 4, image=ctx.images.cell_v2, keeps_image=True, action="migrate", behind=place)
         await self.expect(record, b, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
         await self.close_windows()
 
