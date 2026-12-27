@@ -13,10 +13,12 @@ import json
 import random
 import sqlite3
 import sys
+import time
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -25,6 +27,8 @@ for entry in (REPOSITORY, REPOSITORY / "native", REPOSITORY / "tests"):
         sys.path.insert(0, str(entry))
 
 import conftest  # noqa: E402
+from test_cited_by_parity import index  # noqa: E402
+from test_query_records_parity import published  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401
@@ -33,12 +37,35 @@ from test_read_page_parity import (  # noqa: E402
     runtime_dir,  # noqa: F401
 )
 from test_search_hunt import difference, side  # noqa: E402, F401
-from test_search_parity import engine_search, file_page, serving, settled  # noqa: E402
-from test_vector_search_parity import compared, embedded, install_encoder, warmed  # noqa: E402
+from test_search_parity import (  # noqa: E402
+    CARGO,
+    SIGHTINGS,
+    call,
+    engine_search,
+    file_page,
+    same_deep_search,
+    serving,
+    settled,
+)
+from test_vector_search_parity import (  # noqa: E402
+    compared,
+    embedded,
+    install_encoder,
+    install_picture_encoder,
+    warmed,
+)
 
-from evermatter import extraction_parts, read_engine_search_state, readiness  # noqa: E402
+from evermatter import (  # noqa: E402
+    clip_index,
+    clip_query,
+    extraction_parts,
+    memory_refs,
+    read_engine_search_state,
+    readiness,
+    vault,
+)
 from evermatter.collection_store import connection  # noqa: E402
-from evermatter.vault_store import rederive  # noqa: E402
+from evermatter.vault_store import rederive, relationships  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -186,13 +213,19 @@ def test_a_search_that_the_engine_cannot_filter_goes_back_by_name(side):  # noqa
             assert await outcome(asked) == "served"
             graph = (await asyncio.to_thread(read_engine_search_state.search_frame_state, side.root))["graph"]
             assert await outcome(asked, graph={**graph, "enabled": False}) == "registry_skew"
-            assert await outcome(asked, overlays=[{"path": REGISTRY, "sha256": "0" * 64}]) == "registry_skew"
+            skewed = {"overlays": [{"path": REGISTRY, "sha256": "0" * 64}]}
+            assert await outcome(asked, **skewed) == "registry_skew"
+            # A name that no registry has is refused before the store is read, so nothing that the store says comes first.
+            assert await outcome({"query": "harbor", "options": {"relations": ["shelters"]}}, **skewed) == "args_unported"
             # A page whose rows the store could not make can stand in any relation, whatever the query finds.
             in_store("INSERT INTO store_derivation_queue(path, revision, operation, queued_at, attempts, failed_code, retry_at, claim) "
                      "SELECT path, revision, 'derive', '2025-02-04T00:00:00Z', 1, 'invented', '9999-12-31T00:00:00Z', '' "
                      "FROM store_pages WHERE path = ?", f"{NOTES}/Loose.md")
-            assert await outcome(asked) == "derivation_behind"
+            assert await outcome(asked) == "derivation_failed"
             assert await outcome({"query": "slip"}) == "served", "control: another search does not need that page"
+            # One that only waits for its turn says so.
+            in_store("UPDATE store_derivation_queue SET failed_code = NULL WHERE path = ?", f"{NOTES}/Loose.md")
+            assert await outcome(asked) == "derivation_behind"
             in_store("DELETE FROM store_derivation_queue WHERE path = ?", f"{NOTES}/Loose.md")
             assert await outcome(asked) == "served", "control"
             # The relations of the pages were read with an older registry.
@@ -253,6 +286,205 @@ def test_a_source_that_another_page_replaced_stands_in_no_relation(side):  # noq
             assert served.served and not unmatched(served, oracle, logged), unmatched(served, oracle, logged)
             assert {title: held["counterpart"] for title, held in matches(served.reply).items()} == {"Bell": rope, "Rope": bell}
             assert first["path"] not in json.dumps([served.reply, served.records])
+
+    asyncio.run(run())
+
+
+def test_a_hit_beside_the_page_of_a_collection_goes_back(side):  # noqa: F811
+    """The store holds no page for the file that describes a collection. Catches an engine that names one as the other end
+    without a record of it, so that the door could not keep it back."""
+    more, bell, rope = "It is old. " * 60, f"{NOTES}/Bell.md", f"{NOTES}/Rope.md"
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await call(client, "manage_memory", {"operation": "records.create", "arguments": {
+                "manifest_path": SIGHTINGS, "manifest_text": CARGO, "why": "Invented sightings.", "scaffold": True}})
+            await published(side.root)
+            await asyncio.to_thread(index, side.root, SIGHTINGS)
+            await settled(side.root, [SIGHTINGS])
+            links = f"- supports [[{SIGHTINGS[:-3]}]]\n- refines [[{rope[:-3]}]]"
+            await side.write({bell: note("Bell", f"The old bell. {more}\n\n## Relations\n\n{links}"),
+                              rope: note("Rope", f"The new rope. {more}")})
+            asked = {"query": "bell", "options": {"relations": ["supports"]}}
+            served, oracle, _ = await side.ask(client, asked)
+            assert matches(oracle)["Bell"]["counterpart"] == SIGHTINGS
+            assert (served.status, served.reason) == ("not_served", "page_unported")
+            served, oracle, logged = await side.ask(client, {**asked, "options": {"relations": ["refines"]}})
+            assert served.served and not unmatched(served, oracle, logged), unmatched(served, oracle, logged)
+            assert matches(served.reply)["Bell"]["counterpart"] == rope, "control: the same hit beside another page"
+
+    asyncio.run(run())
+
+
+def test_a_relationship_that_the_store_holds_counts(side):  # noqa: F811
+    """No page writes such an edge: the store keeps it beside them. Catches an engine that leaves out the pages it joins,
+    and one that reads a unit of another page as the page."""
+    bell, rope, lamp = (f"{NOTES}/{name}.md" for name in ("Bell", "Rope", "Lamp"))
+    ids = {path: f"00000000-0000-4000-8000-{at:012d}" for at, path in enumerate((bell, rope, lamp), 701)}
+    refs = {path: memory_refs.memory_ref(held) for path, held in ids.items()}
+    tide = relationships.UnitIdentity("tide-id", bell, "tide", refs[bell])
+
+    async def relate(edge: relationships.Relationship, *units: relationships.UnitIdentity) -> None:
+        change = relationships.Change(actor="owner", identities=units, added=(edge,), reason="An invented link.")
+        await side.on_store(lambda: vault.batch_atomic_write((), vault_root=side.root, _relationship_change=change))
+        await settled(side.root, [bell, rope, lamp])
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await side.write({path: note(Path(path).stem, f"The harbor.\n\n## Rules\n\n- [rule] Check it. ^{anchor}", exomem_id=ids[path])
+                              for path, anchor in ((bell, "tide"), (rope, "knot"), (lamp, "wick"))})
+            asked = {"query": "harbor", "options": {"relations": ["supports"]}}
+            served, oracle, logged = await side.ask(client, asked)
+            assert served.served and not unmatched(served, oracle, logged) and not matches(oracle), "control"
+            await relate(relationships.Relationship(
+                "to-page", "tide-id", "supports", target_page_path=rope, target_page_ref=refs[rope]), tide)
+            for direction, expected in (("any", {"Bell": "outbound", "Rope": "inbound"}), ("inbound", {"Rope": "inbound"})):
+                args = {"query": "harbor", "options": {"relations": ["supports"], "relation_direction": direction}}
+                served, oracle, logged = await side.ask(client, args)
+                assert served.served and not unmatched(served, oracle, logged), (served.reason, unmatched(served, oracle, logged))
+                assert {title: held["direction"] for title, held in matches(served.reply).items()} == expected
+            await relate(relationships.Relationship("to-unit", "tide-id", "refines", "wick-id"),
+                         relationships.UnitIdentity("wick-id", lamp, "wick", refs[lamp]))
+            served, oracle, _ = await side.ask(client, {"query": "harbor", "options": {"relations": ["refines"]}})
+            assert set(matches(oracle)) == {"Bell", "Lamp"}
+            assert (served.status, served.reason) == ("not_served", "page_unported")
+
+    asyncio.run(run())
+
+
+def test_a_relation_narrows_a_search_for_kinds_of_files_and_one_with_a_pack(side):  # noqa: F811
+    """Catches a search that keeps the pages of the relation or those of the kind, and not only those of both."""
+    folder = f"{BASE}/Evidence/harbor"
+    kinds = {"chart.png": "image", "loose.png": "image", "log.pdf": "document"}
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            links = "\n".join(f"- supports [[{folder}/{name}]]" for name in ("chart.png", "log.pdf"))
+            await side.write({f"{NOTES}/Bell.md": note("Bell", f"The harbor bell.\n\n## Relations\n\n{links}")} | {
+                f"{folder}/{name}.md": file_page(at, name.split(".")[0].title(), "The harbor.", media_type=kind,
+                                                 evidence_file=f"{folder}/{name}")
+                for at, (name, kind) in enumerate(kinds.items(), 801)})
+            for more, titles in (({}, {"Bell", "Chart", "Log"}), ({"file_types": ["image"]}, {"Chart"}),
+                                 ({"file_types": ["document"]}, {"Log"}), ({"file_types": ["image", "document"]}, {"Chart", "Log"})):
+                args = {"query": "harbor", "options": {"relations": ["supports"]}, **more}
+                served, oracle, logged = await side.ask(client, args)
+                assert served.served and not unmatched(served, oracle, logged), (more, served.reason, unmatched(served, oracle, logged))
+                assert set(matches(served.reply)) == {hit["title"] for hit in served.reply["hits"]} == titles, more
+                deep = await same_deep_search(client, side.engine, side.root, side.log, args)
+                assert set(matches(deep)) == titles and "pack" in json.dumps(deep), more
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_relation_keeps_the_pictures_that_rank_by_what_they_show(side, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a lane of pictures that gives a place to one without the relation, or is as deep as an unfiltered one."""
+    install_encoder(tmp_path / "model", monkeypatch)
+    install_picture_encoder(monkeypatch)
+    folder = f"{BASE}/Evidence/harbor"
+    names = [f"scan-{at}.png" for at in range(70)]
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            links = "\n".join(f"- supports [[{folder}/{name}]]" for name in names[1::2])
+            texts = {f"{NOTES}/Bell.md": note("Bell", f"The old bell.\n\n## Relations\n\n{links}")}
+            for at, name in enumerate(names, 1):
+                texts[f"{folder}/{name}.md"] = file_page(at, f"Scan {at - 1}", "A picture without words.", media_type="image",
+                                                         evidence_file=f"{folder}/{name}")
+            await side.write(texts)
+            await embedded(side.root)
+            encoder, rng = clip_query.OnnxClipQueryEncoder(), np.random.default_rng(3)
+            index, [kelp] = clip_index.ClipIndex(side.root), encoder.encode(["kelp"])
+            for at, name in enumerate(names):
+                # The first pictures show the word, and only every other one of all is in the relation.
+                vector = kelp * (at < 4) + 0.6 * rng.standard_normal(clip_index.CLIP_DIM).astype(np.float32) / clip_index.CLIP_DIM**0.5
+                index.upsert(f"{folder}/{name}", vector / np.linalg.norm(vector), 1.0)
+            await warmed(client, side.engine, side.root)
+            for more in ({}, {"file_types": ["image"]}):
+                for relations, there in ((None, {names[at] for at in range(4)}), (["supports"], {names[1], names[3]})):
+                    options = {"options": {"relations": relations}} if relations else {}
+                    row = await compared(client, side.engine, side.root, side.log, {"query": "kelp", "limit": 40, **more, **options})
+                    ranked = {Path(hit["path"]).stem for hit in row["top_k"] if "clip_rank" in hit["signals"]}
+                    assert there <= ranked and (not relations or ranked <= set(names[1::2])), (more, relations, ranked)
+
+    readiness.reset()
+    try:
+        asyncio.run(run())
+    finally:
+        readiness.reset()
+
+
+# --- A large vault -----------------------------------------------------------------------------
+
+#: The pages of the large vault and the links of each; and the most memory that one search may take in it. The pages alone
+#: take part of that. An engine that holds every edge at once takes far more.
+PAGES, LINKS, MOST_MB = 20_000, 10, 90
+
+
+def copied(store: sqlite3.Connection, rng: random.Random, page: str) -> None:
+    """Copy the stored rows of ``page``, which has ``LINKS`` links, to ``PAGES`` more pages. Each copy links others of them.
+
+    The store would take many minutes to write and derive so many pages. The engine reads the same rows either way."""
+    def rows(table: str, column: str) -> tuple[list[str], list[list]]:
+        found = store.execute(f"SELECT * FROM {table} WHERE {column} = ?", (page,))
+        return [name for name, *_ in found.description], [list(row) for row in found]
+
+    [[node]] = store.execute("SELECT node_key FROM graph_nodes WHERE path = ? AND kind = 'file'", (page,))
+    copies = [f"{NOTES}/Copy {at:05}.md" for at in range(PAGES)]
+    keys = [node.replace(page, copy) for copy in copies]
+    assert len(set(keys)) == PAGES, "control: a page's node is named after its path"
+    for table, column in (("store_pages", "path"), ("pages", "path"), ("graph_nodes", "path"), ("graph_edges", "source_path")):
+        names, held = rows(table, column)
+        if table == "graph_nodes":
+            held = [row for row in held if row[names.index("node_key")] == node]
+        if table == "graph_edges":
+            held = [row for row in held if row[names.index("relation_type")] == "links_to"]
+            assert len(held) == LINKS and all(row[names.index("src_key")] == node for row in held), held
+
+        def fresh(table: str, names: list[str], held: list[list]):
+            for copy, key in zip(copies, keys, strict=True):
+                targets = rng.sample(keys, LINKS)
+                for at, row in enumerate(held):
+                    made = {name: value.replace(page, copy) if isinstance(value, str) else value
+                            for name, value in zip(names, row, strict=True)}
+                    if table == "graph_edges":
+                        made |= {"edge_key": f"{key} to {at}", "src_key": key, "dst_key": targets[at], "dst_page_key": targets[at]}
+                    yield list(made.values())
+
+        store.executemany(f"INSERT INTO {table}({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", fresh(table, names, held))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the memory of a process from /proc")
+def test_a_search_by_the_most_common_relation_holds_no_edge_of_a_large_vault(side, engine):  # noqa: F811
+    """Catches an engine whose memory grows with the edges of the relation: each page has many, and shows one of them."""
+    process, _ = engine
+    asked = {"query": "quay", "options": {"relations": ["links_to"]}}
+    texts = {f"{NOTES}/Shed {at}.md": note(f"Shed {at}", "It is old.") for at in range(LINKS)}
+    links = " ".join(f"[[{path.removesuffix('.md')}]]" for path in texts)
+    texts[f"{NOTES}/Quay.md"] = note("Quay", f"A quay. {'It is old. ' * 60}\n\n{links}")
+
+    def peak_mb() -> float:
+        lines = Path(f"/proc/{process.pid}/status").read_text(encoding="utf-8").splitlines()
+        return next(int(line.split()[1]) / 1024 for line in lines if line.startswith("VmHWM:"))
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await side.write(texts)
+            served, oracle, logged = await side.ask(client, asked)
+            assert served.served and not unmatched(served, oracle, logged), (served.reason, unmatched(served, oracle, logged))
+            assert "Quay" in matches(oracle)
+            with closing(sqlite3.connect(connection.store_path(side.root), timeout=30)) as store, store:
+                copied(store, random.Random(20250204), f"{NOTES}/Quay.md")
+            started = time.monotonic()
+            large = await asyncio.to_thread(engine_search, side.engine, side.root, asked)
+            took = time.monotonic() - started
+            assert large.served and large.reply == served.reply, large
+            assert peak_mb() < MOST_MB, f"the engine took {peak_mb():.0f} MB, and {took:.2f} s"
 
     asyncio.run(run())
 
