@@ -143,12 +143,14 @@ def construct(action: int, first, second) -> str:
     return f"{kind} {named}" if named else kind
 
 
-def authorizer(tables, denied: list, selects: list | None = None, reads: list | None = None, *, unread=()):
+def authorizer(tables, denied: list, selects: list | None = None, reads: list | None = None, *, unread=(),
+               check: str | None = None):
     """The authorizer of discovery and the sandbox: SELECT, reads of ``tables``, json_each and json_tree,
     recursive common table expressions and the allowlisted functions; every other action is denied and named.
 
     Discovery passes ``selects`` and ``reads`` to learn whether the statement selects and which
-    ``(table, column)`` pairs it reads; a column of "" is a read of the table's rows alone.
+    ``(table, column)`` pairs it reads; a column of "" is a read of the table's rows alone. ``check`` is the
+    worker's own function around what the statement totals (`sql_totals`).
     """
     allow, deny = sqlite3.SQLITE_OK, sqlite3.SQLITE_DENY
     read, select, function = sqlite3.SQLITE_READ, sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION
@@ -166,7 +168,7 @@ def authorizer(tables, denied: list, selects: list | None = None, reads: list | 
             return allow
         if action == read and second == "" and _database is None and _common_table(first):
             return allow
-        if action == function and (second or "").lower() in ALLOWED_FUNCTIONS:
+        if action == function and second and (second.lower() in ALLOWED_FUNCTIONS or second == check):
             return allow
         if action == _RECURSIVE:
             return allow

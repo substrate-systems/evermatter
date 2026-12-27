@@ -30,6 +30,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import sql_policy as policy
+from . import sql_totals
 from .wire import wire_bytes
 
 #: What the worker's address space may hold, beyond which allocation fails and the statement is refused.
@@ -454,15 +455,41 @@ class _Run:
         self.denied: list[str] = []
         self.tables: dict[str, list[str]] = job["tables"]
         self.unread = {tuple(pair) for pair in job["unread"]}
+        views = job["views"]
+        self.guard = guard = sql_totals.Guard([job["statement"], *(body for _name, body in views)],
+                                              {column for columns in job["catalogue"].values() for column in columns})
+        self.statement = guard.around(job["statement"])
+        self.views = [(name, guard.around(body)) for name, body in views]
+        # The check's own text and nesting come on top of the caller's bounds.
+        grown = max(len(self.statement) - len(job["statement"]),
+                    *(len(sent) - len(body) for (_, sent), (_, body) in zip(self.views, views, strict=True)), 0)
+        room = {sqlite3.SQLITE_LIMIT_SQL_LENGTH: grown, sqlite3.SQLITE_LIMIT_EXPR_DEPTH: guard.calls}
+        self.limits = tuple((category, value + room.get(category, 0)) for category, value in policy.SANDBOX_LIMITS)
+        #: The refusal of a value that the statement totals, once `_checked` met one.
+        self.stopped: dict | None = None
+        if guard.calls:
+            conn.create_function(guard.name, 1, self._checked, deterministic=True)
+
+    def _checked(self, value):
+        """A value that the statement totals, or the end of the statement when it is no number."""
+        if sql_totals.is_number(value):
+            return value
+        self.stopped = _invalid(
+            "QUERY_SQL_INVALID",
+            "sum, avg or total read text that is not a number, such as a time or an amount with its unit",
+            "Write the conversion of that text in the statement, for example hours and minutes into minutes, or leave "
+            "those rows out with WHERE and tell the user how many. CAST is no conversion: it keeps the number that the "
+            "text starts with and drops the rest.")
+        raise ValueError("a total over text")
 
     def answer(self) -> dict:
-        conn, statement = self.conn, self.job["statement"]
+        conn, statement = self.conn, self.statement
         defaults = tuple((category, conn.getlimit(category)) for category, _ in policy.SANDBOX_LIMITS)
-        for name, body in self.job.get("views", ()):
+        for name, body in self.views:
             # Each saved view compiled in discovery; here it is created before anything reads it, under the
             # sandbox's bounds and the view authorizer, and a failure names nothing inside the view.
             try:
-                policy.create_view(conn, name, body, policy.SANDBOX_LIMITS, [])
+                policy.create_view(conn, name, body, self.limits, [])
             except sqlite3.Error as error:
                 raise _Refused(_invalid("QUERY_SQL_INVALID", "a saved view the statement reads could not be created",
                                         "Retry the call; the view compiled when the statement was resolved.")) from error
@@ -496,8 +523,9 @@ class _Run:
                 raise _Refused(_invalid("QUERY_UNSUPPORTED", "the statement reads a column the SQL mode did not copy",
                                         "Name each column you read directly, in the select list, WHERE or an ON clause."))
         conn.execute("PRAGMA query_only=ON")
-        policy.apply_limits(conn, policy.SANDBOX_LIMITS)
-        conn.set_authorizer(policy.authorizer(frozenset(self.job["names"]), self.denied, unread=self.unread))
+        policy.apply_limits(conn, self.limits)
+        conn.set_authorizer(policy.authorizer(frozenset(self.job["names"]), self.denied, unread=self.unread,
+                                              check=self.guard.name))
         try:
             if self.job["mode"] == "explain":
                 plan = conn.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
@@ -511,7 +539,7 @@ class _Run:
     def _rows(self, statement: str) -> dict:
         job = self.job
         cursor = self.conn.execute(statement)
-        labels = [column[0] for column in cursor.description or ()]
+        labels = [self.guard.label(column[0]) for column in cursor.description or ()]
         shape = job["shape"] if job["shape"] is not None and len(job["shape"]) == len(labels) else None
         columns = [{"name": label, "type": shape[index]["type"] if shape else "expression"}
                    for index, label in enumerate(labels)]
@@ -542,6 +570,8 @@ class _Run:
         code = getattr(error, "sqlite_errorcode", 0) & 255
         if self.denied:
             return {"kind": "unsupported", "what": self.denied[0]}
+        if self.stopped is not None:
+            return self.stopped
         if code == sqlite3.SQLITE_INTERRUPT or self.clock.expired():
             return _cost("the statement ran past the profile's CPU deadline")
         # A write past the file-size limit, on a sort's spill, arrives as an I/O error.

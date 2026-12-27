@@ -1810,3 +1810,55 @@ def test_the_settings_tool_refuses_an_unreadable_config_with_its_own_code_and_no
     assert found["code"] == "SETTINGS_CONFIG_UNREADABLE" and str(sql_config) not in json.dumps(found)
     assert "repairs" in found["message"]
     assert prominence_preferences.inspect(world.root) == before, "the refusal said nothing changed, but it did"
+
+
+@pytest.fixture
+def runs(store):
+    """A Runs collection whose lengths are text in several spellings and whose minutes are numbers."""
+    fields = {"id": "{type: string, required: true}", "length": "{type: string}", "minutes": "{type: number}",
+              "steps": "{type: string}"}
+    store.create_collection("Knowledge Base/Records/Runs/_collection.md",
+                            manifest(fields=fields, summary=False, cid=CID, title="Runs"),
+                            why="invented fixture", scaffold=False)
+    for key, item in ((W1, {"id": "a", "length": "1:30:00", "minutes": 90, "steps": "1200"}),
+                      (W2, {"id": "b", "length": "45 min", "minutes": 45, "steps": "3.5e2"}),
+                      (W3, {"id": "c", "length": "unknown", "minutes": 0.5})):
+        store.append_record(CID, item=item, item_key=key, why="record")
+    return store
+
+
+@pytest.mark.parametrize("statement", [
+    "SELECT sum(length) FROM Runs", "SELECT avg(length) FROM Runs", "SELECT TOTAL(length) FROM Runs",
+    "SELECT id, sum(length) OVER (ORDER BY id) FROM Runs", "SELECT sum(DISTINCT length) FROM Runs",
+    "SELECT sum(length) FILTER (WHERE id = 'b') FROM Runs", "SELECT id, avg(length) FROM Runs GROUP BY id",
+    "WITH l AS (SELECT length FROM Runs) SELECT sum(length) FROM l", 'SELECT sum(length) FROM "Runs:text"',
+])
+def test_a_total_over_text_that_is_no_number_is_refused(runs, statement):
+    """SQLite reads the three lengths as 1, 45 and 0, so it would answer with a number that nobody recorded."""
+    error = refused(runs, statement)
+    assert (error["code"], error["at"]) == ("QUERY_SQL_INVALID", "sql")
+    assert "text that is not a number" in error["expected"] and "CAST" in error["repair"]
+
+
+def test_a_total_over_numbers_and_over_text_that_is_a_number_is_exact(runs):
+    result = sql(runs, "SELECT sum(minutes), avg(minutes), sum(steps), total(steps), avg(steps), "
+                       "sum(length) FILTER (WHERE id = 'z'), total(length) FILTER (WHERE id = 'z') FROM Runs")
+    assert result["rows"] == [[135.5, 135.5 / 3, 1550.0, 1550.0, 775.0, None, 0.0]]
+    assert sql(runs, 'SELECT sum(minutes) FROM "Runs:text"')["rows"] == [[135.5]]
+    # The repair that the refusal names: the statement itself turns each spelling into minutes.
+    assert sql(runs, "SELECT sum(CASE id WHEN 'a' THEN 60 * substr(length, 1, 1) + substr(length, 3, 2) "
+                     "WHEN 'b' THEN substr(length, 1, 2) + 0 END) FROM Runs")["rows"] == [[135]]
+
+
+def test_a_checked_total_keeps_the_callers_names_and_bounds(runs):
+    """The check around a total shows in no result name, plan or bound, and a name that quotes the total finds it."""
+    result = sql(runs, 'SELECT "sum(minutes)" * 2 AS twice, avg( minutes ) FROM '
+                       '(SELECT id, minutes, sum(minutes) FROM Runs)')
+    assert [column["name"] for column in result["columns"]] == ["twice", "avg( minutes )"]
+    assert result["rows"][0][0] == 271.0
+    assert [column["name"] for column in sql(runs, "SELECT sum(minutes) FROM Runs")["columns"]] == ["sum(minutes)"]
+    assert "__is_number" not in json.dumps(sql(runs, "SELECT sum(minutes) FROM Runs GROUP BY id", mode="explain"))
+    # The check is the worker's own: a caller cannot call it.
+    assert "__is_number" in refused(runs, "SELECT __is_number(minutes) FROM Runs")["message"]
+    # With the check around each total, this statement is longer than the bound that the caller's own text meets.
+    assert sql(runs, f"SELECT {', '.join(['sum(minutes)'] * 1000)} FROM Runs")["rows"] == [[135.5] * 1000]
