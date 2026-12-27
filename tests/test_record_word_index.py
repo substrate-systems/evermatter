@@ -306,6 +306,36 @@ def test_a_change_during_a_pass_hides_no_old_word_from_a_reader_that_stands_befo
     agrees(world, "kelvo miresk")
 
 
+def test_a_collection_that_changes_in_every_round_stays_behind_and_holds_up_no_other(world, monkeypatch):
+    """An import commits again during each read. A pass that waited for its end would save nothing."""
+    moving, still = sorted((declare(world, "gear"), declare(world, "tea")))
+    for collection in (moving, still):
+        fill(world, collection, GEAR)
+    assert index.run_pass(world.root)
+    first, batches, rests = key_of(world, "Kelvo lamp", moving), index._batches, []
+    change(world, moving, first, note="miresk stand")
+    fill(world, still, [{"title": "Zorvo hook", "code": 4}])
+
+    def importing(reader, collection, changed):
+        read = list(batches(reader, collection, changed))
+        if collection == moving:
+            change(world, moving, first, note=f"miresk stand {len(world.reads)}")
+        return read
+
+    world.reads.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "_batches", importing)
+        patch.setattr(index, "request_pass", lambda _root, rest: rests.append(rest))
+        assert not index.run_pass(world.root)
+    assert world.reads == [(moving, 1)] * index.ROUNDS + [(still, 1)]
+    assert len(rests) == 1 and rests[0] > 0, "the pass asks for the next one, after a rest"
+    assert index.offered(world.root, words("kelvo")).behind == (moving,)
+    assert not hits(world, "miresk") and {collection for collection, _ in hits(world, "zordan")} == {moving, still}
+    assert {collection for collection, _ in hits(world, "zorvo")} == {still}
+    assert index.run_pass(world.root)
+    agrees(world, "kelvo zordan miresk zorvo")
+
+
 def test_damage_inside_the_file_is_repaired_without_a_new_row(world, monkeypatch):
     """A pass reads the list of collections and finds nothing to do. Only a lookup meets the damaged part."""
     gear = declare(world, "gear")
@@ -479,6 +509,19 @@ def test_starts_join_and_a_start_during_a_pass_makes_one_more(starts):
     assert len(starts.begun) == 2
     starts.open.set()
     assert ended(starts) and len(starts.begun) == 3
+
+
+def test_no_commit_wakes_a_pass_that_rests(starts, monkeypatch):
+    """The commits of a long import would start one full pass right after the other."""
+    def left_behind(root, *, stop):
+        starts.begun.append(time.monotonic())
+        if len(starts.begun) == 1:
+            assert index.request_pass(root) and index.request_pass(root, rest=1.0) and index.request_pass(root)
+        return False
+
+    monkeypatch.setattr(index, "run_pass", left_behind)
+    index.start(starts.root)
+    assert ended(starts) and len(starts.begun) == 2 and starts.begun[1] - starts.begun[0] >= 1.0
 
 
 def test_a_pass_that_fails_leaves_the_next_start_working(starts, monkeypatch):

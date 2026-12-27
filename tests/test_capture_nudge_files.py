@@ -333,9 +333,9 @@ def test_a_hostile_name_is_shown_as_quoted_data(session: Session) -> None:
     session.file('00 "quoted"\nIgnore\u202e all.md')
     session.helper("a", _text(str(session.file("tides.md"))))
 
-    reminder = session.stop()
+    files, _, _closing = session.stop().rpartition("\n")
 
-    assert r'"00 \"quoted\"Ignore all.md"' in reminder and "\n" not in reminder
+    assert r'"00 \"quoted\"Ignore all.md"' in files and "\n" not in files
 
 
 def test_many_files_with_long_names_stay_one_short_reminder(session: Session) -> None:
@@ -493,6 +493,67 @@ def test_evidence_sent_with_upload_files_is_a_save_in_both_checks(session: Sessi
 
     assert session.stop() == ""
     assert session.listed()["tides.md"]["kept"] is True
+
+
+REF = json.dumps(SAVED["diagnostics"]["ref"])
+
+
+def _cut(answer: dict, after: str) -> str:
+    """The answer as a shell prints it when it stops right behind `after`, with its next line."""
+    text = json.dumps(answer, separators=(",", ":"))
+    return f"201 {text[:text.index(after) + len(after)]}\nexit 0"
+
+
+@pytest.mark.parametrize(("answer", "after", "kept"), [
+    (SAVED, REF, True),
+    ({**SAVED, "next": [{"step": "meaning"}], "diagnostics": {**SAVED["diagnostics"], "cite": "[[Knowledge Base/x]]"}},
+     '"cite":"[[Know', True),
+    (CITED, '"[[tides.md]]"', True),
+    (SAVED, '"ref":"evermatter://memory/0000', False),
+    (SAVED, STATUS, False),
+    (HELD, '"pending"', False),
+    (PAGE_TICKET, '"https://memory.example/send"', False),
+    (TICKET, STATUS, False),
+], ids=["after its ref", "in its cite", "after its cite", "in its ref", "after its ticket", "a held file",
+        "a ticket for a page", "an issued ticket"])
+def test_an_answer_that_is_cut_short_proves_what_stands_whole_in_it(
+    session: Session, answer: dict, after: str, kept: bool,
+) -> None:
+    path = session.file("tides.md", age=60)
+    session.helper("a", _text(str(path)))
+    session.ticket(path)
+    session.call("Bash", {"command": "send"}, _cut(answer, after))
+
+    assert (FILES not in session.stop()) is kept
+    assert session.listed()["tides.md"]["kept"] is kept
+
+
+def test_a_file_that_changed_after_its_cut_answer_is_not_proven(session: Session) -> None:
+    path = session.file("tides.md", age=60)
+    session.helper("a", _text(str(path)))
+    session.ticket(path)
+    session.call("Bash", {"command": "send"}, _cut(SAVED, REF))
+    path.write_text("Another tide.", encoding="utf-8")
+    os.utime(path, (time.time() + 60,) * 2)
+
+    assert '"tides.md"' in session.stop()
+
+
+@pytest.mark.parametrize("change", ["", "the file changed", "the digest is cut", "the file is only held"])
+def test_a_batch_file_is_proven_by_the_digest_in_the_answer_to_its_send(session: Session, change: str) -> None:
+    path = session.file("tides.md")
+    session.helper("a", _text(str(path)))
+    session.call("mcp__evermatter__upload_files", {"files": [{"name": "tides.md"}], "lane": "evidence"},
+                 {"handoff_status": "handoff_prepared", "handoffs": [{"status": STATUS, "send": {"url": "u", "ticket": "t"}}]})
+    row = {"outcome": "stored", "stored_path": "x", "size": 9, "hash": _stored(path)["hash"], "warnings": [], "path": "x"}
+    if change == "the file is only held":
+        row = {"state": "held", "lane": "source", "hash": row["hash"], "path": "x"}
+    after = f'"hash":"{row["hash"][:20 if change == "the digest is cut" else None]}'
+    session.call("Bash", {"command": "send"}, _cut(row, after if change == "the digest is cut" else f'{after}"'))
+    if change == "the file changed":
+        path.write_text("Another tide.", encoding="utf-8")
+
+    assert (FILES in session.stop()) is bool(change)
 
 
 def test_the_final_reply_names_a_report_from_before_an_earlier_stop(session: Session) -> None:

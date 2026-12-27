@@ -309,13 +309,20 @@ def test_a_migration_reads_the_files_once_for_link_and_admission_rows_and_stores
             assert table_rows(store, table), f"{table} must hold rows for this check to mean anything"
 
 
-def test_a_sidecar_row_that_no_longer_matches_its_file_refuses_the_migration_and_names_the_page(
+def test_an_edit_that_the_word_index_never_saw_moves_with_the_vault(vault, capsys):
+    """Defect: a save or a changed file right before the stop left the index late, and the whole vault stayed on files."""
+    (vault / ALPHA).write_text((vault / ALPHA).read_text() + "\nA later edit about a wombat.\n")
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        assert store.execute("SELECT p.path FROM fts JOIN pages p ON p.rowid = fts.rowid WHERE fts MATCH 'wombat'").fetchall() == [(ALPHA,)]
+
+
+def test_a_word_index_row_that_its_unchanged_file_does_not_give_refuses_the_migration_and_names_the_page(
     vault, capsys
 ):
-    """A migration that copies a stale index into the store and calls it proven."""
-    (vault / ALPHA).write_text(
-        (vault / ALPHA).read_text() + "\nA later edit that the sidecar never saw.\n"
-    )
+    """A migration that copies a wrong index into the store and calls it proven."""
+    with closing(sqlite3.connect(lexstore.lexical_path(vault))) as index, index:
+        assert index.execute("UPDATE pages SET title = 'Another title' WHERE path = ?", (ALPHA,)).rowcount == 1
     objects = store_objects(vault)
     assert migrate_apply(vault) == 1
     error = capsys.readouterr().err
@@ -411,39 +418,61 @@ def test_a_stale_reference_sidecar_is_replaced_by_the_files_rows_and_reported(
         assert not store.execute("SELECT 1 FROM identities WHERE raw_id = 'planted'").fetchall()
 
 
+@pytest.mark.parametrize(("index", "owner", "stamps"), [
+    ("reference_sidecar", memory_refs, "ref_meta"), ("graph_sidecar", epistemic_graph, "graph_meta"),
+])
 @pytest.mark.parametrize(
     ("state", "reason"),
-    [("absent", "is missing"), ("older-version", "is at version"), ("corrupt", "is unreadable")],
+    [("absent", "is missing"), ("older-version", "is at version"), ("corrupt", "is unreadable"),
+     ("without-a-table", "could not be read"), ("corrupt-rows", "could not be read")],
 )
-def test_an_absent_or_outdated_reference_sidecar_neither_refuses_nor_fails_the_migration_and_is_reported_as_not_checked(
-    vault, capsys, tmp_path, state, reason
+def test_an_absent_or_outdated_reference_or_graph_sidecar_neither_refuses_nor_fails_the_migration_and_is_reported(
+    vault, capsys, tmp_path, index, owner, stamps, state, reason
 ):
-    """A migration that refuses before it stages, because a reference sidecar that it no longer reads is not there."""
-    path = memory_refs.sidecar_path(vault)
+    """Defect: a vault that moved inside an update still had the last release's graph index, and the move refused it."""
+    path = owner.sidecar_path(vault)
     if state in ("absent", "corrupt"):
         for leftover in path.parent.glob(f"{path.name}*"):
             leftover.unlink()
         if state == "corrupt":
             path.write_bytes(b"not a database")
+    elif state in ("without-a-table", "corrupt-rows"):
+        # Defect: the version stamp reads, so the move trusted the index and failed on its rows.
+        rows = {"graph_meta": "graph_edges", "ref_meta": "identities"}[stamps]
+        with closing(sqlite3.connect(path, isolation_level=None)) as sidecar:
+            sidecar.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            (page,) = sidecar.execute("SELECT rootpage FROM sqlite_master WHERE name = ?", (rows,)).fetchone()
+            (size,) = sidecar.execute("PRAGMA page_size").fetchone()
+            if state == "without-a-table":
+                sidecar.execute(f"DROP TABLE {rows}")
+        if state == "corrupt-rows":
+            with path.open("r+b") as damaged:
+                damaged.seek((page - 1) * size)
+                damaged.write(b"\xff" * size)
     else:
-        with closing(sqlite3.connect(path)) as references:
-            with references:
-                references.execute(
-                    "UPDATE ref_meta SET value = ? WHERE key = 'schema_version'",
-                    (str(memory_refs.SCHEMA_VERSION - 1),),
-                )
+        with closing(sqlite3.connect(path)) as sidecar, sidecar:
+            sidecar.execute(
+                f"UPDATE {stamps} SET value = ? WHERE key = 'schema_version'", (str(owner.SCHEMA_VERSION - 1),),
+            )
 
     assert store_mode(vault, "migrate", "--dry-run", operator=False) == 0, capsys.readouterr().err
-    dry_run = printed(capsys)["reference_sidecar"]
+    dry_run = printed(capsys)[index]
     assert dry_run["checked"] is False and "apply" in dry_run
     assert migrate_apply(vault) == 0, capsys.readouterr().err
 
     applied = printed(capsys)
     assert applied["status"] == "migrated"
-    assert applied["reference_sidecar"]["checked"] is False
-    assert reason in applied["reference_sidecar"]["reason"]
-    assert "differing_rows" not in applied["reference_sidecar"]
+    assert applied[index]["checked"] is False
+    assert reason in applied[index]["reason"]
+    assert "differing_rows" not in applied[index]
     _assert_reference_rows_equal_a_fresh_derivation(vault, tmp_path)
+    with closing(sqlite3.connect(tmp_path / "expected.sqlite")) as derived, closing(
+        connection.open_reader(connection.store_path(vault), governed=False)
+    ) as store:
+        assert table_rows(store, "graph_edges") == table_rows(derived, "graph_edges") != []
+        assert store.execute("SELECT value FROM graph_meta WHERE key = 'schema_version'").fetchone() == (
+            str(epistemic_graph.SCHEMA_VERSION),
+        )
 
 
 def _assert_reference_rows_equal_a_fresh_derivation(root, tmp_path):
@@ -2148,10 +2177,11 @@ def test_a_page_that_a_tool_wrote_in_file_mode_migrates_without_a_rebuild(vault,
 
 
 
-def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without_its_body_offset(
-    vault, capsys, monkeypatch
+@pytest.mark.parametrize("rebuilt", [False, True], ids=["as-it-is", "after-a-rebuild"])
+def test_a_row_that_an_earlier_release_wrote_without_its_body_offset_moves_with_the_vault(
+    vault, capsys, monkeypatch, rebuilt
 ):
-    """Migration's repair must fix legacy rows even with a current checkpoint or a reusable catalogue."""
+    """Defect: a move refused such a row until someone ran a repair, which nobody can do in a hosted cell."""
     from dataclasses import replace
 
     from evermatter import commands, semantic_index
@@ -2171,8 +2201,9 @@ def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without
         stop_writer()
     assert lexical_structure(vault, created)["source_body_start"] is None
     capsys.readouterr()
-    assert migrate_apply(vault) == 1
-    assert "VAULT_STORE_VERIFICATION_FAILED" in capsys.readouterr().err
+    if not rebuilt:
+        assert migrate_apply(vault) == 0, capsys.readouterr().err
+        return
 
     store = lexstore.get_store(vault)
     copy_of_live = type(store)._reuse_live_catalog

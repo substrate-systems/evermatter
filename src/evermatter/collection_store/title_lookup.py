@@ -30,7 +30,7 @@ from . import (
     row_ages,
     typed_storage,
 )
-from .native_layout import Codec, NativeLayout
+from .native_layout import NativeLayout
 from .native_projections import NativeProjectionPlan
 
 
@@ -232,10 +232,7 @@ def _scope(session, request, store_path, stack):
             continue
         details = tuple(name for name in declaration.details if name in fields) if declaration else ()
         if index:
-            # `_prepare_batch` takes scalar cells only, and one refusal there ends the search of every collection.
-            key = (name for name in manifest.schema.natural_key
-                   if Codec.for_kind(manifest.schema.fields[name].type) is not Codec.JSON)
-            details = tuple(dict.fromkeys((*key, *details)))
+            details = tuple(dict.fromkeys((*manifest.schema.natural_key, *details)))
         candidates = (*manifest.schema.natural_key, *(names if using_names else (declaration.field,)), *details)
         # A match names its row by the item key.
         if (plan.natural_key_withheld or plan.item_key_withheld or any(manifest.schema.fields[name].references is not None
@@ -248,7 +245,7 @@ def _scope(session, request, store_path, stack):
         plans[cid] = (manifest, details, names, plan.binding(candidates),
                       manifest.schema.fields if plan.holds_every_field(manifest) else None)
 
-    layouts = index_migrations.ready_native_layouts(conn, tuple(plans), check=session.check)
+    layouts = index_migrations.ready_native_layouts(conn, tuple(plans), check=session.check, skip_invalid=index is not None)
     bases = query_freshness.uniform_bases(conn, dependencies, check=session.check)
     visible, grants, admitted = [], [], []
     for cid, (manifest, details, names, field_grants, whole_fields) in plans.items():
@@ -342,7 +339,22 @@ def _seek_arm(scope, rank, request, limit, after):
             (rank, *seek.params, limit))
 
 
-def _hydrate(session, scopes, page):
+class _UncheckedCollection(Exception):
+    """An admitted collection whose hits cannot be released on this lookup."""
+
+
+_READ_ERRORS = (typed_storage.TypedStorageError, QueryError, KeyError, ValueError, sqlite3.DatabaseError)
+
+
+def _local_read_failure(error):
+    if isinstance(error, QueryError):
+        return error.code in ("QUERY_UNAVAILABLE", "QUERY_RESULT_TOO_LARGE")
+    if isinstance(error, sqlite3.DatabaseError):
+        return (getattr(error, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT)
+    return True
+
+
+def _hydrate(session, scopes, page, *, isolate=False):
     if not page:
         return
     # Physical bytes are only part of the live state. Leave room for SQLite sorting,
@@ -356,9 +368,19 @@ def _hydrate(session, scopes, page):
         batch = page[:batch_size]
         try:
             prepared = _prepare_batch(session, scopes, batch, row_budget)
+            hydrated = _decode_batch(session, scopes, *prepared, row_budget)
+            # Finish decoding before releasing any of this batch, so it can be split on a local failure.
+            if isolate:
+                hydrated = list(hydrated)
         except native_metadata.PageMetadataBudgetExceeded:
-            prepared = None
-        if prepared is None:
+            hydrated = None
+        except _READ_ERRORS as error:
+            if not isolate or not _local_read_failure(error):
+                raise
+            if len(batch) == 1:
+                raise _UncheckedCollection(scopes[batch[0][0]].manifest.collection_id) from error
+            hydrated = None
+        if hydrated is None:
             # A later wide match must not erase the fitting prefix. Keep the same
             # order while making the next batch small enough to decode.
             if len(batch) == 1:
@@ -366,8 +388,8 @@ def _hydrate(session, scopes, page):
                 return
             batch_size = len(batch) // 2
             continue
-        yield from _decode_batch(session, scopes, *prepared, row_budget)
-        del prepared
+        yield from hydrated
+        del prepared, hydrated
         page = page[len(batch):]
 
 
@@ -382,10 +404,10 @@ def _prepare_batch(session, scopes, page, row_budget):
     for rank in grouped:
         scope = scopes[rank]
         selected = (scope.selected or scope.manifest.title_lookup.field, *scope.details)
-        dense = dict.fromkeys((name for name in selected if name in scope.layout.fields), True)
-        residual = dict.fromkeys((name for name in selected if name not in scope.layout.fields), True)
+        dense = dict.fromkeys((name for name in selected if name in scope.layout.fields), field_admission.WHOLE_SUBTREE)
+        residual = dict.fromkeys((name for name in selected if name not in dense), field_admission.WHOLE_SUBTREE)
         prepared = native_rows.prepare_dense_selection(session.connection, scope.layout, dense,
-            max_bytes=row_budget, check=session.check, bound_selected=True, page_metadata=metadata)
+            max_bytes=row_budget, check=session.check, bound_selected=True, page_metadata=metadata, include_whole_json=True)
         if prepared is None:
             raise QueryError("QUERY_UNAVAILABLE")
         columns, decode, _, collect = prepared
@@ -473,30 +495,44 @@ def _page(session, scopes, request, token, codec):
     return _finish_page(session, scopes, request, codec, page)
 
 
-def _finish_page(session, scopes, request, codec, page, *, positions=None, keys=(), index=None, size=2):
+def _finish_page(session, scopes, request, codec, page, *, positions=None, keys=(), index=None, size=2,
+                 skipped=0, shared_tail=None):
     matches, last = [], None
     ranks = {row_id: rank for rank, row_id, _ in page}
     shown = {}  # the stored row id and the match of each row shown, by its collection's rank
     more = len(page) > request.limit
-    with closing(_hydrate(session, scopes, page[:request.limit])) as hydrated:
+    isolate = positions is not None
+    with closing(_hydrate(session, scopes, page[:request.limit], isolate=isolate)) as hydrated:
         for row_id, row in hydrated:
+            scope = scopes[ranks[row_id]]
+            cid = scope.manifest.collection_id
             if row is not None:
-                if positions is not None and scopes[ranks[row_id]].names:
-                    if (not set(keys).intersection(row_names.keys(row["title"], index.stops))
-                            or (row["title"] != request.title) != positions[row_id][0]):
-                        raise QueryError("QUERY_UNAVAILABLE")
-                elif row["title"] != request.title:
+                title = row["title"]
+                if isolate and scope.names:
+                    if (not isinstance(title, str) or not set(keys).intersection(row_names.keys(title, index.stops))
+                            or (title != request.title) != positions[row_id][0]):
+                        raise _UncheckedCollection(cid)
+                elif title != request.title:
+                    if isolate:
+                        raise _UncheckedCollection(cid)
                     raise QueryError("QUERY_UNAVAILABLE")  # An indexed value cannot outlive its canonical row.
-                size += (runtime.wire_bytes(row) + row_ages.reserve_bytes(scopes[ranks[row_id]].fields)
-                         + 2 * bool(matches))
+                row_size = runtime.wire_bytes(row) + row_ages.reserve_bytes(scope.fields)
+                if isolate and row_size + 2 > _PAGE_WIRE_BYTES:
+                    raise _UncheckedCollection(cid)
+                size += row_size + 2 * bool(matches)
+            elif isolate:
+                raise _UncheckedCollection(cid)
             if row is None or size > _PAGE_WIRE_BYTES:
                 if last is None:
+                    if shared_tail is not None:
+                        raise _UncheckedCollection(shared_tail)
                     raise QueryError("QUERY_RESULT_TOO_LARGE")
                 more = True
                 break
             matches.append(row)
             shown.setdefault(ranks[row_id], []).append((row_id, row))
-            last = json.dumps(positions[row_id]) if positions is not None else str(row_id)
+            last = (json.dumps((*positions[row_id], skipped) if skipped else positions[row_id])
+                    if isolate else str(row_id))
     said, _ = row_ages.mark_rows(session, [
         row_ages.Shown(scopes[rank].fields, [row_id for row_id, _ in found], [row for _, row in found],
                        [row["details"] for _, row in found]) for rank, found in shown.items()])
@@ -504,13 +540,28 @@ def _finish_page(session, scopes, request, codec, page, *, positions=None, keys=
     return matches, said, continuation
 
 
+def _shared_match(session, index, scope, key, name, n, room):
+    cid = scope.manifest.collection_id
+    spellings = []
+    for value, in index.db.execute(
+            "SELECT DISTINCT spelling FROM names WHERE key=? AND collection=? AND field=?", (key, cid, name)):
+        session.check()
+        room -= runtime.wire_bytes(value)
+        if room < 0:
+            return None
+        spellings.append(value)
+    return {"collection": {"title": scope.manifest.title, "ref": memory_refs.memory_ref(cid)},
+            "field": name, "rows": n, "filters": [{"column": name, "op": "in", "value": spellings}]}
+
+
 def _name_groups(session, index, scopes, keys):
     """Only admitted fields can supply a count or a match."""
     by_id = {scope.manifest.collection_id: scope for scope in scopes if scope.names}
-    groups, shared = [], []
+    groups, shared, omitted = [], {}, set()
     if not by_id or not keys:
-        return groups, shared
+        return groups, shared, omitted
     seen = set()
+    size = 2
     # The title as it was typed goes first, so rows that hold only its form without the article never hide its own row.
     for key in keys:
         for cid, name, flags, n in index.db.execute(
@@ -523,42 +574,39 @@ def _name_groups(session, index, scopes, keys):
             if flags or n <= row_names.MAX_ROWS:
                 groups.append((cid, name, key))
                 continue
-            spellings = []
-            size = 0
-            for value, in index.db.execute(
-                    "SELECT DISTINCT spelling FROM names WHERE key=? AND collection=? AND field=?", (key, cid, name)):
-                session.check()
-                size += runtime.wire_bytes(value)
-                if size > _PAGE_WIRE_BYTES:
-                    raise QueryError("QUERY_RESULT_TOO_LARGE")
-                spellings.append(value)
-            shared.append({"collection": {"title": scope.manifest.title, "ref": memory_refs.memory_ref(cid)},
-                           "field": name, "rows": n, "filters": [{"column": name, "op": "in", "value": spellings}]})
-    return groups, shared
-
-
-def _name_hits(session, index, groups, request, start):
-    """Seek each matching field in row order. A row with an exact spelling in any field occurs only in that pass."""
-    for different in (False, True):
-        if different < start[0]:
-            continue
-        for cid, name, key in groups:
-            if (different, cid) < start[:2]:
+            item = _shared_match(session, index, scope, key, name, n, _PAGE_WIRE_BYTES - size)
+            used = runtime.wire_bytes(item) + 2 if item is not None else _PAGE_WIRE_BYTES
+            if size + used > _PAGE_WIRE_BYTES:
+                omitted.add(cid)
+                del by_id[cid]
+                size -= sum(runtime.wire_bytes(prior) + 2 for prior in shared.pop(cid, ()))
                 continue
-            session.check()
-            after = start[2] if (different, cid) == start[:2] else 0
-            if different:
-                statement = ("SELECT row_id FROM names n WHERE key=? AND collection=? AND field=? AND row_id>? "
-                             "AND spelling<>? AND NOT EXISTS (SELECT 1 FROM names e WHERE e.collection=n.collection "
-                             "AND e.row_id=n.row_id AND e.spelling=? AND e.field IN (SELECT value FROM json_each(?))) "
-                             "ORDER BY row_id LIMIT ?")
-                arguments = (request.title, request.title, json.dumps([field for c, field, _ in groups if c == cid]))
-            else:
-                statement = ("SELECT row_id FROM names WHERE key=? AND collection=? AND field=? AND row_id>? "
-                             "AND spelling=? ORDER BY row_id LIMIT ?")
-                arguments = (request.title,)
-            for row_id, in index.db.execute(statement, (key, cid, name, after, *arguments, request.limit + 1)):
-                yield (different, cid, row_id), name
+            shared.setdefault(cid, []).append(item)
+            size += used
+    return groups, shared, omitted
+
+
+def _name_hits(session, index, groups, request, start, *, different, limit):
+    """Seek each matching field in row order. A row with an exact spelling in any field occurs only in that pass."""
+    if different < start[0]:
+        return
+    for cid, name, key in groups:
+        if (different, cid) < start[:2]:
+            continue
+        session.check()
+        after = start[2] if (different, cid) == start[:2] else 0
+        if different:
+            statement = ("SELECT row_id FROM names n WHERE key=? AND collection=? AND field=? AND row_id>? "
+                         "AND spelling<>? AND NOT EXISTS (SELECT 1 FROM names e WHERE e.collection=n.collection "
+                         "AND e.row_id=n.row_id AND e.spelling=? AND e.field IN (SELECT value FROM json_each(?))) "
+                         "ORDER BY row_id LIMIT ?")
+            arguments = (request.title, request.title, json.dumps([field for c, field, _ in groups if c == cid]))
+        else:
+            statement = ("SELECT row_id FROM names WHERE key=? AND collection=? AND field=? AND row_id>? "
+                         "AND spelling=? ORDER BY row_id LIMIT ?")
+            arguments = (request.title,)
+        for row_id, in index.db.execute(statement, (key, cid, name, after, *arguments, limit)):
+            yield (different, cid, row_id), name
 
 
 def _declared_hits(session, scopes, request, start):
@@ -577,33 +625,80 @@ def _declared_hits(session, scopes, request, start):
                      "AND p.row_id>? ORDER BY p.row_id LIMIT ?)",
                      (rank, *seek.params, start[2] if cid == start[1] else 0, limit)))
     session.charge_visits(len(arms) * limit)
-    for rank, row_id in _execute_arms(session, arms, order_by="1,2", limit=limit):
+    try:
+        rows = _execute_arms(session, arms, order_by="1,2", limit=limit)
+    except sqlite3.DatabaseError as error:
+        if not _local_read_failure(error):
+            raise
+        # The combined read could not name the failing collection. Retry its arms individually.
+        rows = []
+        for arm in arms:
+            try:
+                rows.extend(_execute_arms(session, [arm], order_by="1,2", limit=limit - len(rows)))
+            except sqlite3.DatabaseError as local:
+                if not _local_read_failure(local):
+                    raise
+                raise _UncheckedCollection(scopes[arm[1][0]].manifest.collection_id) from local
+            if len(rows) == limit:
+                break
+    for rank, row_id in rows:
         manifest = scopes[rank].manifest
         yield (False, manifest.collection_id, row_id), manifest.title_lookup.field
 
 
-def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
-    start = tuple(json.loads(token["boundary"])) if token else (False, "", 0)
-    scopes.sort(key=lambda scope: scope.manifest.collection_id)
-    if index.db:
-        index.db.set_progress_handler(lambda: session._deadline.expired() is not None, 500)
-    groups, shared = _name_groups(session, index, scopes, keys)
-    size = runtime.wire_bytes(shared)
-    if size > _PAGE_WIRE_BYTES:
-        raise QueryError("QUERY_RESULT_TOO_LARGE")
+def _ranked_hits(session, scopes, request, start, index, groups):
     hits = dict(_declared_hits(session, scopes, request, start))
-    for position, field in _name_hits(session, index, groups, request, start):
+    limit = request.limit + 1
+    for position, field in _name_hits(session, index, groups, request, start, different=False, limit=limit):
         session.charge_visits(1)
         hits.setdefault(position, field)
-    by_id = {scope.manifest.collection_id: scope for scope in scopes}
-    selected, page, positions = [], [], {}
-    for position in sorted(hits)[:request.limit + 1]:
-        _, cid, row_id = position
-        positions[row_id] = position
-        page.append((len(selected), row_id, None))
-        selected.append(replace(by_id[cid], selected=hits[position]))
-    matches, said, cursor = _finish_page(session, selected, request, codec, page, positions=positions,
-                                         keys=keys, index=index, size=size)
+    if len(hits) >= limit:
+        return hits
+    # A full page without an exact lookahead needs only to know whether a continuation exists.
+    probe = len(hits) == request.limit
+    with closing(_name_hits(session, index, groups, request, start, different=True, limit=1 if probe else limit)) as other:
+        for position, field in other:
+            session.charge_visits(1)
+            hits.setdefault(position, field)
+            if probe:
+                break
+    return hits
+
+
+def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
+    boundary = tuple(json.loads(token["boundary"])) if token else (False, "", 0)
+    start, skipped = boundary[:3], boundary[3] if len(boundary) == 4 else 0
+    scopes.sort(key=lambda scope: scope.manifest.collection_id)
+    # The cursor already binds the sorted collection scope. Use its ordinals to keep omissions bounded.
+    bits = {scope.manifest.collection_id: 1 << rank for rank, scope in enumerate(scopes)}
+    omitted = {cid for cid, bit in bits.items() if skipped & bit}
+    if index.db:
+        index.db.set_progress_handler(lambda: session._deadline.expired() is not None, 500)
+    groups, shared_by_id, too_large = _name_groups(
+        session, index, [scope for scope in scopes if scope.manifest.collection_id not in omitted], keys)
+    omitted.update(too_large)
+    while True:
+        active = [scope for scope in scopes if scope.manifest.collection_id not in omitted]
+        by_id = {scope.manifest.collection_id: scope for scope in active}
+        shared = [item for items in shared_by_id.values() for item in items]
+        shared_tail = next(reversed(shared_by_id), None)
+        try:
+            hits = _ranked_hits(session, active, request, start, index, [group for group in groups if group[0] in by_id])
+            selected, page, positions = [], [], {}
+            for position in sorted(hits)[:request.limit + 1]:
+                _, cid, row_id = position
+                positions[row_id] = position
+                page.append((len(selected), row_id, None))
+                selected.append(replace(by_id[cid], selected=hits[position]))
+            matches, said, cursor = _finish_page(
+                session, selected, request, codec, page, positions=positions, keys=keys, index=index,
+                size=runtime.wire_bytes(shared), skipped=sum(bits[cid] for cid in omitted), shared_tail=shared_tail)
+            break
+        except _UncheckedCollection as error:
+            cid, = error.args
+            omitted.add(cid)
+            shared_by_id.pop(cid, None)
+    unchecked.update(dict.fromkeys(omitted, "incomplete"))
     if matches:
         summary = "Found matching Records rows."
     elif shared:
@@ -624,7 +719,7 @@ def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
     if not matches:
         summary += (" The name index skips long text and links. Only declared title indexes can find titles"
                     " over 300 characters or made only of signs, using their exact spelling.")
-    coverage = "complete" if not unchecked else "partial" if scopes else "unavailable"
+    coverage = "complete" if not unchecked else "partial" if active else "unavailable"
     return {"summary": summary, "coverage": coverage, "matches": matches, **said,
             **({"shared": shared} if shared else {})}, cursor
 

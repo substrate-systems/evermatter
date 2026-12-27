@@ -545,7 +545,7 @@ def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_b
             await walk(asker, {"collection": LOGGED, **args}, 4 if "filters" in args else 6)
         await asker.compare({"collection": LOGGED, "filters": [{"column": "berth", "value": "west"}]}, "no entry")
 
-        # Under a policy, the snapshot in each reply and each continuation covers the rows that the caller sees.
+        # Beside a policy, the snapshot in each reply and each continuation stays the one that a write compares.
         write_scope(vault_root, paths="Records/**")
         write_rule(vault_root, ceiling=0)
         for named, count in ((CID, len(rows)), (LOGGED, 6)):
@@ -1345,7 +1345,8 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
                 await read_names(vault_root)
             whole, *_ = await each(state)
             details = {row["collection"]["title"]: row["details"] for row in whole["matches"]}
-            assert details["keyed by a list"] == {"edition": "First", "sheet": 4, "checked": "2030-05-01"}, (state, whole)
+            keyed = {"edition": "First", "tags": ["a", "b"], "sheet": 4, "checked": "2030-05-01"}
+            assert details["keyed by a list"] == keyed, (state, whole)
             assert len(details) > 1, state
         assert details.keys() >= {"Pilots", "closed", "dated", "nested"}, whole
         for title in ("quay", "First", "!!!"):

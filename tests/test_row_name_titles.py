@@ -182,7 +182,7 @@ def test_declared_title_still_shows_five_rows_and_a_call_for_the_rest(books):
 
 
 @pytest.mark.parametrize("declared", [True, False])
-def test_a_list_in_a_key_is_not_shown_and_stops_no_other_match(books, declared):
+def test_a_list_in_a_key_is_shown_and_stops_no_other_match(books, declared):
     """The failure this catches: one collection with a list in its key made each search that met it unavailable."""
     declaration = manifest(THIRD, "Prints", title_lookup=declared, indexed=declared)
     books.create_collection(
@@ -193,13 +193,15 @@ def test_a_list_in_a_key_is_not_shown_and_stops_no_other_match(books, declared):
     add(books, TWIN, "Second")
     if declared:
         behind = lookup(books)
-        assert {row["details"]["edition"] for row in behind["matches"]} == {"Second", "Third"}, behind
+        assert {row["details"]["edition"]: row["details"] for row in behind["matches"]} == {
+            "Second": {"edition": "Second"}, "Third": {"edition": "Third", "languages": ["en", "et"]}}, behind
     add(books, CID, "First")
     assert row_name_index.run_pass(books.root)
     found = lookup(books)
     assert found["coverage"] == "complete", found
     assert {row["collection"]["title"]: row["details"] for row in found["matches"]} == {
-        "Shelf": {"edition": "First"}, "Volumes": {"edition": "Second"}, "Prints": {"edition": "Third"}}
+        "Shelf": {"edition": "First"}, "Volumes": {"edition": "Second"},
+        "Prints": {"edition": "Third", "languages": ["en", "et"]}}
 
 
 def test_a_shared_key_part_pages_until_the_generation_changes(books):
@@ -218,3 +220,81 @@ def test_a_shared_key_part_pages_until_the_generation_changes(books):
     result = refusal(books, "record_memory", action="find_title", title="north quay inn",
                      limit=3, continuation=second["next_cursor"])
     assert result["code"] == "QUERY_CURSOR_STALE"
+
+
+def test_exact_matches_and_their_lookahead_skip_other_spellings(books, monkeypatch):
+    from contextlib import contextmanager
+
+    for edition, title in [("First", TITLE), ("Second", TITLE), ("Third", TITLE.lower())]:
+        add(books, TWIN, edition, title)
+    assert row_name_index.run_pass(books.root)
+    statements, snapshot = [], row_name_index.snapshot
+
+    @contextmanager
+    def traced(*args):
+        with snapshot(*args) as index:
+            index.db.set_trace_callback(statements.append)
+            yield index
+
+    monkeypatch.setattr(row_name_index, "snapshot", traced)
+    first = lookup(books, limit=1)
+    assert [row["details"]["edition"] for row in first["matches"]] == ["First"]
+    assert not any("spelling<>" in sql for sql in statements), statements
+    statements.clear()
+    second = lookup(books, limit=1, continuation=first["next_cursor"])
+    probe, = [sql for sql in statements if "spelling<>" in sql]
+    assert probe.endswith("LIMIT 1")
+    third = lookup(books, limit=1, continuation=second["next_cursor"])
+    assert [row["details"]["edition"] for row in second["matches"] + third["matches"]] == ["Second", "Third"]
+    assert "next_cursor" not in third
+
+
+@pytest.mark.parametrize("failure", ["stale name", "damaged projection", "oversized row", "oversized shared value"])
+def test_a_bad_collection_does_not_hide_matches_in_others(books, monkeypatch, failure):
+    from evermatter.collection_store import title_lookup
+
+    add(books, TWIN, "First")
+    add(books, TWIN, "Second")
+    if failure == "oversized row":
+        add(books, CID, "x" * 8000)
+    elif failure in ("stale name", "damaged projection"):
+        add(books, CID, "First", "A Lantern Under Snow")
+    else:
+        for i in range(6):
+            add(books, CID, str(i), TITLE + "!" * (210 + i))
+    assert row_name_index.run_pass(books.root)
+    if failure == "stale name":
+        with closing(sqlite3.connect(row_name_index.sidecar_path(books.root))) as index, index:
+            index.execute("INSERT INTO names SELECT ?,collection,field,row_id,?,flags FROM names "
+                          "WHERE collection=? AND field='work_name' LIMIT 1", ("the glass harbor", TITLE, CID))
+    elif failure == "damaged projection":
+        books.connection.execute("UPDATE query_projection_mappings SET plan_hash='' WHERE collection_id=?", (CID,))
+    elif failure == "oversized row":
+        monkeypatch.setattr(title_lookup, "_PAGE_WIRE_BYTES", 4000)
+    else:
+        # Keep the healthy match in budget while exhausting the shared-value filter itself.
+        monkeypatch.setattr(title_lookup, "_PAGE_WIRE_BYTES", 1000)
+    first = lookup(books, limit=1)
+    assert first["coverage"] == "partial", first
+    assert "did not fully check 1 Records collection" in first["summary"]
+    assert [row["details"]["edition"] for row in first["matches"]] == ["First"]
+    second = lookup(books, limit=1, continuation=first["next_cursor"])
+    assert second["coverage"] == "partial", second
+    assert [row["details"]["edition"] for row in second["matches"]] == ["Second"]
+    assert "next_cursor" not in second
+
+
+def test_a_list_in_the_natural_key_tells_namesakes_apart(books):
+    declaration = manifest(THIRD, "Prints", title_lookup=False, indexed=False)
+    books.create_collection(
+        "Knowledge Base/Records/Prints/_collection.md",
+        declaration.replace("[edition]\n  fields:", "[edition, markings]\n  fields:").removesuffix("---\n")
+        + "    markings: {type: array, items: {type: string}, required: true}\n---\n", why="Start the catalogue", scaffold=False)
+    for markings in (["ring"], ["ring", "dot"]):
+        books.append_record(THIRD, item={"work_name": TITLE, "edition": "First", "markings": markings}, why="Catalogue a work")
+    assert row_name_index.run_pass(books.root)
+    found = lookup(books)
+    assert found["coverage"] == "complete", found
+    assert [row["details"] for row in found["matches"]] == [
+        {"edition": "First", "markings": ["ring"]}, {"edition": "First", "markings": ["ring", "dot"]}]
+    assert len({row["record_ref"] for row in found["matches"]}) == 2

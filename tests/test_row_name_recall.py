@@ -98,6 +98,8 @@ def labelled(store, monkeypatch, *labels, **other):  # noqa: F811
         "code": "integer", "label": "string", "alias": "string"}}})
     monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
     assert row_name_index.run_pass(root)
+    settings = records_digest.settings_for(root)
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, rows=10, max_chars=12000))
     return root
 
 
@@ -107,22 +109,48 @@ def test_names_that_share_a_key_are_told_apart_by_what_the_turn_writes(store, mo
     for turn, expected in (
         ("please explain V++", {"V++": 1}), ("please explain V", {"V": 1}),
         ("compare Résumé and Resume", {"Résumé": 1, "Resume": 1}),
-        ("where is my tin v lantern?", {"tin v lantern": 1}),
-        # Case and the article make no other name, but the signs do.
-        ("where is my tin v++ lantern?", {"tin v++ lantern": 2}),
+        # A strong name comes in the spelling of the turn first. Case and the article make no other name, but signs do.
+        ("where is my tin v lantern?", {"tin v lantern": 1, "Tin V++ Lantern": 2}),
+        ("where is my tin v++ lantern?", {"tin v++ lantern": 2, "Tin V Lantern": 1}),
+        ("where is the tin v++ lantern?", {"the tin v++ lantern": 1, "tin v++ lantern": 1, "Tin V Lantern": 1}),
         # No stored name is written so, and three real words find a name in any spelling.
         ("where is my tin-v-lantern?", {"tin-v-lantern": 3}),
     ):
         entry, = entries(recall(root, turn))
         found = entry["matched"].get("counts") or {entry["matched"]["words"][0]: entry["matched"]["rows"]}
-        assert found == expected and entry["matched"]["rows"] == len(entry["rows"]) == sum(expected.values()), turn
+        assert list(found.items()) == list(expected.items()), turn
+        assert entry["matched"]["rows"] == len(entry["rows"]) == sum(expected.values()), turn
+
+
+def test_the_written_spelling_of_a_strong_name_comes_first_and_hides_no_other(store, monkeypatch):  # noqa: F811
+    plain, signed, asked = "Night Tram North Line", "Night Tram: North Line", "Who Moved Seven Lamps"
+    root = labelled(store, monkeypatch, *[plain] * 4, signed, *[f"Else {n}" for n in range(4)], asked, f"{asked}?",
+                    aliases=[*[f"Other {n}" for n in range(5)], *[plain] * 4, "Other 5", "Other 6"])
+    entry, = entries(recall(root, f"when does {signed} run?"))
+    assert list(entry["matched"]["counts"].items()) == [(signed, 1), (plain, 8)] and entry["matched"]["rows"] == 9
+    assert [row["values"]["label"] for row in entry["rows"]] == [signed, *[plain] * 4], "five rows for one name"
+    assert entry["summary"].count("title=") == 1, "one call lists both spellings"
+    # The sign can belong to the sentence.
+    assert labels(recall(root, f"have we seen {asked}?")) == [f"{asked}?", asked]
+
+
+def test_another_spelling_in_another_collection_is_served_after_the_written_one(store, monkeypatch):  # noqa: F811
+    spellings = {"east": "Night Tram: North Line", "west": "Night Tram North Line"}
+    root = filled(store, monkeypatch, {name: {**BOOKS, "title": name.title(), "rows": [{"code": 1, "label": label}]}
+                                       for name, label in spellings.items()})
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    settings = records_digest.settings_for(root)
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, rows=10, max_chars=12000))
+    for name, label in spellings.items():
+        found = entries(recall(root, f"when does {label} run?"))
+        assert found[0]["collection"]["title"] == name.title() and len(found) == 2, label
+        assert {row["values"]["label"] for entry in found for row in entry["rows"]} == set(spellings.values()), label
 
 
 def test_rows_of_one_name_in_two_fields_are_joined_before_the_bound_and_the_count(store, monkeypatch):  # noqa: F811
     here, other = ["North Quay Inn"] * 4, [f"Else {n}" for n in range(4)]
     root = labelled(store, monkeypatch, *here, *other, *here[:1], aliases=[*other, *here, *here[:1]])
-    settings = records_digest.settings_for(root)
-    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, rows=10, max_chars=12000))
     entry, = entries(recall(root, "what about North Quay Inn?"))
     assert entry["matched"]["rows"] == 9, "each row counts once, whichever field names it"
     assert len(entry["rows"]) == row_names.MAX_ROWS
@@ -337,3 +365,21 @@ def test_repeating_a_shared_title_without_its_article_never_counts_a_row_twice(s
     assert row_name_index.run_pass(root)
     entry, = entries(recall(root, "The North Quay Inn, or North Quay Inn?"))
     assert entry["matched"]["rows"] == 12 and not entry.get("rows")
+
+
+def test_a_leading_stopword_does_not_give_other_spellings_the_five_rows(store, monkeypatch):  # noqa: F811
+    from test_records_title_lookup import TWIN, add, create
+
+    plain, signed = "The Night Tram North Line", "Night Tram: North Line"
+    root = filled(store, monkeypatch, {})
+    create(store, TWIN, "Timetables")
+    for edition, title in enumerate([plain] * 6 + [signed]):
+        add(store, TWIN, str(edition), title)
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    settings = records_digest.settings_for(root)
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, rows=10, max_chars=12000))
+    entry, = entries(recall(root, f"when does the {signed} run?"))
+    assert [row["values"]["work_name"] for row in entry["rows"]] == [signed, *[plain] * 4]
+    assert list(entry["matched"]["counts"].values()) == [1, 6]
+    assert entry["matched"]["rows"] == 7
