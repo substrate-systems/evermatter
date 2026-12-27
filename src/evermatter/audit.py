@@ -3069,6 +3069,8 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
     schema = kb_root(vault_root) / "_Schema"
     for path in sorted(schema.glob("*.yaml")):
         request_budget.checkpoint()
+        if not is_open(path):
+            continue
         try:
             # The reader of the registries: it takes the store's bytes where the store owns the file.
             yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
@@ -3076,8 +3078,9 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
             continue
         except (OSError, vault_module.PathGuardError, UnicodeDecodeError, yaml.YAMLError):
             note(path)
-    if not project_keys.load_project_registry(vault_root).readable:
-        found.add(project_keys.registry_relpath(vault_root))
+    registry = project_keys.registry_relpath(vault_root)
+    if (indexable is None or indexable(registry)) and not project_keys.load_project_registry(vault_root).readable:
+        found.add(registry)
     skip = (lambda path: find_corpus._store_owned_path(path, vault_root)) if find_corpus.store_serves(
         vault_root) else None
     for path in vault_module.walk_vault_md(

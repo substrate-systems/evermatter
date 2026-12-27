@@ -969,6 +969,17 @@ def test_a_closed_folder_is_no_unreadable_input_but_unreadable_access_rules_are(
     assert coverage["checks"]["frontmatter_compliance"]["status"] != "complete"
 
 
+def test_a_broken_schema_file_is_named_only_while_its_folder_is_open(vault):
+    schema = vault / "Knowledge Base" / "_Schema"
+    schema.mkdir(parents=True, exist_ok=True)
+    for name in ("gauges.yaml", "project-keys.yaml"):
+        (schema / name).write_bytes(b"projects: [\xff\n")
+    names = ["Knowledge Base/_Schema/gauges.yaml", "Knowledge Base/_Schema/project-keys.yaml"]
+    assert audit._unreadable_inputs(vault) == names
+    (vault / "Knowledge Base" / "_access.yaml").write_text("excluded:\n  - _Schema\n")
+    assert audit._unreadable_inputs(vault) == []
+
+
 def test_a_sampled_review_and_a_check_that_is_off_hold_no_total_back(vault, monkeypatch):
     """The generic-share review samples a cohort by design, and a check that is off holds no total back."""
     from evermatter import relation_census

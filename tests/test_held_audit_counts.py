@@ -12,6 +12,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from evermatter import (
+    access,
     audit,
     audit_counts,
     commands,
@@ -253,6 +254,21 @@ def test_counts_from_a_replaced_store_are_not_released(vault, serving_audit, tmp
     assert _wait_for_counts(call, "completed")["last_full_pass"]["counts"]["broken_wikilink"] == 7
     review_pass.stop(worker=thread)
     replacement.replace(store)
+    assert _read_counts(call) == {"status": "unavailable", "last_full_pass": None, "latest_attempt": None}
+
+
+def test_counts_from_before_a_change_of_the_access_rules_are_not_released(vault, serving_audit, monkeypatch):
+    call, thread = serving_audit
+    monkeypatch.setattr(audit, "audit", lambda *args, **kwargs: audit.AuditReport([], {}, {"coverage": {
+        "complete": True,
+        "checks": dict.fromkeys(audit.ALL_CATEGORIES, {"status": "complete", "count": 7}),
+    }}))
+
+    assert _wait_for_counts(call, "completed")["last_full_pass"]["counts"]["broken_wikilink"] == 7
+    review_pass.stop(worker=thread)
+    rules = access.access_config_path(vault)
+    rules.parent.mkdir(parents=True, exist_ok=True)
+    rules.write_text("excluded:\n  - Notes/Shut\n", encoding="utf-8")
     assert _read_counts(call) == {"status": "unavailable", "last_full_pass": None, "latest_attempt": None}
 
 
