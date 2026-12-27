@@ -155,7 +155,8 @@ collection.
 For the owner, an index of row names answers. It covers every plain text field of up to 300 characters that is no link,
 so a collection needs no declaration. For example, `{"title":"the glass harbour"}` finds a row titled "The Glass
 Harbour". Letter case, spacing, accents, apostrophes and a leading stopword such as "the" do not count. Rows with the
-exact spelling come first. When more than five rows share the value, and the field is neither the key nor the declared
+exact spelling come first. When a field holds a title both with and without its leading "the", a search that types the
+"the" finds only the title that has it. When more than five rows share the value, and the field is neither the key nor the declared
 title, `shared` gives the collection, the count and the filter that lists the rows. The index follows each save within
 moments. `EVERMATTER_RECALL_ROW_NAMES=off` switches it off.
 

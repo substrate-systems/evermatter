@@ -6,11 +6,13 @@ import pytest
 from test_collection_store_writer import CID  # noqa: F401
 from test_collection_store_writer import store as store
 from test_record_memory_query_route import refusal, tool
-from test_records_title_lookup import TWIN, add, create, lookup  # noqa: F401
+from test_records_title_lookup import TITLE, TWIN, add, create, lookup, manifest  # noqa: F401
 from test_records_title_lookup import owner as owner
 
 from evermatter import records_digest, row_name_index, row_name_recall
 from evermatter.collection_store import connection, runtime
+
+THIRD = "ed31b20a-b122-4974-9ec0-6a96476a28c3"
 
 
 @pytest.fixture
@@ -164,10 +166,29 @@ def test_declared_title_still_shows_five_rows_and_a_call_for_the_rest(books):
     assert len(lookup(books, title=args["title"], collection=args["collection"])["matches"]) == 7
 
 
-def test_a_shared_key_part_pages_until_the_generation_changes(books):
-    from test_records_title_lookup import manifest
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_list_in_a_key_is_not_shown_and_stops_no_other_match(books, declared):
+    """The failure this catches: one collection with a list in its key made each search that met it unavailable."""
+    declaration = manifest(THIRD, "Prints", title_lookup=declared, indexed=declared)
+    books.create_collection(
+        "Knowledge Base/Records/Prints/_collection.md",
+        declaration.replace("[edition]\n  fields:", "[edition, languages]\n  fields:").removesuffix("---\n")
+        + "    languages: {type: array, items: {type: string}, required: true}\n---\n", why="Start the catalogue", scaffold=False)
+    books.append_record(THIRD, item={"work_name": TITLE, "edition": "Third", "languages": ["en", "et"]}, why="Catalogue a work")
+    add(books, TWIN, "Second")
+    if declared:
+        behind = lookup(books)
+        assert {row["details"]["edition"] for row in behind["matches"]} == {"Second", "Third"}, behind
+    add(books, CID, "First")
+    assert row_name_index.run_pass(books.root)
+    found = lookup(books)
+    assert found["coverage"] == "complete", found
+    assert {row["collection"]["title"]: row["details"] for row in found["matches"]} == {
+        "Shelf": {"edition": "First"}, "Volumes": {"edition": "Second"}, "Prints": {"edition": "Third"}}
 
-    cid = "ed31b20a-b122-4974-9ec0-6a96476a28c3"
+
+def test_a_shared_key_part_pages_until_the_generation_changes(books):
+    cid = THIRD
     declaration = manifest(cid, "Visits", title_lookup=False, indexed=False)
     books.create_collection("Knowledge Base/Records/Visits/_collection.md",
                             declaration.replace("[edition]", "[work_name, edition]"), why="Log visits", scaffold=False)
