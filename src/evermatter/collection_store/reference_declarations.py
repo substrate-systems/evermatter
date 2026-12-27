@@ -129,13 +129,14 @@ def require_target_shape(target: collections.CollectionManifest, declaration: co
                    "mapped by key when there are several",
                    "example": "pick a collection that keeps one natural-key field, such as a code or an id, or add "
                               "key: {<target key field>: <field of this collection>, ...} for every key field"}
-    for key_type in types.values():
-        if key_type not in collections.REFERENCE_KEY_TYPES:
-            raise collections.CollectionError(
-                "UNSUPPORTED_REFERENCE_TARGET",
-                "a reference matches text, so the target's natural-key field must be a string, date or datetime",
-                {**unsupported, "received": key_type},
-            )
+    unmatched = [name for name in key if types[name] not in collections.REFERENCE_KEY_TYPES]
+    if unmatched:
+        raise collections.CollectionError(
+            "UNSUPPORTED_REFERENCE_TARGET",
+            "a reference matches text, so each natural-key field of the target must be a string, date or datetime; "
+            f"its key is {', '.join(key)}, and {', '.join(f'{name!r} is {types[name]}' for name in unmatched)}",
+            {**unsupported, "received": types[unmatched[0]], "key_fields": list(key), "without_valid_source": unmatched},
+        )
     if derived:
         raise collections.CollectionError(
             "UNSUPPORTED_REFERENCE_TARGET",

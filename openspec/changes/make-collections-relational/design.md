@@ -108,7 +108,7 @@ Recall serves the views beside the rows they compute over, because a later sessi
 
 The rows are the answer, so recall places every entry's rows first, exactly as it would with no saved view, across the whole block. Saved views then take only the room left, in lead order: their fullest form, else without descriptions, else names with the first view's call. A view never costs a row, in its own entry or another's. Every entry still carries `views_left`, the count of its saved views, since an entry that dropped them silently reads as one with none saved; the count costs about twenty characters, as the count of rows left out does. A tight block can name no view; a turn that names one collection usually leaves room. Recall lists only views whose statement the caller is shown, the same rule inspect follows, and no view while governed SQL is off. JSON views have no description and are not listed.
 
-Saved SQL views follow the governed SQL setting. They are off on Cloud and Hosted until that setting is on there. JSON views stay available everywhere.
+Saved SQL views follow the governed SQL setting. By default, that setting is on only for a personal store on Linux with Python 3.12 or later. Elsewhere, Cloud and Hosted included, saved SQL views are off until the setting is on. JSON views stay available everywhere.
 
 Alternative considered: a JSON expression grammar in the typed query. Rejected. The JSON grammar's joins and `having` do not execute today, and governed SQL already computes every formula that the use case needs.
 
