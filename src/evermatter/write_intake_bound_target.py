@@ -150,7 +150,7 @@ class PageLookup:
 def names_written(command: Any, arguments: Mapping[str, Any]) -> list[str]:
     """The title and file-name keys that a save's own arguments can give to a page.
 
-    A name of its own field, the title that a text carries, and the slug of each. Not the fields that name its target,
+    A value of its own field, the title that a text carries, and the file name that each gives. Not the fields that name its target,
     and not a plain value in a list, which is a link or a tag. A value that names no page is a key that nobody asks for.
     """
     try:
@@ -161,7 +161,8 @@ def names_written(command: Any, arguments: Mapping[str, Any]) -> list[str]:
 
     def give(name: str) -> None:
         keys.update(_name_keys(name))
-        keys.add(vault.slugify_title(name))
+        # The file name that a new page gets from its title, in either filename style.
+        keys.update({vault.slugify_title(name), vault.title_key(vault.sanitize_title_filename(name))} - {""})
 
     def walk(value: Any, at: str, *, listed: bool) -> None:
         if isinstance(value, Mapping):

@@ -479,10 +479,11 @@ def test_an_edit_ahead_of_the_page_that_takes_the_name_from_outside_does_not_giv
         "kind": "replace_string", "old_string": "title: Moss care", "new_string": "title: Fern care"}}, True),
     ("edit_memory", {"path": "Moss care", "operation": {
         "kind": "replace_string", "old_string": "# Moss care", "new_string": "# Fern care"}}, True),
+    ("edit_memory", {"path": "Moss care", "operation": {"kind": "append_to_section", "section": "Notes", "content": "Fern care needs shade.\nMoist."}}, False),
     ("edit_memory", {"path": "Fern care", "operation": {"kind": "patch_frontmatter", "field": "summary", "value": "Moist."}}, False),
     ("edit_memory", {"path": "Moss care", "operation": {"kind": "patch_frontmatter", "field": "tags", "value": ["Fern care"]}}, False),
     ("remember", {"title": "Ferns", "content": "See [[Fern care]] first."}, False),
-], ids=["title", "slug", "new title", "title line", "heading", "own target", "tag", "link in the text"])
+], ids=["title", "slug", "new title", "title line", "heading", "a sentence", "own target", "tag", "link in the text"])
 def test_the_names_that_a_save_can_give_come_from_its_own_words(command, call, gives):
     names = set(write_intake_bound_target.names_written(_command(command), call))
     for name in ("Fern care", "Knowledge Base/Notes/Insights/fern-care.md"):
