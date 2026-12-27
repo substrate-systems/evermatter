@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -936,10 +937,16 @@ class ReferenceIndex:
         owners = (
             _owners_at(conn, self.vault_root, sorted(set(ids.values())), underived) if ids else {}
         )
+        admit_owners = self._admit_open_owners() or list
         for path in lagging:
             held = ids.get(path)
-            refs[path] = memory_ref(held) if held is not None and len(owners[held]) == 1 else None
+            refs[path] = memory_ref(held) if held is not None and len(list(admit_owners(owners[held]))) == 1 else None
         return refs
+
+    def _admit_open_owners(self) -> Callable[[Iterable[str]], Iterable[str]] | None:
+        """What leaves the pages in `excluded` folders out of the owners of an id. None when no folder is excluded."""
+        indexable = access.indexable_filter(self.vault_root)[1]
+        return None if indexable is None else lambda paths: filter(indexable, paths)
 
     def _refs_for_paths_from_sidecar(
         self, wanted: list[str], *, recall_reader: bool = False
@@ -1054,6 +1061,8 @@ class ReferenceIndex:
                     sorted(ids),
                 ).fetchall()
             }
+        if duplicate_ids and admit_owners is None:
+            admit_owners = self._admit_open_owners()
         admitted_owners = (
             _unique_admitted_owners(conn, sorted(duplicate_ids), admit_owners)
             if duplicate_ids and admit_owners is not None else {}
@@ -1744,7 +1753,10 @@ def governed_pages(
     from .collection_store import ownership
 
     with ownership.read_scope(vault_root, finalize=True):
+        indexable = access.indexable_filter(vault_root)[1]
         for rel, path in foreground_priority.yielding_in_bulk(_backfill_candidates(vault_root)):
+            if indexable is not None and not indexable(rel):
+                continue  # A page in an `excluded` folder is no page: not even `skipped` names it.
             try:
                 raw, guard = vault_module.read_guarded_text(vault_root, path)
             except (OSError, UnicodeDecodeError, vault_module.PathGuardError) as exc:
@@ -2004,7 +2016,7 @@ def scan_issues(vault_root: Path) -> list[dict[str, str]]:
     """
     stored = _from_store_identities(vault_root, _identity_issues)
     if stored is not None:
-        return stored
+        return _open_issues(vault_root, stored)
     entries = _scan_pages(vault_root)
     by_id: dict[str, list[str]] = {}
     issues: list[dict[str, str]] = []
@@ -2019,7 +2031,17 @@ def scan_issues(vault_root: Path) -> list[dict[str, str]]:
                 {"kind": "duplicate", "value": exomem_id, "path": path}
                 for path in sorted(paths)
             )
-    return sorted(issues, key=lambda item: (item["kind"], item["value"], item["path"]))
+    return _open_issues(vault_root, sorted(issues, key=lambda item: (item["kind"], item["value"], item["path"])))
+
+
+def _open_issues(vault_root: Path, issues: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The issues without those of a page in an `excluded` folder. An ID that only such a page repeats is no duplicate."""
+    indexable = access.indexable_filter(vault_root)[1]
+    if indexable is None:
+        return issues
+    issues = [issue for issue in issues if indexable(issue["path"])]
+    holders = Counter(issue["value"] for issue in issues if issue["kind"] == "duplicate")
+    return [issue for issue in issues if issue["kind"] != "duplicate" or holders[issue["value"]] > 1]
 
 
 def drift(vault_root: Path) -> list[dict[str, str]]:
@@ -2069,7 +2091,8 @@ def drift(vault_root: Path) -> list[dict[str, str]]:
     for path in sorted(current.keys() & indexed.keys()):
         if current[path] != indexed[path]:
             findings.append({"path": path, "reason": "stale identity in reference sidecar"})
-    return findings
+    indexable = access.indexable_filter(vault_root)[1]
+    return findings if indexable is None else [finding for finding in findings if indexable(finding["path"])]
 
 
 _T = TypeVar("_T")

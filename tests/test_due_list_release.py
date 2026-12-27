@@ -68,7 +68,7 @@ def _list(root: Path, who):
 def _same(root: Path, who, expected: set[str], monkeypatch) -> None:
     """The list is the one of a strict decision on every page, and names exactly these pages."""
     with monkeypatch.context() as strict:
-        strict.setattr(egress, "due_list_filter", egress.release_walk_filter)
+        strict.setattr(egress, "due_list_filter", egress.stored_row_filter)
         before = _list(root, who)
     assert {row["path"] for row in before} == expected
     assert _list(root, who) == before
@@ -102,6 +102,24 @@ def test_each_reader_keeps_the_list_of_the_strict_walk(vault, ready, monkeypatch
     monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda _: frozenset({hidden, removed}))
     _same(vault, _owner(), {shown}, monkeypatch)
     _same(vault, EXTERNAL, {shown}, monkeypatch)
+
+
+@pytest.mark.parametrize("governed", [False, True], ids=["no policy", "a policy for others"])
+def test_a_folder_that_was_closed_after_its_item_became_due_leaves_the_owners_list(vault, ready, governed, monkeypatch):  # noqa: F811
+    """Catches a quick list that shows, names or counts a page from before its folder was closed: the owner has closed it to
+    every reader."""
+    shown, closed = _due(vault, "shown"), _due(vault, "closed", "tags: [secret]\n")
+    if governed:
+        restrict_external(vault, "tags: [secret]")
+    ready()
+    assert {row["path"] for row in _list(vault, _owner())} == {shown, closed}, "control: both were due"
+    access.access_config_path(vault).write_text('excluded: ["Notes/Insights/closed.md"]\n')
+    assert access.refuse_if_excluded(vault, closed)
+    _same(vault, _owner(), {shown}, monkeypatch)
+    # A finding over several pages names and counts only those that the filter keeps.
+    with request_scope(_owner()):
+        keep = egress.due_list_filter(vault, principal=_owner())
+    assert keep is not None and keep(shown) and not keep(closed)
 
 
 def test_a_rule_that_names_the_owner_still_withholds_the_page(vault, ready, monkeypatch):  # noqa: F811
