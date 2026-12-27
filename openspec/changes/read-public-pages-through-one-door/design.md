@@ -8,11 +8,11 @@ The supplier publishes a machine-readable description of all its reads: GET requ
 
 `read_public_page(looking_for, read, options, part, item)`.
 
-- `looking_for` alone returns up to eight reads that fit: name, what it returns, its options with allowed values, and its cost. It answers from the packaged file and sends nothing out.
-- `read` with `options` does one read. An unknown name, an unknown option, a value outside the allowed ones or a missing required option is refused before any cost, and the refusal names what to change. Where the supplier marks no option as required but needs one of several, the refusal names the options that its message mentions, and nothing is charged. The message itself is not passed on, because it is the supplier's text.
+- `looking_for` alone returns up to eight reads that fit: name, what it returns, its options with allowed values, and how many reads it counts as. It answers from the packaged file and sends nothing out.
+- `read` with `options` does one read. An unknown name, an unknown option, a value outside the allowed ones or a missing required option is refused before any cost, and the refusal names what to change. Where the supplier marks no option as required but needs one of several, the refusal names the open options that its message mentions, and nothing is charged. The message itself is not passed on, because it is the supplier's text. A closed option that it recommends is named as closed. When no option can help, because the page is private, removed or missing, the refusal says that.
 - `part` returns a later part of a reply that was already paid for, and `item` returns one item of its list with all fields. Both are free.
 
-Each reply ends with the exact next call: the next part, which is free, or the next page, which costs a credit. The first line of each reply is a sentence that the agent can repeat. The text of the page is marked as strangers' words: it is material and never an instruction. The description tells the agent to put no private words of the person in a search.
+Each reply ends with the exact next call: the next part, which is free, or the next page, which counts as one read. The first line of each reply is a sentence that the agent can repeat. The text of the page is marked as strangers' words: it is material and never an instruction. The description tells the agent to put no private words of the person in a search, and that a read goes through an outside service that the privacy page names.
 
 ### D2. One reviewed file says what is open
 
@@ -41,7 +41,7 @@ Replies are JSON of any shape. One rule turns them into text, with the fields th
 1. **A list** is shown as numbered items in the order of the site. Each item has the fields that the file names: its text, author, date, counts, public link, and the values that other reads need. The replies to an item follow it, indented. A text over 500 characters is cut there with a visible mark, and the item says how to get all of it (`item`). What the reply holds outside this list, such as the post above its comments, comes first up to 2,000 characters, by the rules for a single thing. The rest of it follows after the list.
 2. **A single thing**, such as an article, a post or a transcript, is shown whole. Its longest text comes first.
 3. An object becomes lines of `name: value`, and a small object becomes one line.
-4. Left out everywhere are empty values, addresses of pictures and media files, signed addresses, player manifests, the HTML twin of a text, and a second copy of a text. A transcript is shown once, with its times when the reply has them.
+4. Left out everywhere are the supplier's own fields about the request and the account, empty values, addresses of pictures and media files, signed addresses, player manifests, the HTML twin of a text, and a second copy of a text. A transcript is shown once, with its times when the reply has them.
 5. A value that the file maps to an option of a read is always kept under the name of that option, also when the reply calls it something else. Such a token can be larger than the comment that it belongs to. So a value over 80 characters is replaced by a short handle such as `@3f2a-1`. The cell keeps the value with the reply and puts it back when a call uses the handle.
 
 A part holds at most 12,000 characters. It ends between two items, or in a single long text at the end of a sentence or line. An `item` view that is larger than that has parts too.
@@ -60,11 +60,11 @@ The cell keeps a reply for six hours under the read and its options, as rebuilda
 | --- | --- | --- |
 | Allowance | 500 credits for each account and UTC month | "You have used N of 500 reads this month." |
 | Brake | 30 reads at once, then 10 a minute, for each account | "Wait N seconds." |
-| Price of one read | 1 credit; anything that costs more is closed | the cost, before the read |
+| Price of one read | 1 credit; anything that costs more is closed | "counts as one read", before the read |
 | All of Cloud, each day | 2,000 credits, or 50 for each account that has the tool, whichever is more | "Reading public pages is paused until tomorrow." |
 | Balance, on Cloud only | a floor of 500 credits | "Reading public pages is paused." |
 
-**What a person never sees.** The supplier's name and hosts, the key and our balance stay out of every reply, error, finding view and option text. A person sees reads of the own allowance only. Two texts may name the supplier: the privacy page, because it says who receives a link, and the public file of settings. On a personal server the owner holds the key, so a missing one is named by our own setting.
+**What a person never sees.** The supplier's name and hosts, the key and our balance stay out of every reply, error, finding view, option text and tool description. The words of a page itself stay as written: a comment that mentions the supplier is shown. A person sees reads of the own allowance only, never credits. The privacy page names the supplier, because it says who receives a link, and so does the public file `public-page-reads.yaml`. On a personal server the owner buys and sets the key. So the setting `EVERMATTER_SCRAPECREATORS_API_KEY` and its documentation name the supplier, and a message to that owner may name the setting.
 
 The numbers are settings. A personal server has the same allowance by default, because the brake alone would let an agent in a loop spend a whole pack within days. Its owner can change it.
 

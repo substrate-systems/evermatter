@@ -55,7 +55,7 @@ Reads of the supplier account SHALL be closed, and no setting SHALL open them. G
 
 ### Requirement: A reply is complete, in order and bounded
 
-A reply SHALL come in parts of a bounded size, in the order of the site, and SHALL say when it was read. Every text, public link and value for a further read that the supplier returned SHALL be in the list view or in the free view of one item, except empty values, media and signed addresses, player data and second copies of a text. A cut text SHALL be marked. The reply SHALL end with the exact next call for the next part or page, and say which of them costs a credit.
+A reply SHALL come in parts of a bounded size, in the order of the site, and SHALL say when it was read. Every text, public link and value for a further read that the supplier returned SHALL be in the list view or in the free view of one item, except the supplier's own fields about the request and the account, empty values, media and signed addresses, player data and second copies of a text. A cut text SHALL be marked. The reply SHALL end with the exact next call for the next part or page, and say which of them counts as a read.
 
 #### Scenario: The page has more comments
 
@@ -103,17 +103,23 @@ Each read SHALL reserve its charge before the request and settle the stated char
 
 ### Requirement: A person sees the own allowance, never the supplier account
 
-No reply, error, finding view, option text or tool description SHALL name the supplier, its hosts, the key or the balance of the supplier account. The reply of a read SHALL say how many reads of the monthly allowance the account has used. A refusal by the supplier SHALL be told in the system's own words.
+Outside the words of the page itself, no reply, error, finding view, option text or tool description SHALL name the supplier, its hosts, the key or the balance of the supplier account. On a personal server, a message to its owner MAY name the setting that holds the key. The reply of a read SHALL say how many reads of the monthly allowance the account has used. A refusal by the supplier SHALL be told in the system's own words. The tool description SHALL say that a read goes through an outside service that the privacy page names.
 
 #### Scenario: A person has used part of the allowance
 
 - **WHEN** a read succeeds
-- **THEN** the reply says how many of the month's reads the account has used, and nothing about credits or the supplier
+- **THEN** the reply says how many of the month's reads the account has used, and nothing about credits or the supplier account
+
+#### Scenario: A comment mentions the supplier
+
+- **WHEN** a person wrote the supplier's name in a comment
+- **THEN** the comment is shown as written
 
 #### Scenario: The supplier refuses a read
 
 - **WHEN** the supplier answers with an error that holds its name, its address or its balance
-- **THEN** the reply says in the system's words what failed and which option to change, and holds none of the three
+- **THEN** the reply says in the system's words what failed and holds none of the three
+- **AND** it names an option to change only where an open option can fix the failure, and names a closed option as closed
 
 #### Scenario: The balance reaches the floor
 
