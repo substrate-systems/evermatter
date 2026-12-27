@@ -2090,9 +2090,10 @@ def with_update_notice(result: typing.Any, vault_root: Path) -> typing.Any:
     return {key: item for key, item in result.items() if key != "update_notice"} | {"update_notice": notice}
 
 
-def _finds(fitted: typing.Any) -> tuple[int, ...]:
-    """How much of what the turn reached a fitted recall holds, to compare by: a first lead and a rule in force, then
-    the blocks, then their items and rows. A recall that did not fit holds less than any that did."""
+def _finds(fitted: typing.Any, wishes: int) -> tuple[int, ...]:
+    """How much a fitted recall holds, to compare by: a first lead and a rule in force, then every rule in force, the
+    first two leads, and the lines among the first `wishes` of the stance, each before the next; then the blocks that the
+    turn reached, and their items and rows. A recall that did not fit holds less than any that did."""
     from . import recall_fit
 
     if fitted is None:
@@ -2100,8 +2101,10 @@ def _finds(fitted: typing.Any) -> tuple[int, ...]:
     held = {name: len(recall_fit._items(fitted.packet.get(name), name)) for name in recall_fit._REACHED}  # noqa: SLF001
     rows = sum(len(entry.get("rows") or ()) for name in recall_fit._ROWS  # noqa: SLF001
                for entry in (fitted.packet.get(name) or {}).get("entries") or ())
-    return (bool(held["task_context"]) + bool(held["standing_rules"]),
-            sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
+    leads, lines = (len((fitted.packet.get(name) or {}).get(items) or ())
+                    for name, items in (("task_context", "candidates"), ("stance", "items")))
+    return (bool(held["task_context"]) + bool(held["standing_rules"]), held["standing_rules"], min(leads, 2),
+            min(lines, wishes), sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
 
 
 def fitted_recall(
@@ -2152,20 +2155,27 @@ def fitted_recall(
     # Each fit below asks the same question of the same leads, so one look-up answers them all.
     opens = functools.cache(functools.partial(
         recall_fit.refs_that_open, vault_root, released, arguments.get("purpose")))
+    bounds = recall_fit.bounds(vault_root)
     fit = functools.partial(
         recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""), opens=opens,
-        grows=size < working_set.MAX_BUDGET_CHARS, policy_in_full=policy_in_full, **recall_fit.bounds(vault_root),
+        grows=size < working_set.MAX_BUDGET_CHARS, policy_in_full=policy_in_full, **bounds,
     )
     size_left = size - reporting_detail.room(vault_root)
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
-    if room and _finds(fitted) != _finds(recall_fit.Fitted(released, {})):
-        # The notices give way to each find without room, and only as far as that lets the reply hold more finds.
+    finds = functools.partial(_finds, wishes=recall_fit._first_half(  # noqa: SLF001
+        (released.get("stance") or {}).get("items") or [], bounds["stance_half"]))
+    if room and (fitted is None or fitted.cut) and notices.only_old_failures():
+        form = write_intake_recall.SHORT
+        # More room can keep long rows and so cost a lead: then the reply that the whole notices left is the better one.
+        fitted = max(fit(size_left - notices.room(form)), fitted, key=finds)
+    elif room and finds(fitted) != finds(recall_fit.Fitted(released, {})):
+        # The notices give way to each find or standing line without room, and only as far as that lets the reply hold more.
         forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}
-        most = max(map(_finds, forms.values()))
-        if most > _finds(fitted):
-            form, fitted = next((level, found) for level, found in forms.items() if _finds(found) == most)
+        most = max(map(finds, forms.values()))
+        if most > finds(fitted):
+            form, fitted = next((level, found) for level, found in forms.items() if finds(found) == most)
     row = released.get("served_context_id")
     if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
         episode_nudge.undelivered(vault_root)
