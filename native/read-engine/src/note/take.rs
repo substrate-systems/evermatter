@@ -32,7 +32,7 @@ const OPERATION: &str = "edit";
 /// The fields of `public_tools.EditNote` that this action takes. Another one gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     note: String,
     why: String,
     #[serde(rename = "action")]
@@ -41,6 +41,8 @@ struct Wire {
     take: String,
     overwrite: Option<bool>,
     unlinked_reason: Option<String>,
+    /// Python judges a review of this action.
+    review: Option<String>,
     preview: Option<bool>,
     /// How long the reply is. The door makes the reply from the stored terminal.
     #[serde(rename = "detail")]
@@ -55,7 +57,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
     let (inputs, rules) = (&*vault.inputs, &vault.rules);
     let wire = Wire::deserialize(&request.args).map_err(|_| back(ArgsUnported))?;
-    require(wire.preview != Some(true), ArgsUnported)?; // it commits nothing
+    require(wire.preview != Some(true) && wire.review.is_none(), ArgsUnported)?; // it commits nothing
     let (why, value) = (strip(&wire.why), strip(&wire.take));
     // The log writes a link in another way, and quotes each line of what it is told.
     require(is_told(&wire.why, rules) && !why.contains("[[") && !why.contains(is_line_end), ArgsUnported)?;

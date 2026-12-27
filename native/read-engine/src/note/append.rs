@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 
 use rusqlite::Connection;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::args::{has_plain_lines, is_plain};
 use super::existing::{Edit, Held, Sides};
@@ -35,27 +35,39 @@ const COMMAND: &str = "manage_memory_file";
 const OPERATION: &str = "tier2_append";
 const LOGGED: &str = "append_to_file";
 
-/// A call as the public tool spells it (`public_surface.spelled`), which leaves out what has its default. A field that
-/// this engine does not know gives the call back, and so does each one that belongs to another operation.
+/// A call as the public tool spells it (`public_surface.spelled`), which leaves out what has its default.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     operation: String,
     arguments: Arguments,
+    /// How long the reply is. Python words a reply of this tool that is asked for at another length.
+    detail: Option<super::args::Detail>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Arguments {
     path: String,
+    /// An append of nothing is a valid call that arrives without its text, because the empty text is the default.
     #[serde(default)]
     content: String,
+    /// The operation takes more than this engine carries out. Python judges what else a call gives.
+    #[serde(flatten)]
+    more: Map<String, Value>,
+}
+
+pub(super) fn check_frame(args: &Value) -> Result<(), crate::save::wire::BadField> {
+    let wire: Wire = crate::save::wire::read(args, "args")?;
+    if wire.operation != ASKED {
+        return Err("args.operation".to_owned());
+    }
+    Ok(())
 }
 
 impl Arguments {
     fn of(args: &Value) -> Result<Arguments, Refusal> {
         let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
-        require(wire.operation == ASKED, ArgsUnported)?;
+        require(wire.operation == ASKED && wire.detail.is_none() && wire.arguments.more.is_empty(), ArgsUnported)?;
         Ok(wire.arguments)
     }
 }
@@ -106,7 +118,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
     let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
     require(inputs.policy.scopes.is_empty(), Governance)?; // an access policy: Python makes the save
-    let Arguments { path, content } = Arguments::of(&request.args)?;
+    let Arguments { path, content, .. } = Arguments::of(&request.args)?;
     let content = content.replace("\r\n", "\n");
     require(is_plain(&content, rules) && has_plain_lines(&content), ArgsUnported)?;
     settled(store, inputs, rules)?;
@@ -222,6 +234,9 @@ mod tests {
         ] {
             assert!(Arguments::of(&args(more)).is_err(), "{more}");
         }
+        let mut detailed = args("");
+        detailed["detail"] = "full".into();
+        assert!(Arguments::of(&detailed).is_err(), "Python words a longer reply");
         for other in ["create", "move", "delete", "recover", "reclassify", "classify", "list", "trash_list"] {
             let mut args = args("");
             args["operation"] = format!("files.{other}").into();

@@ -546,7 +546,7 @@ async def plans(server: Client) -> None:
 
 def _given(after: Path, terminal: dict[str, Any] | None, held: str | None) -> dict[str, Any]:
     """The clock and the ids of the save, read from its rows, so that the engine draws the same."""
-    given = {"release": __version__, "audience": "owner", "surface": "mcp", "receipt_id": None,
+    given = {"release": __version__, "audience": "owner", "surface": "mcp", "receipt_id": None, "idempotency_key": None,
              "request_id": "00000000-0000-4000-8000-0000000000aa", "ids": [f"{number:08x}" * 4 for number in range(1, 9)],
              "at_ns": 1_800_000_000 * 10**9, "day": "2027-01-15"}
     if terminal is None or not after.exists():
@@ -921,6 +921,29 @@ def test_an_unknown_option_of_a_reference_hands_back_every_save(vault_root, stor
     with referring(store[0], "master", {"key": {"pilot": "master"}}):
         for command in calls:
             assert saved(command)[0] == save_protocol.SAVED, command
+
+
+def test_a_sound_call_that_the_engine_does_not_carry_out_is_pythons(vault_root, store, client, grant, tmp_path):  # noqa: F811
+    """Catches a sound call that the engine calls malformed, and one of which it saves only the part that it knows."""
+    (tmp_path / "journal").mkdir()
+
+    async def made() -> str:
+        async with Client(server_module.build_server(require_auth=False)) as server:
+            await collection(server, WORKS, VESSELS, [{"vessel": "Heron", "crew": 1}])
+            return await row_id(server, "Harbor works", "Heron")
+
+    heron = asyncio.run(made())
+    call_of = {"collection": "Harbor works", "why": HARBOR_WHY}
+    for command, args in (
+        ("add_record", {**call_of, "item": {"vessel": "Brent"}, "options": {"unheard": None}}),
+        ("edit_record", {**call_of, "record": heron, "changes": {"crew": 3}, "options": {"unheard": None}}),
+        ("change_records", {"operation": "records.retract", "arguments": {**call_of, "item_key": heron}}),
+    ):
+        assert grant() is None
+        before = tables(store[0])
+        reply = asked(vault_root, client, store, command, args)
+        assert (reply.status, reply.reason, reply.field) == (save_protocol.REFUSED, "args_unported", None), command
+        assert tables(store[0]) == before, command
 
 
 def test_a_plan_item_is_not_judged_by_a_registry_that_changed_since_the_state(vault_root, store, client, grant, tmp_path):  # noqa: F811

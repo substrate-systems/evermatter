@@ -15,13 +15,13 @@ use crate::save::{Decision, Refusal, Request};
 const CAPTURES: &str = "EVERMATTER_RECORD_CAPTURES";
 
 fn request(call: &Value) -> Request {
-    let digests = json!({"due_state": null, "governance": "g", "access": null, "registry": null});
+    let digests = json!({"due_state": null, "governance": "g", "access": null, "registry": null, "connector_boundary": null});
     let mut given = call["given"].clone();
     given["turn_ns"] = Value::Null;
     serde_json::from_value(json!({
         "id": "s1", "token": "0188c4a0b0007abc8def012345678901", "command": call["tool"], "args": call["args"],
         "budget_ms": 60_000, "digests": digests, "state": call["state"], "given": given,
-        "principal": {"kind": "owner", "is_owner": true, "hash": "owner", "unrestricted": true},
+        "principal": {"kind": "owner", "is_owner": true, "hash": "owner", "unrestricted": true, "ceiling": null},
         "store": {"root": "/s", "store_id": "a", "instance_id": "b", "gate": {"lock": "/g", "state": "/h"}, "files": {}},
     }))
     .expect("the capture gives a request")

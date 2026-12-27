@@ -24,7 +24,9 @@ pub mod secrets;
 pub mod terminal;
 pub mod token;
 mod txn;
+pub(crate) mod wire;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -213,6 +215,12 @@ impl From<Reason> for Refusal {
     }
 }
 
+impl Serialize for Refusal {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 impl Refusal {
     /// The wire token; the one place each name is spelled.
     pub fn as_str(self) -> &'static str {
@@ -282,6 +290,7 @@ pub struct Given {
     /// The clock of the plan, in nanoseconds since the epoch: every time in page text, which exists before the turn.
     pub at_ns: i64,
     /// The clock of the commit's rows. None in service, where the transaction reads its own clock inside the turn.
+    #[serde(deserialize_with = "wire::nullable")]
     pub turn_ns: Option<i64>,
     /// The machine's local calendar day at `at_ns`, `YYYY-MM-DD`. A changed page's `updated` line holds it.
     pub day: String,
@@ -292,8 +301,10 @@ pub struct Given {
     pub surface: String,
     /// The ids of the claim, which the terminal names.
     pub request_id: String,
+    #[serde(deserialize_with = "wire::nullable")]
     pub receipt_id: Option<String>,
     /// The key that the caller gave itself. The terminal names it only then.
+    #[serde(deserialize_with = "wire::nullable")]
     pub idempotency_key: Option<String>,
     /// Random ids for what the save stores, 32 lowercase hexadecimal digits each. A plan takes them in the order in
     /// which Python draws its own, through `Given::ids`.
@@ -317,21 +328,26 @@ impl<'a> Ids<'a> {
 }
 
 /// The `save` frame, without its `op`. A field that this engine does not know refuses the save.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub id: String,
     pub token: Token,
     pub command: Command,
-    /// The command's arguments as the caller sent them.
+    /// The checked arguments, kept in their wire spelling for the journal and the plan.
     pub args: Value,
+    #[serde(with = "wire::SavePrincipal")]
     pub principal: Principal,
     pub budget_ms: u64,
     pub store: StoreRef,
+    #[serde(with = "wire::SaveDigests")]
     pub digests: Digests,
     /// Settings that the door resolved for this vault, as a read request carries them.
     pub state: Map<String, Value>,
     pub given: Given,
+    /// The first plan can use the inputs already decoded at the door.
+    #[serde(skip)]
+    prepared_inputs: RefCell<Option<Inputs>>,
     #[serde(skip)]
     unplaced: Unplaced,
     /// See `Reply::skew`.
@@ -340,17 +356,36 @@ pub struct Request {
 }
 
 impl Request {
-    fn parse(mut frame: Map<String, Value>) -> Result<Request, Refusal> {
+    fn parse(mut frame: Map<String, Value>) -> Result<Request, wire::BadField> {
         frame.remove("op");
-        let request: Request =
-            serde_json::from_value(Value::Object(frame)).map_err(|_| Refusal::Engine(Reason::BadFrame))?;
+        for field in ["args", "given", "principal", "digests"] {
+            if frame.get(field).is_some_and(|value| !value.is_object()) {
+                return Err(field.to_owned());
+            }
+        }
+        if frame.get("principal").and_then(|principal| principal.get("ceiling"))
+            .is_some_and(|ceiling| !(ceiling.is_object() || ceiling.is_null()))
+        {
+            return Err("principal.ceiling".to_owned());
+        }
+        if let Some(store) = frame.get("store") {
+            wire::only(store, "store", &["root", "store_id", "instance_id", "gate", "files"])?;
+            if let Some(gate) = store.get("gate") {
+                wire::only(gate, "store.gate", &["lock", "state"])?;
+            }
+        }
+        let request: Request = wire::read(Value::Object(frame), "")?;
         let is_id = |id: &String| id.len() == 32 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
         let named = !request.id.is_empty() && request.id.chars().count() <= MAX_ID_CHARS;
-        if !named || !request.given.ids.iter().all(is_id) {
-            return Err(Reason::BadFrame.into());
+        if !named {
+            return Err("id".to_owned());
         }
-        if request.given.ids.is_empty() {
-            return Err(Refusal::NoIds);
+        if let Some(index) = request.given.ids.iter().position(|id| !is_id(id)) {
+            return Err(format!("given.ids[{index}]"));
+        }
+        wire::arguments(&request)?;
+        if !request.given.ids.is_empty() {
+            wire::state(&request)?;
         }
         Ok(request)
     }
@@ -387,7 +422,10 @@ impl Request {
     /// worker's tables must be this engine's, and they must know every character of the call: titles, keys, names and
     /// hashes are made from it.
     pub fn inputs(&self) -> Result<Inputs, Refusal> {
-        let mut inputs: Inputs = self.stated("inputs")?;
+        let mut inputs = match self.prepared_inputs.take() {
+            Some(inputs) => inputs,
+            None => self.stated("inputs")?,
+        };
         inputs.unplaced = self.unplaced.clone();
         let inputs = inputs.checked().map_err(|what| self.skewed(what))?;
         require_assigned(inputs.versions.unicode, &self.args.to_string()).map_err(|_| Reason::ArgsUnported)?;
@@ -421,7 +459,9 @@ pub struct Reply {
     pub id: Option<String>,
     pub token: Option<String>,
     pub status: Status,
-    pub reason: Option<&'static str>,
+    pub reason: Option<Refusal>,
+    /// Path of the rejected field. Only a malformed frame carries this.
+    pub field: Option<String>,
     /// The paths whose places a refused save lacked.
     pub unplaced: Vec<String>,
     /// What of the state does not fit this engine or this store, for a save refused with `registry_skew`.
@@ -437,7 +477,7 @@ pub struct Reply {
 
 impl Reply {
     fn refused(id: Option<String>, token: Option<String>, refusal: Refusal) -> Reply {
-        Reply { reason: Some(refusal.as_str()), ..Reply::empty(id, token, refusal.status()) }
+        Reply { reason: Some(refusal), ..Reply::empty(id, token, refusal.status()) }
     }
 
     fn empty(id: Option<String>, token: Option<String>, status: Status) -> Reply {
@@ -446,6 +486,7 @@ impl Reply {
             token,
             status,
             reason: None,
+            field: None,
             unplaced: Vec::new(),
             skew: None,
             reply: J::Null,
@@ -507,7 +548,7 @@ impl Saves {
 
     fn count(&self, reply: &Reply) {
         let mut counters = self.counters();
-        let reason = reply.reason.unwrap_or_default();
+        let reason = reply.reason.map(Refusal::as_str).unwrap_or_default();
         match reply.status {
             Status::Saved => counters.saved += 1,
             Status::Answered => counters.answered += 1,
@@ -607,11 +648,16 @@ impl Session<'_> {
     ) -> Reply {
         let token = frame.get("token").and_then(Value::as_str).map(str::to_owned);
         let spent = thread_cpu_ms();
-        let served = Request::parse(frame).and_then(|request| {
-            let served = self.saves.serve(&request, store, received, ask);
-            Ok(served.unwrap_or_else(|refusal| request.refused(refusal)))
-        });
-        let mut reply = served.unwrap_or_else(|refusal| Reply::refused(id, token, refusal));
+        let mut reply = match Request::parse(frame) {
+            Ok(request) if request.given.ids.is_empty() => request.refused(Refusal::NoIds),
+            Ok(request) if request.skew.get().is_some() => request.refused(Reason::RegistrySkew.into()),
+            Ok(request) => self.saves.serve(&request, store, received, ask)
+                .unwrap_or_else(|refusal| request.refused(refusal)),
+            Err(field) => Reply {
+                field: Some(field),
+                ..Reply::refused(id, token, Reason::BadFrame.into())
+            },
+        };
         reply.timings.wall_ms = received.elapsed().as_secs_f64() * 1000.0;
         reply.timings.cpu_ms = thread_cpu_ms() - spent;
         self.saves.count(&reply);
@@ -638,18 +684,24 @@ mod tests {
     }
 
     fn save_with(session: &Session, command: &str, token: &str, ids: &[&str]) -> (Status, Option<&'static str>) {
-        let digests = json!({"due_state": null, "governance": null, "access": null, "registry": null});
+        let digests = json!({"due_state": null, "governance": null, "access": null, "registry": null, "connector_boundary": null});
+        let (args, state) = if command == "add_observation" {
+            (json!({"note": "Harbor log", "category": "event", "text": "The beacon was lit."}),
+             json!({"inputs": {}, "note": {}}))
+        } else {
+            (json!({}), json!({}))
+        };
         let reply = session.save(Some("s1".into()), object(json!({
-            "id": "s1", "op": "save", "token": token, "command": command, "args": {}, "budget_ms": 1000,
-            "principal": {"kind": "owner", "is_owner": true, "hash": "owner"},
-            "store": store(), "digests": digests, "state": {},
+            "id": "s1", "op": "save", "token": token, "command": command, "args": args, "budget_ms": 1000,
+            "principal": {"kind": "owner", "is_owner": true, "hash": "owner", "unrestricted": false, "ceiling": null},
+            "store": store(), "digests": digests, "state": state,
             "given": {
                 "at_ns": 1, "turn_ns": null, "day": "2026-03-10", "release": "1", "audience": "a", "surface": "s",
                 "request_id": "r", "receipt_id": null, "idempotency_key": null, "ids": ids,
             },
         })), &Arc::new(Store::new()), Instant::now(), &|_, _| None);
         assert_eq!((reply.id.as_deref(), reply.token.as_deref()), (Some("s1"), Some(token)), "the reply names its save");
-        (reply.status, reply.reason)
+        (reply.status, reply.reason.map(Refusal::as_str))
     }
 
     fn grant(session: &Session, changes: Value) -> Value {

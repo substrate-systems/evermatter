@@ -19,7 +19,8 @@ use crate::save::{Refusal, Request};
 
 /// The public arguments of `edit_record`.
 #[derive(Deserialize)]
-struct Call {
+#[serde(deny_unknown_fields)]
+pub(super) struct Call {
     collection: String,
     /// The id of the row, which names its version too (`page_ids.part_id`).
     record: String,
@@ -30,10 +31,10 @@ struct Call {
     effective_at: Option<String>,
     options: Option<Options>,
     /// How much of the answer the caller sees. The answer that is stored is the same.
-    #[serde(default, rename = "detail")]
-    _detail: Option<String>,
-    #[serde(flatten)]
-    other: Map<String, Value>,
+    #[serde(rename = "detail")]
+    _detail: Option<crate::save::wire::Detail>,
+    body: Option<String>,
+    refresh_presentation: Option<bool>,
 }
 
 /// The rare settings of `edit_record`.
@@ -43,23 +44,26 @@ struct Options {
     corrects: Option<String>,
     /// The fields of the changes that the collection lacks and gets.
     new_fields: Option<Vec<String>>,
+    references: Option<std::collections::BTreeMap<String, String>>,
+    delete_fields: Option<Vec<String>>,
+    hold: Option<bool>,
+    /// The public tool leaves the names of the settings open, so Python judges any other one.
     #[serde(flatten)]
-    other: Map<String, Value>,
+    more: Map<String, Value>,
 }
 
 /// The public arguments of `edit_plan_item`. A call that gives a status gives nothing else to change.
 #[derive(Deserialize)]
-struct PlanCall {
+#[serde(deny_unknown_fields)]
+pub(super) struct PlanCall {
     collection: String,
     plan_item: String,
     why: String,
     changes: Option<Value>,
     status: Option<String>,
     body: Option<String>,
-    #[serde(default, rename = "detail")]
-    _detail: Option<String>,
-    #[serde(flatten)]
-    other: Map<String, Value>,
+    #[serde(rename = "detail")]
+    _detail: Option<crate::save::wire::Detail>,
 }
 
 /// What either call changes.
@@ -81,7 +85,8 @@ struct Change {
 pub fn record(request: &Request, store: &Connection) -> Result<Save, Refusal> {
     let call: Call = serde_json::from_value(request.args.clone()).map_err(|_| back(ArgsUnported))?;
     let options = call.options.unwrap_or_default();
-    require(call.other.values().chain(options.other.values()).all(Value::is_null), ArgsUnported)?;
+    require(call.body.is_none() && call.refresh_presentation.is_none() && options.references.is_none()
+        && options.delete_fields.is_none() && options.hold.is_none() && options.more.is_empty(), ArgsUnported)?;
     let change = Change {
         profile: Profile::Records,
         operation: "update",
@@ -94,7 +99,6 @@ pub fn record(request: &Request, store: &Connection) -> Result<Save, Refusal> {
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Save, Refusal> {
     let call: PlanCall = serde_json::from_value(request.args.clone()).map_err(|_| back(ArgsUnported))?;
-    require(call.other.values().all(Value::is_null), ArgsUnported)?;
     require(call.status.is_some() != (call.changes.is_some() || call.body.is_some()), ArgsUnported)?;
     let (operation, sent) = match (call.status, call.changes) {
         (Some(status), _) => ("triage", J::Obj(vec![(plan::STATUS.to_owned(), J::Str(status))])),

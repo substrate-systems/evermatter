@@ -17,7 +17,8 @@ use crate::save::{Refusal, Request};
 
 /// The public arguments of `add_record`, and of `add_plan_item`, which takes fewer.
 #[derive(Deserialize)]
-struct Call {
+#[serde(deny_unknown_fields)]
+pub(super) struct Call {
     collection: String,
     item: Value,
     why: String,
@@ -28,19 +29,35 @@ struct Call {
     effective_at: Option<String>,
     options: Option<Options>,
     /// How much of the answer the caller sees. The answer that is stored is the same.
-    #[serde(default, rename = "detail")]
-    _detail: Option<String>,
-    #[serde(flatten)]
-    other: Map<String, Value>,
+    #[serde(rename = "detail")]
+    _detail: Option<crate::save::wire::Detail>,
+    new_collection: Option<super::create::Declared>,
+    sensitivity: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // The planner uses the same append path after this narrower frame is checked.
+pub(super) struct PlanCall {
+    collection: String,
+    item: Map<String, Value>,
+    why: String,
+    body: Option<String>,
+    detail: Option<crate::save::wire::Detail>,
 }
 
 /// The rare settings of `add_record`.
 #[derive(Default, Deserialize)]
-struct Options {
+pub(super) struct Options {
     /// The fields of the item that the collection lacks and gets.
     new_fields: Option<Vec<String>>,
+    item_key: Option<String>,
+    expected_container_hash: Option<String>,
+    references: Option<std::collections::BTreeMap<String, String>>,
+    delivery: Option<Map<String, Value>>,
+    /// The public tool leaves the names of the settings open, so Python judges any other one.
     #[serde(flatten)]
-    other: Map<String, Value>,
+    more: Map<String, Value>,
 }
 
 pub fn record(request: &Request, store: &Connection) -> Result<Save, Refusal> {
@@ -56,7 +73,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Save, Refusal> {
 
 fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -> Result<Save, Refusal> {
     let options = call.options.unwrap_or_default();
-    let is_known = call.other.values().chain(options.other.values()).all(Value::is_null);
+    let is_known = call.new_collection.is_none() && call.sensitivity.is_none()
+        && options.item_key.is_none() && options.expected_container_hash.is_none() && options.references.is_none()
+        && options.delivery.is_none() && options.more.is_empty();
     require(is_known && is_reason(&call.why), ArgsUnported)?;
     let mut named = Named::read(request, store, &call.collection, profile)?;
     let mut ids = request.given.ids();

@@ -5,6 +5,7 @@ Run it as ``native/test_read_engine.py`` says; it uses the same engine.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import os
 import re
@@ -67,11 +68,13 @@ def boot_ns() -> int:
     return int(read_gate.boot_clock() * 1e9)
 
 
-def ask(client, store, command="add_observation", **changes):  # noqa: F811
+def ask(client, store, command="add_observation", *, args=None, **changes):  # noqa: F811
     given = save_protocol.Given.here(request_id="r", receipt_id=None)
     frame = {"token": save_protocol.new_token(), "principal": CALLER, "given": given, "budget_ms": 2000,
              "store": store[1](), **changes}
-    return client.save(command, {"path": "a"}, **frame)
+    if args is None:
+        args = {"note": "Jetty", "category": "event", "text": "The beacon was lit."}
+    return client.save(command, args, **frame)
 
 
 def lease(client) -> bool:
@@ -117,20 +120,21 @@ def test_every_command_is_known_and_its_refusal_leaves_the_store_and_the_token_f
     with sqlite3.connect(store[0]) as held:
         before = list(held.iterdump())
         for command in save_protocol.COMMANDS:
-            refused = ask(client, store, command)
-            assert refused.status == "refused" and refused.reason != "bad_frame", command
-            assert (refused.reason == "not_ported") == (command not in ported), command
+            refused = ask(client, store, command, args={})
+            assert refused.status == "refused", command
+            assert refused.reason == ("bad_frame" if command in ported else "not_ported"), command
+            assert bool(refused.field) == (command in ported), command
         assert list(held.iterdump()) == before
     fields = {each.name for each in dataclasses.fields(save_protocol.SaveReply)}
     assert {frozenset(answer) for answer in answers} == {frozenset({"id", "token", *fields})}
 
     unknown = ask(client, store, "read_page")
-    assert (unknown.status, unknown.reason) == ("refused", "bad_frame")
+    assert (unknown.status, unknown.reason, unknown.field) == ("refused", "bad_frame", "command")
     # A token without a time could not be pruned, so none is ever stored.
     timeless = ask(client, store, token=uuid.uuid4().hex)
-    assert (timeless.status, timeless.reason) == ("refused", "bad_frame")
+    assert (timeless.status, timeless.reason, timeless.field) == ("refused", "bad_frame", "token")
     counted = read_engine_client.probe(client.socket_path)["saves"]
-    assert counted["refused"]["bad_frame"] == 2
+    assert counted["refused"]["bad_frame"] == len(ported) + 2
     assert sum(counted["refused"].values()) == len(save_protocol.COMMANDS) + 2
 
 
@@ -139,12 +143,90 @@ def test_a_state_that_does_not_fit_the_core_is_refused_with_what_is_wrong(client
     with sqlite3.connect(store[0]) as held:
         held.execute("INSERT INTO store_mode VALUES (1, 'store', 1, '2026-02-10T09:00:00Z', '0.0.0')")
     assert grant() is None
-    for state, named in (({}, "no inputs"), ({"inputs": {}}, "missing field"),
-                         ({"inputs": {"versions": {"unicode": "13.0.0"}}}, "no tables of Unicode 13.0.0"),
-                         ({"inputs": {"versions": "Quokka census"}}, "invalid type: string")):
+    for state, field in (
+        ({}, "state.inputs"),
+        ({"inputs": {}, "note": {}}, "state.inputs.versions"),
+        ({"inputs": {"versions": "A misplaced sentence"}, "note": {}}, "state.inputs.versions"),
+    ):
         refused = ask(client, store, state=state)
-        assert refused.reason == "registry_skew" and named in refused.skew, state
-        assert "Quokka" not in refused.skew
+        assert (refused.status, refused.reason, refused.field) == ("refused", "bad_frame", field)
+        assert refused.skew is None
+    # A worker with Unicode tables that the engine lacks is of another release. The version tells the owner which.
+    older = {"inputs": {"versions": {"unicode": "0.0.1"}}}
+    for state in (older, {**older, "note": {}}):
+        refused = ask(client, store, state=state)
+        assert (refused.status, refused.reason, refused.field) == ("refused", "registry_skew", None)
+        assert refused.skew == "the state's inputs: this engine has no tables of Unicode 0.0.1"
+
+
+@pytest.mark.parametrize(("command", "args"), [
+    ("edit_note", {"action": "link_observation", "unit": "bell", "links": [{"relation": "supports", "page": "Quay"}],
+                   "review": "seen"}),
+    ("edit_note", {"action": "remove_observation", "observation": "bell", "review": "seen"}),
+    ("edit_note", {"action": "fill_row", "row": "Bell", "take": "loud", "review": "seen"}),
+    ("manage_memory_file", {"operation": "files.append", "arguments": {"path": "Jetty.md"}}),
+    ("manage_memory_file", {"operation": "files.append", "detail": "full", "arguments": {
+        "path": "Jetty.md", "content": "Lit."}}),
+    ("manage_memory_file", {"operation": "files.append", "arguments": {
+        "path": "Jetty.md", "content": "Lit.", "allow_curated": True}}),
+    ("add_record", {"collection": "Lamps", "item": {}, "options": {"unheard": None}}),
+    ("edit_record", {"collection": "Lamps", "record": "bell", "changes": {}, "options": {"unheard": None}}),
+    ("change_records", {"operation": "records.retract", "arguments": {
+        "collection": "Lamps", "why": "Update the log.", "item_key": "bell"}}),
+])
+def test_a_valid_call_that_the_core_does_not_carry_out_is_no_bad_frame(client, store, command, args):  # noqa: F811
+    """The caller would hear that a sound call is malformed. The door looks for the ids of a save after its arguments."""
+    if "operation" not in args:
+        args = {"why": "Update the log.", **({"note": "Jetty"} if command == "edit_note" else {}), **args}
+    given = dataclasses.replace(save_protocol.Given.here(request_id="r", receipt_id=None), ids=[])
+    refused = ask(client, store, command, args=args, given=given)
+    assert (refused.status, refused.reason, refused.field) == ("refused", "no_ids", None)
+
+
+@pytest.mark.parametrize(("command", "args", "changes", "field"), [
+    ("create_note", {"content": "The beacon was lit."}, {}, "args.title"),
+    ("create_note", {"title": "Jetty", "content": "The beacon was lit.", "typo": None}, {}, "args.typo"),
+    ("edit_note", {"note": "Jetty", "why": "Update the log.", "action": "typo"}, {}, "args.action"),
+    ("edit_note", {"note": "Jetty", "why": "Update the log.", "action": "replace_section", "new_text": ""},
+     {}, "args.heading"),
+    ("edit_note", {"note": "Jetty", "why": "Update the log.", "action": "replace_text",
+                   "edits": [{"old_text": "lit", "new_text": False}]}, {}, "args.edits[0].new_text"),
+    ("add_record", {"collection": "Lamps", "why": "Update the log.", "item": []}, {}, "args.item"),
+    ("add_record", {"collection": "Lamps", "why": "Update the log.", "item": {}, "options": {"new_fields": False}},
+     {}, "args.options.new_fields"),
+    ("edit_record", {"collection": "Lamps", "record": "bell", "why": "Update the log.", "changes": {},
+                     "options": {"corrects": 1}}, {}, "args.options.corrects"),
+    ("create_note", {"title": "Jetty", "content": "The beacon was lit."},
+     {"given": {"turn_ns": ...}}, "given.turn_ns"),
+    ("create_note", {"title": "Jetty", "content": "The beacon was lit."},
+     {"principal": {"unrestricted": ...}}, "principal.unrestricted"),
+    ("create_note", {"title": "Jetty", "content": "The beacon was lit."},
+     {"digests": {"governance": []}}, "digests.governance"),
+    ("create_note", {"title": "Jetty", "content": "The beacon was lit."},
+     {"state": {"inputs": {}, "note": {}, "typo": None}}, "state.typo"),
+])
+def test_bad_save_frames_name_the_field_before_the_core_needs_a_grant(client, store, monkeypatch,  # noqa: F811
+                                                                        command, args, changes, field):
+    # Patch the bytes after the worker builds the frame so this can delete mandatory fields.
+    encoded = read_engine_client._encoded
+
+    def broken(frame):
+        if frame.get("op") == "save":
+            frame = copy.deepcopy(frame)  # its parts belong to every case
+            for part, values in changes.items():
+                for key, value in values.items():
+                    if value is ...:
+                        del frame[part][key]
+                    else:
+                        frame[part][key] = value
+        return encoded(frame)
+
+    monkeypatch.setattr(read_engine_client, "_encoded", broken)
+    with sqlite3.connect(store[0]) as held:
+        before = list(held.iterdump())
+        refused = ask(client, store, command, args=args)
+        assert (refused.status, refused.reason, getattr(refused, "field", None)) == ("refused", "bad_frame", field)
+        assert list(held.iterdump()) == before
 
 
 def test_the_core_holds_a_grant_only_while_the_worker_can_stand_behind_it(client, grant):

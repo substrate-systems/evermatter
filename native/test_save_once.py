@@ -228,7 +228,9 @@ def commit(token, call, hold=False):
         db.execute("BEGIN IMMEDIATE")
         db.execute("INSERT INTO store_meta(key, value) VALUES (?, 'saved')", ("core.outcome." + token,))
         db.execute("INSERT INTO store_meta(key, value) VALUES (?, 'core')", (f"drill.{call}.{token}",))
-        terminal = {"status": "committed", "leaf_result": {"by": "core", "call": call}, "path": "p"}
+        terminal = {"_terminal": "exomem.mutation-terminal", "version": 1, "ok": True, "state": "committed",
+                    "status": "committed", "terminal": True, "mutated": True, "request_id": "request",
+                    "receipt_id": None, "warnings_count": 0, "leaf_result": {"by": "core", "call": call}, "path": "p"}
         db.execute("INSERT INTO store_meta(key, value) VALUES (?, ?)", ("core.result." + token, json.dumps(
             {"terminal": terminal, "intents": [{"wrote": []}], "revision": 1})))
         while hold:
@@ -244,8 +246,11 @@ def commit(token, call, hold=False):
 def save(sock, frame):
     act = json.loads(open(script).read())
     does, token, call = act["does"], frame["token"], frame["args"]["call"]
-    own = {"id": frame["id"], "op": "save", "token": token}
-    refused = {**own, "status": "refused", "reason": "invented_reason"}
+    own = {"id": frame["id"], "token": token}
+    envelope = {**own, "reason": None, "field": None, "unplaced": [], "skew": None,
+                "reply": None, "terminal": None, "intents": [], "revision": None,
+                "timings": dict.fromkeys(("wall_ms", "cpu_ms", "wait_ms", "turn_ms", "turn_cpu_ms", "derive_ms"), 0.0)}
+    refused = {**envelope, "status": "refused", "reason": "args_unported"}
     when, _, how = does.partition(" ")
     if when == "refuse":
         return send(sock, refused)
@@ -261,11 +266,12 @@ def save(sock, frame):
                         "governance": frame["digests"]["governance"], "moves": []})
             said = receive(sock)
             if not said["holds"] or said["governance"] != frame["digests"]["governance"]:
-                return send(sock, {**own, "status": "refused", "reason": "lease_lost"})
+                return send(sock, {**envelope, "status": "refused", "reason": "no_lease"})
         made = commit(token, call, hold=when == "hold")
         if not made:
             return send(sock, refused)
-    good = {**own, "status": "saved", "terminal": made or {}, "intents": [{"wrote": []}], "revision": 1, **act["wrong"]}
+    good = {**envelope, "status": "saved", "terminal": made or {},
+            "intents": [{"wrote": [], "created": [], "governed": None}], "revision": 1, **act["wrong"]}
     if when == "save":
         return send(sock, good)
     if when == "late":
@@ -284,7 +290,7 @@ def save(sock, frame):
     if how == "other":
         return send(sock, {**good, "token": "f" * 32})
     if how == "unsettled":
-        return send(sock, {**own, "status": "unsettled", "reason": "commit_unknown"})
+        return send(sock, {**envelope, "status": "unsettled", "reason": "commit_unknown"})
     if how == "nameless":
         return send(sock, {**own, "status": "saved"})
     raise SystemExit("unknown act " + does)

@@ -294,6 +294,26 @@ def test_rules_that_cannot_be_opened_are_asked_for_again_by_each_page(tmp_path: 
         assert not moved()
 
 
+def test_a_build_starts_again_when_another_process_keeps_one_more_folder_closed(tmp_path: Path, monkeypatch) -> None:
+    """Beside a fault the rules follow the copy that every process keeps, and that copy moves no stat of the file."""
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    root = _notes(tmp_path / "vault", {})
+    state_paths.ensure_vault_state_dir(root)
+    config = access.access_config_path(root)
+    config.write_text("excluded: [Notes/closed]\n", encoding="utf-8")
+    assert access.access_tier(root, "Knowledge Base/Notes/closed/Tide.md") == access.TIER_EXCLUDED
+    config.write_text("excluded: [Notes/closed]\nread_only: 7\n", encoding="utf-8")
+    assert access.unread_rules(root) is not None, "the file has to have a fault"
+    copy = state_paths.vault_state_dir(root) / access.KEPT_RULES_FILENAME
+    with access.held_policy(root) as moved:
+        assert not moved()
+        kept = json.loads(copy.read_text(encoding="utf-8"))
+        kept.update(fingerprint="another process", excluded=[*kept["excluded"], "Notes/later"])
+        copy.write_text(json.dumps(kept), encoding="utf-8")
+        assert moved()
+    assert access.access_tier(root, "Knowledge Base/Notes/later/Tide.md") == access.TIER_EXCLUDED
+
+
 def test_the_next_request_follows_an_access_rule_that_changed_during_a_build(tmp_path: Path, monkeypatch) -> None:
     """The build holds the rules that it read, and the request holds the exclusion that it read. Neither holds longer."""
     root = _notes(tmp_path, {name: f"- [risk] Tide {name}." for name in ("First", "Second")})

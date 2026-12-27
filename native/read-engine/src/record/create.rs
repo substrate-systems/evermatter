@@ -39,7 +39,7 @@ const SECOND: i64 = 1_000_000_000;
 /// `state.create` of the frame (`save_state_create.py`). None where only Python can make the collection.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Facts {
+pub(super) struct Facts {
     /// Whether the owner lets an agent start a collection unasked.
     is_silent: bool,
     /// When the activity log says that a collection of files was started so.
@@ -109,7 +109,8 @@ struct Marker {
 }
 
 #[derive(Deserialize)]
-struct Call {
+#[serde(deny_unknown_fields)]
+pub(super) struct Call {
     collection: String,
     item: Map<String, Value>,
     why: String,
@@ -119,17 +120,19 @@ struct Call {
     _hold: Option<bool>,
     #[serde(default, rename = "effective_at")]
     _effective_at: Option<String>,
-    #[serde(default, rename = "detail")]
-    _detail: Option<String>,
-    #[serde(flatten)]
-    other: Map<String, Value>,
+    #[serde(rename = "detail")]
+    _detail: Option<crate::save::wire::Detail>,
+    held: Option<String>,
+    options: Option<super::append::Options>,
+    sensitivity: Option<Vec<String>>,
 }
 
 /// A reference to another collection is Python's.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Declared {
+pub(super) struct Declared {
     natural_key: Vec<String>,
+    references: Option<std::collections::BTreeMap<String, String>>,
 }
 
 pub fn is_asked(request: &Request) -> bool {
@@ -140,7 +143,8 @@ pub fn record(request: &Request, store: &Connection) -> Result<Decision, Refusal
     let call: Call = serde_json::from_value(request.args.clone()).map_err(|_| back(ArgsUnported))?;
     let names = &call.new_collection.natural_key;
     let is_key = !names.is_empty() && names.iter().enumerate().all(|(at, name)| !name.is_empty() && !names[..at].contains(name));
-    require(call.other.values().all(Value::is_null) && is_reason(&call.why) && is_key, ArgsUnported)?;
+    require(call.held.is_none() && call.options.is_none() && call.sensitivity.is_none() && call.new_collection.references.is_none()
+        && is_reason(&call.why) && is_key, ArgsUnported)?;
     require(is_plain(call.body.as_deref().unwrap_or_default()), ArgsUnported)?;
     let state = State::released(&request.state, &request.digests)?;
     let rules: Rules = stated(request, "record")?;
@@ -224,8 +228,8 @@ fn plain(request: &Request, args: &Value, made: Option<(&str, &str, Vec<String>)
     serde_json::from_value(json!({
         "id": request.id, "token": request.token.as_str(), "command": "add_record", "args": args, "state": state,
         "budget_ms": request.budget_ms,
-        "digests": {"governance": request.digests.governance, "due_state": null, "access": null, "registry": null},
-        "principal": {"kind": "owner", "is_owner": true, "hash": "", "unrestricted": true},
+        "digests": {"governance": request.digests.governance, "due_state": null, "access": null, "registry": null, "connector_boundary": null},
+        "principal": {"kind": "owner", "is_owner": true, "hash": "", "unrestricted": true, "ceiling": null},
         "store": {
             "root": request.store.root, "store_id": request.store.store_id, "instance_id": request.store.instance_id,
             "gate": {"lock": request.store.gate.lock, "state": request.store.gate.state}, "files": {},
@@ -803,9 +807,9 @@ mod proof {
         given["turn_ns"] = Value::Null;
         let request: Request = serde_json::from_value(json!({
             "id": "s1", "token": "0188c4a0b0007abc8def012345678901", "command": "add_record", "args": call["args"],
-            "digests": {"due_state": null, "governance": "g", "access": null, "registry": null},
+            "digests": {"due_state": null, "governance": "g", "access": null, "registry": null, "connector_boundary": null},
             "budget_ms": 60_000, "state": call["state"], "given": given,
-            "principal": {"kind": "owner", "is_owner": true, "hash": "owner", "unrestricted": true},
+            "principal": {"kind": "owner", "is_owner": true, "hash": "owner", "unrestricted": true, "ceiling": null},
             "store": {"root": "/s", "store_id": "a", "instance_id": "b", "gate": {"lock": "/g", "state": "/h"}, "files": {}},
         })).expect("the capture gives a request");
         let Decision::Commit(plan) = super::super::add_record(&request, &store)? else { panic!("no plan") };

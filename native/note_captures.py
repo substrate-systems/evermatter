@@ -186,6 +186,7 @@ class Recorder:
             "release": __version__, "audience": history.get("audience", "owner"), "surface": history.get("surface", "mcp"),
             "request_id": held.get("terminal", {}).get("request_id", dashed(SPARE[0])),
             "receipt_id": held.get("terminal", {}).get("receipt_id"),
+            "idempotency_key": None,
             "ids": [value for site, value in kept if not site.startswith(OUTSIDE)] or SPARE[1:],
         }
         held["reply"], held["error"] = json.loads(json.dumps(outcome.reply, default=repr)), outcome.error

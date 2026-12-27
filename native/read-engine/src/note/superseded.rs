@@ -54,6 +54,22 @@ struct Asked<'a> {
     new: NewCall<'a>,
 }
 
+pub(super) fn check_frame(args: &Value) -> Result<(), crate::save::wire::BadField> {
+    use crate::save::wire::{check, need};
+
+    let mut fields = args.as_object().ok_or("args")?.clone();
+    for key in ["note", "why"] {
+        check::<String>(need(&fields, "args", key)?, &format!("args.{key}"))?;
+        fields.remove(key);
+    }
+    if let Some(key) = ["domain", "review", "sensitivity", "suggest_links"].iter()
+        .find(|key| fields.contains_key(**key))
+    {
+        return Err(format!("args.{key}"));
+    }
+    check::<args::WireNote>(&Value::Object(fields), "args")
+}
+
 impl<'a> Asked<'a> {
     fn read(args: &Value, rules: &'a Rules) -> Result<Asked<'a>, Refusal> {
         let new = rules.new.as_ref().ok_or_else(|| back(VaultLayout))?;

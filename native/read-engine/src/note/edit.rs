@@ -50,7 +50,7 @@ const FRAMES: &str = ".frames";
 /// The public tool's arguments (`public_tools.EditNote`). A field that this engine does not know gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     note: String,
     why: String,
     action: Action,
@@ -79,6 +79,34 @@ enum Action {
     ReplaceSection,
     ReplaceBody,
     SetTags,
+}
+
+pub(super) fn check_frame(args: &Value) -> Result<(), crate::save::wire::BadField> {
+    use crate::save::wire::read;
+
+    let wire: Wire = read(args, "args")?;
+    let shared = ["note", "why", "action", "unlinked_reason", "review", "preview", "detail"];
+    let action: &[&str] = match wire.action {
+        Action::ReplaceText => &["old_text", "new_text", "replace_all", "edits", "retire_units"],
+        Action::ReplaceSection => &["heading", "new_text", "position", "create_missing", "retire_units"],
+        Action::ReplaceBody => &["body", "tags", "retire_units"],
+        Action::SetTags => &["tags"],
+    };
+    if let Some(key) = args.as_object().ok_or("args")?.keys()
+        .find(|key| !shared.contains(&key.as_str()) && !action.contains(&key.as_str()))
+    {
+        return Err(format!("args.{key}"));
+    }
+    let missing = match wire.action {
+        Action::ReplaceText if wire.edits.is_none() && wire.old_text.is_none() => "old_text",
+        Action::ReplaceText if wire.edits.is_none() && wire.new_text.is_none() => "new_text",
+        Action::ReplaceSection if wire.heading.is_none() => "heading",
+        Action::ReplaceSection if wire.new_text.is_none() => "new_text",
+        Action::ReplaceBody if wire.body.is_none() => "body",
+        Action::SetTags if wire.tags.is_none() => "tags",
+        _ => return Ok(()),
+    };
+    Err(format!("args.{missing}"))
 }
 
 /// One text for another.

@@ -36,6 +36,7 @@ use std::path::PathBuf;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::derive::inputs::Trail;
 use crate::derive::unicode::{casefold, strip};
@@ -153,6 +154,56 @@ pub fn edit_plan_item(request: &Request, store: &Connection) -> Result<Decision,
 
 pub fn change_records(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
     change::decide(request, store).map(|plan| Decision::Commit(Box::new(plan)))
+}
+
+pub(crate) fn check_frame(request: &Request) -> Result<(), crate::save::wire::BadField> {
+    use crate::save::wire::{check, need};
+    use crate::save::Command::*;
+    use serde_json::Map;
+
+    let args = &request.args;
+    let fields = args.as_object().ok_or("args")?;
+    match request.command {
+        AddRecord if create::is_asked(request) => check::<create::Call>(args, "args"),
+        AddPlanItem => check::<append::PlanCall>(args, "args"),
+        AddRecord => {
+            check::<append::Call>(args, "args")?;
+            check::<Map<String, Value>>(need(fields, "args", "item")?, "args.item")
+        }
+        EditRecord => {
+            check::<edit::Call>(args, "args")?;
+            check::<Map<String, Value>>(need(fields, "args", "changes")?, "args.changes")
+        }
+        EditPlanItem => {
+            check::<edit::PlanCall>(args, "args")?;
+            if let Some(changes) = fields.get("changes").filter(|changes| !changes.is_null()) {
+                check::<Map<String, Value>>(changes, "args.changes")?;
+            } else if ["status", "body"].iter().all(|key| fields.get(*key).is_none_or(Value::is_null)) {
+                return Err("args.changes".to_owned());
+            }
+            Ok(())
+        }
+        ChangeRecords => change::check_frame(args),
+        _ => unreachable!("a record command"),
+    }
+}
+
+pub(crate) fn check_state(request: &Request) -> Result<(), crate::save::wire::BadField> {
+    use crate::save::wire::{check, need};
+
+    check::<State>(&request.state["records"], "state.records")?;
+    check::<Rules>(&request.state["record"], "state.record")?;
+    check::<revise::Rules>(&request.state["fields"], "state.fields")?;
+    check::<links::Rules>(&request.state["links"], "state.links")?;
+    if let Some(plans) = request.state.get("plans") {
+        check::<plan::Rules>(plans, "state.plans")?;
+    }
+    if create::is_asked(request) && request.command == crate::save::Command::AddRecord {
+        let create = request.state.get("create").ok_or("state.create")?;
+        check::<Option<create::Facts>>(create, "state.create")?;
+        need(&request.state, "state", "fields_in_order")?;
+    }
+    Ok(())
 }
 
 fn decide(save: Decided, request: &Request, store: &Connection) -> Result<Decision, Refusal> {

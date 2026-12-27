@@ -56,23 +56,23 @@ const SAME_ADDRESS: &str = "SELECT EXISTS (SELECT 1 FROM pages WHERE source_url 
 /// The public tool's arguments (`public_tools.SaveSource`). A field that this engine does not know gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     title: String,
     source_kind: Option<String>,
     content: Option<String>,
     url: Option<String>,
-    files: Option<Value>,
-    upload: Option<Value>,
+    files: Option<Vec<super::filed::Handle>>,
+    upload: Option<super::UploadFile>,
     domain: Option<String>,
     projects: Option<Vec<String>>,
     tags: Option<Vec<String>>,
     why: Option<String>,
     document_form: Option<String>,
-    sensitivity: Option<Value>,
+    sensitivity: Option<Vec<String>>,
     options: Option<Map<String, Value>>,
     /// How long the reply is. The door makes the reply from the stored terminal.
     #[serde(rename = "detail")]
-    _detail: Option<Value>,
+    _detail: Option<crate::save::wire::Detail>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +82,7 @@ pub(super) struct Stated {
 
 /// What the vault's registries and settings say of a kept text.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Originals {
     /// Whether the registries can be read, need no approval that a save would have to bind, and a page is named by the
     /// words of its title.
@@ -108,6 +109,7 @@ pub(super) struct Originals {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Kind {
     pub(super) folder: String,
     /// What the index says of the folder where nothing else describes it.

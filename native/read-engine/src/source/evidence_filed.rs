@@ -32,7 +32,8 @@ const NO_CITE: &str = "No cite: the file name holds a wikilink delimiter; cite i
 
 /// The upload that the door holds for this save, in the part `file` of the state.
 #[derive(Deserialize)]
-struct Upload {
+#[serde(deny_unknown_fields)]
+pub(super) struct Upload {
     path: PathBuf,
     size: u64,
     sha256: String,

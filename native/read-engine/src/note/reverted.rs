@@ -59,7 +59,7 @@ const GROUPS: [&[usize]; 4] = [&[4, 4, 4, 4], &[4, 4, 4, 4, 3], &[4, 6, 4], &[4,
 /// The fields of `public_tools.EditNote` that this action takes. Another one gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     note: String,
     why: String,
     #[serde(rename = "action")]

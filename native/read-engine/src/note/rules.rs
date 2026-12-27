@@ -19,6 +19,7 @@ use crate::save::Refusal;
 use crate::source::Census;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rules {
     /// The vault's root, as an answer names it.
     pub vault: String,
