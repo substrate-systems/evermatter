@@ -391,10 +391,8 @@ def log_marks(intent: Mapping[str, Any]) -> list[str]:
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
 #: says that it did not check them for pictures. The engine reads its rows, so it always does both.
 COLD_TITLES = "python_cold_titles"
-#: What a recall marks when it needed that resolver to choose or complete its leads and had none: to put a note ahead of
-#: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
-#: collection names or the page that the conversation names by its title. Its leads may then be other ones than the
-#: engine's, or say less.
+#: What every reader marks that asked for that resolver and got none (``find.borrow_query_resolver``). A recall chooses,
+#: orders and completes its leads by it, so without it they may be other ones than the engine's, or say less.
 COLD_LEADS = "python_cold_leads"
 #: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of its
 #: methods failed. Its reply is then no measure of the engine's. The engine's own recall gets the same mark.

@@ -47,7 +47,6 @@ from . import (
     measurement_units,
     memory_refs,
     page_citations,
-    read_door,
     record_governance,
     structured_collections,
     working_set,
@@ -428,14 +427,10 @@ class _Reader:
             if reference:
                 from . import capture_method, find
 
-                def resident():
-                    # A title resolves only through a resident resolver: building one reads the whole vault.
-                    if (found := find.borrow_query_resolver(self.root, schedule_rebuild=False)) is None:
-                        read_door.left_to_record(read_door.COLD_LEADS)
-                    return found
-
                 try:
-                    path = capture_method.locate(self.root, reference, resolver_for=resident)
+                    # A title resolves only through a resident resolver: building one reads the whole vault.
+                    path = capture_method.locate(self.root, reference, resolver_for=lambda: find.borrow_query_resolver(
+                        self.root, schedule_rebuild=False))
                     method = capture_method.resolve(self.root, path) if path else None
                 except Exception:  # noqa: BLE001 - the method is advisory; a failure costs the method, never the sums
                     log.debug("subject records: capture method unresolved", exc_info=True)

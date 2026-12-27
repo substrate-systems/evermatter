@@ -293,6 +293,28 @@ def test_only_a_recall_that_repeats_a_comparison_waits_for_the_titles_and_then_h
     assert recall(b"again") == (True, False) and len(waits) == 1, "the table is there"
 
 
+def test_any_reader_that_borrows_no_current_table_of_titles_tells_the_shadow_once(vault, monkeypatch):
+    """Catches a right recall of the engine that counts as wrong, because a part of the worker's recall went without the
+    titles and nobody had told that part to say so."""
+    freshness.rebaseline(vault)
+    monkeypatch.setattr(find, "_schedule_query_resolver_rebuild", lambda root, optional=True, schedule=find._schedule_query_resolver_rebuild:
+                        None if optional else schedule(root, optional=False))
+    find._RESOLVER_CACHE.clear()
+
+    def marks():
+        found = []
+        token = read_door._LEFT.set(found)
+        try:
+            for schedule in (True, False):
+                find.borrow_query_resolver(vault, schedule_rebuild=schedule)
+        finally:
+            read_door._LEFT.reset(token)
+        return found
+
+    assert marks() == [read_door.mark({"kind": read_door.COLD_LEADS})]
+    assert find.await_query_resolver_build(vault, 60) is not None and marks() == []
+
+
 @pytest.mark.parametrize("again", [b"", b"anew"], ids=["a-callers-own", "the-second-read"])
 def test_a_recall_that_nobody_waits_for_has_the_time_of_a_whole_request(vault, monkeypatch, again):
     """Catches a recall that nobody ever judges, because the worker cuts it short each time and its second read has no more

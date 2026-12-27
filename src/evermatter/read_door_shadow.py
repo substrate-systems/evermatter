@@ -639,7 +639,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     # Each process writes its rows in its own order.
     left, kept = (sorted(mark for mark in found if not mark.startswith(_NO_RECORD)) for found in marks or ([], []))
     cold, behind, unnamed = (both and read_door.mark({"kind": kind}) in left for kind in _REASONS)
-    left = [mark for mark in left if not mark.startswith(tuple(f"{kind}:" for kind in _REASONS))]
+    left = [mark for mark in left if not mark.startswith(tuple(f"{kind}:" for kind in (*_REASONS, read_door.COLD_LEADS)))]
     engine_marks = list((marks or ([], []))[1])
     unread = recall and read_door.mark({"kind": read_door.VOCABULARY_UNREAD}) in (known or ())
     one_fit = functools.partial(_one_fit, ours.result, theirs.result, known or [], engine_marks, vocabulary=not unread)
