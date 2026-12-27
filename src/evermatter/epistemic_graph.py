@@ -13387,7 +13387,7 @@ def _query_meaning(
                 summary = view._summaries([anchor]).get(anchor, {})
                 stored_fields = summary.get("frontmatter_yaml")
                 fields = (
-                    vault_module.yaml_safe_load(stored_fields)
+                    vault_module.yaml_safe_load(stored_fields, own=True)
                     if isinstance(stored_fields, str) else None
                 )
             else:

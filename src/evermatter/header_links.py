@@ -9,11 +9,13 @@ one that sets a parsed field leaves the quoting to the YAML writer.
 from __future__ import annotations
 
 import bisect
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import yaml
+
+from . import bounded_yaml
+from .vault import yaml_json
 
 #: The scanner behind the loader that reads the page (`vault._YAML_SAFE_LOADER`), so both see the same values. The
 #: Python one takes a second for a few kilobytes of open brackets.
@@ -29,7 +31,7 @@ def quoted_text(style: str, text: str) -> str | None:
     if style not in ("'", '"'):
         return text
     try:
-        value = yaml.safe_load(f"{style}{text}{style}")
+        value = bounded_yaml.safe_load(f"{style}{text}{style}")
     except yaml.YAMLError:
         return None
     return value if isinstance(value, str) else None
@@ -40,7 +42,7 @@ def escaped(style: str, text: str) -> str:
     if style == "'":
         return text.replace("'", "''")
     if style == '"':
-        return json.dumps(text, ensure_ascii=False)[1:-1]
+        return yaml_json(text)[1:-1]
     return text
 
 

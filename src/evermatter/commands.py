@@ -17636,8 +17636,10 @@ def _governed_registry_schema_operation(
         text = registry_history_module.read_version(vault_root, stem=stem, version=version)
         import yaml
 
+        from . import bounded_yaml
+
         try:
-            data = yaml.safe_load(text)
+            data = bounded_yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise ValueError(f"UNKNOWN_REGISTRY_VERSION: {version!r} does not parse") from exc
         candidate = load_fn(vault_root, proposal=data)

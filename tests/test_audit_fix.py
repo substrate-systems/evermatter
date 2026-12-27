@@ -7,12 +7,13 @@ These tests pin which categories auto-fix vs. which stay proposal-only.
 from __future__ import annotations
 
 import datetime as dt
+import sys
 from pathlib import Path
 
 import pytest
 
 from evermatter import audit_fix as audit_fix_module
-from evermatter.vault import PathGuardError, PlannedWrite
+from evermatter.vault import PathGuardError, PlannedWrite, parse_frontmatter
 
 TODAY = dt.date(2026, 5, 28)
 
@@ -439,3 +440,69 @@ def test_audit_fix_proposes_source_reextraction_for_blank_duplicated_sidecar(
     assert "source re-extraction required" in proposal.detail
     assert "retry media processing" in (proposal.proposed_fix or "")
     assert sidecar.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(("fields", "expected"), [
+    ('type: production-log\ncreated:\nstarted: "x\\n---\\n"', {"created": "x\n---\n"}),
+    ('type: production-log\ncreated:\nstarted: "a\\\\qb"', {"created": "a\\qb"}),
+    ("type: production-log\ncreated:\nstarted: 2026-05-15", {"created": dt.date(2026, 5, 15)}),
+    ('type: pattern\nproject: "a]\\ntopics: []\\nq: [b"\nprojects: []', {"projects": ["a]\ntopics: []\nq: [b"]}),
+    ("type: pattern\nproject: 'a, other'", {"projects": ["a, other"]}),
+], ids=["line ends", "backslash", "date", "closing bracket", "comma"])
+def test_audit_fix_changes_no_other_field_of_a_header(vault: Path, fields: str, expected: dict) -> None:
+    path = vault / "Knowledge Base" / "Notes" / "Patterns" / "tide-table.md"
+    _seed(path, f"---\n{fields}\ntopics: [travel]\nmine: kept\n---\n\n# Tide table\n")
+
+    audit_fix_module.audit_fix(vault, today=dt.date(2026, 5, 18))
+
+    fixed = parse_frontmatter(path.read_text(encoding="utf-8"), strict=True)[0]
+    assert {name: fixed.get(name) for name in (*expected, "topics", "mine")} == {
+        **expected, "topics": ["travel"], "mine": "kept"}
+
+
+def test_audit_fix_leaves_a_header_whose_value_runs_over_two_lines(vault: Path) -> None:
+    path = vault / "Knowledge Base" / "Notes" / "Patterns" / "tide-table.md"
+    page = "---\ntype: pattern\nstatus: active\nupdated: 2026-05-15\nproject: hill\n  road\n---\n\n# Tide table\n"
+    _seed(path, page)
+
+    audit_fix_module.audit_fix(vault, today=dt.date(2026, 5, 18))
+
+    assert "project: hill\n  road\n" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("empty", ["projects: []", "projects: null", "projects: {}", "projects: [] # none", "projects : []"])
+def test_audit_fix_writes_the_plural_field_once(vault: Path, empty: str, newline: str) -> None:
+    path = vault / "Knowledge Base" / "Notes" / "Patterns" / "tide-table.md"
+    page = f"---\ntype: pattern\nproject: hill-road\n{empty}\nmine: kept\n---\n\n# Tide table\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(page.replace("\n", newline).encode("utf-8"))
+
+    audit_fix_module.audit_fix(vault, today=dt.date(2026, 5, 18))
+
+    fixed = parse_frontmatter(path.read_bytes().decode("utf-8"), strict=True)[0]
+    assert (fixed["projects"], fixed["mine"], "project" in fixed) == (["hill-road"], "kept", False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows allows no such folder name")
+@pytest.mark.parametrize("folder", ['hill"road', 'hill", "other", "[[road'])
+def test_audit_fix_leaves_a_header_link_whose_target_ends_its_value(vault: Path, folder: str) -> None:
+    _seed(vault / "Knowledge Base" / "Notes" / "Insights" / folder / "tide-gauge.md", "---\ntype: insight\n---\n\n# Gauge\n")
+    path = vault / "Knowledge Base" / "Notes" / "Patterns" / "tide-table.md"
+    _seed(path, '---\ntype: pattern\nsources:\n  - "[[tide-gauge]]"\nmine: kept\n---\n\n# Tide table\n')
+
+    audit_fix_module.audit_fix(vault, today=dt.date(2026, 5, 18))
+
+    fixed = parse_frontmatter(path.read_text(encoding="utf-8"), strict=True)[0]
+    assert (fixed["sources"], fixed["mine"]) == (["[[tide-gauge]]"], "kept")
+
+
+@pytest.mark.timeout(20)
+def test_a_header_check_reads_long_values_once() -> None:
+    header = f"mine: '{'[' * 200_000}'"
+
+    assert audit_fix_module._changes_only(f"{header}\nproject: a", f"{header}\nprojects: [a]", {"project", "projects"})
+
+
+def test_a_header_check_refuses_a_list_that_holds_itself() -> None:
+    assert not audit_fix_module._changes_only("mine: &a [*a]\nproject: a", "mine: &a [*a]\nprojects: [a]", {"project", "projects"})

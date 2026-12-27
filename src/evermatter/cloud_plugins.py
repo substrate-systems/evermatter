@@ -13,9 +13,15 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import jsonschema
-import yaml
 
-from . import client_config, directory_edition, package_skills, upload_block, workflow_skills
+from . import (
+    bounded_yaml,
+    client_config,
+    directory_edition,
+    package_skills,
+    upload_block,
+    workflow_skills,
+)
 from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
@@ -327,7 +333,7 @@ def _validate_skill_descriptions(skills: Path) -> None:
     for path in sorted(skills.glob("*/SKILL.md")):
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         _, front, _ = workflow_skills._frontmatter_parts(text, path)  # noqa: SLF001 - the one front-matter splitter
-        description = yaml.safe_load(front)["description"]
+        description = bounded_yaml.safe_load(front)["description"]
         if len(description) > DESCRIPTION_MAX_CHARS:
             raise ValueError(
                 f"Skill {path.parent.name} description has {len(description)} "
