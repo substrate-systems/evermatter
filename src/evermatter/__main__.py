@@ -283,7 +283,9 @@ def _dispatch_main(raw: list[str]) -> int:
     # `evermatter remember ...`, etc. Product commands take precedence over old
     # short aliases when a name overlaps.
     if raw and not raw[0].startswith("-") and raw[0] in _core_op_names():
-        return _core_op_main(raw)
+        # What it prints for a person holds no control character already, so this changes its JSON only.
+        with _json_output():
+            return _core_op_main(raw)
     if raw and not raw[0].startswith("-") and raw[0] in _simple_cli_action_names():
         with _plain_command(raw[0], raw):
             return _simple_action_main(raw)
@@ -6112,6 +6114,10 @@ def _normalize_cli_edit(cmd, raw: dict, cli_ops) -> dict:  # noqa: ANN001
 _TERMINAL_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
+#: Those of them that JSON may hold as they are. A terminal obeys them there too.
+_JSON_CONTROL = re.compile(r"[\x7f-\x9f]")
+
+
 class _PlainStream:
     """A text stream that writes a space for each control character."""
 
@@ -6119,7 +6125,10 @@ class _PlainStream:
         self._stream = stream
 
     def write(self, text: str) -> int:
-        return self._stream.write(_TERMINAL_CONTROL.sub(" ", text))
+        return self._stream.write(self._shown(text))
+
+    def _shown(self, text: str) -> str:
+        return _TERMINAL_CONTROL.sub(" ", text)
 
     def writelines(self, lines: Iterable[str]) -> None:
         for line in lines:
@@ -6127,6 +6136,17 @@ class _PlainStream:
 
     def __getattr__(self, name: str):
         return getattr(self._stream, name)
+
+
+class _JsonStream(_PlainStream):
+    """A text stream that writes a control character of JSON as its escape, so that a reader gets the same value."""
+
+    def _shown(self, text: str) -> str:
+        return _JSON_CONTROL.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
+
+
+def _json_output() -> contextlib.AbstractContextManager[object]:
+    return contextlib.redirect_stdout(_JsonStream(sys.stdout))
 
 
 @contextlib.contextmanager
@@ -6143,10 +6163,15 @@ def _plain_output(*, as_written: tuple[str, ...] = ()) -> Iterator[None]:
         yield
 
 
-def _plain_command(name: str, argv: list[str]) -> contextlib.AbstractContextManager[None]:
-    """`_plain_output` for a whole command, but for its JSON and for the streams that `_AS_WRITTEN` names."""
+@contextlib.contextmanager
+def _plain_command(name: str, argv: list[str]) -> Iterator[None]:
+    """`_plain_output` for a whole command, but `_json_output` for its JSON, and neither for the streams that
+    `_AS_WRITTEN` names."""
     as_written = _AS_WRITTEN.get(name, ())
-    return _plain_output(as_written=(*as_written, "stdout") if "--json" in argv else as_written)
+    as_json = name in _ONLY_JSON or "--json" in argv
+    with _plain_output(as_written=(*as_written, "stdout") if as_json else as_written):
+        with _json_output() if as_json and "stdout" not in as_written else contextlib.nullcontext():
+            yield
 
 
 def _print_adopt_human(result: dict) -> None:
@@ -6869,14 +6894,15 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
     }
 )
 #: The streams that a table entry writes to a program or moves the cursor on, so `_plain_output` leaves them alone:
-#: JSON that needs no `--json`, the progress bars of a download, and a screen. A stream of bytes has no text to change.
+#: the progress bars of a download, and a screen. A stream of bytes has no text to change.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _AS_WRITTEN: dict[str, tuple[str, ...]] = {
-    "attach": ("stdout",),
-    "intake": ("stdout",),
     "warm": ("stderr",),
     "tui": ("stdout", "stderr"),
 }
+#: The table entries whose stdout is JSON without a `--json`.
+# nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
+_ONLY_JSON: frozenset[str] = frozenset({"attach", "intake"})
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`
 # but those. `_is_cli_only_invocation` reads it at call time.
 _CLI_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(_COMMANDS) - _WITHOUT_CLI_LOG
