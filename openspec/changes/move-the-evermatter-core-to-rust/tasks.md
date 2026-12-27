@@ -108,6 +108,13 @@ Each task closes when its piece's own change archives. That change holds the pie
     `tests/test_read_door_shadow.py`.
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
 
+## Cloud cells (design D12)
+
+- [ ] C1 Build the matching engine and notices into the Cloud image. Check an offline start under the pod restrictions.
+- [ ] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.
+- [ ] C3 Exercise child failure, readiness, shutdown during a save and rollback. Measure the worker, engine and whole cell under load.
+- [ ] C4 Before rollout, wire the setting through the platform and qualify both commands on the serving image under D10.
+
 ## 6. Closure
 
 - [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
