@@ -452,6 +452,9 @@ def contract(role: str) -> dict[str, Any]:
         if row.role != role:
             continue
         entry: dict[str, Any] = {"provider": row.key, "name": row.label, "available_here": on_here(row)}
+        if entry["available_here"] and through_broker():
+            # The cell cannot see the platform's switch, so the agent hears of it before it offers a delivery.
+            entry["condition"] = "The platform switches this provider on for each vault. A refused call sends nothing."
         if role == "source":
             entry.update({"account": row.account, "collection": row.collection_title})
             if row.export_spec is not None:

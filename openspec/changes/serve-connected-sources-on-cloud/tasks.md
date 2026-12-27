@@ -15,9 +15,9 @@
 - [x] 3.1 Add the provider switch to the chart: a list of cells, or a separate value for all cells, with a closed schema and off by default. The schema refuses an unknown provider and a malformed cell name, and an empty list means no cell. Test the rendered broker, and that no cell object changes.
 - [x] 3.2 Describe the way out, its limits and what a compromised cell could do in `docs/cloud-security-model.md`, and the switch and its undo in the runbook.
 - [ ] 3.3 Substrate: sign the grant for a list at the gateway, with test vectors that both repositories share.
-- [ ] 3.4 Name Soundiiz on the privacy page in the Substrate repository.
+- [ ] 3.4 Name Soundiiz on the privacy page in the Substrate repository, before any cell of a customer is on.
 
 ## 4. Soundiiz: live
 
 - [ ] 4.1 Two blind reviews, one of them for security. Then the ordinary release.
-- [ ] 4.2 With the operator's yes: the test cell on, one delivery with an invented list, then all cells on, with the user note. Record the undo of each step.
+- [ ] 4.2 With the operator's yes: the test cell on, one delivery with an invented list, then the privacy page live, then all cells on with the user note. Record the undo of each step.

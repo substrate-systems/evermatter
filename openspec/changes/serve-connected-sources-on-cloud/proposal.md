@@ -7,7 +7,6 @@ A person on a personal server hands a tracklist to Soundiiz and keeps a listenin
 - **Soundiiz first.** `deliver_list` works on Cloud. The cell hands the list to the artifact broker, which already runs in the platform and already has a way out. The broker builds the request from its own shipped row, so a cell never names a host, a method or a path.
 - ListenBrainz follows in `connect-listenbrainz-on-cloud`, on the same route. Its row stays off on Cloud here.
 - A provider is switched on in the platform for named cells first, then for all cells. Each step is undone by the same value.
-- The pack loader asks for a declared proof of ownership in place of its blanket refusal of a source on Cloud.
 
 ## Out of scope
 
@@ -23,7 +22,7 @@ None.
 
 ### Modified Capabilities
 
-- `connected-sources`: the Cloud route, its limits and its switch, and the rule that a source needs a proof of ownership.
+- `connected-sources`: the Cloud route, its limits and its switch.
 
 ## Impact
 

@@ -1,17 +1,5 @@
 ## MODIFIED Requirements
 
-### Requirement: Cloud needs an ownership proof first
-
-A source row that is `on` in the `hosted` or `business` column SHALL declare an `ownership` attribute with a value that the service implements. The pack loader SHALL refuse such a row without it, because a Cloud cell must prove that the account belongs to the caller. A destination row names no account and SHALL need no proof.
-
-#### Scenario: A source row is on for Cloud
-- **WHEN** a source row is `on` in the `hosted` column and declares no `ownership`
-- **THEN** loading the pack fails and names the missing attribute
-
-#### Scenario: A destination row is on for Cloud
-- **WHEN** a destination row is `on` in the `hosted` column
-- **THEN** the pack loads
-
 ### Requirement: A provider that is off here answers so
 
 `refresh_source` and `deliver_list` SHALL take the deployment column from the link acquisition deployment setting. A row that is `off` in that column, or whose host that setting turns off, SHALL refuse with `CONNECTED_SOURCE_OFF` and say that the provider is not available on this service. A Cloud cell for which the platform has not switched the provider on SHALL give the same refusal. The call SHALL reach no provider and write nothing.

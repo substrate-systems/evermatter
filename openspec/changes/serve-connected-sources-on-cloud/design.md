@@ -49,11 +49,13 @@ Soundiiz ships alone and touches nothing that saves pages or records. ListenBrai
 
 ## Migration Plan
 
-1. The broker image with the route, all providers off. The release publishes its digest, and it goes in with the same platform upgrade as the cell image.
-2. The cell image with the ordinary release. A cell without the switch answers as today.
-3. The test cell on. One delivery with an invented list, opened by no one.
-4. All cells on.
+1. The gateway image, which signs the grant for a list. A cell without this change ignores it.
+2. The broker image with the route, all providers off. The release publishes its digest.
+3. The cell image with the ordinary release. A delivery is refused as today until the switch is on. `read_instructions` says that the platform switches the provider on for each vault.
+4. The test cell on. One delivery with an invented list, opened by no one.
+5. The privacy page names Soundiiz, what it receives and when. Today the page promises that content reaches only the providers that it lists.
+6. All cells on, with the user note.
 
-Steps 3 and 4 restart the broker, which has one replica, so attachments and link fetches fail for some seconds. They run outside backups and outside store moves.
+Steps 4 and 6 restart the broker, which has one replica, so attachments and link fetches fail for some seconds. They run outside backups and outside store moves.
 
-Undo for steps 3 and 4: take the cell out of the list, or set all cells to off.
+Undo for steps 4 and 6: take the cell out of the list, or set all cells to off.

@@ -737,3 +737,13 @@ def test_a_destination_that_is_on_for_cloud_names_its_limits():
 def test_a_destination_with_unusable_cloud_attributes_is_refused(changes):
     with pytest.raises(registry.RegistryError):
         connected_sources.parse([soundiiz(**changes)])
+
+
+@pytest.mark.parametrize(("column", "told"), [("hosted", True), ("personal", False)])
+def test_an_agent_on_cloud_hears_that_the_platform_switches_the_provider_on(monkeypatch, column, told):
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": column}))
+    monkeypatch.setenv("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "http://broker.invalid")
+
+    (entry,) = [one for one in connected_sources.contract("destination")["providers"] if one["provider"] == "soundiiz"]
+
+    assert entry["available_here"] and ("condition" in entry) is told
