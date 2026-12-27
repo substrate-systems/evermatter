@@ -28,7 +28,7 @@ One new module keeps the index. `records_digest` and `records_rows` serve its fi
 
 The Rust engine reads the same file for recall. It hands a recall that may hold a name to Python, and all title lookups of the unrestricted owner. Everything else stays in the engine.
 
-What closing `fold-record-title-lookup` gives up: restricted callers keep the title lookup that compares letter case. The code that its first release merged is unused, and task 4.2 removes it. Its rule kept "Strasse" and "Straße" apart. The new one finds both and shows each title as stored, the one typed first.
+What closing `fold-record-title-lookup` gives up: restricted callers keep the title lookup that compares letter case. The code that its first release merged is unused, and leaves in a pull request of its own (task 4.2). Its rule kept "Strasse" and "Straße" apart. The new one finds both and shows each title as stored, the one typed first.
 
 What still misses, and is out of scope:
 
