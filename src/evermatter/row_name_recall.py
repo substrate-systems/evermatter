@@ -62,10 +62,33 @@ def _find(root, texts, reads, started, seconds) -> Names:
                 state = record_word_recall.INCOMPLETE
             until = started + seconds * SHARE
             index.db.set_progress_handler(lambda: time.monotonic() >= until, 200)
-            return _choose(root, session, index, texts, stretches, until, state)
+            names = _choose(root, session, index, texts, stretches, until, state)
+            if names.found.state == record_word_recall.COMPLETE and _leaves_rows_out(session, index, until):
+                names = replace(names, found=replace(names.found, state=record_word_recall.UNCOVERED))
+            return names
     except Exception:  # noqa: BLE001 - a missing lookup must not take the reply with it
         log.debug("could not finish looking up row names", exc_info=True)
         return INCOMPLETE
+
+
+def _leaves_rows_out(session, index, until):
+    """Whether the caller sees a collection that decides its rows one by one. The lookup serves no row of it.
+
+    Each collection is asked, not only those with a hit, so the answer does not tell that a withheld row matched. The
+    read engine needs no such question: it serves no vault with a policy, an excluded folder or a tombstone.
+    """
+    if session.authorization.uniform_release():
+        return False
+    for cid in sorted(index.current):
+        if time.monotonic() >= until:
+            return True
+        try:
+            if not session.admit_lookup(cid, visit_rows=False).uniform:
+                return True
+        except QueryError as error:
+            if error.code != "COLLECTION_NOT_FOUND":
+                return True
+    return False
 
 
 def _asks(db, until):

@@ -113,7 +113,7 @@ A row found by its name SHALL come before rows that are only new, and after thos
 
 ### Requirement: Recall says when names were not checked
 
-When the lookup of names was cut by time or left out, or its index has not read a commit yet, `limits` SHALL say that names in Records were not checked in full. For a collection that the index never covers, `limits` SHALL say so when recall found nothing. The reply SHALL then not say that memory holds nothing on the subject. A recall that ran out of time SHALL say that first.
+When the lookup of names was cut by time or left out, or its index has not read a commit yet, `limits` SHALL say that names in Records were not checked in full. For a collection that the index never covers, or whose rows are released one by one, `limits` SHALL say so when recall found nothing. The reply SHALL then not say that memory holds nothing on the subject. A recall that ran out of time SHALL say that first.
 
 #### Scenario: The index is behind
 
@@ -134,6 +134,11 @@ When the lookup of names was cut by time or left out, or its index has not read 
 
 - **WHEN** a turn has more than 512 words, or its lookup ran out of time, and a name was found before that
 - **THEN** recall serves the row, and `limits` says that names were not checked in full
+
+#### Scenario: The owner's own rule withholds one row
+
+- **WHEN** a policy withholds one row of a collection from the owner, and the turn is the name of that row, of another row of that collection, or of no row
+- **THEN** the reply serves no row by name, `limits` says that names were not checked in full, and it is the same in all three cases
 
 #### Scenario: One collection is kept in files
 
