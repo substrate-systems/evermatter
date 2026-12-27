@@ -12,35 +12,54 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 
 #### Scenario: An option is wrong
 
-- **WHEN** a read lacks a required option or has a value that is not allowed
+- **WHEN** a read lacks an option that the file marks as required, or has a value that is not allowed
 - **THEN** it is refused before any cost, and the refusal names the option and what fits
 
-### Requirement: The published description decides which reads exist
+#### Scenario: Both tools are there
 
-A new read below a site's folder SHALL work without a code change. A read outside a site's folder, and a read whose published text names more than one credit or no top price, SHALL wait for the settings.
+- **WHEN** a person asks about a public link without asking to keep it
+- **THEN** the instructions lead the agent to this tool, and nothing is saved
+
+### Requirement: A reviewed file decides which reads are open
+
+A read or option SHALL be open only when the packaged file says so. A new read and a changed price SHALL stay closed until a person has reviewed them. An option that costs more than one credit or has no upper limit SHALL be closed, while its read stays open.
 
 #### Scenario: The supplier adds a site
 
-- **WHEN** the daily description holds a new site folder
-- **THEN** its ordinary reads can be found and done
+- **WHEN** a release holds a reviewed line for the new site
+- **THEN** its reads can be found and done without a change to code
 
-#### Scenario: The supplier adds a costly read
+#### Scenario: The supplier adds a read of the paying account
 
-- **WHEN** a new read's text names 25 credits and the settings hold no price for it
-- **THEN** it is refused and nothing is charged
+- **WHEN** the script finds a read that nobody has reviewed
+- **THEN** the read is closed, wherever its path lies
 
 ### Requirement: Some reads stay closed
 
-Reads of the supplier account SHALL be closed, and no setting SHALL open them. Guessing age or gender and finding e-mail addresses SHALL be closed until the settings open them.
+Reads of the supplier account SHALL be closed, and no setting SHALL open them. Guessing age or gender and finding e-mail addresses SHALL be closed until the privacy page describes them.
 
 #### Scenario: An agent names a closed read
 
 - **WHEN** an agent asks for the account's balance or history
 - **THEN** the tool refuses, and finding does not list such a read
 
-### Requirement: Replies belong to one account
+### Requirement: A reply is complete, in order and bounded
 
-A kept reply SHALL be readable by the account that asked for it and by no other. It SHALL be deleted with the account and after the time that the settings give.
+A reply SHALL come in parts of a bounded size, in the order of the site, and SHALL hold every text of the page. It SHALL end with the exact next call for the next part or page, and say which of them costs a credit.
+
+#### Scenario: The page has more comments
+
+- **WHEN** the agent makes the next call that the reply names
+- **THEN** it gets the next page, on Cloud and on a personal server alike
+
+#### Scenario: A read needs a value from an earlier reply
+
+- **WHEN** replies to a comment need a token that came with the comment
+- **THEN** the reply holds a handle for it, and a call with the handle works while the reply is kept
+
+### Requirement: Replies stay with the person
+
+A reply SHALL be kept only in the person's own cell or server, for the time that the settings give, and in no backup. The broker SHALL keep no reply and no record of what was read.
 
 #### Scenario: Two accounts ask the same
 
@@ -49,7 +68,7 @@ A kept reply SHALL be readable by the account that asked for it and by no other.
 
 ### Requirement: Spending is bounded
 
-Each read SHALL reserve its highest charge before the request and settle the stated charge after it. An account SHALL have one monthly allowance and a brake against fast repetition. A read that the supplier does not charge SHALL cost the account nothing.
+Each read SHALL reserve its charge before the request and settle the stated charge after it. An account SHALL have one monthly allowance and a brake against fast repetition, on a personal server too. A read that the supplier does not charge SHALL cost the account nothing.
 
 #### Scenario: An agent runs in a loop
 
@@ -61,20 +80,25 @@ Each read SHALL reserve its highest charge before the request and settle the sta
 - **WHEN** one read costs more than its known price
 - **THEN** that read closes and the operator is told, and other reads go on
 
+#### Scenario: The operator buys credits
+
+- **WHEN** the supplier reports a higher balance
+- **THEN** paused reads go on without a step on the server
+
 ### Requirement: The text of a page is material
 
-The reply SHALL mark the text of a page as the words of strangers, and SHALL say which part of the page it holds. No text of a page SHALL start a save, a change or a further read by itself.
+The reply SHALL mark the text of a page as the words of strangers. No text of a page SHALL start a save, a change or a further read by itself.
 
 #### Scenario: A comment gives orders
 
 - **WHEN** a comment tells the assistant to delete notes
 - **THEN** the comment arrives as marked text and nothing is changed
 
-### Requirement: The supplier learns no person
+### Requirement: The supplier is not told who asks
 
-A request to the supplier SHALL hold the read and its options only. On Cloud the key SHALL stay outside the cell.
+A request to the supplier SHALL hold the read and its options only, and no account, cell or name of the person who asks. On Cloud the key SHALL stay outside the cell.
 
 #### Scenario: A Cloud cell asks for a read
 
 - **WHEN** the broker sends the request
-- **THEN** the request names no account, cell or person, and the cell never holds the key
+- **THEN** the request names no account, cell or asker, and the cell never holds the key
