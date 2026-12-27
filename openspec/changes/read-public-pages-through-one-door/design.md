@@ -38,7 +38,7 @@ Words are matched against name, summary and description, and rare words count mo
 
 Replies are JSON of any shape. One rule turns them into text, with the fields that the file names for the read.
 
-1. **A list** is shown as numbered items in the order of the site. Each item has the fields that the file names: its text, author, date, counts, public link, and the values that other reads need. The replies to an item follow it, indented. A text over 500 characters is cut there with a visible mark, and the item says how to get all of it (`item`). What the reply holds outside this list, such as the post above its comments, comes first when it is at most 2,000 characters, and otherwise after the list, by the rules for a single thing.
+1. **A list** is shown as numbered items in the order of the site. Each item has the fields that the file names: its text, author, date, counts, public link, and the values that other reads need. The replies to an item follow it, indented. A text over 500 characters is cut there with a visible mark, and the item says how to get all of it (`item`). What the reply holds outside this list, such as the post above its comments, comes first up to 2,000 characters, by the rules for a single thing. The rest of it follows after the list.
 2. **A single thing**, such as an article, a post or a transcript, is shown whole. Its longest text comes first.
 3. An object becomes lines of `name: value`, and a small object becomes one line.
 4. Left out everywhere are empty values, addresses of pictures and media files, signed addresses, player manifests, the HTML twin of a text, and a second copy of a text. A transcript is shown once, with its times when the reply has them.
