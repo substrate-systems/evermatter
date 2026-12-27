@@ -1,11 +1,24 @@
-"""Grok Build's on-disk envelopes and Stop payload, with invented reports."""
+"""Grok Build's on-disk envelopes and Stop payload, with invented reports.
+
+Every record has the fields of the struct that the client writes, at Grok Build 2bdd1d6a, under `crates/codegen/`:
+
+- `summary.json`: `Summary`, xai-grok-shell/src/session/persistence.rs 1150-1273, with `Info`,
+  xai-grok-shared/src/session/info.rs 4-8. The creation time stands beside `info`, which has the id and cwd only.
+- `updates.jsonl`: `SessionUpdateEnvelope`, xai-grok-shell/src/session/storage/mod.rs 720-729.
+- `subagents/<id>/meta.json`: `SubagentMeta`, xai-grok-shell/src/agent/subagent/mod.rs 2101-2160.
+- `subagents/<id>/output.json`: `SubagentOutputFileRef`, the same file, 2293-2297.
+- `rawOutput`: `BashOutput` and `MCPOutput`, xai-grok-tools/src/types/output.rs 384-414 and 1112-1134, each tagged by
+  `ToolOutput`, 569-613. For a command in the background, `TaskOutputOutput`, crates/common/xai-tool-types/src/task.rs
+  820-874: its variant's name stands beside the tag.
+
+Times are written as `chrono` writes them: up to nanoseconds, with a `Z`.
+"""
 
 import hashlib
 import io
 import json
 import os
 import sys
-import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,6 +33,10 @@ STATUS = "upload-0123456789abcdef"
 FILE_CHECK = "[Evermatter file check]"
 
 
+def stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%f") + "789Z"
+
+
 class Session:
     def __init__(self, root: Path) -> None:
         self.work = root / "work"
@@ -29,7 +46,9 @@ class Session:
         self.began = datetime.now(UTC) - timedelta(minutes=1)
         self.list = self.transcript.with_name("evermatter-files.json")
         self.transcript.with_name("summary.json").write_text(json.dumps({
-            "info": {"id": SESSION, "cwd": str(self.work), "created_at": self.began.isoformat()},
+            "info": {"id": SESSION, "cwd": str(self.work)}, "session_summary": "Tides",
+            "created_at": stamp(self.began), "updated_at": stamp(self.began), "num_messages": 1,
+            "num_chat_messages": 1, "current_model_id": "example", "next_trace_turn": 1, "chat_format_version": 1,
         }), encoding="utf-8")
         self.row("user_message_chunk", content={"type": "text", "text": "Study the tides."})
 
@@ -51,8 +70,9 @@ class Session:
         text = "Report at " + " and ".join(f"`{file.relative_to(cwd) if file.is_relative_to(cwd) else file}`" for file in files)
         (meta / "meta.json").write_text(json.dumps({
             "subagent_id": name, "parent_session_id": SESSION, "child_session_id": child,
-            "child_cwd": str(cwd), "status": "completed", "started_at": self.began.isoformat(),
-            "completed_at": datetime.now(UTC).isoformat(),
+            "subagent_type": "general", "description": "Study the tides", "prompt": "Write a report.",
+            "status": "completed", "started_at": stamp(self.began), "completed_at": stamp(datetime.now(UTC)),
+            "duration_ms": 1, "tool_calls": 1, "turns": 1, "effective_context_source": "new", "child_cwd": str(cwd),
         }), encoding="utf-8")
         (meta / "output.json").write_text(json.dumps({"schema_version": 1, "output": text}), encoding="utf-8")
         helpers = self.transcript.parents[2] / quote(str(cwd), safe="")
@@ -70,9 +90,12 @@ class Session:
         path.write_text(f"Private content of {name}.", encoding="utf-8")
         return path
 
-    def bash(self, result: dict, *, log: Path | None = None) -> None:
+    def bash(self, result: dict, *, log: Path | None = None, exit_code: int = 0) -> None:
+        text = json.dumps(result)
         self.row("tool_call_update", log=log, toolCallId="send", status="completed", rawOutput={
-            "type": "Bash", "exit_code": 0, "output_for_prompt": json.dumps(result),
+            "type": "Bash", "output": [*text.encode()], "output_for_prompt": text, "exit_code": exit_code, "command": "send",
+            "truncated": False, "signal": None, "timed_out": False, "description": None,
+            "current_dir": str(self.work), "output_file": "", "total_bytes": len(text),
         })
 
     def stop(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
@@ -104,8 +127,8 @@ class Session:
 def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
     temp = tmp_path / "temporary"
     temp.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(temp))
-    monkeypatch.setenv("TMPDIR", str(temp))
+    # The real one can hold the test's own folder.
+    monkeypatch.setattr(capture, "_temporary_folders", lambda: [str(temp), str(tmp_path / "shared")])
     monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
@@ -142,7 +165,7 @@ def test_a_ticket_and_its_receipt_are_paired(session, monkeypatch, capsys):
         "variant": "MCPTool", "tool_name": "evermatter__save_source", "tool_input": {"upload": {"path": str(report)}},
     })
     session.row("tool_call_update", log=child, toolCallId="save", status="completed", rawOutput={
-        "type": "MCP", "server_name": "evermatter", "tool_name": "save_source",
+        "type": "MCP", "tool_name": "save_source", "server_name": "evermatter",
         "output": {"OkayOutput": json.dumps({"handoff_status": "handoff_prepared", "status": STATUS})},
     })
     assert FILE_CHECK in session.stop(monkeypatch, capsys)
@@ -157,8 +180,9 @@ def test_an_older_file_and_excluded_folders_stay_out(session, monkeypatch, capsy
     code = session.file("code/program.py")
     (code.parent / ".git").touch()
     scratch = session.file("../temporary/scratch.md").resolve()
+    shared = session.file("../shared/scratch.md").resolve()  # `/tmp`, while `TMPDIR` names the other
     fresh = session.file("tides.md")
-    session.helper("2", old, hidden, code, scratch, fresh)
+    session.helper("2", old, hidden, code, scratch, shared, fresh)
     monkeypatch.setattr(capture, "_created", lambda path, _: (
         session.began.timestamp() - 0.1 if Path(path) == old else time.time()
     ))
@@ -174,7 +198,7 @@ def test_a_file_created_during_the_session_can_predate_its_helper(session, monke
     written = (session.began + timedelta(seconds=1)).timestamp()
     os.utime(report, (written, written))
     monkeypatch.setattr(capture, "_created", lambda path, info: written)
-    data["started_at"] = (session.began + timedelta(seconds=2)).isoformat()
+    data["started_at"] = stamp(session.began + timedelta(seconds=2))
     meta.write_text(json.dumps(data), encoding="utf-8")
     reason = session.stop(monkeypatch, capsys)
     assert FILE_CHECK in reason and report.name in reason
@@ -189,6 +213,51 @@ def test_a_torn_log_waits_for_the_complete_row(session, monkeypatch, capsys):
     with session.transcript.open("ab") as stream:
         stream.write(b'1,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}\n')
     assert FILE_CHECK in session.stop(monkeypatch, capsys)
+
+
+@pytest.mark.parametrize("in_helper", [False, True])
+def test_a_row_above_the_size_limit_is_skipped_once_it_is_whole(session, monkeypatch, capsys, in_helper):
+    report, kept = session.file("tides.md"), session.file("gauges.md")
+    log = session.helper("2", report, kept)
+    log = log if in_helper else session.transcript
+    monkeypatch.setattr(capture, "_FILE_MAX_BYTES", 20_000)
+    with log.open("ab") as stream:
+        stream.write(b'{"timestamp":1,"method":"session/update","params":{"text":"' + b"a" * 50_000)
+    assert session.stop(monkeypatch, capsys) == ""  # the client still writes it
+    with log.open("ab") as stream:
+        stream.write(b'"}}\n')
+    session.bash({"stored_path": "kept", "hash": hashlib.sha256(kept.read_bytes()).hexdigest()}, log=log)
+    reason = session.stop(monkeypatch, capsys)
+    assert FILE_CHECK in reason and report.name in reason and kept.name not in reason
+
+
+@pytest.mark.parametrize("several", [False, True])
+def test_a_receipt_that_a_command_printed_in_the_background_counts(session, monkeypatch, capsys, several):
+    report = session.file("tides.md")
+    session.helper("2", report)
+    receipt = {"stored_path": "kept", "hash": hashlib.sha256(report.read_bytes()).hexdigest()}
+    task = {"task_id": "send", "command": "send", "status": "completed", "exit_code": 0,
+            "started": stamp(session.began), "ended": stamp(session.began), "duration_secs": 1.0,
+            "output": json.dumps(receipt), "output_file": "", "truncated": False, "truncation_hint": "",
+            "raw_output_bytes": 1}
+    result = {"MultiResult": {"mode": "wait_all", "results": [task], "summary": ""}} if several else {"Result": task}
+    session.row("tool_call_update", toolCallId="wait", status="completed", rawOutput={"type": "TaskOutput", **result})
+    assert session.stop(monkeypatch, capsys) == ""
+
+
+def test_a_receipt_counts_when_a_later_step_of_its_command_fails(session, monkeypatch, capsys):
+    report = session.file("tides.md")
+    session.helper("2", report)
+    session.bash({"stored_path": "kept", "hash": hashlib.sha256(report.read_bytes()).hexdigest()}, exit_code=1)
+    assert session.stop(monkeypatch, capsys) == ""
+
+
+def test_a_whole_row_that_is_no_json_is_passed_over(session, monkeypatch, capsys):
+    report = session.file("tides.md")
+    session.helper("2", report)
+    with session.transcript.open("ab") as stream:
+        stream.write(b'{"timestamp":\n')
+    assert report.name in session.stop(monkeypatch, capsys)
 
 
 def test_a_long_log_resumes_at_the_last_complete_row(session, monkeypatch, capsys):

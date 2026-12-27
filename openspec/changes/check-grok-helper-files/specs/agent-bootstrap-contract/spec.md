@@ -20,6 +20,11 @@ what to keep to the agent.
 - **WHEN** the root or a helper records a matching storage receipt
 - **THEN** the file check leaves that report out
 
+#### Scenario: A finished row cannot be read
+
+- **WHEN** a log holds a finished row that is above the size limit or is no JSON
+- **THEN** the check passes over that row and reads the rows after it
+
 #### Scenario: The Stop is already continuing the turn
 
 - **WHEN** the Stop marks a continuation of a held turn

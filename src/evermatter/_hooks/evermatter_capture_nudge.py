@@ -149,7 +149,7 @@ from datetime import datetime
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path, PureWindowsPath
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 from urllib.parse import quote
 
 #: When this process started, as near as every system tells: the processor time that it used so far lies before now.
@@ -1868,6 +1868,10 @@ def _temporary_folders() -> list[str]:
     return [os.path.realpath(each) for each in ("/tmp", os.environ.get("TMPDIR"), os.environ.get("TEMP")) if each]
 
 
+def _is_temporary(real: Path) -> bool:
+    return any(map(real.is_relative_to, _temporary_folders()))
+
+
 def _without_fences(text: str) -> str:
     """A Markdown text without its fenced code blocks: what stands there is shown.
 
@@ -2115,6 +2119,20 @@ class _FileCheck:
                     self.memory["tickets"].update(dict.fromkeys(_issued_tickets(block.get("content")), path))
                 self.memory["proofs"].update(dict.fromkeys(_proofs(block.get("content")), _row_time(row)))
 
+    def _finished_rows(self, log: BinaryIO, most: int) -> Iterator[dict]:
+        """Each row that the client has finished, from where `log` stands. A last one that it still writes ends them, and
+        `log` then stands past the row before it.
+
+        A row above `most` bytes and one that is no JSON are `{}`. To wait for one would silence the check for good.
+        """
+        while line := log.readline(most):
+            row = next(_rows([line]), {})
+            while line and not line.endswith(b"\n"):
+                self._tick()
+                line, row = log.readline(most), {}
+            if line:
+                yield row
+
     def _read_own(self) -> None:
         """Take in the documents that the conversation's own calls name, from a position of its own.
 
@@ -2199,7 +2217,7 @@ class _FileCheck:
 
     def _lies_apart(self, folder: str) -> bool:
         real = Path(os.path.realpath(folder))
-        return any(map(real.is_relative_to, _temporary_folders())) or self._is_apart(real)
+        return _is_temporary(real) or self._is_apart(real)
 
     def _list(self) -> None:
         """List the files that the reports name, then the files of their type beside those that a helper names."""
@@ -2701,8 +2719,7 @@ class _GrokFileCheck(_FileCheck):
             raise ValueError("unexpected Grok transcript path")
         if transcript.parents[2].name != "sessions":
             raise ValueError("unexpected Grok session directory")
-        self.info = self._json(transcript.with_name("summary.json"))["info"]
-        self.temp = Path(tempfile.gettempdir()).resolve()
+        self.summary = self._json(transcript.with_name("summary.json"))
         super().__init__(transcript, transcript.with_name("evermatter-files.json"))
 
     @staticmethod
@@ -2710,16 +2727,16 @@ class _GrokFileCheck(_FileCheck):
         return json.loads(_state_core().read_nudge_file(path, _REPORT_BYTES))
 
     def _session_start(self) -> float:
-        return _row_time({"timestamp": self.info["created_at"]})
+        return _row_time({"timestamp": self.summary["created_at"]})
 
     def _new_in_session(self, path: str, info: os.stat_result) -> bool:
         return 0 < self.began < _created(path, info)
 
     def _is_apart(self, real: Path) -> bool:
-        return real.is_relative_to(self.temp) or super()._is_apart(real)
+        return _is_temporary(real) or super()._is_apart(real)
 
     def _take_in(self, data: dict) -> bool:
-        complete = self._follow(self.transcript, self.info["cwd"])
+        complete = self._follow(self.transcript, self.summary["info"]["cwd"])
         return not complete or any(
             task.get("type") == "subagent" and task.get("status") == "running"
             for task in data.get("backgroundTasks") or ()
@@ -2750,7 +2767,7 @@ class _GrokFileCheck(_FileCheck):
                     report = self._json(output_path)
                     if report["schema_version"] != 1 or not isinstance(report["output"], str):
                         return False
-                    self._note_report([report["output"]], child_cwd, {"timestamp": self.info["created_at"]}, main=False)
+                    self._note_report([report["output"]], child_cwd, {"timestamp": self.summary["created_at"]}, main=False)
                     reports[child] = meta["completed_at"]
         return True
 
@@ -2770,23 +2787,20 @@ class _GrokFileCheck(_FileCheck):
         raise FileNotFoundError(child)
 
     def _read_updates(self, path: Path, cwd: str) -> bool:
-        """Checkpoint only complete rows. Any unread result might hold a receipt."""
+        """Note each finished row. False while the client writes one, because it can hold a receipt."""
         session, positions = path.parent.name, self.memory["read"]
         if not stat.S_ISREG(path.lstat().st_mode):
             return False
         with path.open("rb") as stream:
             if os.fstat(stream.fileno()).st_size < positions.get(session, 0):
                 return False
-            stream.seek(positions.get(session, 0))
-            while line := stream.readline(_FILE_MAX_BYTES):
-                if not line.endswith(b"\n"):
-                    return False
-                row = json.loads(line)
-                if row["method"] == "session/update":
+            at = stream.seek(positions.get(session, 0))
+            for row in self._finished_rows(stream, _FILE_MAX_BYTES):
+                if row and row["method"] == "session/update":
                     self._read_tool(row["params"]["update"], session, cwd, row["timestamp"])
-                positions[session] = stream.tell()
+                at = positions[session] = stream.tell()
                 self._tick()
-        return True
+            return stream.tell() == at
 
     def _read_tool(self, update: dict, session: str, cwd: str, timestamp: int) -> None:
         if update["sessionUpdate"] not in ("tool_call", "tool_call_update"):
@@ -2809,8 +2823,11 @@ class _GrokFileCheck(_FileCheck):
             result = output["output"].get("OkayOutput")
             if path:
                 self.memory["tickets"].update(dict.fromkeys(_issued_tickets(result), path))
-        elif output.get("type") == "Bash" and output.get("exit_code") == 0:
+        elif output.get("type") == "Bash":  # a receipt counts, whatever failed after it
             result = output.get("output_for_prompt")
+        elif output.get("type") == "TaskOutput":  # what commands in the background printed
+            tasks = (output.get("Result"), *(output.get("MultiResult") or {}).get("results", ()))
+            result = [task["output"] for task in tasks if task]
         else:
             return
         # The persisted timestamp has whole seconds, so a save later in that second still counts.
@@ -2818,7 +2835,8 @@ class _GrokFileCheck(_FileCheck):
 
 
 def _row_time(row: dict) -> float:
-    return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+    # Before Python 3.11 a time with a `Z` or with more digits than microseconds is refused. Grok writes nanoseconds.
+    return datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", row["timestamp"]).replace("Z", "+00:00")).timestamp()
 
 
 def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, joins: bool = False) -> str:
@@ -2863,7 +2881,8 @@ def _continue_turn(reason: str, transcript: str | None, *, file_check: bool = Fa
 
     Claude Code shows a block as a problem with the hook, and `additionalContext` as plain
     feedback. An older client may ignore the second without a sign, so an unknown version blocks.
-    Antigravity continues on `{"decision": "continue"}`. Grok Build uses feedback for file reminders.
+    Antigravity continues on `{"decision": "continue"}`. Grok Build shows a block as a stop that a hook blocked, so
+    a file reminder goes as feedback there. It cuts both texts at the same length.
     """
     global _replied
     _replied = True

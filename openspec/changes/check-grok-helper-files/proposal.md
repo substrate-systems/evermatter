@@ -11,6 +11,7 @@ the agent saves its conclusions.
 - Run at `balanced` and `maximal`, and join an existing reminder when one is due.
 - Use the existing Stop registration, bounded file check, receipt rules and
   private list. The check reads local session records and sends only names.
+- Announce the check to users once a run on a real client has shown it.
 
 ## Impact
 
