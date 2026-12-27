@@ -1,0 +1,7 @@
+cd "$W"
+bash scripts/ci-install-restic.sh; export PATH="$RUNNER_TEMP/restic:$PATH"
+git fetch -q --depth 1 origin tag v0.167.0 || echo "tag not fetched"
+export EVERMATTER_DISABLE_WARMUP=1 EVERMATTER_DISABLE_EMBEDDINGS=1 EVERMATTER_DISABLE_MEDIA_EXTRACTION=1 EVERMATTER_DISABLE_CLIP=1
+timeout -s INT 120m python -m pytest -v -n 4 --dist worksteal --timeout 900 --basetemp /tmp/nv tests/test_cell_backup.py tests/test_cell_init.py tests/test_cell_store.py tests/test_cell_store_backup.py tests/test_cell_store_collections.py tests/test_cell_store_held_rows.py tests/test_cell_store_interrupted.py tests/test_cell_store_protocol.py tests/test_foreground_priority.py tests/test_init.py tests/test_init_root.py tests/test_media_deletion_propagation.py tests/test_memory_refs.py tests/test_records_retraction.py tests/test_scaffold_no_leak.py tests/test_service_manager.py tests/test_source_erasure_policy.py tests/test_store_mode_rehearsal_preflight.py tests/test_unattended_install.py tests/test_unattended_recovery.py tests/test_vault_backup.py tests/test_vault_store_default_migration.py tests/test_vault_store_embeddings.py tests/test_vault_store_marker.py tests/test_vault_store_migration.py tests/test_vault_store_projector.py  > $T/run.log 2>&1; R=$?
+echo "passed so far $(grep -c ' PASSED ' $T/run.log), collected: $(grep -m1 -oE '[0-9]+ workers \[[0-9]+ items\]' $T/run.log)"
+grep -E '^FAILED|^ERROR|^E  .*(Error|Refus|assert)|= .*(passed|failed)' $T/run.log | cut -c1-300 | tail -50; exit $R
