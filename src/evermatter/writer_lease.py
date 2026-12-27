@@ -7474,21 +7474,26 @@ class LeaseManager:
         finally:
             self._lock.release()
 
-    def door_lease(self, slots: int):
+    def door_lease(self, slots: int, *, wait_seconds: float | None = None):
         """A read door's lease on the served store (``read_gate``): ``slots`` windows that expire no later than
-        this grant stays fresh. None while no admitted store is served or no grant is fresh. The control socket's
-        handler reports the door's oldest window on it and ends it when that socket ends."""
+        this grant stays fresh. None while no admitted store is served or no grant is fresh, and when the
+        manager is still busy after ``wait_seconds``. The control socket's handler reports the door's oldest
+        window on it and ends it when that socket ends."""
         from .collection_store import reader_gate
 
         runtime = self._collection_store
         if runtime is None:
             return None
-        with self._lock:
+        if not self._lock.acquire(timeout=-1 if wait_seconds is None else max(0.0, wait_seconds)):
+            return None
+        try:
             served = runtime.door_state()
             if served is None or self.config.enabled and not self._grant_fresh():
                 return None
             granted = self._granted_monotonic if self.config.enabled else time.monotonic()
             expires = granted + self.config.ttl_seconds - self._renew_interval_seconds()
+        finally:
+            self._lock.release()
         return reader_gate.gate_for(runtime.path).lease(
             read_gate.Lease(slots, expires, served[2]), runtime.path)
 

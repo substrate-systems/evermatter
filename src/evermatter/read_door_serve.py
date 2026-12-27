@@ -177,7 +177,7 @@ def _serve_leased(attempt: read_door.Attempt, command: Any, root: Path, argument
                   origin: Any) -> dict[str, Any]:
     from . import writer_lease
 
-    granted = writer_lease.get_manager().door_lease(1)
+    granted = writer_lease.get_manager().door_lease(1, wait_seconds=attempt.remaining_ms() / 1000)
     if granted is None:
         raise Pass("no_lease")
     try:

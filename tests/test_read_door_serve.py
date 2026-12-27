@@ -549,7 +549,8 @@ def test_a_read_inside_a_cells_worker_runs_ahead_of_its_bulk_work(ask, vault, mo
     use bulk work."""
     lease = DOOR.link.lease
     granted = SimpleNamespace(lease=lease, report=lambda _now: None, end=lambda: None)
-    monkeypatch.setattr(writer_lease, "get_manager", lambda: SimpleNamespace(door_lease=lambda _seconds: granted))
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: SimpleNamespace(
+        door_lease=lambda _slots, *, wait_seconds: granted if 0 < wait_seconds < 60 else None))
     monkeypatch.setattr(read_engine_client, "open_store", lambda: None)
     pinned, bulk_runs = [], []
     look = lambda _root: pinned.append(state_paths.request_memo_scope() is not None)  # noqa: E731
