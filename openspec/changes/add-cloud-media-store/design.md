@@ -280,7 +280,7 @@ The same provider holds backups and media. A second copy at another provider was
 - a provider incident;
 - a paying tenant asks for it.
 
-*Amendment, 2026-12-27.* `copy-cloud-originals-to-a-second-account` adds a second copy at the same provider, in another account. It costs storage only. Eviction then waits for that copy. A copy at another provider stays rejected on the terms above.
+*Amendment, 2026-12-27.* `lock-cloud-originals-against-deletion` puts a compliance lock on this bucket and keeps it ahead, as the backup bucket has. It replaces "No object lock is set" above. A released version is deleted after the media grace and the end of its lock, so cell deletion still completes. The bucket stays in the founder account, and a copy at another provider stays rejected on the terms above.
 
 ### D8. Data paths
 
