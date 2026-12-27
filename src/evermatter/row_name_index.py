@@ -10,7 +10,7 @@ import threading
 import unicodedata
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 from . import bm25, foreground_priority, row_names, state_paths, structured_collections
@@ -117,6 +117,23 @@ def _mark(root: Path, error: Exception) -> bool:
     return True
 
 
+def _objects(db: sqlite3.Connection) -> frozenset[tuple[str, str]]:
+    return frozenset(db.execute("SELECT type, name FROM sqlite_schema"))
+
+
+@lru_cache(maxsize=1)
+def _schema_objects() -> frozenset[tuple[str, str]]:
+    with closing(sqlite3.connect(":memory:")) as db:
+        for statement in _SCHEMA:
+            db.execute(statement)
+        return _objects(db)
+
+
+def _readable(db: sqlite3.Connection) -> bool:
+    """Whether the file is of this version and holds every table, index and trigger of it."""
+    return db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION and _schema_objects() <= _objects(db)
+
+
 @contextmanager
 def _writer(root):
     state_paths.ensure_vault_state_dir(root)
@@ -125,7 +142,7 @@ def _writer(root):
     with closing(sqlite3.connect(sidecar_path(root), isolation_level=None, timeout=shared.BUSY_TIMEOUT_SECONDS)) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
-        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        if not _readable(db):
             with shared._writing(db):
                 db.execute("DROP TABLE IF EXISTS names")
                 db.execute("DROP TABLE IF EXISTS counts")
@@ -136,7 +153,7 @@ def _writer(root):
         yield db
 
 
-def _visit(root, store, db, now, before, stops):
+def _visit(root, store, db, stops, now, before):
     cid = now.collection
     changed = None if before is None or before.uncovered else shared._changed(store, before.state, now)
     if changed == []:
@@ -189,8 +206,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
                     continue
                 shared._go_on(root)
                 try:
-                    with shared._writing(db):
-                        _visit(root, store, db, now, before, stops)
+                    shared.visit_settled(store, db, now, before, partial(_visit, root, store, db, stops))
                 except (structured_collections.CollectionError, typed_storage.TypedStorageError, ValueError):
                     log.warning("could not read a collection for row names", exc_info=True)
                     with shared._writing(db):
@@ -239,7 +255,7 @@ def snapshot(root: Path, store: sqlite3.Connection):
             try:
                 db = sqlite3.connect(f"{sidecar_path(root).as_uri()}?mode=ro", uri=True, timeout=0, isolation_level=None)
                 db.execute("BEGIN")
-                if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
+                if _readable(db):
                     held = shared._held(db)
             except sqlite3.Error as error:
                 _mark(root, error)

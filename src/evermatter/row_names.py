@@ -241,15 +241,63 @@ def _stretch(source: int, text: str, pieces: list[_Piece], first: int, last: int
     return Stretch(source, start, end, raw, real, weak, real > 1 or weak or alone)
 
 
+def stands(text: str, start: int, end: int, spelling: str, same: Callable[[str], str] = str) -> bool:
+    """Whether `spelling` is written at this stretch of `text`, with the signs around it that its key leaves out."""
+    name, written = same(spelling), same(text[start:end])
+    before, after = same(text[max(0, start - MAX_CHARS):start]), same(text[end:end + MAX_CHARS])
+    at = name.find(written)
+    while at >= 0:
+        if before.endswith(name[:at]) and after.startswith(name[at + len(written):]):
+            return True
+        at = name.find(written, at + 1)
+    return False
+
+
+def _under(spelling: str, key: str, *, article: bool) -> str:
+    """The part of a stored spelling that this key stands for: all of it, or what follows its article."""
+    while spelling and keys(spelling, ())[:1] != (key,):
+        spelling = spelling.partition(" ")[2] if article else ""
+    return spelling
+
+
+def meant(text: str, span: Stretch, key: str, spellings: Collection[str], *, strong: bool) -> tuple[str, frozenset[str]]:
+    """The name that the turn writes at this stretch, and the stored spellings of its key that it means.
+
+    Names that differ only in their signs share a key. Those written in the turn are meant, and at one place the longest
+    of them. Without such a one a strong name means every spelling, and a weak one means none. A strong name is read
+    without its case, accents and apostrophes, and the turn may leave the title's article out.
+    """
+    same = fold if strong else str
+    named = {spelling: _under(spelling, key, article=strong) for spelling in sorted(spellings)}
+    written = {spelling: name for spelling, name in named.items()
+               if name and stands(text, span.start, span.end, name, same)}
+    if not written:
+        return span.text, frozenset(spellings if strong else ())
+    longest = max(len(same(name)) for name in written.values())
+    written = {spelling: name for spelling, name in written.items() if len(same(name)) == longest}
+    name = next(iter(written.values()))
+    return span.text if same(span.text) == same(name) else name, frozenset(written)
+
+
 @dataclass(frozen=True)
 class Group:
-    field: str
-    key: str
-    text: str
-    count: int
-    weak: bool
-    counted: bool
+    """One name of the turn in one collection."""
 
-    def holds(self, value, stops):
-        return (not self.counted and isinstance(value, str) and self.key in keys(value, stops)
-                and (not self.weak or value == self.text))
+    key: str
+    #: The name as the turn writes it.
+    text: str
+    #: The fields that hold it, and those of them whose rows are shown. A part of the key that many rows share shows none.
+    fields: tuple[str, ...]
+    shown: tuple[str, ...]
+    #: The stored spellings that the turn means.
+    spellings: frozenset[str]
+    #: The distinct rows that hold one of these spellings in one of these fields.
+    count: int
+
+    def held_in(self, record) -> tuple[str, ...]:
+        """The fields through which a row with these current values is shown."""
+        return tuple(name for name in self.shown if isinstance(record.get(name), str) and record[name] in self.spellings)
+
+    def covers(self, other: Group) -> bool:
+        """Whether each row of `other` is one of this name too, as for a title without its article."""
+        return self.spellings >= other.spellings and set(self.fields) >= set(other.fields)

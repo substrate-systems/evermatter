@@ -12,6 +12,8 @@
 - [x] 2.4 Let the Rust engine form the same keys and hand over as design 6 says. Test each case through both engines.
 - [x] 2.5 Test that a restricted caller's replies do not change.
 - [x] 2.6 Let the Rust engine answer a title lookup of the unrestricted owner as design 6 says. Compare both engines in every state of the index.
+- [ ] 2.7 Decide by 7 January what a name in a language without capital letters needs, from a count on real messages of that kind. Two cases are known. A short name such as "京都" is found inside "東京都", because text without spaces has no word boundary and no capital to test. "東京都" and "東京 京都" share a key, because the key joins character pairs with the same space as words. Recall tells them apart by their spelling, and the title lookup lists both. A mark for the end of such a run changes stored keys, so it needs a new version of the key rule.
+- [ ] 2.8 Let the title lookup skip the search for other spellings when the exact matches already fill the page.
 
 ## 3. Proof
 

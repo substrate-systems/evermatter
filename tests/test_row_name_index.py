@@ -9,8 +9,8 @@ from test_record_word_index import FIELDS, SPEC, change, declare, fill, key_of, 
 from test_record_word_index import world as world
 from test_record_words import manifest
 
+from evermatter import record_word_index, row_names
 from evermatter import row_name_index as index
-from evermatter import row_names
 from evermatter.collection_store import tokens
 from evermatter.vault_store import sidecar_registry, store_guard
 
@@ -78,6 +78,28 @@ def test_new_fields_and_rules_apply_without_a_row_change(world, monkeypatch):
     monkeypatch.setattr(row_names, "stopwords", lambda root: frozenset({"xylo"}))
     assert index.run_pass(world.root)
     assert counts(world, "blue dawn") == {"title": 1}
+
+
+def test_a_change_during_a_pass_leaves_no_state_with_other_names(world, monkeypatch, tmp_path):
+    books = declare(world, "books")
+    fill(world, books, [{"title": "Volume", "code": 1, "note": "Lantern"}])
+    kept = tmp_path / "earlier.sqlite"
+    with closing(sqlite3.connect(kept)) as copy:
+        world.store.connection.backup(copy)
+    only, batches = key_of(world, "Volume", books), record_word_index._batches
+
+    def late(*args):
+        monkeypatch.setattr(record_word_index, "_batches", batches)
+        change(world, books, only, note="Quill")
+        return batches(*args)
+
+    monkeypatch.setattr(record_word_index, "_batches", late)
+    assert index.run_pass(world.root)
+    assert counts(world, "quill") == {"note": 1} and not counts(world, "lantern")
+    with index.snapshot(world.root, world.store.connection) as read:
+        assert read.current == {books}
+    with closing(sqlite3.connect(kept)) as earlier, index.snapshot(world.root, earlier) as read:
+        assert read.behind == {books}, "the index vouches for a state whose name it does not hold"
 
 
 def test_a_restored_store_and_a_collection_that_fits_again(world, monkeypatch, tmp_path):

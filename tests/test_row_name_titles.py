@@ -111,6 +111,21 @@ def test_a_damaged_index_that_takes_no_mark_is_not_read_again_here(books):
         assert "may still be stored" in lookup(books, title="gannet")["summary"]
 
 
+@pytest.mark.parametrize("part", ["TABLE counts", "INDEX by_spelling", "TRIGGER added"])
+def test_an_index_that_lacks_a_part_is_behind_until_one_pass_builds_it_again(books, monkeypatch, part):
+    add(books, CID, "Second", "The Lantern's Hour")
+    assert row_name_index.run_pass(books.root)
+    with closing(sqlite3.connect(row_name_index.sidecar_path(books.root))) as index:
+        index.execute(f"DROP {part}")
+    asked = []
+    monkeypatch.setattr(row_name_index, "request_pass", asked.append)
+    missed = lookup(books, title="lanterns hour")
+    assert not missed["matches"] and "may still be stored" in missed["summary"] and asked
+    assert row_name_index.run_pass(books.root)
+    found = lookup(books, title="lanterns hour")
+    assert found["coverage"] == "complete" and [row["title"] for row in found["matches"]] == ["The Lantern's Hour"]
+
+
 def test_a_recall_that_meets_the_damage_asks_for_a_new_index(books, monkeypatch):
     add(books, CID, "Second", "The Quiet Lantern Hour")
     assert row_name_index.run_pass(books.root)

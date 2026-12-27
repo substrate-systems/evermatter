@@ -9,6 +9,7 @@ more than each bound of the rules, and says which collections it could not vouch
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import sqlite3
@@ -180,16 +181,17 @@ def _held(index: sqlite3.Connection) -> dict[str, _Held]:
 # ------------------------------------------------------------------ the store
 
 
-def _standing(store: sqlite3.Connection) -> tuple[list[State], list[str]]:
-    """The state of every Records collection that the store holds, and the ids of its derived ones.
+def _standing(store: sqlite3.Connection, collection: str | None = None) -> tuple[list[State], list[str]]:
+    """The state of every Records collection that the store holds, or of one, and the ids of its derived ones.
 
     The rows of a derived collection live in a file of their own, which this index does not read.
     """
+    only, one = ("", ()) if collection is None else ("AND c.collection_id=? ", (collection,))
     rows = store.execute(
         "SELECT c.derived, c.collection_id, coalesce((SELECT value FROM store_meta WHERE key=?), ''), c.generation, "
         "c.audit_head, (SELECT coalesce(max(t.txn_id), 0) FROM txns t WHERE t.collection_id=c.collection_id), "
-        "c.manifest_version FROM collections c WHERE c.type_name=? ORDER BY c.collection_id",
-        (schema.META_INSTANCE_ID, collection_profiles.RECORDS_PROFILE.name)).fetchall()
+        f"c.manifest_version FROM collections c WHERE c.type_name=? {only}ORDER BY c.collection_id",  # noqa: S608
+        (schema.META_INSTANCE_ID, collection_profiles.RECORDS_PROFILE.name, *one)).fetchall()
     return [State(*state) for derived, *state in rows if not derived], [row[1] for row in rows if row[0]]
 
 
@@ -245,8 +247,8 @@ def _fields(store: sqlite3.Connection, root: Path, now: State) -> list[tuple[str
 def _batches(store: sqlite3.Connection, collection: str, changed: list[int] | None) -> Iterator[tuple[list[int], list[dict[str, Any]]]]:
     """The ids asked for and their current rows: the `changed` rows, or every row of the collection.
 
-    A batch is a read of its own, so a long pass pins no snapshot of the store. A row that a later commit changes in
-    between belongs to a transaction after the state that this pass records, so the next pass reads it again.
+    A batch is a read of its own, so a long pass pins no snapshot of the store. `visit_settled` reads the rows again that
+    a commit changed in between.
     """
     if changed is not None:
         for at in range(0, len(changed), BATCH_ROWS):
@@ -297,7 +299,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
                     continue
                 _go_on(root)
                 try:
-                    _visit(store, index, root, now, before)
+                    visit_settled(store, index, now, before, functools.partial(_visit, store, index, root))
                 except (structured_collections.CollectionError, typed_storage.TypedStorageError):
                     # One collection that cannot be read stays behind; it must not keep the others from the index.
                     log.warning("a Records collection could not be read into the word index", exc_info=True)
@@ -331,8 +333,26 @@ def write_state(index: sqlite3.Connection, now: State, uncovered: str | None) ->
             (uncovered, *now)).fetchone()[0]
 
 
+def visit_settled(store: sqlite3.Connection, index: sqlite3.Connection, now: State, before: _Held | None,
+                  visit: Callable[[State, _Held | None], None]) -> None:
+    """Read one collection into the index in one commit, and again while the store has moved on from the state read.
+
+    A batch can hold a row that a commit changed after `now` was read. Recorded as `now`, the old value would be missing
+    for a reader that stands at `now`, and for good in a store that is restored to it. The state never comes back to one
+    that it has left, so rows read between two equal states are the rows of that state.
+    """
+    with _writing(index):
+        visit(now, before)
+        while (later := _standing(store, now.collection)[0]) != [now._replace(rules=RULES)]:
+            if not later:
+                # The collection left the store. The commit that took it away asks for the next pass.
+                raise foreground_priority.BulkCancelled
+            before, now = _held(index)[now.collection], later[0]._replace(rules=now.rules)
+            visit(now, before)
+
+
 def _visit(store: sqlite3.Connection, index: sqlite3.Connection, root: Path, now: State, before: _Held | None) -> None:
-    """Read one collection into the index and record `now` as the state that was read, in one commit."""
+    """Read the rows of one collection that changed since `before`, and record `now` as the state that was read."""
     changed = None if before is None or before.uncovered else _changed(store, before.state, now)
     fields, uncovered = [], None
     if changed != []:
@@ -340,20 +360,19 @@ def _visit(store: sqlite3.Connection, index: sqlite3.Connection, root: Path, now
         rows = store.execute("SELECT count(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
                              (now.collection, COLLECTION_ROWS + 1)).fetchone()[0]
         uncovered = NO_FIELD if not fields else TOO_MANY_ROWS if rows > COLLECTION_ROWS else None
-    with _writing(index):
-        number = write_state(index, now, uncovered)
-        if uncovered or changed is None:
-            _drop(index, number * _ROWS, _ROWS)
-        if uncovered:
-            return
-        for ids, rows in _batches(store, now.collection, changed):
-            _go_on(root)
-            for row_id in ids:
-                _drop(index, number * _ROWS + row_id)
-            index.executemany(
-                "INSERT INTO entries (rowid, stems, runs, kind, changed) VALUES (?,?,?,?,?)",
-                [((number * _ROWS + row["row_id"]) * _POSITIONS + position, *_written(value), row["updated_txn"])
-                 for row in rows for position, value in _values(fields, json.loads(row["values_json"]))])
+    number = write_state(index, now, uncovered)
+    if uncovered or changed is None:
+        _drop(index, number * _ROWS, _ROWS)
+    if uncovered:
+        return
+    for ids, rows in _batches(store, now.collection, changed):
+        _go_on(root)
+        for row_id in ids:
+            _drop(index, number * _ROWS + row_id)
+        index.executemany(
+            "INSERT INTO entries (rowid, stems, runs, kind, changed) VALUES (?,?,?,?,?)",
+            [((number * _ROWS + row["row_id"]) * _POSITIONS + position, *_written(value), row["updated_txn"])
+             for row in rows for position, value in _values(fields, json.loads(row["values_json"]))])
 
 
 def _forget(index: sqlite3.Connection, gone: _Held) -> None:

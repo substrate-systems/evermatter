@@ -308,10 +308,22 @@ fn pieces(text: &str, left: &mut usize) -> Result<(Vec<Piece>, bool), Reason> {
     Ok((found, false))
 }
 
+/// `row_names.stands`: whether `spelling` is written at this stretch of `text`, with the signs around it that its key
+/// leaves out.
+fn stands(text: &str, start: usize, end: usize, spelling: &str) -> bool {
+    let raw = &text[start..end];
+    spelling
+        .match_indices(raw)
+        .any(|(at, _)| text[..start].ends_with(&spelling[..at]) && text[end..].starts_with(&spelling[at + raw.len()..]))
+}
+
 /// The walk over the messages of one recall (`row_names.held_stretches`), up to the first name that Python must read.
 struct Walk<'a> {
     next: CachedStatement<'a>,
+    /// The collections and fields that hold a name.
     held: CachedStatement<'a>,
+    /// The stored spellings of a name in one of them, one after the other.
+    spelling: CachedStatement<'a>,
     /// The first key of the index that is not before a key that was asked for.
     nearest: HashMap<String, String>,
 }
@@ -320,10 +332,9 @@ impl<'a> Walk<'a> {
     fn new(db: &'a Connection) -> rusqlite::Result<Walk<'a>> {
         Ok(Walk {
             next: db.prepare_cached("SELECT key FROM counts WHERE key>=? ORDER BY key LIMIT 1")?,
-            held: db.prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM counts WHERE key=?1 AND (n<=?2 OR flags<>0)),
-                 EXISTS(SELECT 1 FROM counts c JOIN names n USING(key,collection,field)
-                        WHERE c.key=?1 AND (c.n<=?2 OR c.flags<>0) AND n.spelling=?3)",
+            held: db.prepare_cached("SELECT collection,field FROM counts WHERE key=? AND (n<=? OR flags<>0)")?,
+            spelling: db.prepare_cached(
+                "SELECT spelling FROM names WHERE key=? AND collection=? AND field=? AND spelling>? ORDER BY spelling LIMIT 1",
             )?,
             nearest: HashMap::new(),
         })
@@ -337,13 +348,26 @@ impl<'a> Walk<'a> {
         Ok(&self.nearest[key])
     }
 
-    /// Whether the index holds a name by this key, and whether it holds it in this very spelling.
-    fn name(&mut self, key: &str, raw: &str) -> rusqlite::Result<(bool, bool)> {
+    /// Whether the index holds a name by this key, and whether the text writes a stored spelling of it at this stretch.
+    fn name(&mut self, key: &str, text: &str, start: usize, end: usize) -> rusqlite::Result<(bool, bool)> {
         let number = |c: char| c == ' ' || c.general_category() == GeneralCategory::DecimalNumber;
         if key.chars().all(number) || self.first_from(key)? != key {
             return Ok((false, false));
         }
-        self.held.query_row(params![key, MAX_ROWS, raw], |row| Ok((row.get(0)?, row.get(1)?)))
+        let held: Vec<(String, String)> =
+            self.held.query_map(params![key, MAX_ROWS], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+        for (collection, field) in &held {
+            let mut last = String::new();
+            while let Some(found) =
+                self.spelling.query_row([key, collection, field, &last], |row| row.get(0)).optional()?
+            {
+                last = found;
+                if stands(text, start, end, &last) {
+                    return Ok((true, true));
+                }
+            }
+        }
+        Ok((!held.is_empty(), false))
     }
 }
 
@@ -419,7 +443,10 @@ fn check(
                 let mut weight = 0;
                 for (end, key) in shorter.into_iter().chain([(part.end, key.clone().unwrap_or_default())]) {
                     let raw = &text[first.start..end];
-                    let (held, exact) = if key.is_empty() { (false, false) } else { walk.name(&key, raw).map_err(fail)? };
+                    let (held, exact) = match key.is_empty() {
+                        true => (false, false),
+                        false => walk.name(&key, text, first.start, end).map_err(fail)?,
+                    };
                     weight = usize::from(counts && (part.run || !stops.contains(&fold_name(&text[part.start..end])?)));
                     if held {
                         let alone = i == 0 && j + 1 == parts.len() && !seen.cut;
@@ -453,6 +480,16 @@ mod tests {
             serde_json::from_str(include_str!("../../../../tests/fixtures/row_names.json")).unwrap();
         for (text, stops, expected) in cases {
             assert_eq!(keys(&text, &stops.into_iter().collect()).unwrap(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn both_engines_read_the_same_spelling_in_a_turn() {
+        let cases: Vec<(String, String, String, bool)> =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/row_name_spellings.json")).unwrap();
+        for (turn, piece, spelling, expected) in cases {
+            let at = turn.find(&piece).unwrap();
+            assert_eq!(stands(&turn, at, at + piece.len(), &spelling), expected, "{turn} {spelling}");
         }
     }
 
@@ -564,8 +601,10 @@ mod tests {
             "CREATE TABLE counts(key, collection, field, flags, n);
              CREATE TABLE names(key, collection, field, spelling);
              INSERT INTO counts VALUES ('quillmere','c','label',0,1),('silver lake city','c','city',0,40),
-                 ('north quay inn','c','place',1,12),('lanterns hour','c','label',0,1),('青空 空文 文庫','c','label',0,1);
-             INSERT INTO names VALUES ('quillmere','c','label','Quillmere'),('青空 空文 文庫','c','label','青空文庫');"
+                 ('north quay inn','c','place',1,12),('lanterns hour','c','label',0,1),('青空 空文 文庫','c','label',0,1),
+                 ('v','c','label',0,2);
+             INSERT INTO names VALUES ('quillmere','c','label','Quillmere'),('青空 空文 文庫','c','label','青空文庫'),
+                 ('v','c','label','V#'),('v','c','label','V++');"
         ).unwrap();
         let check = |texts: &[&str]| {
             let until = Instant::now() + Duration::from_secs(60);
@@ -578,6 +617,7 @@ mod tests {
             "what about Quillmere’s?",
             "the lanterns hour",
             "青空文庫です",
+            "please explain V++",
         ] {
             assert_eq!(check(&["", turn]), Err(Reason::NotPorted), "{turn}");
         }
@@ -588,15 +628,19 @@ mod tests {
         for turn in ["quillmere?", "QUILLMERE", "what about QUILLMERE?"] {
             assert_eq!(check(&[turn]), Ok(Some(turn.trim_end_matches('?').rsplit(' ').next().unwrap().to_owned())));
         }
+        assert_eq!(check(&["please explain V"]), Ok(Some("V".to_owned())));
         assert_eq!(check(&["Silver Lake City"]), Ok(None));
         assert_eq!(check(&["the hour and the lanterns"]), Ok(None));
     }
 
-    /// Each stretch of `texts` keyed by itself: its key, its spelling, its real words, whether a weak name may stand
-    /// there, and whether it is all of its text. The walk must find the same names with fewer questions.
-    fn every_stretch(texts: &[&str], stops: &HashSet<String>) -> Vec<(String, String, usize, bool, bool)> {
+    /// A text, and the two ends of a stretch of it.
+    type Place<'t> = (&'t str, usize, usize);
+
+    /// Each stretch of `texts` keyed by itself: its key, its place, its real words, whether a weak name may stand there,
+    /// and whether it is all of its text. The walk must find the same names with fewer questions.
+    fn every_stretch<'t>(texts: &[&'t str], stops: &HashSet<String>) -> Vec<(String, Place<'t>, usize, bool, bool)> {
         let mut all = Vec::new();
-        for text in texts {
+        for &text in texts {
             let (parts, _) = pieces(text, &mut 9999).unwrap();
             for (i, first) in parts.iter().enumerate() {
                 let start = first.start;
@@ -623,7 +667,7 @@ mod tests {
                         let alone = i == 0 && j + 1 == parts.len();
                         let capital = raw.to_lowercase() == raw.to_uppercase()
                             || raw.chars().any(char::is_uppercase) && (!initial || alone);
-                        all.push((key, raw.to_owned(), real + weight, capital, alone));
+                        all.push((key, (text, start, end), real + weight, capital, alone));
                     }
                     real += weight;
                 }
@@ -672,16 +716,17 @@ mod tests {
             });
             let texts = texts.each_ref().map(String::as_str);
             let all = every_stretch(&texts, &stops);
-            for (key, spelling, ..) in &all {
+            for (key, (text, start, end), ..) in &all {
+                let spelling = &text[*start..*end];
                 db.execute("UPDATE counts SET key=?", [key]).unwrap();
-                db.execute("UPDATE names SET key=?, spelling=?", [key, spelling]).unwrap();
+                db.execute("UPDATE names SET key=?, spelling=?", [key.as_str(), spelling]).unwrap();
                 let mut expected = Ok(None);
-                for (_, raw, real, capital, alone) in all.iter().filter(|(held, ..)| held == key) {
-                    if *real >= 2 || *capital && raw == spelling {
+                for (_, (text, start, end), real, capital, alone) in all.iter().filter(|(held, ..)| held == key) {
+                    if *real >= 2 || *capital && stands(text, *start, *end, spelling) {
                         expected = Err(Reason::NotPorted);
                         break;
                     }
-                    let likely = (*capital || *alone).then(|| raw.clone());
+                    let likely = (*capital || *alone).then(|| text[*start..*end].to_owned());
                     expected = expected.map(|weak: Option<String>| weak.or(likely));
                 }
                 let seen = check(&db, &texts, &stops, &control, Instant::now() + Duration::from_secs(60));

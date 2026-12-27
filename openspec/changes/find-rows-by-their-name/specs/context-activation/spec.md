@@ -29,6 +29,16 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 - **WHEN** a row is named "Dr. Quill's Clinic" and the turn is "when was I last at dr quills clinic"
 - **THEN** recall serves the row
 
+#### Scenario: Names that differ only in a sign
+
+- **WHEN** one row is titled "V" and another "V++", and the turn is "please explain V++"
+- **THEN** recall serves only the row titled "V++"
+
+#### Scenario: Two spellings in one turn
+
+- **WHEN** rows are titled "Résumé" and "Resume", and the turn is "compare Résumé and Resume"
+- **THEN** recall serves both rows, each counted under its own spelling
+
 #### Scenario: A row was renamed after the index read it
 
 - **WHEN** the current value of the row no longer holds the name
@@ -81,6 +91,11 @@ When only the tests of a weak name fail and a finished recall found nothing else
 
 A row found by its name SHALL come before rows that are only new, and after those of another collection that the turn named. Recall SHALL serve at most five rows for one name and three collections found by name, with the count and the `query_records` call for the rest. When a reply has no room for the rows, it SHALL keep the collection's title and that call before any lead that shares only words with the turn. That call SHALL be the next step unless a move that ranks above it applies.
 
+#### Scenario: Two fields hold the name
+
+- **WHEN** four rows hold the name in one field, four others in a second field, and one row in both
+- **THEN** the entry serves five rows and counts nine
+
 #### Scenario: Many rows share a name
 
 - **WHEN** 40 rows hold the name that the turn says
@@ -98,7 +113,7 @@ A row found by its name SHALL come before rows that are only new, and after thos
 
 ### Requirement: Recall says when names were not checked
 
-When the lookup of names was cut by time or left out, or its index has not read a commit yet, `limits` SHALL say that names in Records were not checked in full. For a collection that the index never covers, `limits` SHALL say so when recall found nothing. The reply SHALL then not say that memory holds nothing on the subject. A recall that ran out of time SHALL say that first.
+When the lookup of names was cut by time or left out, or its index has not read a commit yet, `limits` SHALL say that names in Records were not checked in full. For a collection that the index never covers, or whose rows are released one by one, `limits` SHALL say so when recall found nothing. The reply SHALL then not say that memory holds nothing on the subject. A recall that ran out of time SHALL say that first.
 
 #### Scenario: The index is behind
 
@@ -110,10 +125,20 @@ When the lookup of names was cut by time or left out, or its index has not read 
 - **WHEN** a recall ran out of time, found nothing, and did not check the names in full
 - **THEN** its first sentence says that the search did not finish, and `limits` names the unchecked names
 
+#### Scenario: A row was found before the time ended
+
+- **WHEN** a recall ran out of time after it found a row by its name
+- **THEN** the reply serves the row, and its first sentence says that the time ran out
+
 #### Scenario: The name stands in a long message
 
 - **WHEN** a turn has more than 512 words, or its lookup ran out of time, and a name was found before that
 - **THEN** recall serves the row, and `limits` says that names were not checked in full
+
+#### Scenario: The owner's own rule withholds one row
+
+- **WHEN** a policy withholds one row of a collection from the owner, and the turn is the name of that row, of another row of that collection, or of no row
+- **THEN** the reply serves no row by name, `limits` says that names were not checked in full, and it is the same in all three cases
 
 #### Scenario: One collection is kept in files
 
