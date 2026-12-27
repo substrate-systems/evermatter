@@ -207,14 +207,19 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
     assert cut["task_context"]["candidates"] and "omitted" in cut and "omitted" not in whole
     for reply in (cut, whole, saved):
         block = reply["unsettled_writes"]
+        assert block.get("state") != "unknown", block
         assert (block["kept"], block.get("failed", 0), block["coverage"]) == (4, int(failed), "partial")
         assert "batch" not in str(reply) and "earlier" not in reply["user_summary"]
         if reply is not cut:
             assert block["saves"] == [] and PAST in block["summary"]
             assert f"{4 + failed} earlier saves failed; " in block["summary"]
-    # One sentence stands for the words of both in the cut reply. The save over seven days old is in the block's number only.
-    assert cut["save_notice"].startswith(f"{3 + failed} saves failed in 7 days, ")
-    assert not {"saves", "summary"} & set(cut["unsettled_writes"])
+    if failed:
+        # The older receipt failed a moment ago, inside its window, so both notices keep their words in the cut reply.
+        assert cut["save_notice"].startswith("4 saves failed in the last 7 days; ") and cut["unsettled_writes"]["summary"]
+    else:
+        # One sentence stands for the words of both. The save over seven days old is in the block's number only.
+        assert cut["save_notice"].startswith("3 saves failed in 7 days, ")
+        assert not {"state", "saves", "summary"} & set(cut["unsettled_writes"])
     # The block counts a save over seven days old where its login has no retirement, and offers to dismiss it.
     assert GATHER in saved["unsettled_writes"]["summary"]
 
