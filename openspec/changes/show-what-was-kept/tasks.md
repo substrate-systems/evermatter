@@ -25,6 +25,13 @@
 - [x] 3.15 Limit an unreadable collection in files to its own rows, and follow the page of an unknown operation.
 - [x] 3.16 Read the log through the record of a change of layout, with a test on a real one.
 - [x] 3.17 Test that the log dates a row by the owner's day.
+- [x] 3.18 Read a kept file and its page as one save under the title of the page, and leave it out when either is withheld.
+- [x] 3.19 Decide a page whose bytes are gone, and a kept file without labels, by the rules that name the caller, with a test that a caller with limits gets the verdict of before.
+- [x] 3.20 Name a replaced Source without a certain successor, and a page that is gone or a file without labels under a rule for the caller, among what the list can miss.
+- [x] 3.21 Make a real save through the ordinary command for each operation that the table counts, moves or removes, and compare the list with a read, in memories kept in files and in the store. Take the operations from the table.
+- [x] 3.22 Test a store transaction of an unknown operation with an open and a closed row.
+- [x] 3.23 Accept a heading that names the whole vault path in the checks of the tool-selection benchmark.
+- [x] 3.24 Leave the log and its archives out of the largest files of the folder report, because their size tells of saves that are withheld.
 
 ## 4. Delivery
 

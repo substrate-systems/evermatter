@@ -11,6 +11,12 @@
 - **AND** the items name the note, the fact by its present words and its page, the file, and the row with its collection
 - **AND** the failed save stands in the count, and the next call names the queued-write review
 
+#### Scenario: A kept file and its page
+
+- **WHEN** a file was kept, which writes the file and a page that describes it, and the page was edited later that day
+- **THEN** the reply counts one file and shows it under the title of the page
+- **AND** it does not call the page uncertain
+
 #### Scenario: A failed save that was sent again
 
 - **WHEN** a save failed and the same call landed later, or a save landed and only its follow-up failed
@@ -102,7 +108,7 @@ The reply SHALL name unavailable history and withhold its count. A fixed `not_co
 
 - **WHEN** the operation lists saved things
 - **THEN** it says that it covers only what the caller may open
-- **AND** it names saves without readable log entries, raw-protected evidence, older imports without paths, waiting uploads, and waiting or failed saves from other sign-ins
+- **AND** it names saves without readable log entries, raw-protected evidence, older imports without paths, a replaced Source whose present version is not certain, a page that is gone or a kept file without labels if a rule for the caller could apply to it, waiting uploads, and waiting or failed saves from other sign-ins
 - **AND** it says if it uses UTC because no zone is set
 
 ### Requirement: Each logged operation counts as kept, changed or neither
@@ -113,6 +119,11 @@ One table beside the reader SHALL say whether an operation of the log counts as 
 
 - **WHEN** the log holds an entry with an unknown operation
 - **THEN** the reply counts one other change and does not list it as a save
+
+#### Scenario: An operation of the store that the table does not name
+
+- **WHEN** the store holds a transaction with an unknown operation
+- **THEN** the reply counts it as one other change only if the caller may open each row that it touched
 
 #### Scenario: A title that looks like a log entry
 
@@ -189,7 +200,32 @@ Only an unrestricted owner login SHALL receive the list. A refusal SHALL name th
 - **WHEN** a Source saved that day was replaced since by one that leaves something out
 - **THEN** the reply counts one thing, under the title of the Source that replaced it
 
+#### Scenario: A replaced Source without a certain successor
+
+- **WHEN** a Source saved that day was replaced, and the Source that replaced it is gone
+- **THEN** the reply neither names nor counts the save
+- **AND** it says that it can miss a replaced Source whose present version is not certain
+
 #### Scenario: A restricted login
 
 - **WHEN** a login with limited access asks for a day
 - **THEN** it is refused, and the refusal names the review of its own saves
+
+### Requirement: A kept file and a page that is gone are decided whole
+
+A kept file and the page that describes it SHALL be one save, and SHALL be withheld when a closed folder or a rule withholds either from this caller. A page whose bytes are gone, or a kept file without labels, SHALL be withheld when a rule that names this caller could apply to it. A rule that names only somebody else SHALL NOT change the owner's list. For a caller with limits, that decision SHALL stay closed.
+
+#### Scenario: A rule about somebody else
+
+- **WHEN** the only rule of the memory names another audience and needs the content of a page to decide it
+- **THEN** the owner's list is the one without that rule, with its removed pages, the pages that can no longer be found and the kept files
+
+#### Scenario: A page that is gone under a rule about the owner
+
+- **WHEN** a rule that names the owner needs the content of a page, and the page is gone
+- **THEN** the reply neither names nor counts the page
+
+#### Scenario: One half of a kept file is withheld
+
+- **WHEN** a rule or a closed folder withholds a kept file or the page that describes it
+- **THEN** the reply neither names nor counts the save

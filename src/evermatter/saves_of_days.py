@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import page_ids
+from . import originals, page_ids
 from .kbdir import Layout, managed_join, managed_relative
 
 KEPT, CHANGED, REMOVED, NEITHER = "kept", "changed", "removed", "neither"
@@ -200,6 +200,15 @@ def _entry_key(entry: Mapping[str, Any]) -> str:
     return key_of(entry["vault_path"]) if "vault_path" in entry else entry["path"]
 
 
+def _page_key(entry: Mapping[str, Any]) -> str:
+    """The key of what an entry saved. The entry of a kept file names the file, but later entries name its page."""
+    if entry["op"] != "preserve":
+        return _entry_key(entry)
+    if "vault_path" in entry:
+        return key_of(originals.sidecar_key(entry["vault_path"]))
+    return originals.sidecar_key(entry["path"]).removesuffix(".md")
+
+
 #: The two paths in the body of an entry that moves, trashes or recovers something, each written by `repr`.
 _REPR = r"""('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
 _BOTH_ENDS = re.compile(rf"\w+ (directory )?{_REPR} → {_REPR} via ")
@@ -291,6 +300,11 @@ class _Tracks:
         if how == RESTORED:
             new = _entry_key(entry)
         folder = ends[1] is not None or " kind=directory" in entry["body"]
+        if not folder and self.get(old) is None:
+            # An older kept Markdown file can have no page, so its own name moves.
+            page_old, page_new = (key_of(originals.sidecar_key(ast.literal_eval(end))) for end in (ends[2], ends[3]))
+            if (file := self.get(page_old)) is not None and file.is_file:
+                old, new = page_old, page_new
         for name in (old, *self.paths.headings(old[2:])):
             for key, below in self._below(name, folder=folder):
                 if name != old and not self._legacy_matches(old + below, name + below):
@@ -366,7 +380,7 @@ def read_log(vault_root: Path, days: Days, paths: Paths | None = None) -> LogRea
             if isinstance(chunk, str):
                 chunks.add(chunk)
         elif how in (KEPT, CHANGED) and (inside or entry["op"] == "add"):
-            page = tracks.at(_entry_key(entry))
+            page = tracks.at(_page_key(entry))
             page.is_page = True
             if inside:
                 # A revision of a Source logs `add` once more.

@@ -21,6 +21,7 @@ from . import (
     capabilities,
     originals,
     page_ids,
+    preserve,
     saves_of_days_rows,
     source_corrections,
     time_zone_setting,
@@ -28,6 +29,7 @@ from . import (
 )
 from .cli_ops import OpError
 from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
+from .held_fs import vault_name_key
 from .obsidian_links import link_label
 from .saves_of_days import (
     CHANGED,
@@ -57,7 +59,8 @@ _CHANGED_KINDS = (("page", "pages"), ("fact", "facts"), ("row", "rows"))  # nose
 _LOST_PAGE = "a page that can no longer be found"
 _NOT_COVERED = (
     "The list covers only what you may open. It can miss saves without a log entry or with an unreadable entry, evidence under raw protection, "
-    "older imports without file paths, waiting uploads, and waiting or failed saves from other sign-ins."
+    "older imports without file paths, a replaced Source whose present version is not certain, a page that is gone or a kept file without labels if a rule for you could apply to it, "
+    "waiting uploads, and waiting or failed saves from other sign-ins."
 )
 _UNCERTAIN = "The page is not certain."
 _STORE_READ_FAILURES = (CollectionStoreError, CollectionStoreUnavailable, sqlite3.Error)
@@ -198,6 +201,8 @@ class _Place(NamedTuple):
     #: The paths that this answer rests on. The caller may open each of them.
     asked: tuple[str, ...]
     uncertain: bool = False
+    #: Whether the page speaks for a Source that it replaced.
+    for_another: bool = False
 
 
 class _Pages:
@@ -205,6 +210,7 @@ class _Pages:
 
     Each path gets the release decision that a read of the page gets. A page that this withholds has no place here, so
     nothing that is counted or said can come from it. A page that is gone is decided by its last path alone.
+    A kept file and the page that describes it are one saved thing under the page's name, and need both decisions.
     """
 
     def __init__(self, root: Path, paths: Paths | None) -> None:
@@ -220,6 +226,7 @@ class _Pages:
         self._levels: dict[str, int] = {}
         self._whole: dict[str, bool] = {}
         self._places: dict[int, _Place | None] = {}
+        self._pairs: dict[tuple[str, bool], tuple[str, ...]] = {}
         self._read: dict[str, tuple[Mapping[str, Any], str]] = {}
         self._facts: dict[str, dict[str, str]] = {}
 
@@ -232,11 +239,69 @@ class _Pages:
     def decide(self, found: Iterable[Page]) -> None:
         """Decide the pages of a whole list at once, then find each of them."""
         found = list(found)
-        self._decide([path for page in found for path in self._paths.places(page.key) if self._holds(path)])
+        self._decide([half for page in found for path in self._places_of(page, page.key) if self._holds(path)
+                      for half in self._pair(path, page.is_file)])
         for page in found:
             self.find(page)
         with_facts = [place for page in found if page.facts and (place := self.find(page)) is not None]
         self._decide_whole([path for place in with_facts for path in place.asked])
+
+    def _places_of(self, page: Page, key: str) -> tuple[str, ...]:
+        """The paths that a key of this page can stand for. A kept Markdown file has another name than its page."""
+        places = self._paths.places(key)
+        if not page.is_file:
+            return places
+        return *places, *(file for path in places for file in preserve.markdown_originals(path))
+
+    def _pair(self, path: str, kept_file: bool = False) -> tuple[str, ...]:
+        """The page of a kept file and the file, for the path of either; for any other path, the path alone.
+
+        `kept_file` says that the log calls the saved thing a file.
+        """
+        if (path, kept_file) not in self._pairs:
+            file = path
+            page = self._page_of(path, kept_file)
+            if page is None and (file := self._file_of(path, kept_file)) is not None:
+                page = path
+            self._pairs[path, kept_file] = (path,) if page is None else (page, file)
+        return self._pairs[path, kept_file]
+
+    def _page_of(self, file: str, kept_file: bool) -> str | None:
+        """The page that describes a file, if one stands beside it."""
+        from .governance import membership
+
+        beside = [path for path in membership.page_places(file) if self._holds(path)]
+        if originals.is_note_path(file):
+            for path in beside:
+                if self._named_file(path) == file:
+                    return path
+            # Any note can have a name that ends in `-notes`, so without the word of the log such a page proves nothing.
+            beside = [path for path in beside if kept_file or path == f"{file}.md"]
+        if not beside:
+            return None
+        try:
+            found = {vault_name_key(page.rel_path)
+                     for page in membership.describing_pages(self._root, file, proven=True)}
+        except membership.MembershipUnresolved:
+            return beside[0]  # Nobody can read the page now, so it is no saved thing of its own.
+        return next((path for path in beside if vault_name_key(path) in found), None)
+
+    def _file_of(self, page: str, kept_file: bool) -> str | None:
+        """The file that a page describes: the one that it names, or for an older page one that it is named after."""
+        if not originals.is_note_path(page) or not self.may_hold(page) or not self._holds(page):
+            return None
+        if (named := self._named_file(page)) is not None:
+            return named
+        after = (page[:-3], *(preserve.markdown_originals(page) if kept_file else ()))
+        return next((file for file in after if self._holds(file) and self._page_of(file, kept_file) == page), None)
+
+    def _named_file(self, page: str) -> str | None:
+        """The file that a page beside it names. A page elsewhere only refers to the file."""
+        from .governance import membership
+
+        named = originals.note_original(self._parsed(page)[0])
+        named = None if named is None else self._paths.today(named)
+        return named if named is not None and named != page and page in membership.page_places(named) else None
 
     def _holds(self, path: str) -> bool:
         if path not in self._held:
@@ -246,18 +311,17 @@ class _Pages:
     def _decide(self, paths: Iterable[str]) -> None:
         from .governance import egress
 
-        held = []
-        for path in dict.fromkeys(paths):
-            if path in self._levels:
-                continue
-            self._levels[path] = egress.LEVEL_NONE
-            if self.may_hold(path) and self._holds(path):
-                held.append(path)
-            elif self.may_hold(path):
-                # Its bytes are gone, so a rule that needs them withholds it.
-                self._levels[path] = egress.release_level_for_path_only(self._root, path, **self._plane)
+        new = [path for path in dict.fromkeys(paths) if path not in self._levels]
+        self._levels.update(dict.fromkeys(new, egress.LEVEL_NONE))
+        allowed = [path for path in new if self.may_hold(path)]
+        held = [path for path in allowed if self._holds(path)]
         for path in held if self._release is None else egress.admitted(self._release, held):
             self._levels[path] = egress.RELEASE_FLOOR
+        for path in allowed:
+            # The labels of a lost page, or of a file that has none, are unknown. The list shows neither one's content,
+            # so there a rule withholds it only when it is about this caller.
+            if self._levels[path] < egress.RELEASE_FLOOR and not (originals.is_note_path(path) and self._holds(path)):
+                self._levels[path] = egress.release_level_for_mention(self._root, path, **self._plane)
 
     def open(self, path: str) -> bool:
         from .governance import egress
@@ -269,10 +333,11 @@ class _Pages:
         from .governance import egress
 
         paths = [path for path in dict.fromkeys(paths) if path not in self._whole]
-        held = [path for path in paths if self._holds(path)]
-        whole = egress.release_among(self._root, held, level=egress.LEVEL_FULL, require_unstripped=True) if held else ()
+        read = {path for path in paths if originals.is_note_path(path) and self._holds(path)}
+        whole = egress.release_among(self._root, sorted(read), level=egress.LEVEL_FULL, require_unstripped=True) if read else ()
         for path in paths:
-            self._whole[path] = path in whole if self._holds(path) else self._levels[path] >= egress.LEVEL_FULL
+            self._whole[path] = path in whole if path in read else (
+                egress.release_level_for_mention(self._root, path, **self._plane) >= egress.LEVEL_FULL)
 
     def whole(self, place: _Place) -> bool:
         """Whether the caller may read every word there. Else its facts are not even counted."""
@@ -286,35 +351,37 @@ class _Pages:
         return self._places[id(page)]
 
     def _find(self, page: Page) -> _Place | None:
-        last = self._paths.places(page.home)
+        last = self._places_of(page, page.home)
         if not all(map(self.may_hold, last)):
             return None
-        held = tuple(path for path in self._paths.places(page.key) if self._holds(path))
+        held = tuple(path for path in self._places_of(page, page.key) if self._holds(path))
         # A page in the trash is judged by its copy there and by the path that it had.
-        asked = (*held, *last) if page.removed else held or last
+        pairs = [self._pair(path, page.is_file) for path in ((*held, *last) if page.removed else held or last)]
+        asked = tuple(dict.fromkeys(half for pair in pairs for half in pair))
         if not all(map(self.open, asked)):
             return None
-        if page.removed or len(held) != 1:
-            return _Place(None, asked, uncertain=not page.removed and len(held) > 1)
+        # Some disks answer to every spelling of one name.
+        standing = list({vault_name_key(pair[0]): pair[0] for pair in reversed(pairs) if self._holds(pair[0])}.values())
+        if page.removed or len(standing) != 1:
+            return _Place(None, asked, uncertain=not page.removed and len(standing) > 1)
         try:
-            speaking = source_corrections.speaking_path(self._root, held[0])
+            speaking = source_corrections.speaking_path(self._root, standing[0])
         except source_corrections.SourceCorrectionUnavailable:
             return None
-        return _Place(speaking, tuple(dict.fromkeys((*held, speaking)))) if self.open(speaking) else None
+        said = self._pair(speaking)
+        if not all(map(self.open, (speaking, *said))):
+            return None
+        return _Place(speaking, tuple(dict.fromkeys((*asked, *said))), for_another=speaking != standing[0])
 
     def admits_collection(self, page: Page) -> bool:
         """Whether the caller may know of a collection, at the place where the log leaves its definition."""
         return self.find(page) is not None
 
-    def stands_at(self, page: Page, path: str | None) -> bool:
-        """Whether a page speaks for itself, and not a Source that replaced it."""
-        return path is None or path in self._paths.places(page.key)
-
     def is_file(self, page: Page, path: str | None) -> bool:
         """Whether a saved thing is a file: its save was one, or the page of a saved Source keeps an original."""
         if page.is_file or not page.is_source or path is None:
             return page.is_file
-        return any(self._parsed(path)[0].get(name) for name in originals.SCALAR_POINTERS)
+        return originals.note_original(self._parsed(path)[0]) is not None
 
     def title(self, path: str) -> str:
         if not path.endswith(".md"):
@@ -348,12 +415,15 @@ def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter,
     removed = 0
     items: list[Item] = []
     placed = [(page, place) for page in found if (page.stamp or page.facts) and (place := pages.find(page)) is not None]
-    # A replaced Source and the page that speaks for it are one saved thing.
-    shown = {place.path for page, place in placed if page.stamp is not None and pages.stands_at(page, place.path)}
+    # One saved thing stands at a path: a replaced Source and the page that speaks for it, or a kept file and its page.
+    # The page that stands there speaks first, then a save before a change, and the newest of these.
+    at: dict[str, Page] = {}
+    for page, place in sorted(((page, place) for page, place in placed if page.stamp is not None and place.path is not None),
+                              key=lambda one: (one[1].for_another, one[0].kept is None, -one[0].stamp.order.timestamp())):
+        at.setdefault(place.path, page)
     for page, place in placed:
         path, uncertain = place.path, place.uncertain
-        if page.stamp is not None and (pages.stands_at(page, path) or path not in shown):
-            shown.add(path)
+        if page.stamp is not None and (path is None or at[path] is page):
             if page.removed:
                 removed += 1
             elif page.kept is not None:

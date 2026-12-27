@@ -10342,6 +10342,45 @@ def release_level_for_path_only(
     )
 
 
+def release_level_for_mention(
+    vault_root: Path, rel_path: str, *, policy: Any | None = None, tombstones: frozenset[str] | None = None,
+) -> int:
+    """`release_level_for_path_only` for a reply that says only that something was saved there and shows none of its bytes.
+
+    A page whose bytes are gone, and a file that carries no labels, leave a scope about labels undecided. Such a scope
+    restricts a caller that no limit binds only through a rule that names the caller's own audience, so for that caller
+    only such a rule withholds the mention. Every other caller gets the verdict of `release_level_for_path_only`.
+    """
+    return _release_level_for_path_only_snapshot(
+        vault_root, rel_path, policy=policy, tombstones=tombstones, mention=True,
+    )
+
+
+def _scopes_of_mention(vault_root: Path, rel_path: str, policy: Policy, audience: str) -> frozenset[str] | None:
+    """The scopes that decide an unproven path for the unrestricted caller of `audience`, or None to withhold it.
+
+    They are the scopes that its path proves, and each undecided one that a rule for this audience names, whatever the
+    purpose of the rule.
+    """
+    from . import companions
+
+    if companions.scene_video(rel_path) is not None:
+        return None  # What restricts a picture of a scene is its video, which its own path does not prove.
+    try:
+        outcome = membership_module.evaluate_path_only(
+            vault_root, rel_path, policy, resolve_bytes=False, include_possible_scopes=True,
+        )
+    except membership_module.MembershipUnresolved:
+        return None
+    if outcome.state == "classified":
+        return outcome.scope_ids
+    if outcome.possible_scope_ids is None:
+        return None
+    ruled = {scope_id for rule in policy.rules
+             if rule.audience == audience and rule.options.get("suspended") is not True for scope_id in rule.scope_ids}
+    return outcome.scope_ids | outcome.possible_scope_ids & ruled
+
+
 def release_level_for_file(
     vault_root: Path,
     rel_path: str,
@@ -10431,6 +10470,7 @@ def _release_level_for_path_only_snapshot(
     resolve_bytes: bool = True,
     place_by_bytes: bool = False,
     keep_unreadable_for_owner: bool = False,
+    mention: bool = False,
     _registry_projection: bool = False,
 ) -> int:
     """Continue internal publication admission against its verified raw preimage.
@@ -10439,6 +10479,7 @@ def _release_level_for_path_only_snapshot(
     registry witness supplies a captured fingerprint; canonical refusal wins.
     `place_by_bytes` places an existing Markdown page by its bytes (`file_scopes`) and reuses the
     digest of the bytes it read as the page's content hash.
+    `mention` is `release_level_for_mention`: it changes the verdict of a caller without limits only.
     """
     vault_root = Path(vault_root)
     if tombstones is None:
@@ -10479,6 +10520,7 @@ def _release_level_for_path_only_snapshot(
         return DISCLOSURE_MAX
     if policy.blocked or not who.resolved:
         return DISCLOSURE_MIN
+    mention = mention and not caller_restricted(vault_root, principal=who)
     placed_digest: str | None = None
 
     def place(unproven: frozenset[str] | None) -> frozenset[str]:
@@ -10510,6 +10552,8 @@ def _release_level_for_path_only_snapshot(
                 scope_ids = membership_module.evaluate_path_selectors(vault_root, rel_path, policy)
             except membership_module.MembershipUnresolved:
                 pass  # a registry binding that is unavailable leaves the folder unplaced, like any other path
+        if scope_ids is None and mention:
+            scope_ids = _scopes_of_mention(vault_root, rel_path, policy, who.audience_id)
         if scope_ids is None:
             return _unplaced(
                 vault_root, rel_path, who=who, policy=policy, purpose=purpose,
@@ -10518,7 +10562,8 @@ def _release_level_for_path_only_snapshot(
             )
     declared_purpose = _declared_purpose(vault_root, who, purpose)
     content_hash: str | None = None
-    if resolve_bytes and who.verified_authorization_session is not None:
+    # A session grant names bytes, and a mention shows none.
+    if resolve_bytes and not mention and who.verified_authorization_session is not None:
         try:
             content_hash = (
                 (placed_digest if placed_digest is not None

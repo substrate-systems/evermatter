@@ -17,6 +17,7 @@ from _vault_backend import vault_backend as vault_backend
 from evermatter import (
     add,
     commands,
+    freshness,
     page_ids,
     saves_of_days,
     saves_of_days_reply,
@@ -34,6 +35,16 @@ FIRINGS = "00000000-0000-4000-8000-0000000000f1"
 FIRINGS_PATH = f"{KB}/Records/Firings/_collection.md"
 
 
+def write_rule(root: Path, selector: str, ceiling: int = 0, audience: str = "owner") -> None:
+    """A rule of the owner about one audience: pages that `selector` names are released to it up to `ceiling`."""
+    governance = policy.governance_root(root)
+    for folder, text in (("scopes", f"id: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Private\n{selector}\n"),
+                         ("rules", "id: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: [01ARZ3NDEKTSV4RRFFQ69G5FAV]\n"
+                                   f"audience: {audience}\nceiling: {ceiling}\n")):
+        (governance / folder).mkdir(parents=True, exist_ok=True)
+        (governance / folder / "private.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+
+
 class Memory:
     """A made-up memory: its pages and the entries of its log, written oldest first."""
 
@@ -42,12 +53,12 @@ class Memory:
         self.pages = 0
         self.log = "# Log\n\n---\n"
 
-    def page(self, key: str, body: str = "About it.\n", title: str | None = None, extra: str = "") -> None:
+    def page(self, key: str, body: str = "About it.\n", title: str | None = None, extra: str = "", type_: str = "insight") -> None:
         self.pages += 1
         path = self.root / KB / f"{key}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            f"---\ntype: insight\nstatus: active\nexomem_id: 00000000-0000-4000-8000-{self.pages:012d}\n{extra}---\n\n"
+            f"---\ntype: {type_}\nstatus: active\nexomem_id: 00000000-0000-4000-8000-{self.pages:012d}\n{extra}---\n\n"
             f"# {title or path.stem}\n\n{body}", encoding="utf-8", newline="\n")
 
     def heads(self, key: str) -> list[str]:
@@ -90,14 +101,8 @@ class Memory:
         """An entry of an operation that no version of today writes."""
         self.log = self.log.replace("---\n", f"---\n\n## [{date}] polish | {key}\n\n> x\n", 1)
 
-    def rule(self, selector: str, ceiling: int = 0) -> None:
-        """A rule of the owner about the owner: pages that `selector` names are released up to `ceiling`."""
-        governance = policy.governance_root(self.root)
-        for folder, text in (("scopes", f"id: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Private\n{selector}\n"),
-                             ("rules", "id: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: [01ARZ3NDEKTSV4RRFFQ69G5FAV]\n"
-                                       f"audience: owner\nceiling: {ceiling}\n")):
-            (governance / folder).mkdir(parents=True, exist_ok=True)
-            (governance / folder / "private.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+    def rule(self, selector: str, ceiling: int = 0, audience: str = "owner") -> None:
+        write_rule(self.root, selector, ceiling, audience)
 
     def refuses(self, key: str) -> bool:
         """Whether the owner's own read of a page is refused."""
@@ -575,6 +580,144 @@ def test_a_replaced_source_is_silent_when_either_page_is_withheld(memory: Memory
     assert (said["outcome"], said["items"]) == (SILENT, [])
 
 
+@pytest.mark.parametrize("deleted", ["trash", "gone"])
+def test_a_replaced_source_without_a_certain_successor_is_silent_and_named_as_not_covered(
+        memory: Memory, source_schema, deleted: str) -> None:
+    """Nobody can say what stands for it now, and its own title may be what its owner took back."""
+    def save(title: str, **fields) -> str:
+        return add.add(memory.root, source_schema, source_type="session", title=title, content=f"{title}.\n", **fields).path
+
+    first = save("Sparrows join the choir")
+    text = (memory.root / first).read_text(encoding="utf-8")
+    last = save("Sparrows and dinner", correction={
+        "supersedes": first, "expected_hash": vault_module.content_hash(text), "reason": "Part of it is left out."})
+    memory.entry("2026-12-24T08:00:00Z", "add", saves_of_days.key_of(first))
+    trashed = memory.root / KB / "_Trash" / "2026-12-25" / Path(last).name
+    trashed.parent.mkdir(parents=True)
+    (memory.root / last).rename(trashed)
+    if deleted == "trash":
+        memory.entry("2026-12-25T08:00:00Z", "delete_file (trash)", saves_of_days.key_of(last), _moved(
+            "Trashed", last, trashed.relative_to(memory.root).as_posix()))
+    else:
+        trashed.unlink()
+    freshness.clear()  # The page went by hand, so the store has to read the folders again.
+    memory.serve(after_real_saves=True)
+
+    said = memory.ask()
+
+    assert (said["outcome"], said["items"]) == (SILENT, [])
+    assert "Sparrows" not in json.dumps(said)
+    assert "a replaced Source whose present version is not certain" in said["not_covered"]
+
+
+#: A kept file, the page beside it, and what that page says of the file. An older page says nothing.
+KEPT_FILES = {
+    "picture": ("scan.png", "scan.png.md", "evidence_file: scan.png\n"),
+    "older picture": ("scan.png", "scan.png.md", ""),
+    "words": ("talk.md", "talk-notes.md", "evidence_file: talk.md\n"),
+    "older words": ("talk.md", "talk-notes.md", ""),
+}
+
+
+def _keep_file(memory: Memory, file: str, page: str, extra: str) -> None:
+    """The two files that a save of evidence writes, and the entry of the one that it logs."""
+    folder = "Evidence/Pottery"
+    memory.page(f"{folder}/{page.removesuffix('.md')}", title="Kiln check", extra=extra, type_="source")
+    (memory.root / KB / folder / file).write_bytes(b"\x89PNG" if file.endswith(".png") else b"# Another name\n\nWords.\n")
+    memory.entry("2026-12-24T08:00:00Z", "preserve", f"{folder}/{file}")
+
+
+@pytest.mark.parametrize("kind", KEPT_FILES)
+def test_a_kept_file_and_its_page_are_one_save_under_the_name_of_the_page(memory: Memory, kind: str) -> None:
+    file, page, extra = KEPT_FILES[kind]
+    _keep_file(memory, file, page, extra)
+    memory.entry("2026-12-24T09:00:00Z", "edit", f"Evidence/Pottery/{page.removesuffix('.md')}")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert said["outcome"] == "On 24 December: 1 file kept."
+    assert [(*_shown(item), item.get("note")) for item in said["items"]] == [("kept", "file", "Kiln check", None, None)]
+
+
+@pytest.mark.parametrize("withheld", ["file", "page"])
+@pytest.mark.parametrize("by", ["rule", "closed"])
+@pytest.mark.parametrize("kind", ["picture", "older words"])
+def test_a_kept_file_is_silent_when_the_file_or_its_page_is_withheld(memory: Memory, kind: str, by: str, withheld: str) -> None:
+    file, page, extra = KEPT_FILES[kind]
+    _keep_file(memory, file, page, extra)
+    memory.serve()
+    assert memory.ask()["outcome"] == "On 24 December: 1 file kept."
+    path = f"Evidence/Pottery/{file if withheld == 'file' else page}"
+    if by == "rule":
+        memory.rule(f"paths: [{path}]")
+    else:
+        (memory.root / KB / "_access.yaml").write_text(f"excluded:\n  - {path}\n", encoding="utf-8")
+
+    said = memory.ask()
+
+    assert (said["outcome"], said["items"]) == (SILENT, [])
+
+
+def _gone_and_present(memory: Memory) -> None:
+    """A page that stands, one in the trash, one that is gone without a word, and a kept file."""
+    trashed = "_Trash/2026-12-25/Clay"
+    memory.page("Notes/Insights/Glaze")
+    memory.page(trashed, extra="tags: [plain]\n")
+    for key in ("Notes/Insights/Glaze", "Notes/Insights/Clay", "Notes/Insights/Lost"):
+        memory.entry("2026-12-24T07:00:00Z", "note", key)
+    memory.entry("2026-12-25T08:00:00Z", "delete_file (trash)", "Notes/Insights/Clay", _moved(
+        "Trashed", f"{KB}/Notes/Insights/Clay.md", f"{KB}/{trashed}.md"))
+    _keep_file(memory, *KEPT_FILES["picture"])
+
+
+def test_a_rule_about_somebody_else_takes_nothing_out_of_the_owners_list(memory: Memory) -> None:
+    """The rule has to read a page before it can decide it, and two of these pages have no bytes left."""
+    _gone_and_present(memory)
+    memory.serve()
+    before = memory.ask()
+    assert before["outcome"] == "On 24 December: 2 notes and 1 file kept, 1 thing since removed."
+    assert ("kept", "page", "a page that can no longer be found", None) in map(_shown, before["items"])
+
+    memory.rule("tags: [secret]", audience="external")
+
+    after = memory.ask()
+    assert (after["outcome"], after["items"]) == (before["outcome"], before["items"])
+
+
+def test_a_rule_about_the_owner_withholds_a_page_whose_bytes_are_gone(memory: Memory) -> None:
+    """Nobody can tell whether the page held the tag, and nothing says whether the file has it."""
+    _gone_and_present(memory)
+    memory.serve()
+
+    memory.rule("tags: [secret]")
+
+    said = memory.ask()
+    assert said["outcome"] == "On 24 December: 1 note kept."
+    assert "a page that is gone or a kept file without labels if a rule for you could apply to it" in said["not_covered"]
+
+
+@pytest.mark.parametrize("audience", ["external", "owner"])
+def test_only_the_owner_learns_of_a_page_whose_bytes_are_gone_and_only_under_a_rule_about_others(memory: Memory, audience: str) -> None:
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
+
+    memory.page("Notes/Insights/Glaze")
+    memory.serve()
+    memory.rule("tags: [secret]", audience=audience)
+    gone = f"{KB}/Notes/Insights/Lost.md"
+
+    def levels(principal) -> tuple[int, int]:
+        with request_scope(principal), backend_writer(memory.root):
+            return egress.release_level_for_mention(memory.root, gone), egress.release_level_for_path_only(memory.root, gone)
+
+    lost, plain = levels(RequestPrincipal("external", surface="mcp"))
+    assert lost == plain < egress.RELEASE_FLOOR
+    lost, plain = levels(owner_principal(surface="mcp"))
+    assert plain < egress.RELEASE_FLOOR
+    assert (lost >= egress.RELEASE_FLOOR) is (audience == "external")
+
+
 @pytest.mark.parametrize("folder", [False, True], ids=["page", "folder"])
 def test_an_unknown_operation_is_not_counted_once_its_page_moved_into_a_closed_folder(memory: Memory, folder: bool) -> None:
     old, new = f"{KB}/Notes/Kiln", f"{KB}/Notes/Private/Kiln"
@@ -741,6 +884,7 @@ def stored(memory: Memory, request: pytest.FixtureRequest):
     text = manifest_text("records")
     if getattr(request, "param", "summary") == "summary":
         text = text.replace("storage:\n", "view_mode: summary\nstorage:\n", 1)
+    memory.page("Evidence/import", type_="evidence")
     memory.serve()
     with library_scope(), backend_writer(memory.root):
         writer = preview.bound_writer(memory.root)
@@ -810,3 +954,26 @@ def test_stored_rows_use_the_same_admission_as_query(stored) -> None:
     said = memory.ask(None, now=dt.datetime.now(dt.UTC))
     assert said["outcome"].endswith(": 1 row kept.")
     assert [item["name"] for item in said["items"]] == ["Open glaze"]
+
+
+@pytest.mark.parametrize("stored", ["items"], indirect=True)
+def test_an_unknown_operation_of_the_store_counts_only_when_each_of_its_rows_is_open(stored, monkeypatch: pytest.MonkeyPatch) -> None:
+    from test_collection_store_writer import CID
+
+    from evermatter import saves_of_days_rows
+
+    memory, writer = stored
+    monkeypatch.delitem(saves_of_days_rows.ROW_OPERATIONS, "bulk_upsert")
+    for titles in (("Open glaze", "Open clay"), ("Another glaze", "Closed glaze")):
+        written = writer.bulk_upsert_records(
+            CID, rows=[{"item": {"title": title}} for title in titles], why="log", source=f"{KB}/Evidence/import.md",
+            expected_container_hash=writer.current_guards(CID)[0])
+        assert written["counts"]["inserted"] == 2
+    now = dt.datetime.now(dt.UTC)
+    assert memory.ask(None, now=now)["outcome"].endswith(": 2 other changes.")
+    path = writer.connection.execute("SELECT view_path FROM items WHERE collection_id=? ORDER BY row_id DESC", (CID,)).fetchone()[0]
+    (memory.root / KB / "_access.yaml").write_text(f"excluded:\n  - {path}\n", encoding="utf-8")
+
+    said = memory.ask(None, now=now)
+
+    assert said["outcome"].endswith(": 1 other change.") and said["items"] == []
