@@ -3494,13 +3494,14 @@ def query_collection(
                 {name: record.values[name] for name in child_fields if name in record.values}
                 for record in parsed.records
             ])
-        parsed = replace(
-            parsed,
-            records=tuple(
-                replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
-                for record in parsed.records
-            ),
-        )
+        if shown.child_tables:
+            parsed = replace(
+                parsed,
+                records=tuple(
+                    replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
+                    for record in parsed.records
+                ),
+            )
         offset = _continuation_offset(continuation, manifest, parsed.snapshot, cursor_query)
         rows = _query_rows(
             parsed.records,
