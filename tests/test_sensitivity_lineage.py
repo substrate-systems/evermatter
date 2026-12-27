@@ -396,6 +396,37 @@ def test_a_cycle_with_no_label_left_releases_while_other_pages_keep_changing(sto
     reads_as_fresh(stored)
 
 
+@pytest.mark.parametrize("labelled", [False, True], ids=["nothing-holds-it", "one-label-holds-it"])
+def test_a_recheck_reads_the_citers_of_its_cone_and_not_every_holder_for_each(labelled):
+    """Defect: a recheck whose work grows with the square of the items that hold the class. One page that many cite
+    then keeps the store thread for as long as a save may wait, and longer."""
+    def recheck(size):
+        """`size` pages that cite each other in a ring, half of which cite item 1, and one holder that cites none of them."""
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+            sensitivity_lineage.create_schema(conn, temp=True)
+            sensitivity_lineage.create_outside_tables(conn, temp=True)
+            ring, apart = range(2, size + 2), size + 2
+            edges = [(page, page + 1 if page <= size else 2, page, "ring") for page in ring]
+            edges += [(page, 1, page, "hub") for page in ring if page % 2]
+            conn.executemany("INSERT INTO sensitivity_edges VALUES (?, ?, ?, ?)", edges)
+            conn.executemany("INSERT INTO sensitivity_support VALUES (?, 'health', ?)", [
+                *((item, sensitivity_lineage.CITED) for item in (1, *ring)), (apart, sensitivity_lineage.OWN),
+                *([(2, sensitivity_lineage.OWN)] if labelled else [])])
+            steps = []
+            batch = SimpleNamespace(tx=conn, changed=set())
+            conn.set_progress_handler(lambda: steps.append(1), 100)
+            sensitivity_lineage._recheck_one(batch, 1, "health")
+            conn.set_progress_handler(None, 0)
+            holders = {item for (item,) in conn.execute("SELECT DISTINCT item_id FROM sensitivity_support")}
+            return len(steps), holders, set(ring), apart
+
+    small, *_ = recheck(200)
+    large, holders, ring, apart = recheck(800)
+
+    assert holders == ({apart} | ring if labelled else {apart})
+    assert large < 6 * small, f"four times the items took {large / small:.1f} times the work"
+
+
 def test_removing_an_own_label_keeps_the_class_while_a_cited_source_still_holds_it(stored, writer):  # noqa: F811
     """Removing the citer's own label can expose it if the stored proof conflates own and cited support."""
     restrict_external(stored, HEALTH)
@@ -444,6 +475,30 @@ def test_an_unproven_page_is_withheld_and_never_read_as_unclassified(stored, wri
     assert withheld_from_external(stored, [unregistered, broken, SUMMARY, OPEN]) == {unregistered, broken, SUMMARY}
 
 
+def test_the_classes_of_many_pages_are_those_of_each_page(stored, writer):  # noqa: F811
+    """Defect: the batch reads a page as classified, or as unclassified, where the page's own lookup does not."""
+    restrict_external(stored, HEALTH)
+    unregistered = "Knowledge Base/Notes/Odd Label.md"
+    labelled = "Knowledge Base/Notes/Labelled.md"
+    commit(writer, {
+        unregistered: note("title: Odd Label\ntype: note\nsensitivity: [not-a-registered-class]\n"),
+        labelled: note("title: Labelled\ntype: note\nsensitivity: [health]\n"),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    absent = "Knowledge Base/Notes/Absent.md"
+    pages = "SELECT path, sha256 FROM store_pages WHERE path IN (?, ?, ?)"
+    current = dict(writer.connection.execute(pages, (unregistered, labelled, OPEN))) | {absent: "0" * 64}
+
+    for contents in (current, current | {labelled: "0" * 64}):  # the second decides other bytes than the stored ones
+        with request_scope(EXTERNAL), read.request_snapshot(stored):
+            many = sensitivity_lineage.classes_of_pages(stored, contents)
+        with request_scope(EXTERNAL), read.request_snapshot(stored):
+            each = {path: sensitivity_lineage.page_classes(stored, path, content) for path, content in contents.items()}
+        assert many == each == sensitivity_lineage.classes_of_pages(stored, contents)
+        assert many[OPEN] == () and many[absent] is None and many[unregistered] == (sensitivity_classes.UNKNOWN,)
+        assert many[labelled] == (("health",) if contents is current else None)
+
+
 def test_a_filtering_read_refuses_while_the_store_cannot_prove_lineage(stored, writer):  # noqa: F811
     """Defect: a filtering read answers from lineage that the store has not finished deriving."""
     restrict_external(stored, HEALTH)
@@ -456,6 +511,24 @@ def test_a_filtering_read_refuses_while_the_store_cannot_prove_lineage(stored, w
     # The unfenced owner reads as before.
     with request_scope(OWNER), read.request_snapshot(stored):
         assert egress.path_levels(stored, egress.release_basis(stored), [OPEN])[OPEN] == egress.LEVEL_FULL
+
+
+def test_a_batch_reads_a_page_whose_label_waits_for_derivation_as_unproven(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: the batch gives a page the classes from before a save that still waits for its derivation."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {
+        CLINIC: UNLABELLED,
+        SUMMARY: note('title: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n'),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    run_pass(stored, writer, scope_pass.Retry())
+    monkeypatch.setattr(derivation, "committed", lambda *_arguments: None)
+    commit(writer, {CLINIC: LABELLED})
+    current = dict(writer.connection.execute(
+        "SELECT path, sha256 FROM store_pages WHERE path IN (?, ?, ?)", (CLINIC, SUMMARY, OPEN)))
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        assert sensitivity_lineage.classes_of_pages(stored, current) == {CLINIC: None, SUMMARY: None, OPEN: ()}
 
 
 def test_a_label_waiting_for_derivation_withholds_its_citers_and_releases_nothing(stored, writer, monkeypatch):  # noqa: F811
@@ -1385,6 +1458,122 @@ def test_a_release_decision_reads_lineage_in_statements_that_do_not_grow_with_it
 
 
 FOLLOW_UP = "33333333-3333-4333-8333-333333333333"
+
+
+def test_history_finishes_beside_saves_and_settled_lineage(served, writer, monkeypatch):  # noqa: F811
+    """A save before every turn used to send the preceding history back to its first event."""
+    from test_collection_store_summary import summary_text
+    from test_collection_store_writer import CID
+
+    from evermatter import structured_collections as collections
+    from evermatter.collection_store import history
+
+    early, late = memory_refs.new_id(), memory_refs.new_id()
+    restrict_external(served, HEALTH)
+    with request_scope(OWNER):
+        for cid, name in ((early, "Early"), (late, "Late")):
+            writer.create_collection(f"Knowledge Base/Records/{name}/_collection.md",
+                                     summary_text().replace(CID, cid).replace("title: Work", f"title: {name}"),
+                                     why="create", scaffold=False)
+        for number in range(12):
+            writer.append_record(early, item={"title": f"Entry {number}"}, why=f"add {number}")
+        last = writer.append_record(late, item={"title": "Count", "count": 0}, item_key=FOLLOW_UP, why="start")
+    settle_lineage(served, writer)
+    manifest = writer._projection_manifest(early)
+    path = history.main_path(manifest)
+    expected = history.render_page(writer.connection, served, manifest, path)[1]
+    later = {p for p, in writer.connection.execute("SELECT path FROM projection_state WHERE collection_id=?", (late,))}
+    assert len(later) == 3 and "add 11" in expected
+    writer.handle.release_cache.clear()
+    monkeypatch.setattr(history, "WALK_BATCH", 2)
+    # Charge the long history alone. A turn lasts one batch of its events, whatever the machine's speed.
+    clock, project = [], history.PageContext._project
+
+    def counted(context, txn, *args):
+        if txn["collection_id"] == early:
+            clock.append(txn["txn_id"])
+        return project(context, txn, *args)
+
+    monkeypatch.setattr(history.PageContext, "_project", counted)
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: len(clock) * runtime.STARVED_WALK_SECONDS))
+    after, refused, published = None, False, set()
+    for number in range(1, 60):
+        with request_scope(OWNER):
+            if clock and not refused:
+                with pytest.raises(collections.CollectionError, match="STALE_RECORD"):
+                    writer.update_record(late, item_key=FOLLOW_UP, changes={"count": number}, why="stale",
+                                         expected_container_hash=last["after_container_hash"], expected_item_version="old")
+                refused = True
+            last = writer.update_record(late, item_key=FOLLOW_UP, changes={"count": number}, why="recount",
+                                        expected_container_hash=last["after_container_hash"],
+                                        expected_item_version=last["after_item_hash"])
+        settle_lineage(served, writer)
+        pause = runtime.StoreServer._window_stop(SimpleNamespace(_aside=lambda: True), runtime.STARVED_WALK_SECONDS)
+        with request_scope(OWNER):
+            after = writer.reconcile_views(limit=1, after=after, pending_only=True, pause=pause)["next_path"]
+        if (served / path).is_file() and (served / path).read_text() == expected:
+            break
+        published.update(p for p in later if (served / p).is_file())
+    assert refused and published == later
+    assert (served / path).read_text() == expected
+
+
+def test_save_after_lineage_verifies_only_the_new_event(served, writer, monkeypatch):  # noqa: F811
+    from test_collection_store_writer import CID
+
+    from evermatter.collection_store import history
+
+    restrict_external(served, HEALTH)
+    with request_scope(OWNER):
+        for number in range(5):
+            writer.append_record(CID, item={"title": f"Entry {number}"}, why="add")
+    settle_lineage(served, writer)
+    checked, verify = [], history.verify_event
+
+    def counted(conn, txn, **options):
+        checked.append(txn["why"])
+        return verify(conn, txn, **options)
+
+    monkeypatch.setattr(history, "verify_event", counted)
+    with request_scope(OWNER):
+        writer.append_record(CID, item={"title": "Another entry"}, why="next")
+    assert checked == ["next"]
+
+
+def test_a_class_inherited_between_turns_withdraws_an_earlier_event(served, writer, monkeypatch):  # noqa: F811
+    from test_collection_store_writer import CID
+
+    from evermatter.collection_store import history
+
+    source = "Knowledge Base/Sources/Survey.md"
+    fields = f"title: Survey\ntype: source\nexomem_id: {memory_refs.new_id()}\n"
+    restrict_external(served, HEALTH)
+    commit(writer, {source: note(fields)})
+    settle_lineage(served, writer)
+    with request_scope(OWNER):
+        writer.append_record(CID, item={"title": "Result"}, item_key=FOLLOW_UP, sources=(source,), why="survey result")
+        writer.append_record(CID, item={"title": "Next"}, why="other entry")
+    settle_lineage(served, writer)
+    manifest = writer._projection_manifest(CID)
+    path = history.main_path(manifest)
+    cache = writer.handle.release_cache
+    original = history.PageContext(writer.connection, served, manifest)
+    assert "survey result" in original.render_many([path])[path][1]
+    monkeypatch.setattr(history, "WALK_BATCH", len(list(history.transactions(writer.connection, CID))) - 1)
+    context = history.PageContext(writer.connection, served, manifest, cache=cache)
+    context.pause = lambda: True
+    with pytest.raises(history.Paused):
+        context.window(path)
+    key = (CID, context.epoch, context.policy.fingerprint, context.readers(path))
+    partial = cache.history_windows[key]
+    commit(writer, {source: note(fields + HEALTH + "\n")})
+    settle_lineage(served, writer)
+    fresh = history.PageContext(writer.connection, served, manifest)
+    resumed = history.PageContext(writer.connection, served, manifest, cache=cache)
+    assert cache.history_windows[key] == partial and resumed.lineage_epoch != context.lineage_epoch
+    assert "survey result" not in fresh.render_many([path])[path][1]
+    assert resumed.render_many([path]) == fresh.render_many([path])
+    assert resumed.window(path) == fresh.window(path)
 
 
 def test_a_row_with_incomplete_recorded_source_facts_is_withheld(served, writer):  # noqa: F811
