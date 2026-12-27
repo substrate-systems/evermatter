@@ -18,8 +18,9 @@ from test_original_fixity import DAMAGED, TRANSCRIPT, _offer, _stored
 from test_vault_store_mode import _record_id, _set_mode, _store
 
 from evermatter import (
-    audit, audit_fix, backfill, create_file, delete_file, embeddings, epistemic_graph, eval_report, extract, get_page,
-    index_sync, lexstore, media_jobs, media_previews, media_worker, memory_refs, move_file, original_fixity, page_names,
+    audit, audit_fix, backfill, create_file, deferred_index, delete_file, embeddings, epistemic_graph, eval_report,
+    extract, get_page, graph_drain, graph_sync, index_sync, lexstore, media_jobs, media_previews,
+    media_worker, memory_refs, move_file, original_fixity, page_names,
     preserve, reconcile, scene_frames,
 )
 from evermatter.collection_store import preview
@@ -104,6 +105,17 @@ def test_move_out_of_hidden_folder(plain_vault):
     assert new in found(vault, "strand")
 
 
+def _settle_graph(root: Path) -> None:
+    """Join each rebuild that a write started, and run the service's drain passes until no graph work is left."""
+    for _ in range(12):
+        assert graph_sync.drain_active_rebuilds(timeout=60.0)
+        queued = deferred_index.list_graph_paths(root), deferred_index.graph_full_rebuild_pending(root)
+        if queued == ([], None) and epistemic_graph.EpistemicGraphIndex(root).available():
+            return
+        graph_drain._work_once(root)
+    raise AssertionError(f"the graph did not settle: {queued}")
+
+
 def test_a_page_moved_out_of_a_hidden_folder_reaches_the_graph_like_any_moved_page(plain_vault):
     """A move queues the graph work of its page; the drain that a service runs by itself makes the row."""
     root = plain_vault
@@ -118,11 +130,12 @@ def test_a_page_moved_out_of_a_hidden_folder_reaches_the_graph_like_any_moved_pa
         frontmatter={"type": "insight", "title": "Knots", "status": "active"},
         relation_disposition="reviewed_none", relation_review_reason="A standalone test page.",
     )
+    assert graph_sync.drain_active_rebuilds(timeout=60.0)  # each save above may have started a rebuild
     _prime_graph(root)
 
     for old, new in moves.items():
         move_file.move_file(root, old_path=old, new_path=new)
-    index_sync.drain_deferred_work(root)
+    _settle_graph(root)
 
     graph = epistemic_graph.EpistemicGraphIndex(root)
     assert graph.indexed_paths([*moves, *moves.values()]) == set(moves.values())
