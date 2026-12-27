@@ -2,7 +2,7 @@
 
 ### Requirement: A Cloud download reply carries fetch values
 
-For each file that it finds, a Cloud `download_files` reply SHALL carry `fetch` with `url`, `ticket` and `valid_for_seconds`, beside `link`, when the request carries a usable ticket key. The values SHALL follow this change's design, "Wire contract". The ticket SHALL open only that file, for the login that asked, for at most 900 seconds. No text value of the reply SHALL repeat the ticket, and no log or stored state SHALL hold it. The `link` and the `outcome` SHALL NOT depend on `fetch`.
+For each file that it finds, a Cloud `download_files` reply SHALL carry `fetch` with `url`, `ticket`, `valid_for_seconds` and `use`, beside `link`, when the request carries a usable ticket key. `use` SHALL be one fixed text that names the place of the fetch step, says when to give the `link`, and holds no command. The values SHALL follow this change's design, "Wire contract". The ticket SHALL open only that file, for the login that asked, for at most 900 seconds. No text value of the reply SHALL repeat the ticket, and no log or stored state SHALL hold it. The `link` and the `outcome` SHALL NOT depend on `fetch`.
 
 #### Scenario: A file on a cell behind the new gateway
 

@@ -204,7 +204,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and save_source 3,012. Round both up to the next 10 bytes.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
-# `download_files` names `fetch`, its ticket and the one GET that uses it (fetch-cloud-originals-with-a-ticket), 105 B:
+# `download_files` names `fetch`, its ticket and the skill's fetch command (fetch-cloud-originals-with-a-ticket):
 # a client without the skill has no other text on it. Round both ceilings up to the next 10 bytes.
 TOTAL_BUDGET = 43_570
 

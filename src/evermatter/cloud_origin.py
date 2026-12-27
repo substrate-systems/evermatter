@@ -453,6 +453,12 @@ def matches(who) -> bool:
             and who.origin_session == origin.session())
 
 
+#: Where the packaged fetch step lives: a place to read, never a command. Without it, an agent that has not loaded the
+#: skill writes its own request.
+FETCH_PLACE = ('Fetch this file with "Fetch a saved file" in the Evermatter skill\'s upload-block reference; load the skill '
+               "first if it is not loaded. Without a shell or this skill, give the person `link`. Never show them these values.")
+
+
 def fetch_values(path: str) -> dict[str, str] | None:
     """The address and the ticket that open the original at `path` for this request's login, or None without a key."""
     request_origin = _current.get()
@@ -463,6 +469,7 @@ def fetch_values(path: str) -> dict[str, str] | None:
     return {
         "url": f"{resource.scheme}://{resource.netloc}/download?path={quote(path, safe='')}",
         "ticket": f"{DOWNLOAD_TICKET_PREFIX}{key.payload_hex}:{mac}",
+        "use": FETCH_PLACE,
     }
 
 

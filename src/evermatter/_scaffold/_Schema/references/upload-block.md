@@ -100,10 +100,14 @@ network and `curl`, run this command for each file with `fetch` that you need, o
   `-._~:/?=%[]`.
 - The ticket opens this one file and stops working after `valid_for_seconds`. Until then the same command can run
   again. Never put a `fetch` value in your answer to the person.
-- Give the shell call ten minutes when the file is large.
+- Give the shell call ten minutes when the file is large. A download that is cut near ten minutes is too large for this
+  command: do not run it again, and give the person the `link`.
 
 The block keeps the file only when its SHA-256 equals `SHA256`, and then prints its path and size. The file stands in
-`$HOME/.evermatter/originals` under its SHA-256, so tell the person which file it is by the name in the reply.
+`$HOME/.evermatter/originals` under its SHA-256. Move it to where the person wants it, under a plain
+name that you write yourself: never put the reply's file name into a shell command. Never
+move it over a file that is already there: choose another name. When only the task needed its
+contents, delete it afterwards.
 
 | Exit | Meaning |
 | --- | --- |

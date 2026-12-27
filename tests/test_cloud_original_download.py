@@ -309,7 +309,8 @@ def test_the_contracts_header_and_path_give_the_contracts_address_and_ticket(cel
     with_key, without = _run(app, scenario)
 
     (handed,) = with_key["artifacts"]
-    assert handed["fetch"] == {"url": EXAMPLE["fetch_url"], "ticket": EXAMPLE["fetch_ticket"], "valid_for_seconds": 799}
+    assert handed["fetch"] == {"url": EXAMPLE["fetch_url"], "ticket": EXAMPLE["fetch_ticket"], "valid_for_seconds": 799,
+                               "use": cloud_origin.FETCH_PLACE}
     # The reply for the agent's shell names no command, and what the person may read holds no ticket.
     assert not _command_findings(with_key)
     mac = EXAMPLE["mac_hex"]

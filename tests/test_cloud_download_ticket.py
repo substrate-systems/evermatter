@@ -151,7 +151,7 @@ def test_a_key_that_this_login_cannot_use_gives_no_fetch_and_the_call_is_served(
 
     for name in usable:
         (handed,) = replies[name]["artifacts"]
-        assert set(handed["fetch"]) == {"url", "ticket", "valid_for_seconds"}, name
+        assert set(handed["fetch"]) == {"url", "ticket", "valid_for_seconds", "use"}, name
     for name in _unusable_headers():
         assert "fetch" not in json.dumps(replies[name]), name
         assert replies[name] == replies["absent"], name
