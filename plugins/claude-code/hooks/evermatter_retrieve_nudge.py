@@ -838,6 +838,7 @@ def _prompt(data: dict) -> str:
 
 #: How Claude Code hands a helper's report to the session that started it, with or without the client's line above it.
 #: A message from another session has an envelope of its own and may bring a task, so it is not one of these.
+# nosemgrep: ep-regex-over-markup -- the client's flat envelope in plain text, only recognised, never read as markup.
 _HELPER_REPORT = re.compile(
     r"\A\s*(?:Another Claude session sent a message[^\n<]*\n\s*)?<agent-message from=[^>\n]+>.*</agent-message>", re.DOTALL,
 )
@@ -1220,6 +1221,7 @@ def _mcp_activation_text() -> str:
 _PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
 #: Where that mark is only quoted, such as in a report about pictures: code, a pasted text, a line that quotes another
 #: message, and the mark in quotation marks. No picture comes with it. A fence or a paste without its end hides nothing.
+# nosemgrep: ep-regex-over-markup -- quoted stretches of a plain-text prompt; the one tag is the client's flat paste mark.
 _QUOTED_TEXT = re.compile(
     r"```.*?```|~~~.*?~~~|`[^`\n]*`|<pasted_content\b.*?</pasted_content\b[^>\n]{0,200}>|^[ \t]*>[^\n]*|[\"'“‘«]\[Image #\d+\]",
     re.DOTALL | re.MULTILINE,
