@@ -310,7 +310,7 @@ impl<'a> Reasons<'a> {
         Ok(Reasons {
             basis,
             leads: leads.iter().cloned().collect(),
-            links: Links::new(basis.reader, basis.pages.silence()?, basis.pages.behind()?, basis.pages.passages),
+            links: Links::new(basis.reader, basis.pages.silence()?, basis.pages.behind()?, basis.pages.passages).with_files(),
             named: HashMap::new(),
             bodies: HashMap::new(),
         })

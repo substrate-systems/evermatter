@@ -321,7 +321,7 @@ class PublicationBatch:
         canonical = None
         backfilled = False
         contexts = []
-        for version, digest in pairs:
+        for version, digest in previous["source_pairs"]:
             matches = {}
             invalid = False
             for context in known:
