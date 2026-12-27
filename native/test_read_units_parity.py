@@ -401,13 +401,14 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 await asyncio.to_thread(save, vault_root, rel, header(number, f"Scoped {number}", "type: insight") + body)
                 await derived(vault_root, rel)
                 await refused("page_unported", page=rel, part="units")
-            await refused("args_unported", page=HARBOUR, part="brief")
-            for args in (
-                {"part": "units", "options": {"frontmatter_only": True}}, {"options": {"links": True}},
-                {"options": {"unit_ref": f"{ref}#closes", "relationship_limit": 5}}, {"part": "units", "more": "next"},
+            await refused("args_unported_brief", page=HARBOUR, part="brief")
+            for name, args in (
+                ("options", {"part": "units", "options": {"frontmatter_only": True}}), ("links", {"options": {"links": True}}),
+                ("relationship_limit", {"options": {"unit_ref": f"{ref}#closes", "relationship_limit": 5}}),
+                ("more", {"part": "units", "more": "next"}),
             ):
                 served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": HARBOUR, **args})
-                assert (served.status, served.reason) == ("not_served", "args_unported"), args
+                assert (served.status, served.reason) == ("not_served", f"args_unported_{name}"), args
 
             # The rows are those of an older text until the derivation has run.
             with monkeypatch.context() as parked:
@@ -438,6 +439,6 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             await derived(vault_root, corrected["path"])
             await refused("replaced", page=path, part="units")
             await refused("replaced", page=path, options={"unit_ref": unit["unit_ref"]})
-            await refused("args_unported", page=path, part="brief")
+            await refused("args_unported_brief", page=path, part="brief")
 
     asyncio.run(scenario())
