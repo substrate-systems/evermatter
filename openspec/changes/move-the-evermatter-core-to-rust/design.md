@@ -351,7 +351,7 @@ an unsupported read, a timeout or a change of authority leaves the whole command
 Search and recall stay in Python. The cell switch does not turn on the managed installation's switches.
 Before a rollout, qualify the commands under D10 with private comparison and memory evidence.
 
-The worker probes and replaces a failed child with growing delays. Readiness reports the child separately.
+The worker probes and replaces a failed child with growing delays. Readiness says whether it is attached, why not, and each command's mode.
 An engine failure leaves a capable worker ready, so that a restart never cuts off saves or Python reads.
 The HTTP lifespan stops the child and drains the worker on shutdown.
 Setting `off`, omitting the setting or starting an image without the binary keeps the cell on Python.

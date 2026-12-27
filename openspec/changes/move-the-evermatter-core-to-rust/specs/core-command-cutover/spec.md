@@ -806,9 +806,15 @@ Search, recall, writes and unsupported requests SHALL stay in Python.
 #### Scenario: A running child fails
 
 - **WHEN** the installed engine exits or stops answering
-- **THEN** readiness reports the child's failure separately, the worker restarts it and Python answers reads
+- **THEN** readiness says that the engine is not attached and why, the worker restarts it and Python answers reads
 - **AND** a worker able to read and save stays ready during recovery
 - **AND** a normal stop ends both processes and drains saves within the pod's termination grace period
+
+#### Scenario: A setting has no effect
+
+- **WHEN** a setting names the engine or one of its commands, and the engine does not run
+- **THEN** the readiness reply names the reason and the mode that each command has
+- **AND** a read that the engine did not finish leaves its reason in the call ledger, without a word of the request
 
 #### Scenario: A cell returns to Python
 
