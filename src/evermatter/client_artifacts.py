@@ -1284,7 +1284,7 @@ def _schedule_media(  # noqa: ANN001
                 commit_guard=_media_commit_guard(manager, vault_root, operation),
                 defer_fanout_to_terminal=True,
             )
-    except Exception:  # noqa: BLE001 - the committed original remains authoritative and recoverable
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the committed original stays, recoverable
         # The warning tells the caller; the log keeps the cause, which the warning cannot carry.
         _log.warning("media reconciliation failed after %s for %s", operation, stored, exc_info=True)
         warnings.append(f"media reconciliation failed; {kept} remains recoverable")
@@ -2311,8 +2311,9 @@ def stage_source_inputs(
     *,
     directory: Path | None = None,
     reserve_bytes: Callable[[int], None] | None = None,
+    lane: str = "source",
 ) -> tuple[dict[int, StagedArtifact], list[dict | None]]:
-    """Stage one validated list of Source handles with its file-by-file refusals."""
+    """Stage one validated list of file handles for a save of ``lane``, with its file-by-file refusals."""
     budget = fetch_budget()
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
@@ -2328,7 +2329,7 @@ def stage_source_inputs(
             _content_type(file.get("mime_type"))
             target = {} if directory is None else {"directory": directory, "reserve_bytes": reserve_bytes}
             staged[index] = stage_artifact(
-                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="source", index=index, **target,
+                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane=lane, index=index, **target,
             )
         except SafeFetchError as error:
             file_id = str(file.get("file_id") or "") if isinstance(file, Mapping) else ""
@@ -2603,6 +2604,31 @@ def _commit_staged_sources(
     return out if wrote_import_receipt else _unless_written(out)
 
 
+def _original_beside(vault_root: Path, page: str, stored: str, sha256: object) -> str | None:
+    """Where the original of the card `page` stands when that card records it in another folder.
+
+    None unless the file beside the card holds the recorded bytes and the caller may read it: a card that moved
+    without its original still names the right place.
+    """
+    from . import media_store, reserved_paths, source_corrections
+
+    beside = PurePosixPath(page).with_name(PurePosixPath(stored).name)
+    if (
+        beside.as_posix() == stored
+        or PurePosixPath(page) not in _expected_companion_paths(beside, lane="source")
+        or not source_corrections.may_read(vault_root, beside.as_posix())
+    ):
+        return None
+    digest = hashlib.sha256()
+    try:
+        with media_store.open_original(vault_root, beside.as_posix()) as original:
+            while chunk := original.stream.read(1 << 20):
+                digest.update(chunk)
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
+        return None
+    return beside.as_posix() if digest.hexdigest() == sha256 else None
+
+
 def capture_source_correction(
     vault_root: Path,
     *,
@@ -2638,6 +2664,8 @@ def capture_source_correction(
     if source_fields.get("source_type") is None:
         raise add_module.kind_required(vault_root, supplied=None)
     recorded, stored, filename = (metadata.get(name) for name in ("binary_sha256", "evidence_file", "original_filename"))
+    if isinstance(stored, str) and stored and (place := _original_beside(vault_root, plan.old_path, stored, recorded)):
+        raise source_corrections.card_outdated(plan.old_path, stored, place)
     if (
         not all(isinstance(value, str) and value for value in (recorded, stored, filename))
         # The page is vault data: an original outside its own folder is some other file's bytes.
@@ -2652,6 +2680,13 @@ def capture_source_correction(
         raise source_capture.SourceCaptureError(
             "SOURCE_HASH_MISMATCH: expected_sha256 differs from the stored original this correction reuses"
         )
+    unreadable = (
+        "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
+        "correct it with the corrected file instead"
+    )
+    # The card can be released while its original is not: a copy would then hand out the withheld bytes.
+    if not source_corrections.may_read(vault_root, stored):
+        raise ValueError(unreadable)
     descriptor, name = tempfile.mkstemp(prefix="exomem-correction-", suffix=Path(str(filename)).suffix)
     staged_path = Path(name)
     digest = hashlib.sha256()
@@ -2666,10 +2701,7 @@ def capture_source_correction(
                 size += len(chunk)
     except (OSError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
         staged_path.unlink(missing_ok=True)
-        raise ValueError(
-            "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
-            "correct it with the corrected file instead"
-        ) from None
+        raise ValueError(unreadable) from None
     if digest.hexdigest() != recorded:
         staged_path.unlink(missing_ok=True)
         raise ValueError(
@@ -2691,7 +2723,7 @@ def capture_source_correction(
         correction_speech_original=speech_original,
         source_fields={
             **source_fields,
-            # The plan read above, so `add` commits it without scanning every canonical Source again.
+            # The plan read above, so `add` commits what was checked here.
             "correction": plan,
             # A successor is never less protected than its predecessor.
             "raw_protection": bool(source_fields.get("raw_protection")) or raw_guard.marked(plan.old_path),
@@ -2831,7 +2863,12 @@ def preserve_artifacts(
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
     outcomes: list[dict | None] = [None] * len(files)
-    for index, file in enumerate(files):
+    from .write_intake_inputs import BorrowedSource, current_source_attempt
+
+    if is_claimed := isinstance(borrowed := current_source_attempt(vault_root), BorrowedSource):
+        # The save core's door claimed the upload before it asked the core (`save_state_files.hold_evidence`).
+        staged, outcomes = {**borrowed.files}, borrowed.refusals
+    for index, file in enumerate([] if is_claimed else files):
         if not isinstance(file, Mapping):
             outcomes[index] = _failed("", SafeFetchError("INVALID_FILE", "file handle is invalid"))
             continue
