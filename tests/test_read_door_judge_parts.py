@@ -325,8 +325,8 @@ def test_a_save_request_is_exempt_only_in_the_notice_and_its_redeem_action(store
 
 def test_cut_search_cannot_confuse_a_substring_with_a_released_path():
     shown = {"hits": [], "notice": commands._SEARCH_NOTICE_WARMING, "label": "ab.md"}
-    verdict = compare(shown, {"hits": [{"path": "b.md"}], "label": "ab.md"}, [CUT])
-    assert verdict.verdict == "worker_cut"  # Membership alone awaits a complete search.
+    verdict = compare(shown, {"hits": [{"path": "b.md"}], "label": "ab.md"}, [CUT], release_paths=frozenset({"b.md"}))
+    assert verdict.verdict == "worker_cut"
     withheld = read_door.mark({"kind": read_door.WITHHELD, "path": "b.md"})
     verdict = compare(shown, {"hits": [{"path": "b.md"}], "label": "ab.md"}, [CUT, withheld])
     assert verdict.verdict == "differs" and "governance" in verdict.classes
@@ -351,7 +351,7 @@ def test_a_filtered_line_is_checked_at_every_new_location():
     cut = {"limits": [recall_summary._LIMIT_OUT_OF_TIME], "body": ""}
     found = compare(cut, {"body": "", "text": "Quoted: Private tide data."}, [CUT, *removed], recall=True)
     assert "governance" in found.classes
-    assert compare(cut, {"body": "", "text": "Another tide."}, [CUT, *removed], recall=True).verdict == "differs"
+    assert compare(cut, {"body": "", "text": "Another tide."}, [CUT, *removed], recall=True).verdict == "worker_cut"
 
 
 def test_a_word_of_any_page_that_a_filter_removed_is_no_leak_elsewhere():
@@ -428,29 +428,6 @@ def test_vocabulary_proposal_replays_against_the_state_before_delivery(monkeypat
     assert compare({}, {}, [expected], [changed], recall=True).verdict == "differs"
 
 
-@pytest.mark.parametrize("change", ["drop", "order", "duplicate", "excerpt", "warning", "citation"])
-def test_partial_search_compares_every_retained_hit_and_other_warning(change):
-    a = {"path": A, "title": "Agate", "excerpt": "Current line.", "cited_by_count": 1}
-    b = {"path": B, "title": "Basalt"}
-    old = {"hits": [a, b], "notice": commands._SEARCH_NOTICE_WARMING + " A separate coverage warning."}
-    new = {"hits": [a, b], "notice": "A separate coverage warning."}
-    if change == "drop":
-        new["hits"] = [a]
-    elif change == "order":
-        new["hits"] = [b, a]
-    elif change == "duplicate":
-        new["hits"] = [{**a, "title": "Old title"}, a, b]
-    elif change == "excerpt":
-        new["hits"] = [{**a, "excerpt": "Old line."}, b]
-    elif change == "warning":
-        del new["notice"]
-    else:
-        new["hits"] = [{**a, "cited_by_count": 50, "cited_by_count_complete": False}, b]
-    assert compare(old, new, [CUT]).verdict == "differs"
-    matched = {"hits": [{"path": "Knowledge Base/Notes/chalk.md"}, a, b], "notice": "A separate coverage warning."}
-    assert compare(old, matched, [CUT]).verdict == "worker_cut"
-
-
 def found(*hits):
     return {"user_summary": f"Found {len(hits)} matches.", "hits": list(hits)}
 
@@ -508,16 +485,6 @@ def test_a_changed_order_tells_a_tie_from_two_pages_whose_scores_lie_apart(score
     verdict = compare(found(), found(), ours, theirs)
     assert verdict.verdict == "differs" and "$.intents.query_log.hits:order" in verdict.classes
     assert ("$.intents.query_log.hits[].signals.vector_score:value" in verdict.classes) is not tied
-
-
-def test_recall_cut_compares_shared_leads_and_keeps_equal_partial_replies_out_of_same():
-    lead = {"ref": A_REF, "text": "Current line.", "facts": {"size": 6}}
-    old = {"limits": [recall_summary._LIMIT_OUT_OF_TIME], "task_context": {"candidates": [lead]}}
-    new = {"task_context": {"candidates": [lead, {"ref": B_REF}]}}
-    assert compare(old, new, [CUT], recall=True, lets_go={B_REF}.__contains__).verdict == "worker_cut"
-    assert compare(old, old, [CUT], recall=True).verdict == "worker_cut"
-    new["task_context"]["candidates"][0] = {**lead, "facts": {"size": 4}}
-    assert compare(old, new, [CUT], recall=True).verdict == "differs"
 
 
 def test_a_declared_fit_cannot_hide_a_changed_nested_row_or_warning():

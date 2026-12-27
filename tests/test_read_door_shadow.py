@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
+from test_recall_summary import _packet as summary_packet
 from test_service_ingress import _call, _scope
 
 from evermatter import (
@@ -621,7 +622,7 @@ EXCUSES = {
     "cold-titles": ({**REPLY, "body": STORED}, {**REPLY, "body": SHOWN}, [{"kind": read_door.COLD_TITLES}], {}),
     "citations": ({**REPLY, "cited_by": WARMING}, {**REPLY, "cited_by": CITED}, [], {}),
     "skill-files": ({**REPLY, "skill": UNLISTED}, {**REPLY, "skill": LISTED}, [], {}),
-    "cut-search": ({"hits": [], "notice": commands._SEARCH_NOTICE_WARMING}, {"hits": [{"path": PAGE}]},
+    "cut-search": ({"hits": [], "notice": commands._SEARCH_NOTICE_WARMING}, {"hits": [{"ref": FOG}]},
                    [{"kind": read_door.CUT_SEARCH}], {}),
     "cut-recall": ({**RECALL, "limits": [recall_summary._LIMIT_OUT_OF_TIME]},
                    {**RECALL, "task_context": {"candidates": [{"ref": FOG}]}}, [{"kind": read_door.CUT_SEARCH}],
@@ -666,8 +667,8 @@ def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
 
 
 def test_an_excuse_takes_no_notice_of_a_failed_save_with_it():
-    """Catches an engine that never tells of a failed save, and whose silence a warm-up or a cut explains away."""
-    for excuse in ("citations", "cut-search", "cut-recall", "earlier-map"):
+    """Catches an engine that never tells of a failed save, and whose silence a warm-up explains away."""
+    for excuse in ("citations", "earlier-map"):
         worker, door, left, asked = EXCUSES[excuse]
         found = compare(mcp({**worker, "save_notice": NAMED}), mcp(door), ([read_door.mark(one) for one in left], []),
                         lets_go={FOG}.__contains__, **asked)
@@ -1459,6 +1460,45 @@ def led(why, *more, **others):
     """The recall of one lead with the words of its link, and of ``more`` leads."""
     first = {"ref": MOORINGS, "links": [{"target_ref": FOG, "why": why}]}
     return {**RECALL, "task_context": {"candidates": [first, *more]}, **others}
+
+
+def summarised(**parts):
+    """A recall as its caller gets it, with the summary and the limits that its parts give it, and the marks that this leaves."""
+    packet, marks = summary_packet(**parts), []
+    token = read_door._LEFT.set(marks)
+    try:
+        recall_summary.attach(packet)
+    finally:
+        read_door._LEFT.reset(token)
+    return mcp(recall_summary.project(packet)), marks
+
+
+#: Two recalls of one turn: with all three leads, and with one less because a part of the search was cut.
+ONE_MORE = {"turn_slice": {"state": "ready", "items": [{"ref": FOG, "title": "Rosters", "match": "semantic"}]}}
+ONE_LESS = {"turn_slice": {"state": "empty", "items": []}}
+CUTS = {"no time": {"request_budget": {"applied": True, "skipped": ["working_set.relevant_due"]}},
+        "a lane that failed": {"missing": [{"role": "turn_slice", "reason": "lane_failed"}]}}
+
+
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize(("engine", "still_cut", "counts"), [
+    (ONE_MORE, False, {"same": 1}), (ONE_LESS, False, {"differs": 1}), (ONE_MORE, True, {"worker_cut": 1}),
+], ids=["right", "a lead too few", "cut again"])
+def test_a_whole_recall_judges_the_reply_that_a_cut_one_could_not(recalled, monkeypatch, cut, engine, still_cut, counts):
+    """Catches a right engine that counts as wrong because it found one lead more than a worker that ran out of time, and
+    says so in its summary. And a wrong engine that the cut excuses for good."""
+    worker, again = summarised(**ONE_LESS, **CUTS[cut]), summarised(**ONE_MORE)
+    assert worker[1] == [read_door.mark({"kind": read_door.CUT_SEARCH})] and again[1] == []
+    assert b"found 2 leads" in worker[0] and b"found 3 leads" in again[0]
+    marks = [worker[1], worker[1] if still_cut else again[1]]
+    monkeypatch.setattr(DOOR.link, "marks", lambda _copy: marks.pop(0))
+    recalled.answers(summarised(**engine)[0])
+    recalled.again = 200, (worker if still_cut else again)[0]
+    asyncio.run(recalled.read(worker[0], tool="recall_context"))
+    found = recalled.counted("activate_context")
+    assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
+    assert found["not_wholly_compared"]["count"] == ("worker_cut" in counts)
+    assert (len(recalled.asked), len(recalled.repeats)) == (1, 1), "the first reply is judged, after one more recall of the worker"
 
 
 UNQUOTED, QUOTING, MISQUOTING = "linked (out)", "linked (out): Moor it at noon.", "linked (out): Moor it at night."

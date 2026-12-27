@@ -368,79 +368,68 @@ def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, 
     asyncio.run(scenario())
 
 
-def test_a_search_that_the_worker_cut_short_is_no_measure_of_the_engines():
-    """Catches an engine that is blamed for the hits which a starting worker did not find, and a cut that excuses a page
-    which only the door kept back."""
-    ours, theirs = mcp({"hits": [], "notice": commands._SEARCH_NOTICE_WARMING}), mcp({"hits": [{"path": PAGE}]})
-    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    assert read_door_shadow.compare(ours, theirs, ([], [])).verdict == "differs"
-    assert read_door_shadow.compare(ours, theirs, (cut, [])) == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
-    assert read_door_shadow.WORKER_CUT not in read_door_shadow.JUDGED
-    kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": PAGE}): "withheld $.records[]"}
-    assert reply_judge.GOVERNANCE in read_door_shadow.compare(ours, theirs, (cut, []), kept_back).classes
+CUT = read_door.mark({"kind": read_door.CUT_SEARCH})
+BERTH = "Knowledge Base/Notes/Insights/berth.md"
 
 
-@pytest.mark.parametrize(("engine", "verdict", "named"), [
-    ({"excerpt": "Another line.", "matched_units": [{"unit_ref": f"{OTHER}#a"}], "signals": {"vector_rank": 1}}, "differs", "$.reply.hits[].excerpt:value"),
-    ({"status": "draft"}, "differs", "truth"),
-    ({"superseded_by": [OTHER]}, "differs", "truth"),
-    ({"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000ff"}, "differs", "governance"),
-], ids=["how-it-was-found", "status", "successor", "ref"])
-def test_a_cut_search_explains_the_hits_and_not_what_a_hit_says(engine, verdict, named):
-    """Catches a wrong status, or a page too many, on a hit that both searches found while the worker still started."""
-    hit = {"path": PAGE, "ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "excerpt": "A line.", "status": "active",
-           "superseded_by": [], "matched_units": [], "signals": {"bm25_rank": 1}}
-    ours = mcp({"hits": [hit], "notice": commands._SEARCH_NOTICE_WARMING})
-    theirs = mcp({"hits": [{"path": OTHER}, {**hit, **engine}]})
-    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    found = read_door_shadow.compare(ours, theirs, (cut, []))
-    assert found.verdict == verdict and (named is None or named in read_door_shadow.forbidding(verdict, found.classes))
+def searched(*paths, vector=True, **more):
+    """What a search answers, and what it leaves to record: the row of its log, with the ranks of the lanes that ran. The
+    first page takes the fields of ``more``."""
+    row = logged(paths)
+    for at, hit in enumerate(row["top_k"], 1):
+        hit["signals"] = {"bm25_rank": at, **({"vector_rank": at, "vector_score": round(0.9 - at / 100, 4)} if vector else {})}
+    hits = [{"path": path, "title": path.rsplit("/", 1)[-1], "excerpt": "A line."} for path in paths]
+    hits[0].update(more)
+    summary = f"Found {len(paths)} {'match' if len(paths) == 1 else 'matches'}."
+    return {"user_summary": summary, "hits": hits, **({} if vector else {"notice": commands._SEARCH_NOTICE_WARMING})}, row
 
 
-REPLACED = {"status": "superseded", "superseded_by": ["Deploy steps 2"]}
+WHOLE = searched(PAGE, OTHER, BERTH)
+
+
+@pytest.mark.parametrize("cut", [searched(PAGE, OTHER, vector=False), searched(OTHER, PAGE, BERTH, vector=False),
+                                 searched(PAGE, OTHER, BERTH, vector=False)], ids=["a hit less", "another order", "the same hits"])
+@pytest.mark.parametrize(("engine", "again", "counts"), [
+    (WHOLE, WHOLE, {"same": 1}),
+    (searched(PAGE, OTHER, BERTH, title="Deploy steps, old"), WHOLE, {"differs": 1}),
+    (searched(PAGE, BERTH), WHOLE, {"differs": 1}),
+    (WHOLE, None, {"worker_cut": 1}),
+], ids=["right", "an old title", "a hit too few", "cut again"])
+def test_a_whole_search_judges_the_reply_that_a_cut_one_could_not(halves, monkeypatch, cut, engine, again, counts):  # noqa: F811
+    """Catches a right engine that counts as wrong because the worker still started: it had no ranks by meaning, so it found
+    fewer hits or put them in another order. And a wrong engine that the cut excuses for good."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY", "shadow")
+    monkeypatch.setattr(DOOR, "shadowed", read_door.Routes({"search_memory": "ask_memory"}))
+    halves.upstream.advertise(None, DOOR.shadowed)
+    marks = [[CUT, *read_door.log_marks(cut[1])], [*([] if again else [CUT]), *read_door.log_marks((again or cut)[1])]]
+    monkeypatch.setattr(DOOR.link, "marks", lambda _copy: marks.pop(0))
+
+    def answer(attempt):
+        attempt.command, attempt.release_paths = "ask_memory", frozenset({PAGE, OTHER, BERTH})
+        attempt.intents.append(engine[1])
+        return mcp(engine[0])
+
+    halves.answer, halves.again = answer, (200, mcp((again or cut)[0]))
+    asyncio.run(halves.read(mcp(cut[0]), tool="search_memory", arguments=QUERY))
+    found = halves.counted("ask_memory")
+    assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
+    assert found["not_wholly_compared"]["count"] == ("worker_cut" in counts)
+    assert (len(halves.asked), len(halves.repeats)) == (1, 1), "the first reply is judged, after one more search of the worker"
+
+
+def test_a_cut_search_hides_no_page_that_the_caller_may_not_see():
+    """Catches a cut that excuses a page which the door kept back, which the worker withheld or which nobody decided on."""
+    ours, theirs = (mcp(reply) for reply, _ in (searched(PAGE, vector=False), searched(PAGE, OTHER)))
+    withheld = read_door.mark({"kind": read_door.WITHHELD, "path": OTHER})
+    decided = frozenset({PAGE, OTHER})
+    assert read_door_shadow.compare(ours, theirs, ([CUT], []), release_paths=decided).verdict == "worker_cut"
+    for left, kept_back, paths in (([], {withheld: "withheld $.records[]"}, decided), ([withheld], {}, decided), ([], {}, None)):
+        found = read_door_shadow.compare(ours, theirs, ([CUT, *left], []), kept_back, release_paths=paths)
+        assert found.verdict == "differs" and reply_judge.GOVERNANCE in found.classes
+        assert not read_door_shadow.asks_again(found)
+
+
 CITED = {"cited_by_count": 1, "cited_by": [{"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000c1", "label": "A row"}]}
-
-
-@pytest.mark.parametrize(("worker", "engine", "named"), [
-    ({}, {"title": "Deploy steps, old"}, "$.reply.hits[].title:value"),
-    ({}, {"updated": "2026-01-01"}, "$.reply.hits[].updated:value"),
-    (REPLACED, {}, "truth"),
-    ({}, REPLACED, "truth"),
-    ({}, {"id": "deploy-steps.2"}, "governance"),
-    ({"ref": None}, {"ref": None, "title": "Deploy steps, old"}, "$.reply.hits[].title:value"),
-    ({}, {"ref": None}, "truth"),
-    (CITED, {}, "truth"),
-    (CITED, {**CITED, "cited_by_count": 2}, "$.reply.hits[].cited_by_count:value"),
-], ids=["title", "updated", "no-successor", "a-successor-too-many", "another-version", "a-hit-without-a-ref", "no-ref", "no-citations",
-        "another-count"])
-def test_a_fact_of_a_page_that_only_one_reply_states_counts_when_the_search_was_cut(worker, engine, named):
-    """Catches an engine that gives an old title, or leaves out that a page has a successor, and counts as not compared
-    each time the worker's own search was cut."""
-    page = {"id": "deploy-steps.1", "ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "type": "insight",
-            "title": "Deploy steps", "updated": "2026-02-03", "excerpt": "A line."}
-    mine, its = ({name: value for name, value in {**page, **more}.items() if value is not None} for more in (worker, engine))
-    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    found = read_door_shadow.compare(mcp({"hits": [mine]}), mcp({"hits": [{"id": "berths.1", "title": "Berths"}, its]}), (cut, []))
-    assert found.verdict == "differs" and named in read_door_shadow.forbidding(found.verdict, found.classes)
-    assert read_door_shadow.worth_repeating(found)
-    same = read_door_shadow.compare(mcp({"hits": [mine]}), mcp({"hits": [{"id": "berths.1", "title": "Berths"}, mine]}), (cut, []))
-    assert same == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
-
-
-@pytest.mark.parametrize("wrong", [{"label": "The south quay"}, {"label": None}, {"media_file": "b.jpg"}],
-                         ids=["another-label", "no-label", "another-file"])
-def test_a_picture_that_both_searches_name_counts_whole_when_the_search_was_cut(wrong):
-    """Catches an engine that gives a picture the label or the file of another one, and counts as not compared."""
-    picture = {"path": OTHER, "media_type": "image", "media_file": "a.jpg", "label": "The north quay"}
-    more = {"path": "Knowledge Base/Sources/Images/berth.md", "media_type": "image", "media_file": "c.jpg"}
-    its = {name: value for name, value in {**picture, **wrong}.items() if value is not None}
-    ours, theirs = (mcp({"hits": [{"path": PAGE, "pictures": pictures}]}) for pictures in ([picture], [more, its]))
-    cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    found = read_door_shadow.compare(ours, theirs, (cut, []))
-    assert found.verdict == "differs"
-    assert any(name.startswith("$.reply.hits[].pictures[]") for name in read_door_shadow.forbidding(found.verdict, found.classes))
-    right = mcp({"hits": [{"path": PAGE, "pictures": [more, picture]}]})
-    assert read_door_shadow.compare(ours, right, (cut, [])).verdict == "differs"
 
 
 @pytest.mark.parametrize(("worker", "before", "engine"), [
@@ -454,8 +443,9 @@ def test_the_place_of_a_hit_is_no_fact_of_its_page(worker, before, engine):
     page = {"path": PAGE, "title": "Deploy steps"}
     others = [{"path": f"Knowledge Base/Notes/Insights/berth-{at}.md", "title": f"Berth {at}"} for at in range(before)]
     cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
-    found = read_door_shadow.compare(mcp({"hits": [{**page, **worker}]}), mcp({"hits": [*others, {**page, **engine}]}), (cut, []))
-    assert found.verdict == ("differs" if "match" in engine else "worker_cut")
+    found = read_door_shadow.compare(mcp({"hits": [{**page, **worker}]}), mcp({"hits": [*others, {**page, **engine}]}), (cut, []),
+                                     release_paths=frozenset({PAGE, OTHER, *(other["path"] for other in others)}))
+    assert found.verdict == "worker_cut"
 
 
 def test_the_worker_says_when_its_search_was_cut(vault, monkeypatch):

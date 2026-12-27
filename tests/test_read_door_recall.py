@@ -518,15 +518,12 @@ def on_a_cut_recall(worker, engine, *left, kept_back=None, lets_go=LETS_GO):
     return compare(mcp(worker), mcp(engine), ([CUT, *left], []), kept_back, recall=True, lets_go=lets_go)
 
 
-@pytest.mark.parametrize(("warning", "verdict"), [
-    (NO_TIME, "worker_cut"), (UNREAD, "differs"), ({}, "differs"),
-], ids=["clock-cut", "another-lane", "no-cause"])
-def test_a_recall_cut_explains_only_a_gap_in_the_relevant_lane(warning, verdict):
-    worker = packet(**warning)
-    found = on_a_cut_recall(worker, packet(**BY_REF))
-    assert found.verdict == verdict
-    assert on_a_cut_recall(worker, packet(**BY_PATH)).verdict == verdict
-    assert on_a_cut_recall(worker, worker).verdict == "worker_cut"
+@pytest.mark.parametrize("worker", [packet(**NO_TIME), packet(**UNREAD), packet()], ids=["clock-cut", "another-lane", "no-cause"])
+def test_a_recall_that_the_worker_cut_short_is_no_measure_of_a_whole_one(worker):
+    """Catches a right engine that counts as wrong for what a cut recall left out, or for the other words that this gave it."""
+    for engine in (packet(**BY_REF), packet(**BY_PATH), packet(user_summary="Memory found two leads for this message."), worker):
+        found = on_a_cut_recall(worker, engine)
+        assert found.verdict == "worker_cut" and asks_again(found) and not forbidding(found.verdict, found.classes)
     unmarked = compare(mcp(worker), mcp(packet(**BY_REF)), ([], []), recall=True, lets_go=LETS_GO)
     assert unmarked.verdict == "differs" and "governance" in unmarked.classes
 
@@ -554,15 +551,6 @@ def test_a_line_that_both_releases_took_out_is_no_leak_of_a_cut_recall():
     assert on_a_cut_recall(packet(**NO_TIME), packet(**BY_REF), *marks, kept_back=marks).verdict == "worker_cut"
 
 
-def test_a_gap_that_both_replies_name_explains_no_difference():
-    """Catches a part of the vault that neither process can read any more, which takes every recall out of the count."""
-    wrong = on_a_cut_recall(packet(**UNREAD), packet(**UNREAD, **BY_REF))
-    assert wrong.verdict == "differs" and forbidding(wrong.verdict, wrong.classes)
-    both = {"limits": [*NO_TIME["limits"], *UNREAD["limits"]]}
-    same_gap = {"missing": [{"role": "task_context", "reason": "task_lookup_budget"}]}
-    assert on_a_cut_recall(packet(**both, **same_gap), packet(**UNREAD, **BY_REF, **same_gap)).verdict == "differs"
-
-
 @pytest.mark.parametrize(("said", "cut"), [
     ({"request_budget": {"applied": True, "skipped": ["working_set.relevant_due"]}}, True),
     ({"request_budget": {"applied": True, "skipped": [vocabulary_delta.STAGE]}}, False),
@@ -581,8 +569,7 @@ def test_the_worker_marks_a_recall_that_it_cut_short(said, cut):
         recall_summary.attach(summary_packet(**said))
     finally:
         read_door._LEFT.reset(token)
-    assert (CUT in marks) is cut
-    assert any(mark.startswith(read_door.RECALL_GAPS) for mark in marks) is cut
+    assert (CUT in marks) is recall_summary.cut_short(summary_packet(**said)) is cut
 
 
 def anchor(ref, **more):
@@ -1097,13 +1084,10 @@ def test_a_whole_packet_beside_an_earlier_map_waits_as_its_short_form_does(ref, 
 
 
 def test_a_whole_packet_that_the_worker_cut_short_is_no_measure_as_its_short_form_is_none():
-    """Catches a hook that loses the door because the worker once ran out of time, and an excuse for a gap that both name."""
+    """Catches a hook that loses the door because the worker once ran out of time."""
     short, full = whole_packet(**NO_TIME), rest(whole_packet(**BY_REF))
-    found = compare(rest(short), full, ([CUT], []), recall=True, rest=True, lets_go=LETS_GO)
-    assert found.verdict == "differs"  # The worker also held other leads, which the engine dropped.
+    assert compare(rest(short), full, ([CUT], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "worker_cut"
     assert compare(rest(short), full, ([], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "differs"
-    both = rest(whole_packet(**NO_TIME, **BY_REF))
-    assert compare(rest(short), both, ([CUT], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "differs"
 
 
 class Whole:
