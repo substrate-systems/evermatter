@@ -49,7 +49,7 @@ def test_cloud_keeps_and_redeems_a_record_then_supersedes_a_refused_edit(cell):
             "record": json.dumps({"record_id": row["record_id"], "item_version": row["item_version"]}),
             "changes": {"word_count": "43"}, "why": "Correct the count",
         }
-        refused_edit = await call("edit_record", {**edit, "options": {"colour": "green"}})
+        refused_edit = await call("edit_record", {**edit, "detail": "everything"})
         edit_ref = refused_edit["error"]["kept"]["ref"]
         changed = await call("edit_record", edit)
         assert changed["outcome"] == "committed"
