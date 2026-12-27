@@ -207,6 +207,37 @@ def test_a_block_that_was_shown_in_part_comes_again_whole(chat: _Session, name: 
     assert chat.packets[-1]["domain_profiles"]["profiles"][0]["state"] == "unchanged"
 
 
+def test_a_cut_list_of_skills_costs_no_wish(chat: _Session) -> None:
+    """A vault with many skills never has room for all their names beside a cut stance. Its map was shown, so it does not
+    come again and take the same room."""
+    chat.ask()
+    room = chat.room_where(CUTS["the last wish"][0])
+    chat.forget()
+    whole = chat.render
+    chat.render = lambda *args, **kwargs: (*whole(*args, **kwargs)[:3], False)
+    chat.ask(room)
+    chat.render = whole
+    sent = _fields(chat.packets[-1])
+
+    assert _shown(chat.ask(room), WISHES) == [*WISHES]
+    named = _fields(chat.asked[1])
+    assert named == {name: value for name, value in sent.items() if name not in ("stance_generation", "skills_generation")}
+    assert chat.packets[-1]["map"]["unchanged"] is True
+
+
+def test_the_context_says_when_a_name_of_a_skill_was_cut() -> None:
+    names = {"skill": [f"skill number {n}" for n in range(12)], "collection": [f"collection number {n}" for n in range(15)]}
+    packet = {
+        "map": {"ref": "evermatter://map", "unchanged": True, "generation": "one"},
+        "skills": {"state": "ready", "items": [], "names": names},
+        "stance": {"state": "ready", "items": [{"ref": f"page.md#{n}", "text": "Keep the source of a claim. " * 4} for n in range(9)]},
+    }
+    whole, *_, named = hook._format_session_context(packet, 6000, "one", client_max_chars=6000)
+    assert named and "collection number 14" in whole
+    text, *_, named = hook._format_session_context(packet, 6000, "one", client_max_chars=len(whole) - 700)
+    assert not named and "collection number 14" not in text
+
+
 def test_a_stance_cut_after_a_compaction_is_no_longer_held(chat: _Session) -> None:
     """The hook's own record of the stance named the generation that the lost part of the chat had shown."""
     chat.ask()
@@ -308,7 +339,7 @@ def test_the_hook_takes_a_field_out_as_the_service_does() -> None:
     assert hook._STANDING_FIELDS.items() <= working_set_runtime.ATTESTED_BY_BLOCK.items()
     token = working_set_runtime.encode_continuity(
         identity="i" * 16, roles_hash="r" * 16, conventions_hash="c" * 16, generation=3, refs=[], roles=[],
-        map_generation="map-1", stance_generation="stance-1",
+        map_generation="map-1", skills_generation="skills-1", stance_generation="stance-1",
         profile_generations={"köök": "p-1"}, register_generations={"cooking": "r-1"},
     )
     for blocks in ([], *([name] for name in hook._STANDING_FIELDS), [*hook._STANDING_FIELDS]):
