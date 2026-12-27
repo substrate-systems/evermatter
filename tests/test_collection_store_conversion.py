@@ -14,6 +14,7 @@ import json
 import time
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from granted_writer import grant_writer
@@ -379,11 +380,13 @@ def test_a_link_to_an_old_item_path_stays_only_for_a_reader_who_may_read_the_row
     assert read(link, OWNER, principal=GUEST) == "See [unavailable]."
     assert read(link, OWNER) == link
 
-    def unavailable(*_args):
-        raise collections.CollectionError(collections.STORE_UNAVAILABLE, "The collection store is unavailable.")
-
-    monkeypatch.setattr(aliases, "_stored_link_targets", unavailable)
-    assert read(link, GUEST) == "See [unavailable]."
+    # A path that no row had asks no store, so an error for this one would tell that the row exists.
+    for error in (collections.CollectionError(collections.STORE_UNAVAILABLE, "The collection store is unavailable."),
+                  connection.CollectionStoreUnavailable("The engine is missing.", "Install it."),
+                  connection.busy("The store is moving."),
+                  connection.CollectionStoreError(connection.STORE_BUSY, "The store is moving.")):
+        monkeypatch.setattr(aliases, "_stored_link_targets", Mock(side_effect=error))
+        assert read(link, GUEST) == "See [unavailable]."
 
 
 def test_conversion_refuses_while_a_view_edit_is_unsettled(served, monkeypatch):
