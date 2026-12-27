@@ -28,7 +28,7 @@ _WHOLE = ("anchor", "pending_write_refs", "include_timings")  # nosemgrep: ep-wo
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:
     """Why the engine refuses this recall whatever the vault holds, or why this door cannot frame it. Otherwise None."""
-    from . import hook_cadence_carrier, read_door_state, read_engine_settings
+    from . import hook_cadence_carrier, read_door_state, read_engine_query, read_engine_settings
     from .read_door_process import DOOR
 
     turn = str(arguments.get("turn") or "").strip()
@@ -42,6 +42,9 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
         return "args_unported"
     if not turn and (arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
         return "args_unported"
+    if not read_door.in_door() and read_engine_query.block_rows() is not None:
+        # A cell's worker holds the due state itself. The engine checks its coverage against the read.
+        return None
     return None if read_door_state.current(DOOR.link) else "recall_state_behind"
 
 
