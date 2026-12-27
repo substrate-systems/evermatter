@@ -772,6 +772,28 @@ def test_after_a_rest_one_read_tries_the_door_and_decides_for_all_others(on, eng
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("status", read_door.NOT_LET_IN)
+def test_a_late_read_of_a_caller_who_is_not_let_in_begins_no_rest(on, status):
+    """Catches a caller without a login who sends every reader's requests to Python, by requests whose login takes long."""
+    async def scenario():
+        async with on:
+            on.engine, let_in = passes_for("deadline"), on.worker
+            for _ in range(2):
+                await on.read()
+            on.worker = lambda: status
+            for _ in range(3):
+                assert await on.read(gets=b"") == "deadline"
+            rest = on.door._rests["read_memory"]
+            on.worker = let_in
+            assert await on.read() == "deadline" and await on.read() == "resting", "the reads of a reader still count"
+            rest.until, on.worker = 0.0, lambda: status
+            assert await on.read(gets=b"") == "deadline"
+            on.engine, on.worker = lambda attempt: mcp(REPLY), let_in
+            assert await on.read() == "served", "nor does it lengthen a rest that is over"
+
+    asyncio.run(scenario())
+
+
 def test_the_try_goes_on_when_its_caller_leaves(on):
     """Catches a command that no door ever serves again, because the caller of the one read that tried it went away."""
     async def scenario():

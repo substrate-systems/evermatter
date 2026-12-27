@@ -3148,7 +3148,9 @@ def _stored_admission_many(
         named, publish = within_request(), False
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
-    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy, described=True)
+    # The name of a floored page decides who may know of it, and no scope says so: the scalar chain asks it.
+    ordinary = [path for path in paths if not raw_protection.floored(path)]
+    scope_sets = {} if named is None else page_admission.scopes_many(root, ordinary, policy, described=True)
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only
@@ -13189,6 +13191,29 @@ def _marker_owned_paths(vault_root: Path, policy: Policy) -> Callable[[str], boo
         return None
     # Each candidate joins the consumer's complete proof; no marker predicate escapes its capture.
     return lambda rel_path: ownership.owned(vault_root, rel_path) is not None
+
+
+def due_list_filter(
+    vault_root: Path, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+) -> Any:
+    """`stored_row_filter` for a due list: never a page of an `excluded` folder, also one closed after the row was made.
+
+    It keeps the strict walk where a rule, a tombstone or a blocked policy withholds a page even from the owner.
+    An owner without limits then also sees listed what only a check of each page finds: a bridge note whose release is
+    not valid, a page that can no longer be read, and a page of a collection whose store is away. Every other reader
+    gets the strict walk."""
+    from ..vault_store import read
+
+    who = principal if principal is not None else effective_principal()
+    policy = policy_module.load(vault_root)
+    if (policy.blocked or any(rule.audience == OWNER_AUDIENCE for rule in policy.rules)
+            or lifecycle.tombstoned_paths(vault_root)):
+        return stored_row_filter(vault_root, principal=who, purpose=purpose)
+    keep = restricted_release_filter(vault_root, principal=who, purpose=purpose)
+    if keep is None and not policy.empty:
+        # The governed walk also drops missing dependencies of findings that span several pages.
+        keep = lambda path: read.page_exists(vault_root, path)  # noqa: E731
+    return access.outside_excluded(vault_root, keep)
 
 
 def restricted_release_filter(
