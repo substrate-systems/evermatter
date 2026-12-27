@@ -408,11 +408,7 @@ class KnownParityGap(AssertionError):
 
 @pytest.mark.parametrize("names", [
     pytest.param(("Case", "case"), id="case"),
-    pytest.param(
-        ("Café", unicodedata.normalize("NFD", "Café")), id="nfc",
-        marks=pytest.mark.xfail(strict=True, raises=KnownParityGap,
-                               reason="Export rejects an NFC collision as UNSAFE_SOURCE_PATH"),
-    ),
+    pytest.param(("Café", unicodedata.normalize("NFD", "Café")), id="nfc"),
 ])
 def test_portable_sibling_collision_stays_in_files(names, pair, tmp_path):
     files = {f"{NOTES}/{name}.md": b"# Sample\n" for name in names}
@@ -421,10 +417,7 @@ def test_portable_sibling_collision_stays_in_files(names, pair, tmp_path):
     for root, reply in zip(roots, replies):
         assert not any(path in reply["reason"] for path in files)
         assert {path: (root / path).read_bytes() for path in files} == files
-    codes = [reply["refusal"] for reply in replies]
-    if names[0] == "Café" and codes == ["UNSAFE_SOURCE_PATH"] * 2:
-        raise KnownParityGap(replies)
-    assert codes == ["CASE_COLLISION"] * 2
+    assert [reply["refusal"] for reply in replies] == ["CASE_COLLISION"] * 2
 
 
 def minimal_answers(pair, monkeypatch, probe, files=None):
