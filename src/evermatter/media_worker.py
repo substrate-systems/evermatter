@@ -873,13 +873,39 @@ class MediaWorker:
         except Exception:  # noqa: BLE001 - housekeeping must never stop the worker
             log.warning("voice sweep failed; it runs again at the next start", exc_info=True)
 
-    def _record_voice_prints(self, job: _Job, found: list[dict] | None) -> None:
-        """Store the published recording's voice prints; None, from a run that compared no voice, keeps the old ones."""
+    def _hand_over_voice_prints(self, job: _Job, found: list[dict] | None) -> str | None:
+        """The token under which `found` waits in the voice-print store for the publishing parent."""
+        if found is None:
+            return None
+        from . import voice_prints
+
+        try:
+            return voice_prints.hand_over(self._vault_root, found)
+        except Exception:  # noqa: BLE001 - a print is never worth a transcript
+            log.warning("voice prints: handing over the prints of %s failed", job.sidecar_path.name, exc_info=True)
+            return None
+
+    def _drop_voice_prints(self, token: str) -> None:
+        """Remove the prints of a result that the ledger refused; the sweep removes any that this leaves."""
+        from . import voice_prints
+
+        with contextlib.suppress(sqlite3.Error, OSError):
+            voice_prints.take(self._vault_root, token)
+
+    def _record_voice_prints(self, job: _Job, found: list[dict] | str | None) -> None:
+        """Store the published recording's voice prints, given as measured or by their token in the voice-print store.
+
+        None, from a run that compared no voice, keeps the old ones.
+        """
         if found is None:
             return
         from . import memory_refs, voice_prints
 
         try:
+            if isinstance(found, str):
+                found = voice_prints.take(self._vault_root, found)
+                if found is None:
+                    return
             content, _guard = read_guarded_text(self._vault_root, job.sidecar_path)
             identity = memory_refs.read_identity(parse_frontmatter(content)[0]).id
             if identity is None:
@@ -2213,9 +2239,10 @@ class MediaWorker:
                 payload["replaces"] = replaces
             if supplied is not None:
                 payload["supplied"] = supplied.payload()
-            if voice_prints is not None:
-                payload["voice_prints"] = voice_prints
-            return _write_result(
+            token = self._hand_over_voice_prints(job, voice_prints)
+            if token is not None:
+                payload["voice_prints"] = token
+            written = _write_result(
                 job,
                 self._store.record_result,
                 kind="extraction",
@@ -2224,6 +2251,9 @@ class MediaWorker:
                 binary_identity=_result_binary_identity(expected_binary),
                 payload=payload,
             )
+            if token is not None and not written:
+                self._drop_voice_prints(token)
+            return written
         def commit():
             if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
                 return _STOPPED
@@ -4424,6 +4454,8 @@ def run_child(
     gpu_busy = False
     #: The jobs this child returned to pending for that reason; it asks the GPU about each only once.
     deferred_for_gpu: set[int] = set()
+    #: The jobs that wait for more GPU memory than they ran out of. The GPU still takes the other recordings.
+    needs_room: set[int] = set()
     supervisor_recovers = False
 
     def budget_of(job: _Job) -> media_brakes.Budget:
@@ -4475,6 +4507,7 @@ def run_child(
                     skip_media_types=(
                         media_engines.SPEECH_KINDS if gpu_busy or store.speech_waits_for_subtitles() else ()
                     ),
+                    skip_jobs=needs_room,
                 )
             )
             if refusal:
@@ -4482,8 +4515,8 @@ def run_child(
                 return refusal[0]
             if job is None:
                 worker._offload_batch.end()
-                if gpu_busy:
-                    log.info("media worker: only speech work is left and the GPU is busy; child exiting")
+                if gpu_busy or needs_room:
+                    log.info("media worker: only speech work is left and the GPU has no room for it; child exiting")
                     return _GPU_BUSY_EXIT_CODE
                 if not settled:
                     idle_signature = _job_store_signature(store)
@@ -4502,7 +4535,7 @@ def run_child(
             posture = None
             try:
                 if job.do_ocr and media_engines.engine_for(job.media_type) == media_engines.SPEECH:
-                    # Raises ASRGpuBusy while a job pinned to an explicit GPU waits for more room than it had.
+                    # Raises ASRJobNeedsRoom while a job pinned to an explicit GPU waits for more room than it had.
                     posture = asr_runtime.after_out_of_memory(
                         job.gpu_oom_exits, job.gpu_oom_free_mib, extract.held_free_mib()
                     )
@@ -4549,12 +4582,20 @@ def run_child(
                 store.defer(job)
                 log.info("media worker: deferred %s after model admission refusal", job.binary_path)
                 return _TRANSIENT_EXIT_CODE
+            except asr_runtime.ASRExceedsGpu as exc:
+                fail(job, str(exc))
+                if not needs_room:
+                    store.clear_gpu_wait()
+                log.warning("media worker: %s does not fit on the GPU: %s", job.binary_path.name, exc)
             except asr_runtime.ASRGpuBusy as exc:
                 assert job.id is not None
                 # The GPU wait has no known end: the job gives up its hydration slot but keeps its original.
                 store.defer(job, free_hydration_slot=True)
-                gpu_busy = True
-                deferred_for_gpu.add(job.id)
+                if isinstance(exc, asr_runtime.ASRJobNeedsRoom):
+                    needs_room.add(job.id)
+                else:
+                    gpu_busy = True
+                    deferred_for_gpu.add(job.id)
                 store.note_gpu_wait(str(exc))
                 log.info("media worker: deferred %s while the GPU is busy: %s", job.binary_path, exc)
                 continue  # it ran nothing, so no fresh child is needed before the next job
@@ -4607,7 +4648,7 @@ def run_child(
                 fail(job, f"{type(exc).__name__}: {exc}")
             else:
                 assert job.id is not None
-                if job.do_ocr and media_engines.engine_for(job.media_type) == media_engines.SPEECH:
+                if job.do_ocr and media_engines.engine_for(job.media_type) == media_engines.SPEECH and not needs_room:
                     store.clear_gpu_wait()  # the speech engine got the GPU, so nothing waits for it
                 if outcome.state == _HANDOFF:
                     # Durable result custody now belongs to the long-lived parent.

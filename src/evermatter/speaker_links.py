@@ -12,8 +12,17 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import entity_types, memory_refs, note_types, page_names, reserved_paths, voice_profiles
+from . import (
+    cli_ops,
+    entity_types,
+    memory_refs,
+    note_types,
+    page_names,
+    reserved_paths,
+    voice_profiles,
+)
 from .entity_candidates import identity_key
+from .governance import egress
 from .vault import parse_frontmatter, read_guarded_text
 
 log = logging.getLogger(__name__)
@@ -77,10 +86,15 @@ def set_link(vault_root: Path, name: str, ref: str | None) -> None:
         raise LinkRefused(f"no voice profile is named {name!r}", "LINK_PROFILE_NOT_FOUND")
 
 
-def linked_page(vault_root: Path, ref: str) -> LinkedPage | None:
-    """The page that `ref` names now, as the caller may see it; None when it names no such page."""
+def linked_page(vault_root: Path, ref: str, *, visible: Callable[[str], bool] | None) -> LinkedPage | None:
+    """The page that `ref` names now; None when it names none, or none that `visible` lets the caller see.
+
+    `visible` is the caller's `egress.visible_page_filter`; a title or alias is read only from a page it admits.
+    """
     try:
         path = page_names.resolve_reference(vault_root, ref, serve_stale=True)
+        if visible is not None and not visible(path):
+            return None
         frontmatter, title = _page(vault_root, path)
     except (OSError, UnicodeError, ValueError):
         return None
@@ -98,48 +112,50 @@ def with_linked_names(vault_root: Path, speakers: Sequence[str]) -> list[str]:
         return out  # a vault without a state root has no profiles
     if not links:
         return out
+    visible = egress.visible_page_filter(vault_root)
     wanted = {identity_key(name) for name in speakers}
     known = {identity_key(name) for name in out}
     for name, ref in links.items():
         if identity_key(name) in known:
             continue
-        page = linked_page(vault_root, ref)
+        page = linked_page(vault_root, ref, visible=visible)
         if page is not None and wanted & {identity_key(text) for text in (page.title, *page.aliases)}:
             out.append(name)
             known.add(identity_key(name))
     return out
 
 
-def ref_gone(vault_root: Path, ref: str) -> bool:
-    """Whether `ref` names no page: not found, or a page in the trash. Any other failure is not proof."""
-    return _gone(lambda value: memory_refs.resolve_identifier_read_only(vault_root, value), ref)
-
-
-def _gone(resolve: Callable[[str], str], ref: str) -> bool:
-    try:
-        path = resolve(ref)
-    except memory_refs.ReferenceError as error:
-        return error.code == "REFERENCE_NOT_FOUND"
-    except (OSError, ValueError, RuntimeError):
-        return False
-    return reserved_paths.classify_logical(path).blocked
-
-
 def refs_gone(vault_root: Path, refs: Sequence[str]) -> frozenset[str]:
-    """Those of `refs` that name no page (`ref_gone`), over one identity census."""
+    """Those of `refs` whose page was removed: no page holds the id, or only pages in the trash do.
+
+    What follows is a deletion, so only proof counts. The holders are read before the access rules, which
+    hide a page without removing it. A page whose header cannot be read now still holds the id it states.
+    """
+    ids = {ref: memory_id for ref in refs if (memory_id := memory_refs.parse_memory_ref(ref)) is not None}
+    if not ids:
+        return frozenset()
     try:
-        resolve = memory_refs.identifier_resolver_read_only(vault_root, refs)
-    except (memory_refs.ReferenceError, OSError, ValueError, RuntimeError):
+        owners = memory_refs.paths_for_ids_read_only(vault_root, sorted(set(ids.values())))
+        gone = {
+            ref: memory_id for ref, memory_id in ids.items()
+            if all(reserved_paths.classify_logical(path).blocked for path in owners.get(memory_id, ()))
+        }
+        if gone:
+            stated = memory_refs.ids_in_unreadable_headers(vault_root, set(gone.values()))
+            gone = {ref: memory_id for ref, memory_id in gone.items() if memory_id not in stated}
+    except (cli_ops.OpError, memory_refs.ReferenceError, OSError, ValueError, RuntimeError):
         return frozenset()  # an unread census proves nothing gone
-    return frozenset(ref for ref in refs if _gone(resolve, ref))
+    return frozenset(gone)
 
 
 def drop_gone(vault_root: Path) -> list[str]:
     """Remove each link whose page was removed, keeping the profile; the names whose link went."""
     store = voice_profiles.voice_profiles_path(vault_root)
     dropped = []
-    for name, ref in voice_profiles.entities(store, vault_root=vault_root).items():
-        if ref_gone(vault_root, ref) and voice_profiles.set_entity(store, name, None, vault_root=vault_root):
+    links = voice_profiles.entities(store, vault_root=vault_root)
+    gone = refs_gone(vault_root, list(links.values()))
+    for name, ref in links.items():
+        if ref in gone and voice_profiles.set_entity(store, name, None, vault_root=vault_root):
             dropped.append(name)
     if dropped:
         log.info("voice profiles: dropped %d link(s) to removed pages", len(dropped))

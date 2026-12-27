@@ -461,12 +461,11 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
             result["speakers"] = clean_speakers
         found = payload.get("voice_prints")
         if found is not None:
-            from . import voice_prints
-
-            checked_prints = voice_prints.checked_payload(found)
-            if checked_prints is None:
+            # A token of the voice-print store, never a print: this ledger is copied into backups.
+            token = _bounded_text(found, 64)
+            if token is None:
                 return None
-            result["voice_prints"] = checked_prints
+            result["voice_prints"] = token
         return result
     if kind == "offload":
         return {}  # the parent offloads the original itself; the claim's identity says which bytes
@@ -987,7 +986,7 @@ def _speech_waits_for_subtitles(conn: sqlite3.Connection) -> bool:
 
 def _next_pending_row(conn: sqlite3.Connection, *, max_hydrations: int | None, migrated: bool = True,
                       has_preview_receipts: bool = True, counts_cuts: bool = True,
-                      skip_media_types: Collection[str] = ()) -> sqlite3.Row | None:
+                      skip_media_types: Collection[str] = (), skip_jobs: Collection[int] = ()) -> sqlite3.Row | None:
     """The job to claim next, in the order of D3 (M4).
 
     Offload jobs come first. Then come jobs whose original is on the volume, then jobs
@@ -1000,11 +999,15 @@ def _next_pending_row(conn: sqlite3.Connection, *, max_hydrations: int | None, m
 
     `skip_media_types` leaves out the extraction stage of those media types in every group, so the
     caller can pass over work whose engine cannot run now without holding back the jobs queued behind it.
+    `skip_jobs` leaves out single jobs in the same way.
     """
     skip, skipped = "", ()
     if skip_media_types:
         clause, skipped = _extraction_stage(skip_media_types)
         skip = f" AND NOT {clause}"
+    if skip_jobs:
+        skip += f" AND id NOT IN ({','.join('?' for _job in skip_jobs)})"
+        skipped = (*skipped, *skip_jobs)
     # A ledger from before this order's columns keeps the earlier order until the next write adds them.
     hydration_room = True
     if not migrated:
@@ -2002,18 +2005,22 @@ class MediaJobStore:
         finally:
             conn.close()
 
-    def claim_next(self, admit: Any = None, *, skip_media_types: Collection[str] = ()) -> MediaJob | None:
+    def claim_next(
+        self, admit: Any = None, *, skip_media_types: Collection[str] = (), skip_jobs: Collection[int] = (),
+    ) -> MediaJob | None:
         """Claim the oldest pending job of those whose reading the fewest restarts cut.
 
         `admit`, when given, sees that job before the claim and may refuse it, so a
         job the memory brakes do not admit stays pending and unclaimed.
-        `skip_media_types` passes over the extraction stage of those media types (see `_next_pending_row`).
+        `skip_media_types` passes over the extraction stage of those media types, and `skip_jobs` over single
+        jobs (see `_next_pending_row`).
         """
         max_hydrations = _max_hydrations(self.vault_root)
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            row = _next_pending_row(conn, max_hydrations=max_hydrations, skip_media_types=skip_media_types)
+            row = _next_pending_row(conn, max_hydrations=max_hydrations, skip_media_types=skip_media_types,
+                                    skip_jobs=skip_jobs)
             if row is None or (admit is not None and not admit(self._row_to_job(row))):
                 conn.commit()
                 return None
@@ -3539,7 +3546,7 @@ class MediaJobStore:
                         "UPDATE jobs SET state = 'pending', last_error = NULL, updated_at = ?, "
                         "memory_stops = 0, memory_soft_stops = 0, timeout_stops = 0, crash_stops = 0, "
                         "crash_release = NULL, readings_unread = 0, readings_cut = 0, full_reading = ?, "
-                        "returns = 0, retry_at = NULL, blocked_reason = NULL, "
+                        "gpu_oom_exits = 0, gpu_oom_free_mib = NULL, returns = 0, retry_at = NULL, blocked_reason = NULL, "
                         "blocked_context = NULL WHERE id = ? AND state = ? AND last_error IS ? "
                         "AND NOT EXISTS (SELECT 1 FROM media_job_results "
                         "WHERE media_job_results.job_id = jobs.id)",

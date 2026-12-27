@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -352,29 +353,71 @@ def test_keeping_a_voice_names_it_in_every_recording_that_holds_it(prints_on: Pa
     assert "Sam Fixture" in voice_profiles.load_profiles(voice_profiles.voice_profiles_path(prints_on), vault_root=prints_on)
 
 
-def test_the_prints_a_media_child_measured_cross_the_job_store_and_a_malformed_one_is_refused(vault: Path) -> None:
-    """Catches prints dropped between the media child and the publishing parent, or a damaged vector stored."""
+def _finished_job(vault: Path, prints: object) -> tuple[media_jobs.MediaJobStore, bool]:
+    """A media child's finished recording whose result carries `prints`; the job store and whether it took the result."""
     store = media_jobs.MediaJobStore(vault)
     binary = vault / "Knowledge Base" / "Evidence" / "talk.m4a"
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.write_bytes(b"x")
     binary.with_name("talk.m4a.md").write_text("---\nmedia_type: audio\n---\n", encoding="utf-8")
     store.enqueue(media_jobs.MediaJob(binary, binary.with_name("talk.m4a.md"), "audio"))
-    claimed = store.claim_next()
-    found = voice_prints.Candidate(_vector(3, 1), 18.0, TURNS, TURNS[:1]).payload()
-    record = {
-        "kind": "extraction", "sidecar_before_hash": "a" * 64,
-        "binary_identity": {"stat": [1, 2, 3, 4, 5], "sha256": "b" * 64},
-    }
+    taken = store.record_result(
+        store.claim_next(), kind="extraction", sidecar_before_hash="a" * 64,
+        binary_identity={"stat": [1, 2, 3, 4, 5], "sha256": "b" * 64},
+        payload={"text": "t", "engine": "e", "voice_prints": prints},
+    )
+    return store, taken
 
-    assert not store.record_result(claimed, **record, payload={"text": "t", "engine": "e", "voice_prints": [
-        {**found, "centroid": [float("nan")] * WIDTH},
-    ]})
-    assert store.record_result(claimed, **record, payload={"text": "t", "engine": "e", "voice_prints": [found]})
+
+def test_a_measured_print_reaches_the_parent_and_never_the_job_ledger(prints_on: Path) -> None:
+    """Catches a voiceprint in the media job ledger, which every backup copies and `off` does not clear."""
+    found = voice_prints.Candidate(_vector(3, 1), 18.0, TURNS, TURNS[:1]).payload()
+    token = voice_prints.hand_over(prints_on, [found])
+    store, taken = _finished_job(prints_on, token)
+    assert taken
 
     [result] = store.pending_results()
-    [carried] = result.payload["voice_prints"]
+    held = b"".join(path.read_bytes() for path in store.path.parent.glob(store.path.name + "*"))
+    assert token.encode() in held and json.dumps(found["centroid"][5]).encode() not in held
+    [carried] = voice_prints.take(prints_on, result.payload["voice_prints"])
     assert np.allclose(carried["centroid"], found["centroid"]) and carried["turns"] == found["turns"]
+    assert voice_prints.take(prints_on, token) is None
+
+
+def test_the_job_ledger_refuses_a_print(vault: Path) -> None:
+    """Catches a caller that writes the vector itself into the ledger."""
+    found = voice_prints.Candidate(_vector(3, 1), 18.0, TURNS, TURNS[:1]).payload()
+
+    assert not _finished_job(vault, [found])[1]
+
+
+def test_a_waiting_print_goes_with_off_and_after_a_day(prints_on: Path) -> None:
+    """Catches the print of a result that was never published, kept without an end."""
+    found = [voice_prints.Candidate(_vector(3, 1), 18.0, TURNS, TURNS[:1]).payload()]
+    late = datetime.now(UTC) + timedelta(days=voice_prints.WAITING_DAYS, hours=1)
+    kept = voice_prints.hand_over(prints_on, found, now=late)
+    old = voice_prints.hand_over(prints_on, found)
+
+    voice_prints.sweep(prints_on, now=late)
+    assert voice_prints.take(prints_on, old) is None and voice_prints.take(prints_on, kept)
+
+    voice_prints.turn_off(prints_on)
+    assert voice_prints.hand_over(prints_on, found) is None and not voice_prints.store_path(prints_on).exists()
+
+
+def test_a_damaged_waiting_print_is_not_stored(prints_on: Path) -> None:
+    found = voice_prints.Candidate(_vector(3, 1), 18.0, TURNS, TURNS[:1]).payload()
+    token = voice_prints.hand_over(prints_on, [{**found, "centroid": [float("nan")] * WIDTH}])
+
+    assert voice_prints.take(prints_on, token) is None
+
+
+def test_off_removes_a_damaged_store(prints_on: Path, capsys) -> None:
+    """Catches `off` that stops at a store it cannot read and leaves the prints on disk."""
+    voice_prints.store_path(prints_on).write_bytes(b"not a database" * 500)
+
+    assert cli._voice_prints_main(["off", "--vault", str(prints_on)]) == 0
+    assert "without a count" in capsys.readouterr().out and not voice_prints.store_dir(prints_on).exists()
 
 
 def test_the_store_refuses_a_newer_schema_instead_of_writing_over_it(prints_on: Path) -> None:

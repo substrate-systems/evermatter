@@ -1950,6 +1950,7 @@ def _diarize(
         min_split_seconds=speaker_policy.current().min_split_seconds,
         decode_parts=None if mixed else _part_decoder(path),
         language=asr.language if asr is not None else None,
+        unread=UNREAD_SPEECH,
     )
     if asr is not None:
         asr.lines_split, asr.lines_left_whole = splits.split, splits.left_whole

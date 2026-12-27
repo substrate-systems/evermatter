@@ -36,6 +36,7 @@ from . import (
     voice_embed,
     voice_profiles,
 )
+from .governance import egress
 from .vault import parse_frontmatter, resolve_vault
 
 # Single span covering the entire sample: voice_embed.embed_spans clamps the end to the audio's
@@ -356,9 +357,10 @@ def list_speakers(vault_root: Path | None = None) -> list[dict[str, Any]]:
     """Enrolled-profile summaries (no centroid), sorted by name, after links to removed pages are dropped."""
     root = vault_root or resolve_vault()
     speaker_links.drop_gone(root)
+    visible = egress.visible_page_filter(root)
     profiles = voice_profiles.list_profiles(voice_profiles.voice_profiles_path(root), vault_root=root)
     for profile in profiles:
-        page = speaker_links.linked_page(root, profile["entity"]) if profile["entity"] else None
+        page = speaker_links.linked_page(root, profile["entity"], visible=visible) if profile["entity"] else None
         # A link whose page this read cannot open shows its ref, never nothing.
         profile["person"] = page.title if page is not None else profile["entity"]
     return profiles

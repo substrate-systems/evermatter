@@ -3803,7 +3803,7 @@ def test_a_gpu_that_fills_up_while_automatic_mode_loads_the_speech_model_runs_it
 
 
 def _gpu_too_small_for_the_batch(
-    monkeypatch: pytest.MonkeyPatch, *, device: str, free_mib: int, prewarm: bool = False
+    monkeypatch: pytest.MonkeyPatch, *, device: str, free_mib: int, prewarm: bool = False, total_mib: int = 16384
 ) -> dict:
     """A GPU on which the speech stage's batched decode always runs out of memory, and its sequential decode does
     while `["sequential_fits"]` is False. Change `["free"]` for the free memory that nvidia-smi reads; a loaded
@@ -3823,7 +3823,7 @@ def _gpu_too_small_for_the_batch(
         get_supported_compute_types=lambda kind, index=0: {"float16"} if kind == "cuda" else {"int8"},
         get_cuda_device_count=lambda: 1,
     ))
-    monkeypatch.setattr(asr_runtime, "_nvidia_headroom", lambda: ((8, 9), gpu["free"], 16384))
+    monkeypatch.setattr(asr_runtime, "_nvidia_headroom", lambda: ((8, 9), gpu["free"], total_mib))
 
     class WhisperModel:
         supported_languages = ("en",)
@@ -3944,6 +3944,46 @@ def test_a_job_on_an_explicit_gpu_that_runs_out_of_memory_twice_waits_visibly_fo
     assert media_jobs.status(vault)["jobs"] == [] and media_jobs.status(vault)["gpu_wait"] is None
     page = _parsed_frontmatter(sidecar)
     assert (page["asr_decoding"], page["asr_decoding_reason"]) == ("sequential", "out-of-memory")
+
+
+def test_a_recording_that_waits_for_more_gpu_memory_holds_back_no_other(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches one recording too long for the card that stops every recording queued behind it."""
+    gpu = _gpu_too_small_for_the_batch(monkeypatch, device="cuda", free_mib=6000)
+    store, long_job, _page = _speech_job(vault, "too-long-for-the-card.m4a")
+    gpu["run"](vault)
+    assert gpu["run"](vault) == media_worker._GPU_BUSY_EXIT_CODE  # the second out-of-memory exit: it waits
+    _store, short_job, page = _speech_job(vault, "short.m4a")
+
+    gpu["sequential_fits"] = True  # the short recording fits
+    assert gpu["run"](vault) == media_worker._OUT_OF_MEMORY_EXIT_CODE  # its batched decode, as for every recording here
+    assert gpu["run"](vault) == media_worker._GPU_BUSY_EXIT_CODE  # it is done, and only the long one is left
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    assert "spoken words" in page.read_text(encoding="utf-8")
+    assert store.get(long_job).state == media_jobs.PENDING
+    assert "ran out of GPU memory" in media_jobs.status(vault)["gpu_wait"]["reason"]  # and its wait stays visible
+
+
+def test_a_recording_that_needs_more_than_the_whole_gpu_fails_with_its_reason_and_can_be_retried(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a wait for more memory than the card has, which never ends."""
+    gpu = _gpu_too_small_for_the_batch(monkeypatch, device="cuda", free_mib=7000, total_mib=8000)
+    store, job_id, page = _speech_job(vault, "too-long-for-the-card.m4a")
+    for _child in range(3):
+        gpu["run"](vault)
+
+    failed = store.get(job_id)
+    assert failed.state == media_jobs.FAILED and "8000 MiB in total" in failed.last_error
+    assert media_jobs.status(vault)["gpu_wait"] is None
+
+    gpu["sequential_fits"] = True
+    assert store.retry(include_failed=True) == 1
+    assert store.get(job_id).gpu_oom_exits == 0
+    for _child in range(2):
+        gpu["run"](vault)
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+    assert "spoken words" in page.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("transient_poll", [False, True])

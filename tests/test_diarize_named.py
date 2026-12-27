@@ -15,7 +15,15 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from evermatter import extract, media_models, speaker_policy, vault, voice_embed, voice_profiles
+from evermatter import (
+    extract,
+    media_models,
+    speaker_assignment,
+    speaker_policy,
+    vault,
+    voice_embed,
+    voice_profiles,
+)
 from evermatter.speaker_attribution import Profile
 
 
@@ -343,6 +351,46 @@ def test_a_line_that_spans_an_interjection_is_split_at_the_turn(monkeypatch, tmp
     # The sidecar counts what was split and what stayed whole, so a reader sees how far the lines are cut.
     sidecar = preserve._set_asr_facts("---\ntitle: x\n---\n", r.asr)
     assert (f"asr_lines_split: {counts[0]}" in sidecar, f"asr_lines_left_whole: {counts[1]}" in sidecar) == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("turns", "decoded"),
+    [
+        pytest.param([(0.0, 0.3, "B"), (0.3, 6.0, "A"), (6.0, 8.0, "B"), (8.0, 10.0, "A")],
+                     [(0.0, 6.0), (6.0, 8.0), (8.0, 10.0)], id="a sliver at the edge of a line that is split elsewhere"),
+        pytest.param([(0.0, 3.0, "A"), (3.0, 3.4, "B"), (3.4, 5.0, "A"), (5.0, 5.4, "B"), (5.4, 7.0, "A"), (7.0, 7.4, "B"),
+                      (7.4, 10.0, "A")], [], id="slivers that only together reach the shortest part"),
+        pytest.param([(0.0, 4.0, "A"), (4.2, 4.5, "C"), (4.5, 10.0, "B")], [(0.0, 4.2), (4.2, 10.0)],
+                     id="a gap and a third voice between two speakers"),
+    ],
+)
+def test_no_part_is_shorter_than_the_shortest_that_is_decoded_alone(turns, decoded) -> None:
+    """Catches a fraction of a second decoded alone, which the engine answers with a phrase that nobody said."""
+    asked: list = []
+
+    def decode(parts):
+        asked.extend((start, end) for start, end, _track, _language in parts)
+        return ["words"] * len(parts)
+
+    held = speaker_assignment.split_lines(
+        list(_LONG_LINE), [speaker_assignment.Turn(*turn) for turn in turns],
+        speaker_of=lambda turn: turn.label, min_split_seconds=1.0, decode_parts=decode,
+    )
+
+    assert asked == decoded
+    assert (held.split, len(held.segments)) == (int(bool(decoded)), len(decoded) or 1)
+
+
+def test_the_mark_for_unread_speech_is_never_split() -> None:
+    """Catches a mark that is decoded again, so doubted text takes its place."""
+    line = _FakeSeg(extract.UNREAD_SPEECH, 0.0, 10.0)
+    held = speaker_assignment.split_lines(
+        [line], [speaker_assignment.Turn(0.0, 5.0, "A"), speaker_assignment.Turn(5.0, 10.0, "B")],
+        speaker_of=lambda turn: turn.label, min_split_seconds=1.0, decode_parts=lambda parts: ["words"] * len(parts),
+        unread=extract.UNREAD_SPEECH,
+    )
+
+    assert held.segments == [line]
 
 
 def test_a_line_with_word_timings_is_split_by_its_words_without_a_second_decode(monkeypatch) -> None:

@@ -155,7 +155,7 @@ Every speaker threshold SHALL be read from the speaker policy in `media_models.j
 
 ### Requirement: A Line That Spans A Speaker Change Is Split At The Turn
 
-When a transcript line overlaps another speaker's turns for at least the speaker policy's `min_split_seconds`, the stage SHALL split the line at the turn boundary: by word timing where the engine returns it, else by decoding each part again as a clip in the line's language. Each part SHALL take its turn's label. A part without text SHALL leave the line whole under the speaker with the larger overlap. The sidecar SHALL count the lines split and the lines left whole.
+When a transcript line overlaps another speaker's turn for at least the speaker policy's `min_split_seconds`, the stage SHALL split the line at the turn boundary: by word timing where the engine returns it, else by decoding each part again as a clip in the line's language. Each part SHALL take its turn's label. A part without text SHALL leave the line whole under the speaker with the larger overlap. The sidecar SHALL count the lines split and the lines left whole.
 
 #### Scenario: An interjection inside a long line
 
@@ -166,6 +166,11 @@ When a transcript line overlaps another speaker's turns for at least the speaker
 
 - **WHEN** a line overlaps another speaker's turn for less than `min_split_seconds`
 - **THEN** the line stays whole under the speaker with the larger overlap
+
+#### Scenario: A sliver beside a turn boundary
+
+- **WHEN** a piece between two turn boundaries lasts less than `min_split_seconds`
+- **THEN** it joins its longer neighbour, and no part shorter than `min_split_seconds` is decoded alone
 
 #### Scenario: A part gives no text
 

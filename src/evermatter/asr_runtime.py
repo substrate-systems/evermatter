@@ -57,6 +57,14 @@ class ASRGpuBusy(RuntimeError):
     """
 
 
+class ASRJobNeedsRoom(ASRGpuBusy):
+    """One recording waits for more GPU memory than it ran out of; the GPU can still take the other recordings."""
+
+
+class ASRExceedsGpu(RuntimeError):
+    """A recording ran out of GPU memory although the card had about all of it free, so no wait can help."""
+
+
 class ASROutOfMemory(RuntimeError):
     """A speech stage ran out of GPU memory after its model loaded, so this process's device context is suspect.
 
@@ -81,6 +89,8 @@ class ASRProbe:
     busy: bool = False
     #: The free GPU memory, in MiB, that nvidia-smi read; None where the probe did not get that far.
     free_mib: int | None = None
+    #: The memory of the whole GPU, in MiB; None where the probe did not read it.
+    total_mib: int | None = None
 
 
 @dataclass(frozen=True)
@@ -200,8 +210,8 @@ def probe_asr_runtime() -> ASRProbe:
         return ASRProbe(False, cuda_types, cpu_types, capability, reason, free_mib=free_mib)
     if free_mib < needed_mib:
         reason = f"insufficient free GPU memory for ASR: {free_mib} MiB free, {needed_mib} MiB needed"
-        return ASRProbe(False, cuda_types, cpu_types, capability, reason, busy=True, free_mib=free_mib)
-    return ASRProbe(True, cuda_types, cpu_types, capability, free_mib=free_mib)
+        return ASRProbe(False, cuda_types, cpu_types, capability, reason, busy=True, free_mib=free_mib, total_mib=total_mib)
+    return ASRProbe(True, cuda_types, cpu_types, capability, free_mib=free_mib, total_mib=total_mib)
 
 
 def _nvidia_headroom() -> tuple[tuple[int, int], int, int]:
@@ -286,7 +296,8 @@ def after_out_of_memory(exits: int, free_mib: int | None, held_mib: int | None =
 
     After the first, the batched stages run unbatched. After a second, automatic mode runs the job on the CPU,
     and an explicit CUDA device runs it unbatched again only once the GPU has more room than it had before the
-    failed attempt loaded its model (`free_mib`); until then this raises `ASRGpuBusy`, so the job waits.
+    failed attempt loaded its model (`free_mib`); until then this raises `ASRJobNeedsRoom`, so the job waits. A
+    job that would wait for more than the whole card raises `ASRExceedsGpu` and fails.
     `held_mib` is what the probe read before this process loaded the GPU model it already holds, if any.
     """
     if exits < 1:
@@ -318,7 +329,7 @@ def out_of_memory_wait(free_mib: int | None, now_mib: int | None = None) -> str:
 
 
 def _admit_after_out_of_memory(free_mib: int | None, held_mib: int | None) -> None:
-    """Raise `ASRGpuBusy` unless the probe reads more free GPU memory than `free_mib` plus the floor.
+    """Raise `ASRJobNeedsRoom` unless the probe reads more free GPU memory than `free_mib` plus the floor.
 
     The one setting `EVERMATTER_GPU_MIN_FREE_GB` (`resource_status.min_free_vram_mb`) is both the probe's
     admission floor and this retry margin: an operator who sets it to zero also lets the job retry as soon as
@@ -326,11 +337,19 @@ def _admit_after_out_of_memory(free_mib: int | None, held_mib: int | None) -> No
     """
     # A model this process already loaded (a prewarm) holds memory that a fresh probe reads as taken, so the
     # reading from before that load is the one that compares with `free_mib`; a fresh probe would never admit.
-    now_mib = held_mib if held_mib is not None else probe_asr_runtime().free_mib
+    probe = probe_asr_runtime()
+    now_mib = held_mib if held_mib is not None else probe.free_mib
     if free_mib is None or now_mib is None:
         return
-    if now_mib <= free_mib + resource_status.min_free_vram_mb():
-        raise ASRGpuBusy(out_of_memory_wait(free_mib, now_mib))
+    needed_mib = free_mib + resource_status.min_free_vram_mb()
+    if now_mib > needed_mib:
+        return
+    if probe.total_mib is not None and needed_mib >= probe.total_mib:
+        raise ASRExceedsGpu(
+            f"the recording ran out of GPU memory twice with {free_mib} MiB free, and the GPU has {probe.total_mib} MiB "
+            "in total; set EVERMATTER_ASR_DEVICE to auto, so that it can run on the CPU, then retry it"
+        )
+    raise ASRJobNeedsRoom(out_of_memory_wait(free_mib, now_mib))
 
 
 def as_compute_runtime_error(error: BaseException) -> ASRComputeRuntimeError | None:

@@ -95,20 +95,28 @@ def _pieces(start: float, end: float, turns: Sequence[Turn], speaker_of: Callabl
     return pieces
 
 
-def _parts(pieces: list[list], keep: set) -> list[list]:
-    """Fold each piece of a speaker outside `keep`, or of no turn, into its neighbour, then join equal neighbours."""
-    parts: list[list] = []
-    for a, b, speaker in pieces:
-        if speaker not in keep and parts:
-            parts[-1][1] = b
-            continue
-        if parts and parts[-1][2] == speaker:
-            parts[-1][1] = b
-        else:
-            parts.append([a, b, speaker])
-    while parts and parts[0][2] not in keep and len(parts) > 1:  # a line that opens outside any kept turn
-        parts[1][0] = parts[0][0]
-        parts.pop(0)
+def _parts(pieces: list[list], shortest: float) -> list[list]:
+    """Join each piece of no turn, and each piece shorter than `shortest`, to its longer neighbour.
+
+    A part is decoded alone, and the engine answers a fraction of a second with a stock phrase that nobody said.
+    So what counts is the length of each part, never the sum of a speaker's pieces in the line.
+    """
+    parts = [list(piece) for piece in pieces]
+    while len(parts) > 1:
+        at = min(range(len(parts)), key=lambda i: (parts[i][2] is not None, parts[i][1] - parts[i][0]))
+        start, end, speaker = parts[at]
+        if speaker is not None and end - start >= shortest:
+            break
+        into = max((i for i in (at - 1, at + 1) if 0 <= i < len(parts)), key=lambda i: parts[i][1] - parts[i][0])
+        parts[into][:2] = min(start, parts[into][0]), max(end, parts[into][1])
+        del parts[at]
+        joined = parts[:1]
+        for part in parts[1:]:  # the two neighbours of the joined piece can be one speaker
+            if part[2] == joined[-1][2]:
+                joined[-1][1] = part[1]
+            else:
+                joined.append(part)
+        parts = joined
     return parts
 
 
@@ -120,13 +128,15 @@ def split_lines(
     min_split_seconds: float,
     decode_parts: PartDecoder | None,
     language: str | None = None,
+    unread: str | None = None,
 ) -> Splits:
-    """Split each line that overlaps another speaker's turns for at least `min_split_seconds` at the turn edges.
+    """Split each line at the turn edges into parts of at least `min_split_seconds`, one speaker each.
 
     Each part takes the words whose midpoint it holds where the engine returned word timings, else the
     text of the part decoded again alone (`decode_parts`) in the line's language. A line whose part
     gives no text, or whose engine cannot decode parts, stays whole: guessing which words a speaker said
-    would put words in the wrong mouth. A shorter overlap leaves the line whole without counting it.
+    would put words in the wrong mouth. A shorter overlap leaves the line whole without counting it. So does a
+    line whose text is `unread`, the mark for speech that the engine did not read.
     """
     # Turns sorted by start per track: a line looks only at the turns that can reach it, not at every turn.
     by_track: dict[str | None, tuple[list[float], list[Turn], float]] = {}
@@ -141,17 +151,9 @@ def split_lines(
         starts, ordered, longest = by_track.get(getattr(seg, "track", None), ([], [], 0.0))
         near = ordered[bisect.bisect_left(starts, start - longest) : bisect.bisect_left(starts, end)]
         pieces = _pieces(start, end, near, speaker_of)
-        seconds: dict[str, float] = {}
-        for a, b, speaker in pieces:
-            if speaker is not None:
-                seconds[speaker] = seconds.get(speaker, 0.0) + (b - a)
-        if len(seconds) < 2 or not str(getattr(seg, "text", "")).strip():
-            plans.append((seg, None))
-            continue
-        majority = max(seconds, key=lambda who: seconds[who])
-        keep = {who for who, secs in seconds.items() if who == majority or secs >= min_split_seconds}
-        parts = _parts(pieces, keep) if len(keep) > 1 else None
-        plans.append((seg, parts if parts and len(parts) > 1 else None))
+        text = str(getattr(seg, "text", "")).strip()
+        parts = _parts(pieces, min_split_seconds) if text and text != unread else []
+        plans.append((seg, parts if len(parts) > 1 else None))
     wanted = [
         (a, b, getattr(seg, "track", None), getattr(seg, "language", None) or language)
         for seg, parts in plans

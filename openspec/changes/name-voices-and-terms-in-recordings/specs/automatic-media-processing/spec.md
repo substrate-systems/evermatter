@@ -75,6 +75,8 @@ On CUDA the speech stage SHALL decode batched with `media_models.json`'s batch s
 - **THEN** automatic mode runs the job on the CPU, so its out-of-memory loop ends within two attempts
 - **AND** an explicitly pinned CUDA device keeps the job pending as for a busy GPU, with `gpu_wait` carrying the out-of-memory reason
 - **AND** a child starts for the job again only when the probe reads more free GPU memory than it read before the failed attempt loaded its model, by at least `EVERMATTER_GPU_MIN_FREE_GB`
+- **AND** the other recordings are transcribed meanwhile
+- **AND** the job fails with its reason when that amount is more than the whole GPU has
 
 ### Requirement: Batched Decoding Reads On Where The Model Leaves A Window Open
 
