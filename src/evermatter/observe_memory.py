@@ -681,11 +681,13 @@ def observe_memory(
             else None
         )
         # An edit that ends a unit changes only what it sends. What it omits is still what was said.
-        ends_unit = base_unit is not None and until is not None and bool(str(until).strip())
-        if ends_unit and tags is None:
-            tags = list(base_unit.tags)
-        if ends_unit and context is None:
-            context = base_unit.context
+        ended_unit = base_unit if until is not None and str(until).strip() else None
+        if ended_unit is not None and tags is None:
+            tags = list(ended_unit.tags)
+        if ended_unit is not None and context is None:
+            context = ended_unit.context
+        elif base_unit is not None and context is not None and not str(context).strip():
+            context = None
         normalized_tags = (
             tuple(reclassified.tags)
             if reclassified is not None and tags is None
@@ -777,9 +779,10 @@ def observe_memory(
             # keeps any other set of links as stored rows of the unit, below.
             if lifted_frontmatter is not None:
                 normalized_relations = ()
-        if (reclassified is not None or ends_unit) and relations is None:
+        kept_unit = reclassified if reclassified is not None else ended_unit
+        if kept_unit is not None and relations is None:
             normalized_relations = tuple(
-                (edge.kind, edge.target) for edge in (reclassified or base_unit).relations
+                (edge.kind, edge.target) for edge in kept_unit.relations
             )
         elif base_unit is not None and relations is None and base_unit.relations:
             # `relations` replaces on update, so a call that omits it removes every relation the

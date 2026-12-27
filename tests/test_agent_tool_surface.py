@@ -230,7 +230,7 @@ def test_a_relationship_that_has_ended_is_saved_with_its_end_in_one_call(build, 
     assert "- until: 2020-12-31" in claim and "- until_precision: year" in claim and "works_at" in claim and "Ida Berg worked at [[" in claim
 
 
-@pytest.mark.parametrize("preview,emptied", [(False, {}), (True, {}), (False, {"tags": []})])
+@pytest.mark.parametrize("preview,emptied", [(False, {}), (True, {}), (False, {"tags": [], "context": "", "links": []})])
 def test_a_relationship_that_is_already_saved_is_ended_where_it_stands(build, vault, preview, emptied) -> None:
     """A second, ended claim would leave the first one current, and readers show the current one. The edit keeps what
     it does not send: an agent that is told only to end the claim does not know what else the claim holds."""
@@ -251,8 +251,8 @@ def test_a_relationship_that_is_already_saved_is_ended_where_it_stands(build, va
 
     assert "error" not in ended, ended
     text = _vault_text(vault, "Ida Berg")
-    assert text.count("## Claim") == 1 and text.count("works_at") == 1 and "night shift" in text
-    assert ("staffing" in text) is not bool(emptied)
+    assert text.count("## Claim") == 1
+    assert [kept in text for kept in ("works_at", "night shift", "staffing")] == [not emptied] * 3
     assert ("- until: 2020-12-31" in text and "- until_precision: year" in text) is not preview
 
 

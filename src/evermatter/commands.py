@@ -10589,9 +10589,9 @@ def op_observe_memory(
         path: Parent path or memory ref. For embed and move, give the destination page.
         operation: add/insert/update/remove/validate/supersede/assess/embed/move.
         kind: Governed rich kind; omitted means compact observation.
-        tags: Replaces on update.
-        context: Replaces on update.
-        relations: {kind, target} objects. Replaces on update.
+        tags: Replaces on update; omitted with until, it stays.
+        context: Replaces on update; omitted with until, it stays; '' clears.
+        relations: {kind, target} objects. Replaces on update; omitted with until, they stay.
         verdict: Rich verdict in words, never a number; `read_schema` lists them. '' clears.
         check_by: Rich ISO revisit date; '' clears.
         as_of: Rich ISO start date; with no kind, saves in a dated block; '' clears.
