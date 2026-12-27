@@ -53,7 +53,9 @@ from evermatter import (  # noqa: E402
     bm25,
     capabilities,
     commands,
+    deferred_index,
     extraction_parts,
+    face_store,
     find,
     kbdir,
     media_readings,
@@ -61,6 +63,7 @@ from evermatter import (  # noqa: E402
     ocr_facts,
     preserve,
     ranking_config,
+    read_door_search,
     read_engine_client,
     read_engine_search_state,
     scene_frames,
@@ -155,8 +158,14 @@ def engine_search(engine_client, root: Path, args: dict, *, rest: bool = False, 
     state = frame["state"]["search"] = {**read_engine_search_state.search_frame_state(root), **search}
     # The derived files that the state names are granted with the store's own.
     folder = Path(frame["store"]["root"])
+    related = []
+    if args.get("people"):
+        try:
+            frame["state"]["people"], related = read_door_search.face_frame(root, args["people"])
+        except read_door_search.Pass:
+            pass  # The direct engine must also refuse a frame without an admitted restriction.
     vectors, images = (state[name] or {} for name in ("vectors", "images"))
-    for name in (vectors and vectors["sidecar"]["file"], images.get("file"), state["values"]["file"]):
+    for name in (vectors and vectors["sidecar"]["file"], images.get("file"), state["values"]["file"], *related):
         if name and (folder / name).exists():
             frame["store"]["files"][name] = read_engine_client.file_identity(folder / name)
     return engine_client.request("search", args, **frame)
@@ -1347,5 +1356,118 @@ def test_unit_shortcuts_match_the_worker(vault_root, engine, tmp_path, monkeypat
                 if rng.randrange(2):
                     args["projects"] = rng.choice([[], [" zindle "], ["borvic"]])
                 await agree(args)
+
+
+def seed_people(root: Path, members: dict[int, list[str]]) -> None:
+    """Name groups and add detections with the real schema. Search must not read the vectors."""
+    with closing(face_store.connect_people(root)) as names, names:
+        names.executemany("INSERT INTO people VALUES (?, ?, ?)", [
+            (number, name, face_store.fold_name(name))
+            for number, name in enumerate(("Vessika", "Orrun", "Þelvik", "Murrik"), 1)
+        ])
+        for group, person in enumerate((1, 2, 1, 3, 4), 1):
+            names.execute("INSERT INTO groups VALUES (?, '', x'', 0)", (group,))
+            names.execute("INSERT INTO group_people VALUES (?, ?)", (group, person))
+    with closing(face_store.connect_index(root)) as index:
+        face_store.record_opt_in(index, at="2025-03-01", surface="cli")
+        with index:
+            index.executemany(
+                "INSERT INTO faces (page, frame_ts, x, y, width, height, score, model_id, vector, group_id) "
+                "VALUES (?, ?, 0, 0, 1, 1, 1, '', x'', ?)",
+                ((path, 4.0 if path.endswith(".mp4") else None, group)
+                 for group, paths in members.items() for path in paths),
+            )
+
+
+def media_note(original: str, at: int) -> str:
+    name = Path(original).stem
+    kind = "video" if original.endswith(".mp4") else "image"
+    word = "Lantern" if at % 2 else "Shingle"
+    return file_page(at + 100, name, f"{word} on the quay.", updated=f"2025-03-{1 + at % 3:02d}",
+                     media_type=kind, evidence_file=original)
+
+
+@pytest.mark.parametrize("seed", [28419, 79561])
+def test_search_by_people_matches_the_worker(vault_root, engine, monkeypatch, tmp_path, seed):  # noqa: F811
+    """Exercise face membership, video keyframes, folded duplicate names, ordering and complete release records."""
+    from test_recall_parity import seed as save_pages
+
+    rng = random.Random(seed)
+    print(f"people search seed={seed}")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "log"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    log = tmp_path / "log" / "queries.jsonl"
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    folder = kbdir.managed_root(vault_root).relative_to(vault_root) / "Sources" / "Photos"
+    originals = [(folder / f"Inlet {at:02d}.{('mp4' if at % 3 == 0 else 'jpg')}").as_posix() for at in range(12)]
+    saved = {original + ".md": media_note(original, at) for at, original in enumerate(originals)}
+    shared, single, video = originals[1], originals[2], originals[0]
+    saved[shared + ".md"] += "\nSee [[Inlet 03]].\n"
+    groups = {1: [shared, shared], 2: [shared, *originals[4:7]], 3: [single, *originals[8:11]], 4: [video]}
+    fixed = [
+        ({"people": ["Vessika", "Orrun"], "detail": "full"}, [shared]),
+        ({"people": ["  ＶＥＳＳＩＫＡ ", "vessika"], "detail": "full", "limit": 1}, [originals[8]]),
+        ({"people": ["  ÞELVIK "], "query": "   "}, [video]),
+        ({"people": ["Murrik"]}, []),
+        ({"people": ["Orrun", "Þelvik"], "query": "quay"}, []),
+    ]
+    drawn = [
+        {"people": rng.sample(["vessika", "ORRUN", "  Þelvik ", "Murrik", "Ｖｅｓｓｉｋａ"], rng.randint(1, 3)),
+         "query": rng.choice(["", "  ", "lantern", "shingle", "quay", "cairn"]),
+         "limit": rng.randint(1, 8), "detail": rng.choice(["full", "compact"]),
+         "options": {"scope": rng.choice(["kb", "vault"]), "rerank": False}}
+        for _ in range(120)
+    ]
+
+    async def scenario():
+        async with serving() as client:
+            await asyncio.to_thread(save_pages, vault_root, saved)
+            seed_people(vault_root, groups)
+            # The batch bypasses intake, so the engine still needs the schema that proves there is no queued save.
+            deferred_index._connect(vault_root, create=True).close()
+            await settled(vault_root, saved)
+            for args, expected in fixed + [(args, None) for args in drawn]:
+                before = len(logged_searches(log))
+                oracle = await python_search(client, args)
+                if expected is not None:
+                    assert [hit["media_file"] for hit in oracle["hits"]] == expected, args
+                [row] = logged_searches(log)[before:]
+                served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+                same_search(oracle, served, row, f"seed {seed}, {args}")
+            for args, reason, error in [
+                ({"people": ["Vessika", "Nerzul"]}, "people_unknown", "UNKNOWN_PERSON"),
+                ({"people": ["Vessika"], "options": {"mode": "keyword"}}, "people_unported", None),
+                ({"people": ["Vessika"], "file_types": ["video"]}, "people_unported", None),
+                ({"people": ["Vessika"], "limit": 0}, "people_unported", None),
+            ]:
+                oracle = await python_search(client, args)
+                assert (oracle.get("error") or {}).get("code") == error, oracle
+                served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+                assert (served.status, served.reason, served.reply) == ("not_served", reason, None), args
+            seed_people_depth = [(f"{folder.as_posix()}/Other {at}.jpg", 1) for at in range(65)]
+            with closing(face_store.connect_index(vault_root)) as index, index:
+                index.executemany(
+                    "INSERT INTO faces (page, x, y, width, height, score, model_id, vector, group_id) "
+                    "VALUES (?, 0, 0, 1, 1, 1, '', x'', ?)", seed_people_depth)
+                face_store.advance_generation(index)
+            limited = await asyncio.to_thread(engine_search, engine_client, vault_root,
+                                              {"people": ["Vessika"], "limit": 1})
+            assert (limited.reason, limited.reply) == ("people_depth", None)
+            if seed == 28419:
+                # The shared word rankers must decline before scanning a large unrelated corpus.
+                await asyncio.to_thread(save_pages, vault_root, {
+                    (folder / f"Ledger {at}.md").as_posix(): "# Soundings\n\nQuay shingle.\n"
+                    for at in range(257)
+                })
+                large = await asyncio.to_thread(engine_search, engine_client, vault_root,
+                                                {"people": ["Orrun"], "query": "quay", "limit": 1})
+                assert (large.reason, large.reply) == ("people_depth", None)
+            with closing(face_store.connect_index(vault_root)) as index:
+                face_store.record_opt_out(index)
+            args = {"people": ["Orrun"]}
+            assert (await python_search(client, args))["error"]["code"] == "FACES_OFF"
+            stopped = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            assert (stopped.reason, stopped.reply) == ("people_store", None)
 
     asyncio.run(scenario())

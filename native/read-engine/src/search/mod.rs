@@ -20,6 +20,7 @@ pub mod links;
 pub mod pages;
 mod pagination;
 mod parents;
+mod people;
 mod passage;
 mod pointers;
 pub mod query;
@@ -232,6 +233,7 @@ pub struct Admitted {
     vector: Option<Vec<f32>>,
     /// The same query among pictures; none until a search met one.
     pictured: Option<Vec<f32>>,
+    people: Option<people::Restriction>,
 }
 
 /// The owner's request, at one of these `doors`, over a vault whose vocabularies the engine reads as the worker does.
@@ -282,18 +284,40 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     pagination::check_more(&request.args)?;
     let units = if read.surface.kind == "rest" { None } else { unit_search::arguments(&request.args, &search)? };
     if let Some(units) = units {
-        return Ok(Admitted { read, search, query: None, units: Some(units), cue: None, vector: None, pictured: None });
+        return Ok(Admitted { read, search, query: None, units: Some(units), cue: None, vector: None, pictured: None, people: None });
     }
     // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
     if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
         return Err(Reason::VectorLane);
     }
-    let asked = if read.surface.kind == "rest" {
+    let rest = read.surface.kind == "rest";
+    let people = if rest { None } else { people::restriction(request)? };
+    let specific = |reason| {
+        if people.is_some() && reason == Reason::ArgsUnported { Reason::PeopleUnported } else { reason }
+    };
+    let asked = if rest {
         rest::arguments(&request.args, search.default_limit)?
     } else {
-        arguments(&request.args, search.default_limit)?
+        let mut args = request.args.clone();
+        if let Some(args) = args.as_object_mut() {
+            args.remove("people");
+            if people.is_some() && args.get("query").is_none_or(Value::is_null) {
+                args.insert("query".to_owned(), Value::String(String::new()));
+            }
+        }
+        arguments(&args, search.default_limit).map_err(specific)?
     };
-    let mut query = Query::parse(&asked.query, asked.limit, search.release_gate.unwrap_or(0))?;
+    let browse = asked.query.trim_matches(query::space).is_empty();
+    // A browse shows what it prepared, and at a limit below one that is a page the worker's slice drops.
+    if people.is_some() && (asked.filters.any() || asked.limit < 1) {
+        return Err(Reason::PeopleUnported);
+    }
+    let spare = search.release_gate.unwrap_or(0);
+    let mut query = if people.is_some() {
+        Query::parse_search(&asked.query, asked.limit, spare, true)
+    } else {
+        Query::parse(&asked.query, asked.limit, spare)
+    }.map_err(specific)?;
     query.never_rerank = asked.never_rerank;
     query.full = asked.full;
     query.vault = asked.vault;
@@ -302,7 +326,13 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
     }
-    let cue = referents::Cue::of(&query.text, &search.referents).map_err(|_| Reason::ArgsUnported)?;
+    let cue = referents::Cue::of(&query.text, &search.referents).map_err(|_| specific(Reason::ArgsUnported))?;
+    if browse && people.is_some() {
+        return Ok(Admitted { read, search, query: Some(query), units: None, cue, vector: None, pictured: None, people });
+    }
+    if people.as_ref().is_some_and(|people| people.picture_words) {
+        return Err(Reason::PeopleUnported);
+    }
     // Encoding takes most of a search's time, so it happens before the window opens.
     let encoded = |settings: Option<&Settings>, lane: Reason| match settings.map(|settings| resident.encoder(settings)) {
         None | Some(Err(Reason::Warming)) => Ok(None),
@@ -311,7 +341,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     let vector = encoded(search.vectors.as_ref().map(|vectors| &vectors.encoder), Reason::VectorLane)?;
     let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
     let pictured = encoded(pictures.filter(|_| resident.pictured()), Reason::ImageLane)?;
-    Ok(Admitted { read, search, query: Some(query), units: None, cue, vector, pictured })
+    Ok(Admitted { read, search, query: Some(query), units: None, cue, vector, pictured, people })
 }
 
 /// `search_memory`'s arguments (`public_tools.SearchMemory`) that the port applies.
@@ -421,12 +451,19 @@ pub fn serve(
     window: &mut Window,
     resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, query, units, cue, vector, pictured } = admitted;
+    let Admitted { read: state, search, query, units, cue, vector, pictured, people } = admitted;
     if let Some(units) = units {
         return unit_search::serve(request, state, search, units, window);
     }
     let query = query.as_ref().ok_or(Reason::BadFrame)?;
     let control = window.control();
+    let membership = people.as_ref().map(|people| people.paths(window, query.shown)).transpose()?;
+    if let Some(paths) = membership.as_ref().filter(|_| query.norm.is_empty()) {
+        return people::browse(request, admitted, query, window, paths);
+    }
+    if people.is_some() {
+        people::words_fit(window, search, query.shown)?;
+    }
     // Whatever is missing loads beside the rest, so that one refusal warms all of it.
     let mut cold = false;
     let pictures = match &search.images {
@@ -473,8 +510,11 @@ pub fn serve(
     let reader = Reader { conn, control: &control, state };
     current(&reader, search)?;
     let pages = search.pages(&reader);
-    let eligible = query.filters.pages(&reader, &pages, query.scope())?;
-    let only_visual = query.filters.only(&search.visual_kinds)?;
+    let eligible = match membership {
+        Some(paths) => Some(people::eligible(&reader, &pages, &search.visual_kinds, query, paths)?),
+        None => query.filters.pages(&reader, &pages, query.scope())?,
+    };
+    let only_visual = people.is_some() || query.filters.only(&search.visual_kinds)?;
     let held = |path: &str| -> Result<bool, Reason> {
         Ok(eligible.as_ref().is_none_or(|eligible| eligible.holds(path)) && pages.recalled(path)?)
     };
@@ -509,6 +549,10 @@ pub fn serve(
     } else {
         Vec::new()
     };
+    // The worker still looks for dataset values with people alone. Let it answer if that lane adds any.
+    if people.is_some() && !found.is_empty() {
+        return Err(Reason::DatasetValues);
+    }
     let clip = match (&pictures, pictured) {
         (Some(pictures), Some(vector)) => images::lane(pictures, vector, &search.ranking, only_visual, depth, |path| {
             // Python looks for the page's file, and drops the picture of a page that has none yet. A search for
@@ -534,6 +578,7 @@ pub fn serve(
         pages: &pages,
         eligible: eligible.as_ref(),
         only_visual,
+        by_person: people.is_some(),
         depth,
         meaning: meaning.as_ref().map(|(meaning, _)| meaning),
         pictures: pictures.as_deref(),
@@ -699,6 +744,7 @@ struct Run<'a> {
     eligible: Option<&'a Eligible>,
     /// Whether the filters let only pictures and videos pass.
     only_visual: bool,
+    by_person: bool,
     /// How many pages each lane is read to.
     depth: usize,
     meaning: Option<&'a Meaning<'a>>,
@@ -1306,6 +1352,9 @@ impl Run<'_> {
                 ("updated".to_owned(), J::str(&page.updated)),
             ];
             if let Some(shown) = self.excerpt(excerpt, &mut links)? {
+                if self.by_person {
+                    people::named(&mut links, &shown)?;
+                }
                 hit.push(("excerpt".to_owned(), J::Str(shown)));
             }
             if let Some(provenance) = ranks.expansion.provenance.get(path) {
@@ -1365,6 +1414,9 @@ impl Run<'_> {
                 }
             }
             if let Some(Passage { text, part, offset, length, .. }) = passage {
+                if self.by_person {
+                    people::named(&mut links, text)?;
+                }
                 hit.push(("matched_part".to_owned(), J::Int(*part)));
                 let passage = [
                     ("text", J::str(text)),

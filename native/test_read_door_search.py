@@ -5,6 +5,7 @@ Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest nativ
 
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -382,3 +383,72 @@ def test_a_unit_hit_still_needs_its_parent_at_release(service, deleted):
         assert way == "withheld"
         wire = result_of(response)["structuredContent"]
         assert not wire.get("result", wire)["hits"], wire
+
+
+def test_a_search_by_person_checks_each_hit_at_release(tmp_path, built_engine):  # noqa: F811
+    """The same face row can outlive a page or a change to who may see it."""
+    with store_mode_service(tmp_path, built_engine) as service:
+        service.running(**ON)
+        service.owner = service.token()
+        # A normal save publishes the queue schema the engine needs to prove intake is settled.
+        pages.created(service, "Soundings log", "The slipway survey was filed.")
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X0AAAAASUVORK5CYII=")
+        saved = service.ask(
+            "POST", f"http://127.0.0.1:{service.local_port}/upload", headers={"authorization": f"Bearer {service.owner}"},
+            data={"scope": "inlet", "category": "image"}, files={"file": ("Slipway.png", png, "image/png")})
+        assert saved.status_code == 201, saved.text
+        original = saved.json()["path"]
+        page = saved.json()["sidecar_path"]
+        service.run(
+            "import os\nfrom contextlib import closing\nfrom pathlib import Path\n"
+            "from evermatter import face_store\n"
+            "root = Path(os.environ['EVERMATTER_VAULT_PATH'])\n"
+            "with closing(face_store.connect_people(root)) as people, people:\n"
+            "    people.execute(\"INSERT INTO groups VALUES (1, '', x'', 1)\")\n"
+            "    people.execute(\"INSERT INTO people VALUES (1, 'Iskava', 'iskava')\")\n"
+            "    people.execute('INSERT INTO group_people VALUES (1, 1)')\n"
+            "with closing(face_store.connect_index(root)) as index:\n"
+            "    face_store.record_opt_in(index, at='2025-03-01', surface='cli')\n"
+            "    with index:\n"
+            "        index.execute(\"INSERT INTO faces (page, x, y, width, height, score, model_id, vector, group_id) "
+            f"VALUES (?, 0, 0, 1, 1, 1, '', x'', 1)\", ({original!r},))\n"
+            "print('null')")
+        ask = search(service, "", people=["Iskava"], detail="full", options={"scope": "vault"})
+        service.until(lambda: original in ask().text, 120)
+        shown, way = pages.in_time(service, ask)
+        assert way == "served", (way, shown.text)
+        body = result_of(shown)["structuredContent"]
+        assert body.get("result", body)["hits"][0]["path"] == page
+
+        root = service.root / "vault"
+        governance = kbdir.managed_root(root) / "_Governance"
+        aside = service.root / "face-search-release"
+        for folder, body in (
+            ("scopes", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Closed picture\npaths: [{page!r}]\n'),
+            ("rules", 'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+                      'audience: owner\nceiling: 0\n'),
+        ):
+            (aside / folder).mkdir(parents=True)
+            (aside / folder / "picture.yaml").write_text("governance_version: 1\n" + body, encoding="utf-8")
+        rules = {governance / kind: aside / kind for kind in ("scopes", "rules")}
+        with service.meanwhile(rules):
+            closed, way = pages.in_time(service, ask)
+            assert way == "withheld" and original not in closed.text
+
+        # A rule for another audience permits beginning a deletion without withholding the live page from its owner.
+        rule = aside / "rules" / "picture.yaml"
+        rule.write_text(rule.read_text(encoding="utf-8").replace("audience: owner", "audience: external"), encoding="utf-8")
+        marker = governance / "deletion-tombstones"
+        moves = {**rules, marker: aside / marker.name}
+        assert service.run(
+            "import json, os\nfrom pathlib import Path\nfrom evermatter.governance import lifecycle\n"
+            f"*rules, marker = moves = {[(str(place), str(away)) for place, away in moves.items()]!r}\n"
+            "root = Path(os.environ['EVERMATTER_VAULT_PATH'])\n"
+            "for place, away in rules: os.rename(away, place)\n"
+            f"begun = lifecycle.begin_deletion(root, source_rel={page!r}, trash_rel='Knowledge Base/_trash/Slipway.png.md')\n"
+            "for place, away in moves: os.rename(place, away)\n"
+            "print(json.dumps(begun.governed))") is True
+        with service.meanwhile(moves):
+            deleted, way = pages.in_time(service, ask)
+            assert way == "withheld" and original not in deleted.text

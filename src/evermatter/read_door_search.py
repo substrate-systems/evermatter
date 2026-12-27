@@ -59,6 +59,49 @@ def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
                     *([images["file"]] if images else [])]
 
 
+# The WAL can change without a change to the database file.
+FaceStamp = tuple[tuple[int, ...] | None, ...]
+
+
+def face_stamp(root: Path) -> FaceStamp:
+    """The files that can change a person restriction while the door is preparing its reply."""
+    from . import face_store
+
+    def stamp(path: Path) -> tuple[int, ...] | None:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise Pass("people_store") from None
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    stores = (face_store.index_path(root), face_store.people_path(root))
+    return tuple(stamp(path) for db in stores for path in (db, db.with_name(db.name + "-wal")))
+
+
+def face_frame(root: Path, people: list[str]) -> tuple[dict[str, Any], list[str]]:
+    """Reuse the worker's owner and deployment checks and its Unicode name keys."""
+    import sqlite3
+
+    from . import cli_ops, face_search, lexstore, picture_words, reserved_paths
+    from .governance import projection_runtime
+
+    try:
+        if projection_runtime.load_active_projection_runtime(root) is not None:
+            raise face_search.owner_only()
+        restriction = face_search.admit(root, people)
+    except (cli_ops.OpError, OSError, sqlite3.Error, projection_runtime.ProjectionRuntimeUnavailable):
+        raise Pass("people_store") from None
+    if not lexstore.maintained_content_index_enabled():
+        raise Pass("people_unported")
+    return {
+        "names": restriction.names,
+        "generation": restriction.generation,
+        "picture_words": picture_words.enabled(),
+    }, [reserved_paths.FACE_INDEX_PATH, reserved_paths.FACE_PEOPLE_PATH]
+
+
 def hits(answer: read_engine_client.EngineReply) -> list[str]:
     """The page or dataset of each hit, as the search's log row names them. Passes a reply that shows a hit that no
     record names: nothing here could decide its release. A search that finds nothing has none, and leaves."""

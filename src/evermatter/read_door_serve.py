@@ -29,7 +29,7 @@ import time
 import urllib.error
 from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -112,6 +112,7 @@ class _Held:
     boundary: str
     governance: str
     corrections: tuple[tuple[int, ...] | None, frozenset[str]]
+    faces: tuple[tuple[int, ...] | None, ...] | None = None
 
 
 class Pass(cli_ops.OpError):
@@ -269,6 +270,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     held = _Held(
         window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root),
         source_corrections.receipts_stamp(root))
+    if search and arguments.get("people"):
+        held = replace(held, faces=read_door_search.face_stamp(root))
     with ownership.read_scope(root) as owners:
         before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
@@ -432,7 +435,7 @@ def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[st
 def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
     """The release check (D10): the store, the writer, the connector configuration, the governance and the replaced
     Sources are still the ones that the reply was read under, and nothing is withheld from the caller."""
-    from . import source_corrections
+    from . import read_door_search, source_corrections
     from .governance import policy, raw_protection
     from .governance.principal import effective_principal
     from .read_door_process import DOOR
@@ -452,6 +455,8 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
     # The engine asked this too, but an owner's session can end while it reads.
     if not raw_protection.has_unrestricted_access(root, effective_principal()):
         raise Pass("governance_moved")
+    if held.faces is not None and read_door_search.face_stamp(root) != held.faces:
+        raise Pass("people_moved")
     if attempt.remaining_ms() <= 0:
         raise Pass("budget")
 
@@ -516,6 +521,9 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         if _asks(command.name) is not None:
             # A recall searches too.
             state["search"], more = read_door_search.frame_state(root)
+        if command.name == read_door_search.COMMAND and args.get("people"):
+            state["people"], files = read_door_search.face_frame(root, args["people"])
+            more.extend(files)
         if command.name == read_door_recall.COMMAND:
             # The engine takes no recall without its turn, and the empty one of a hook's session fetch is a default.
             args.setdefault("turn", "")
@@ -528,7 +536,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
         args, state = _records_frame(root, given, waits_until)
     store = connection.store_path(root)
-    files = {path.name: read_engine_client.file_identity(path)
+    files = {path.relative_to(store.parent).as_posix(): read_engine_client.file_identity(path)
              for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
              if path.exists()}
     who = read_engine_client.principal_frame(root, effective_principal())

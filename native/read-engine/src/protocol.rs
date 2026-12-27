@@ -110,6 +110,14 @@ pub enum Reason {
     ImageLane,
     /// A record of a small dataset holds what the query asks for, or its index waits for Python.
     DatasetValues,
+    /// The people restriction needs a form of search or media membership the engine does not carry.
+    PeopleUnported,
+    /// The face stores are disabled, unavailable, unreadable or changed since the door admitted the request.
+    PeopleStore,
+    /// A name has no named group. Python words the refusal.
+    PeopleUnknown,
+    /// Resolving the complete membership would exceed the search's bounded read.
+    PeopleDepth,
     /// The engine is still loading a model or the vectors that the request ranks by.
     Warming,
     /// What the request ranks by does not fit the memory that the worker granted.
@@ -169,6 +177,10 @@ impl Reason {
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",
             Reason::DatasetValues => "dataset_values",
+            Reason::PeopleUnported => "people_unported",
+            Reason::PeopleStore => "people_store",
+            Reason::PeopleUnknown => "people_unknown",
+            Reason::PeopleDepth => "people_depth",
             Reason::Warming => "warming",
             Reason::MemoryGrant => "memory_grant",
             Reason::Reranker => "reranker",

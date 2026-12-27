@@ -77,12 +77,16 @@ impl Query {
     /// A query the port reads. Characters whose class or case the worker may read differently refuse.
     /// `spare` caps the extra candidates the release gate requests (`egress.pool_limit`).
     pub fn parse(text: &str, asked: i64, spare: i64) -> Result<Query, Reason> {
+        Self::parse_search(text, asked, spare, false)
+    }
+
+    pub(super) fn parse_search(text: &str, asked: i64, spare: i64, browse: bool) -> Result<Query, Reason> {
         if !words::portable(text) || text.chars().any(unsafe_case) {
             return Err(Reason::ArgsUnported);
         }
         let norm = text.to_lowercase().trim_matches(space).to_owned();
-        // An empty query lists the newest pages: another path, not ported.
-        if norm.is_empty() || norm.contains('\0') {
+        // A people restriction supplies a bounded member set for the browse.
+        if (!browse && norm.is_empty()) || norm.contains('\0') {
             return Err(Reason::ArgsUnported);
         }
         let units = |text: &str| words::units(text, true).map_err(|_| Reason::ArgsUnported);

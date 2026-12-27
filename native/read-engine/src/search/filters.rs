@@ -39,6 +39,11 @@ pub struct Eligible {
 }
 
 impl Eligible {
+    pub(super) fn keyed(paths: HashSet<String>, rows: Vec<i64>) -> Result<Self, Reason> {
+        let rows = serde_json::to_string(&rows).map_err(|_| Reason::StoreError)?;
+        Ok(Self { paths, rows })
+    }
+
     pub fn holds(&self, path: &str) -> bool {
         self.paths.contains(path)
     }
