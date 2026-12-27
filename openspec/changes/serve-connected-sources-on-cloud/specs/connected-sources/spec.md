@@ -88,7 +88,7 @@ A row that is on for Cloud SHALL declare its pace across all cells and its limit
 
 ### Requirement: Provider traffic leaves no content behind
 
-The broker SHALL keep no list, no answer, no account name and no import link after it has answered. Its logs and metrics SHALL hold only the provider key, the outcome and counts.
+The broker SHALL keep no list, no answer and no import link after it has answered. Its logs and metrics SHALL hold only the provider key, the outcome and counts.
 
 #### Scenario: A failed delivery
 - **WHEN** a provider answers with an error that repeats the list
