@@ -1,0 +1,65 @@
+"""A new memory starts with one plan list."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from evermatter import cell_init, init, layout, planning
+from evermatter.kbdir import managed_root
+
+
+def _lists(root: Path) -> list[str]:
+    layout.bind(root)
+    held = managed_root(root)
+    return sorted(path.relative_to(held).as_posix() for path in held.rglob("_collection.md"))
+
+
+def _identity(root: Path) -> str:
+    layout.bind(root)
+    text = (managed_root(root) / "Planning/Inbox/_collection.md").read_text(encoding="utf-8")
+    return next(line for line in text.splitlines() if line.startswith("evermatter_id: "))
+
+
+def _promise(root: Path) -> dict:
+    layout.bind(root)
+    manifest = (managed_root(root) / "Planning/Inbox/_collection.md").relative_to(root).as_posix()
+    return planning.add(
+        root, manifest, item={"title": "Send the slides", "commitment": "committed", "window_end": "2026-03-06"},
+        why="The person promised it.",
+    )
+
+
+def test_a_new_memory_takes_a_first_promise_with_one_add(tmp_path: Path) -> None:
+    root = tmp_path / "memory"
+    report = init.init_vault(root)
+
+    assert _lists(root) == ["Planning/Inbox/_collection.md"]
+    assert any(path.endswith("Planning/Inbox/_collection.md") for path in report["created"])
+    receipt = _promise(root)
+    assert receipt["operation"] == "add" and not receipt.get("warnings")
+
+
+def test_a_new_cloud_memory_has_the_list_and_a_second_start_adds_none(tmp_path: Path) -> None:
+    root = tmp_path / "cell"
+    assert cell_init.run_cell_init(root).vault_created
+    assert _lists(root) == ["Planning/Inbox/_collection.md"]
+    _promise(root)
+
+    shutil.rmtree(managed_root(root) / "Planning")
+    assert not cell_init.run_cell_init(root).vault_created
+    assert _lists(root) == []
+
+
+def test_two_new_memories_have_lists_of_their_own(tmp_path: Path) -> None:
+    for name in ("one", "two"):
+        init.init_vault(tmp_path / name)
+    assert _identity(tmp_path / "one") != _identity(tmp_path / "two")
+
+
+def test_a_removed_list_does_not_come_back(tmp_path: Path) -> None:
+    root = tmp_path / "memory"
+    init.init_vault(root)
+    shutil.rmtree(managed_root(root) / "Planning")
+    init.init_vault(root, force=True)
+    assert _lists(root) == []
