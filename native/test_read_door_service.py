@@ -763,8 +763,11 @@ def test_the_header_of_a_collections_page_leaves_the_workers_receipt(service, be
     assert way == "served" and through_the_door == alone
     assert by_the_door and by_the_door[-1] == by_the_worker[-1] and '"ref"' in json.dumps(by_the_door)
     service.running(**SHADOW)
+    # The counts hold the reads of earlier tests too.
+    wrong = lambda: service.door()["door"]["shadow"].get("read_memory", {}).get("differs", {}).get("count", 0)  # noqa: E731
+    before = wrong()
     found = compared(service, "read_memory", header, "same", "differs")
-    assert not found.get("differs", {}).get("count"), found
+    assert wrong() == before, found
 
 
 def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_a_collection):
