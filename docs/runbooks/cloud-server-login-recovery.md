@@ -49,7 +49,7 @@ The steps fit the servers that Terraform creates at the cloud provider. A dedica
 9. Check that every cell pod is ready and that cellctl reports no error. Use the routine reader of [Cloud operator access](cloud-operator-access.md).
 10. In the Ansible inventory, replace every lost key with the new public line in `base_administrator_authorized_keys`. Do this before any run of the base role. The role writes the whole administrator file from that list, so a run with the old list locks you out again.
 11. All servers take the same list, so the lost key is still on the others. Repeat steps 2 to 9 on each server that no key of yours opens. Take one server at a time.
-12. Run the base role on every server, as the administrator: generate the inventory with `--user exomem-admin`. The generator uses `root` by default, and `root` may have no key left. It does not touch `root`'s file. Read both files on each server, and remove the lost key where it is still there.
+12. Run the base role on every server, as the administrator: generate the inventory with `--user exomem-admin`. The generator uses `root` by default, and `root` may have no key left. The role does not touch `root`'s file. Read both files on each server, and remove the lost key where it is still there.
 13. If the lost key is the one in the provider's SSH key entry, every new server would get it for `root`. Do not change that entry in Terraform alone: a changed key can make Terraform plan new servers. Plan it first, and stop if the plan replaces a server. Until it is changed, remove the key from `root`'s file on each new server.
 14. When every server is checked, delete the two copies of step 6.
 

@@ -73,7 +73,7 @@ For a stopped cell that makes no backups, `cellctl` SHALL list the prefix once a
 
 ### Requirement: A finding is mailed again when it changes, and a recorded loss leaves it
 
-`cellctl` SHALL close and raise the alert of a cell's check again when other originals are missing than it last reported, also after a restart of `cellctl`. The operator SHALL be able to record a lost original by the digest of its name and version, and the check SHALL then leave it out.
+`cellctl` SHALL close and raise the alert of a cell's check again when the set of missing originals differs from the one that it last reported and is not empty, also after a restart of `cellctl`. The operator SHALL be able to record a lost original by the digest of its name and version, and the check SHALL then leave it out.
 
 #### Scenario: More originals are hidden after the first mail
 
