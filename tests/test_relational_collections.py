@@ -1199,5 +1199,5 @@ def test_a_reader_who_may_not_read_a_key_field_sees_no_key_no_name_of_it_and_no_
 
     shown = described(served, SQLITE_PATH, GUEST)
 
-    assert shown["fields"] and not {"natural_key", "link"} & set(shown)
+    assert shown["fields"] and not {"natural_key", "link", "lifecycle_guards"} & set(shown)
     assert "orchard" not in json.dumps(shown)

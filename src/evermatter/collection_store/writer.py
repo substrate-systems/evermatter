@@ -923,7 +923,7 @@ class CollectionWriter:
                                         *({"path": row_source(manifest, item), "hash": item["public_version"]}
                                           for item in rows[:record_governance._MAX_ITEM_ENTRIES - 1])],
                     "diagnostics": diagnostics,
-                    "audit": None, "saved_views": [], "lifecycle_guards": {},
+                    "audit": None, "saved_views": [],
                     "coverage": {"committed": len(rows)}, "legacy": None,
                     **self._timeline_inspection(manifest, field_plan.manifest)}, selection
         allowed = selection.released

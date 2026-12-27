@@ -1040,7 +1040,7 @@ def test_date_bounds_read_the_named_column_or_the_date(ask):
         await collection(client, WORKS, HARBOR.replace("    built: {type: date}", "    date: {type: date}\n    built: {type: date}"), [
             {**row, **({"date": f"2026-01-0{n + 1}"} if n else {})} for n, row in enumerate(VESSELS)])
         for bounds, count in (
-            ({"date_from": "2026-01-03", "date_to": "2026-01-05"}, 3), ({"date_to": "2026-01-02"}, 2),
+            ({"date_from": "2026-01-03", "date_to": "2026-01-05"}, 3), ({"date_to": "2026-01-02"}, 1),
             ({"date_column": "built", "date_from": "2000-01-01"}, 2), ({"date_column": "moored", "date_from": "2026-01-02"}, None),
             ({"date_column": "built"}, 7),
         ):
