@@ -936,11 +936,18 @@ def _unmerge(world: _World, index, step, titles):
     return [{"step": "merge_into", "target": target, "mapping": step["mapping"]}]
 
 
+#: The filter operators that select the same rows in `filters` as in a predicate, also where a row has no value.
+_SAME_IN_BOTH = ("eq", "in")
+
+
 def _as_predicate(where: Any) -> Any:
-    """`where`, also as `query_records` takes its `filters`: a list of `{column, op, value}`, which all must hold."""
+    """`where`, also as `query_records` takes its `filters`: a list of `{column, op, value}`, which all must hold.
+
+    Only `eq` and `in` are taken so. Such a filter also matches a row without a value for `ne`, `nin` and an order of
+    text, where a predicate does not, so another operator is refused rather than read as fewer rows."""
     if isinstance(where, list):
         return {"all": [_as_predicate(item) for item in where]}
-    if isinstance(where, Mapping) and "column" in where and "field" not in where:
+    if isinstance(where, Mapping) and "column" in where and "field" not in where and where.get("op") in _SAME_IN_BOTH:
         return {"field" if name == "column" else name: value for name, value in where.items()}
     return where
 

@@ -1378,8 +1378,8 @@ def _with_new_fields(
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
             if kept_apart is not None:
-                # Fields that the manifest has no place for are refused here, before the key changes.
-                automatic_collection.with_added_fields(text, added)
+                # Fields that the manifest cannot take are refused here, before the key changes.
+                _declaring(vault_root, manifest, text, added)
         except CollectionError as refusal:
             raise CollectionError(
                 refusal.code, refusal.reason,
@@ -1478,18 +1478,22 @@ def _occurrence_remedy(refusal: CollectionError) -> str | None:
     return None
 
 
+def _declaring(
+    vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, Any],
+) -> structured_collections.CollectionManifest:
+    """The manifest that adding `added` makes, as the revise writes it, parsed in memory; nothing is written."""
+    from .collection_store import unit_declarations
+
+    revised = unit_declarations.with_unit_keys(vault_root, automatic_collection.with_added_fields(text, added))
+    return structured_collections.parse_manifest_bytes(vault_root, manifest.path, revised.encode("utf-8"))
+
+
 def _declared_with(
     vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, Any],
 ) -> structured_collections.CollectionManifest | None:
-    """The manifest that adding `added` makes, as the revise writes it, parsed in memory; nothing is written.
-
-    None where the fields cannot be added in place, which the revise itself refuses.
-    """
-    from .collection_store import unit_declarations
-
+    """`_declaring`, or None where the fields cannot be added in place, which the revise itself refuses."""
     try:
-        revised = unit_declarations.with_unit_keys(vault_root, automatic_collection.with_added_fields(text, added))
-        return structured_collections.parse_manifest_bytes(vault_root, manifest.path, revised.encode("utf-8"))
+        return _declaring(vault_root, manifest, text, added)
     except CollectionError:
         return None
 

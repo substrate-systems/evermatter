@@ -332,6 +332,19 @@ def test_a_split_takes_the_filter_forms_that_a_query_takes(store, work, where):
     assert set(work.rows()) == {"a"}
 
 
+@pytest.mark.parametrize("op, value", [("ne", "rail"), ("nin", ["rail"]), ("lt", "x")])
+def test_a_split_refuses_a_query_filter_that_would_select_other_rows(store, work, op, value):
+    """Defect: a query also finds the row without a spot, and the split left that row behind without a word."""
+    work.restructure(steps=[{"step": "add_field", "field": "spot", "type": "string"}])
+    before = state(store, work)
+
+    refused = work.refused(steps=[
+        {"step": "split_out", "where": [{"column": "spot", "op": op, "value": value}], "title": "Later"}])
+
+    assert "{field: <field>, op: in, value: [<value>, ...]}" in refused["message"]
+    assert state(store, work) == before
+
+
 def test_a_split_with_an_unreadable_filter_shows_the_form(work):
     refused = work.refused(steps=[{"step": "split_out", "where": {"title": {"in": ["b"]}}, "title": "Later"}])
 
