@@ -154,7 +154,7 @@ _NOT_COMPARED = "not_compared:"
 _NO_RECORD = tuple(f"{kind}:" for kind in (
     read_door.WITHHELD, read_door.FILTERED, read_door.FILTERED_LINE, read_door.CUT_OUT,
     read_door.VOCABULARY_WON, read_door.VOCABULARY_UNREAD, "upkeep_due", "episode_due", read_door.FIT_CUT, read_door.CUT_SEARCH)) + (
-        read_door.VOCABULARY_BASIS, read_door.FIT_BASIS, read_door.FIT_RESULT, read_door.CONTEXT_RECEIPT)
+        read_door.VOCABULARY_BASIS, read_door.FIT_BASIS, read_door.FIT_RESULT, read_door.CONTEXT_RECEIPT, read_door.WAITED)
 #: The block of a recall that tells of new vocabulary, and the marks that it leaves.
 _VOCABULARY = "vocabulary_delta"
 _VOCABULARY_MARKS = ("claim:", "vocabulary_proposal:")  # nosemgrep: ep-word-set -- the marks' own kinds

@@ -8270,11 +8270,15 @@ def op_activate_context(
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
                                 request_budget_module.RequestBudget(
-                                    seconds=request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
+                                    # Nobody waits for a recall that only compares the two readers, so it gets the time of
+                                    # a whole request: one that was cut could judge nothing.
+                                    seconds=request_budget_module.budget_seconds() if read_door_module.asked_again()
+                                    else request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
                                 )
                             )
                         elif (
                             request_budget_module.current() is not None
+                            and not read_door_module.asked_again()
                             # The anchors rollback keeps its abstention for an exhausted budget; only maps serves what it found.
                             and working_set_runtime_module.activation_packet_mode() == "maps"
                             and (activation_seconds := request_budget_module.activation_budget_seconds()) is not None

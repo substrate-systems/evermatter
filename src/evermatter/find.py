@@ -10888,7 +10888,9 @@ def await_compared_titles(vault_root: Path) -> None:
     from . import read_door
 
     if read_door.asked_again() and borrow_query_resolver(vault_root, schedule_rebuild=False) is None:
+        began = time.monotonic()
         await_query_resolver_build(vault_root, COMPARED_TITLES_SECONDS)
+        read_door.left_waited((time.monotonic() - began) * 1000)
 
 
 def await_store_title_resolver(vault_root: Path, seconds: float):

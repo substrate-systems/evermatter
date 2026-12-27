@@ -31,7 +31,7 @@ from . import read_door
 COPIES = 8
 #: How many times longer than the last one took the next read waits that the worker answers only for a comparison: a
 #: served one of its command, or a shadowed recall, for which it may build a whole map. So the first take at most a
-#: fiftieth of one worker thread, and the second a tenth of it, only after a save.
+#: fiftieth of one worker thread, and the second a tenth of it. What the second waited for the table of titles is no work.
 SAMPLE_PAUSE, MAP_PAUSE = 50, 10
 #: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
@@ -161,6 +161,8 @@ class Copy:
                  first: str | None = None, sampled: bool = False) -> None:
         self.id, self.first, self.sampled = secrets.token_hex(8), first, sampled
         self.vocabulary: bytes = b""
+        #: How many of its milliseconds the worker only waited, as the door says.
+        self.waited = 0
         self.body, self.command, self.unseen, self._missed = body, command, unseen, missed
         self.canary = read_door.is_canary(body)
         self.ended = asyncio.Event()
@@ -505,8 +507,8 @@ class DoorUpstream:
         async with self._recalling:
             await asyncio.sleep(self._next_recall - time.monotonic())
             if self._shadows and not self._shadow_rests[copy.command].lasts():
-                took = (await once_more()).ms / 1000
-                self._next_recall = time.monotonic() + MAP_PAUSE * took
+                repeat = await once_more()
+                self._next_recall = time.monotonic() + MAP_PAUSE * max(0.0, repeat.ms - repeat.waited) / 1000
 
     async def _carry(
         self, copy: Copy, request: Callable[..., httpx.Request], headers: list[tuple[bytes, bytes]],
@@ -533,6 +535,7 @@ class DoorUpstream:
             reason = None if outcome == read_door.SERVED else read_door.pass_reason(outcome) or "door_protocol"
             if reason == read_door.AGAIN:
                 copy.vocabulary = _said(response, read_door.SAMPLE_HEADER)
+            copy.waited = int(_said(response, read_door.WAITED_HEADER) or 0)
             unkept = response.status_code != 200 or reason == "door_protocol"
         except TimeoutError:
             reason, unkept = "door_silent", True

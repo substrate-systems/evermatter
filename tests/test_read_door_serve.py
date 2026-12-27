@@ -21,6 +21,7 @@ from test_vault_store_availability import LEASE_ENV, _enter_store_mode
 
 from evermatter import (
     access,
+    agenda,
     call_ledger,
     cli_ops,
     client_saves,
@@ -40,6 +41,7 @@ from evermatter import (
     read_door_serve,
     read_engine_client,
     read_gate,
+    readiness,
     recall_canary,
     request_budget,
     reserved_paths,
@@ -274,17 +276,41 @@ def test_only_a_recall_that_repeats_a_comparison_waits_for_the_titles_and_then_h
     find._RESOLVER_CACHE.clear()
 
     def recall(again):
-        token = read_door._AGAIN.set(again)
+        """Whether the table is there afterwards, and whether the recall says how long it waited for it."""
+        marks = []
+        token, left = read_door._AGAIN.set(again), read_door._LEFT.set(marks)
         try:
             with principal.request_scope(principal.owner_principal(surface="mcp")):
                 commands.op_activate_context(vault, turn="How do we deploy?")
         finally:
+            read_door._LEFT.reset(left)
             read_door._AGAIN.reset(token)
-        return find.borrow_query_resolver(vault, schedule_rebuild=False) is not None
+        return (find.borrow_query_resolver(vault, schedule_rebuild=False) is not None,
+                any(mark.startswith(read_door.WAITED) for mark in marks))
 
-    assert (recall(b""), waits) == (False, []), "a caller's own recall"
-    assert (recall(b"anew"), waits) == (True, [(find.COMPARED_TITLES_SECONDS, None)]), "the second read of a pair"
-    assert recall(b"again") and len(waits) == 1, "the table is there"
+    assert (recall(b""), waits) == ((False, False), []), "a caller's own recall"
+    assert (recall(b"anew"), waits) == ((True, True), [(find.COMPARED_TITLES_SECONDS, None)]), "the second read of a pair"
+    assert recall(b"again") == (True, False) and len(waits) == 1, "the table is there"
+
+
+@pytest.mark.parametrize("again", [b"", b"anew"], ids=["a-callers-own", "the-second-read"])
+def test_a_recall_that_nobody_waits_for_has_the_time_of_a_whole_request(vault, monkeypatch, again):
+    """Catches a recall that nobody ever judges, because the worker cuts it short each time and its second read has no more
+    time than its first. And a caller who waits longer than the time that is set for a recall."""
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setenv(request_budget.ACTIVATION_BUDGET_ENV_VAR, "2")
+    had, prepare = [], agenda.prepare
+    monkeypatch.setattr(agenda, "prepare", lambda *args: had.append(request_budget.current().seconds) or prepare(*args))
+    whole = request_budget.budget_seconds()
+    for bound in (None, request_budget.RequestBudget(seconds=whole)):  # as over REST, and as over MCP
+        token, budget = read_door._AGAIN.set(again), request_budget.set_current(bound)
+        try:
+            with principal.request_scope(principal.owner_principal(surface="mcp")):
+                commands.op_activate_context(vault, turn="How do we deploy?")
+        finally:
+            request_budget.reset_current(budget)
+            read_door._AGAIN.reset(token)
+    assert had == ([whole, whole] if again else [request_budget.ACTIVATION_DOOR_BUDGET_SECONDS, 2.0])
 
 
 def test_a_read_that_only_the_shadow_repeats_leaves_no_sign_of_use(vault, tmp_path, monkeypatch):

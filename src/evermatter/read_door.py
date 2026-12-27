@@ -62,6 +62,10 @@ SHADOW_HEADER = b"x-evermatter-internal-shadow"
 #: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
 #: same id when the door keeps it, or ``memory`` when this machine is too short of that.
 SAMPLE_HEADER = b"x-evermatter-internal-sample"
+#: On the door's reply to the second copy of a recall: how many of the worker's milliseconds were a wait for the table of
+#: titles (``WAITED``). The worker's own reply begins before that is known.
+WAITED_HEADER = b"x-evermatter-internal-waited"
+WAITED = "waited_ms:"
 # Used only between the ingress and worker, on a replay whose delivery must leave no state.
 VOCABULARY_HEADER = b"x-evermatter-internal-vocabulary"
 VOCABULARY_BASIS = "vocabulary_basis:"
@@ -417,6 +421,12 @@ def left_behind() -> None:
     marks = _LEFT.get()
     if marks is not None:
         marks.append(mark({"kind": BEHIND}))
+
+
+def left_waited(ms: float) -> None:
+    """Mark how long this read waited for something that another thread made."""
+    if (marks := _LEFT.get()) is not None:
+        marks.append(f"{WAITED}{ms:.0f}")
 
 
 def has_left(kind: str) -> bool:

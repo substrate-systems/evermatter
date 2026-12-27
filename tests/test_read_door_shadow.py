@@ -1646,6 +1646,18 @@ def test_recalls_after_a_save_wait_for_their_turn_and_are_all_compared(recalled,
     asyncio.run(scenario())
 
 
+def test_what_a_second_read_only_waited_for_makes_no_other_recall_wait(recalled, monkeypatch):
+    """Catches recalls after a save that nobody compares, because the worker rests ten times as long as it waited for its
+    table of titles, which is no work of it."""
+    marks = [[read_door.mark({"kind": read_door.BEHIND})], [f"{read_door.WAITED}60000"]]
+    monkeypatch.setattr(DOOR.link, "marks", lambda _copy: marks.pop(0))
+    recalled.answers(LATER)
+    recalled.again, recalled.meanwhile = (200, LATER), lambda: asyncio.sleep(0.2)
+    asyncio.run(recalled.read(EARLIER, tool="recall_context"))
+    assert recalled.upstream._next_recall <= time.monotonic()
+    assert recalled.counted("activate_context")["same"]["count"] == 1, "the wait is no difference between the two"
+
+
 def test_a_recall_that_waits_for_its_turn_holds_up_no_other_read(recalled, monkeypatch):
     """Catches a page whose second read stands behind the pause of the recalls."""
     monkeypatch.setattr(DOOR, "shadowed", read_door.Routes(

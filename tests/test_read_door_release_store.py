@@ -282,6 +282,6 @@ def test_a_commit_during_the_request_explains_a_fault_and_nothing_else_does(stor
     assert checked(store, reply, records, logged, before=before, revision=revision)[0] == ()
     with pytest.raises(read_door_serve.Pass) as passed:
         checked(store, reply, stale, logged, before=before, revision=revision)
-    assert passed.value.reason == "store_moved"
+    assert passed.value.reason == "unrecorded_moved"
     assert checked(store, reply, records, logged, before=before, revision=revision - 1)[0] == ("$.records:revision",), (
         "an answer from before the request is no answer to it")

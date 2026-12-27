@@ -712,6 +712,8 @@ class Gate:
         await _reply(send, 200, [
             *([(read_door.SAMPLE_HEADER, json.dumps(attempt.vocabulary, separators=(",", ":")).encode("ascii"))]
               if repeat and attempt.vocabulary is not None else ()),
+            *((read_door.WAITED_HEADER, mark.removeprefix(read_door.WAITED).encode("ascii"))
+              for mark in left or () if mark.startswith(read_door.WAITED)),
             read_door.pass_header(read_door.AGAIN, took) if repeat
             else (read_door.OUTCOME_HEADER, read_door.SERVED) if attempt.served
             else read_door.pass_header(attempt.reason, took)])

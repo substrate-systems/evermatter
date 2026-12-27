@@ -298,7 +298,8 @@ class Records:
                     if path in self.datasets and self.datasets[path] not in self.paths:
                         faults.append("$.reply.hits[]:unrecorded")
         if faults and self.moved:
-            raise Pass("store_moved")
+            # A commit during the request may be why a record is missing, or not. So the counts name it by itself.
+            raise Pass("unrecorded_moved")
         if not faults and unresolved:
             # An unknown bare link cannot explain a definite missing record elsewhere.
             raise egress.WorkingSetResolutionUnavailable("the store has no decision on a link yet")
