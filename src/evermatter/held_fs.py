@@ -129,6 +129,9 @@ class HeldResult(Generic[T]):
     def __post_init__(self) -> None:
         if (self.value is _MISSING) == (self.error is None):
             raise ValueError("held result must contain exactly one outcome")
+        if self.error is not None and self.error.cause is not None:
+            # The frames of a kept traceback reach the locals of every caller. The error number and names stay.
+            self.error.cause.__traceback__ = None
 
     @property
     def ok(self) -> bool:

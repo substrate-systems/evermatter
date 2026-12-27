@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import errno
+import gc
 import hashlib
 import importlib
 import importlib.util
 import os
 import sys
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +26,32 @@ def _module():
         "the held filesystem primitive must be available"
     )
     return importlib.import_module("evermatter.held_fs")
+
+
+class _Large:
+    """Something large that a caller holds in a local."""
+
+
+@_requires_native_route
+@pytest.mark.parametrize("opened", ["file", "parent"])
+def test_a_failed_open_keeps_no_local_of_its_caller(tmp_path, opened):
+    """Catches a kept cause whose traceback reaches every caller's locals, and a cause that no longer names its error."""
+    held_fs = _module()
+
+    def refused_beside_something_large(fs, parent):
+        large = _Large()
+        refusal = fs.file(parent, "absent.txt") if opened == "file" else fs.parent("absent")
+        return refusal, weakref.ref(large)
+
+    with held_fs.acquire(tmp_path).require() as fs, fs.parent(".").require() as parent:
+        gc.disable()
+        try:
+            refusal, large = refused_beside_something_large(fs, parent)
+            assert large() is None
+        finally:
+            gc.enable()
+    assert refusal.error.code == "MISSING"
+    assert isinstance(refusal.error.cause, OSError) and refusal.error.cause.errno is not None
 
 
 @_requires_native_route
