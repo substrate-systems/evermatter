@@ -47,11 +47,13 @@ from evermatter import (
     runtime_resources,
     semantic_drain,
     semantic_index,
+    semantic_segments,
     warmup,
 )
 from evermatter import vault as vault_module
 from evermatter.embedding_index import (
     COVERAGE_PREFIX,
+    PARKED_ATTEMPTS,
     STORE_CURSOR_REVISION,
     STORE_CURSOR_SEQ,
     EmbeddingIndex,
@@ -506,6 +508,172 @@ def test_a_page_too_large_to_embed_is_not_retried_until_it_changes(stored, write
     commit(writer, HARBOUR + b"\nA new line.\n")
     catch_up(stored)
     assert tried == [ALPHA, ALPHA], "changed bytes are tried again"
+
+
+def timed_transcript(lines: int, last: str = "the pilot thanks the crew") -> bytes:
+    """An audio page with one time-stamped line every five seconds, and `last` as its final line."""
+    spoken = [f"the pilot reads mark {number} of the harbour chart aloud" for number in range(lines - 1)] + [last]
+    stamped = "\n".join(
+        f"[{semantic_segments.format_ts(number * 5)}] {text}" for number, text in enumerate(spoken)
+    )
+    return f"---\ntitle: Alpha\nmedia_type: audio\n---\n# Alpha\n\n## Extracted text\n\n{stamped}\n".encode()
+
+
+#: More lines than the budget holds two vectors each for, and few enough to be read and cut inside it.
+LONG_TRANSCRIPT = 2_000
+#: More lines than the budget holds even without a vector for each.
+ENDLESS_TRANSCRIPT = 8_000
+
+
+def attempts_of(root, rel: str) -> int:
+    with closing(sqlite3.connect(index_of(root).path)) as database:
+        return database.execute(
+            "SELECT attempts FROM store_page_vectors WHERE file_path = ?", (rel,)
+        ).fetchone()[0]
+
+
+def count_attempts(monkeypatch) -> list[str]:
+    """The pages whose rows the drain tried to prepare, in order."""
+    real = embeddings.parent_rows_from_source
+    tried: list[str] = []
+
+    def counted(root, index, rel, body, **kwargs):
+        tried.append(rel)
+        return real(root, index, rel, body, **kwargs)
+
+    monkeypatch.setattr(embeddings, "parent_rows_from_source", counted)
+    return tried
+
+
+def park_as_an_older_build(root, writer_, body: bytes) -> None:
+    """ALPHA with these bytes, given up on by a build from before the parking rules."""
+    with pytest.MonkeyPatch.context() as older:
+
+        def refuse(*_arguments, **_keywords):
+            raise runtime_resources.PreparationBudgetExceeded("semantic preparation budget exceeded")
+
+        older.setattr(embeddings, "parent_rows_from_source", refuse)
+        commit(writer_, body)
+        assert catch_up(root).owed == 1
+    sidecar_execute(
+        root, "UPDATE store_page_vectors SET attempts = ? WHERE file_path = ?", PARKED_ATTEMPTS, ALPHA
+    )
+
+
+def test_a_long_timed_transcript_is_found_by_meaning_inside_the_preparation_budget(
+    stored, writer, encoder, monkeypatch
+):
+    """A budget charged for two vectors per line refuses a transcript whose real chunks fit it many
+    times over, so a long recording is never found by what was said in it."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    windows: list[int] = []
+
+    def counted(texts, *, is_query=False):
+        if not any("[" in text for text in texts):  # only the chunks carry timestamps
+            windows.append(len(texts))
+        return encoder(texts, is_query=is_query)
+
+    monkeypatch.setattr(embeddings, "embed_texts", counted)
+    monkeypatch.setattr(runtime_resources, "_preparation_peak", 0)
+    commit(writer, timed_transcript(LONG_TRANSCRIPT, last="a volcano observatory opens in spring"))
+
+    drained = catch_up(stored)
+
+    assert (drained.embedded, drained.owed) == (1, 0)
+    segments = [text for text in chunk_texts(stored, ALPHA) if "[" in text]
+    assert len(segments) > 1
+    assert all(semantic_segments.TIMED_LINE_RE.match(text.split("\n\n", 1)[1].splitlines()[0]) for text in segments)
+    assert max(len(text.split()) for text in segments) <= embeddings.MAX_WORDS_PER_CHUNK
+    assert "\n".join(text.split("\n\n", 1)[1] for text in segments).count("\n") == LONG_TRANSCRIPT - 1, (
+        "every line is in one chunk"
+    )
+    hits = index_of(stored).search(Encoder()(["volcano observatory opens spring"], is_query=True)[0], 50)
+    best = next(text for path, _chunk, text, _score in hits if path == ALPHA)
+    assert "volcano observatory" in best
+    assert sum(windows) >= LONG_TRANSCRIPT, "its topics were scored"
+    assert max(windows) <= semantic_segments.TOPIC_BATCH_GAPS + semantic_segments.WINDOW_LINES
+    status = runtime_resources.semantic_preparation_status()
+    assert 0 < status["peak_reserved_bytes"] <= status["budget_bytes"] - status["small_reserve_bytes"]
+    assert status["reserved_bytes"] == 0
+
+
+def test_a_page_that_an_older_build_parked_gets_its_vectors_after_the_update(
+    stored, writer, encoder, monkeypatch
+):
+    """A parked page waits for changed bytes, and a finished recording never changes: without a new
+    attempt, the update that can index it would leave it out for good."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    park_as_an_older_build(stored, writer, timed_transcript(LONG_TRANSCRIPT))
+    tried = count_attempts(monkeypatch)
+
+    assert catch_up(stored).embedded == 1
+    catch_up(stored)
+
+    assert tried == [ALPHA]
+    stamp = index_of(stored).store_stamps([ALPHA])[ALPHA]
+    assert (stamp.owed, stamp.sha256) == (False, stored_sha(stored, ALPHA))
+    assert ALPHA in hit_paths(stored, "harbour chart")
+
+
+def test_a_parked_page_that_still_does_not_fit_is_tried_once_per_update_and_after_a_rollback(
+    stored, writer, encoder, monkeypatch
+):
+    """A retry at each turn or each start would load the model for a page that can never fit. A
+    marker that the older build does not know would hide what that build parks after a rollback."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    park_as_an_older_build(stored, writer, timed_transcript(ENDLESS_TRANSCRIPT))
+    tried = count_attempts(monkeypatch)
+
+    assert catch_up(stored).owed == 1
+    catch_up(stored)
+    embeddings.clear_embedding_indexes()  # as a restart: only the sidecar says what was tried
+    catch_up(stored)
+
+    assert tried == [ALPHA]
+    assert index_of(stored).store_stamps([ALPHA])[ALPHA].owed, "the failure stays visible"
+    assert attempts_of(stored, ALPHA) > PARKED_ATTEMPTS, "an older build reads it as parked too"
+
+    # The older build is back and parks the page by its own count; then the update returns.
+    sidecar_execute(
+        stored, "UPDATE store_page_vectors SET attempts = ? WHERE file_path = ?", PARKED_ATTEMPTS, ALPHA
+    )
+    catch_up(stored)
+    catch_up(stored)
+    assert tried == [ALPHA, ALPHA]
+
+
+def test_a_parked_page_whose_retry_fails_for_another_reason_is_an_ordinary_failed_page(
+    stored, writer, encoder, monkeypatch
+):
+    """A failure that keeps the parked count puts the page behind every other failed page for good,
+    and one that parks it again ends its only retry on a fault that passes."""
+    catch_up(stored)
+    park_as_an_older_build(stored, writer, HARBOUR)
+    encoder.refuse = "harbour"
+
+    assert vectors.drain(stored).owed == 1
+    assert attempts_of(stored, ALPHA) == 1
+
+    encoder.refuse = None
+    catch_up(stored)
+    assert not index_of(stored).store_stamps([ALPHA])[ALPHA].owed
+
+
+def test_pages_that_always_fail_do_not_keep_a_parked_page_from_its_retry(stored, encoder):
+    """A turn takes a few owed pages, least tried first. By its stored count a parked page comes last."""
+    catch_up(stored)
+    index = index_of(stored)
+    failing = [f"Knowledge Base/Notes/Failing {number}.md" for number in range(vectors.OWED_RETRIES_PER_TURN)]
+    index.record_store_stamps({rel: StoreStamp("a", 1, owed=True) for rel in (*failing, MOVED)})
+    sidecar_execute(stored, "UPDATE store_page_vectors SET attempts = 7 WHERE owed = 1")
+    sidecar_execute(
+        stored, "UPDATE store_page_vectors SET attempts = ? WHERE file_path = ?", PARKED_ATTEMPTS, MOVED
+    )
+
+    assert index.store_owed_paths(vectors.OWED_RETRIES_PER_TURN)[0] == MOVED
 
 
 def test_rows_that_a_foreign_writer_rewrote_are_withheld_even_though_the_cursor_passed_them(
