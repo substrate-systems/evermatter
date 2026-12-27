@@ -74,6 +74,7 @@ class Look:
 
     def __init__(self, conn, texts: list[str]) -> None:
         self.found: tuple[str, str | bytes] | None = None
+        # nosemgrep: ep-lexical-intent -- this reads the frame keywords of an SQL statement, never a person's words.
         windows = not any(_MAY_BE_EMPTY.search(_NEVER_EMPTY.sub("", text.lower())) for text in texts)
         for name in TOTALS:
             if windows:
