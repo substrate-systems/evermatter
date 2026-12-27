@@ -5179,9 +5179,10 @@ def counted_pages(vault_root: Path, pages: Callable[[], Iterable[str]]) -> froze
     """The pages of `pages` whose text a count may cover for the request's caller, or None when it may cover them all.
 
     For a count or a list of names that no later check of a hit corrects, where the reader has no released set. The
-    policy answers first: it withholds nothing from the unrestricted owner while it compiles and no rule names the
-    owner. The store's own answer is no proof, because it releases every page to the owner under any policy. Another
-    caller, or an owner whom a rule names, gets a decision for each page, within the request's time.
+    policy answers first: while it compiles, no rule of it withholds a page from an unrestricted owner whom no rule
+    names. The store's own answer is no proof, because it releases every page to the owner under any policy. Another
+    caller, or an owner whom a rule names, gets a decision for each page, within the request's time. A page withheld
+    for its own state, such as a bridge note without an approved release, is not seen here.
     """
     root = Path(vault_root)
     who = effective_principal()
