@@ -884,8 +884,10 @@ def warm_all(vault_root: Path) -> dict[str, float]:
         # parked-write drain waits on it, and outside the carry branches: a standby normally built them and
         # this finds them whole, but one whose build was cut short or re-proved leaves them to this step.
         # The cold-start budget is only a loose cap on a background step, not a readiness window.
+        from . import save_route
         from .service_manager import cold_start_budget
 
+        _run_step(durations, "save_core_state", lambda: save_route.read_ahead(vault_root))
         _run_step(durations, "store_reads", lambda: warm_store_reads(vault_root))
         _run_step(
             durations,

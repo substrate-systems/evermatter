@@ -107,7 +107,7 @@ impl Unicode {
     }
 
     /// Whether a later version assigned `character`.
-    fn predates(self, character: char) -> bool {
+    pub fn predates(self, character: char) -> bool {
         let code = character as u32;
         AGES.iter()
             .filter(|(added, _)| *added > self)
@@ -115,6 +115,46 @@ impl Unicode {
                 let after = ranges.partition_point(|(first, _)| *first <= code);
                 after > 0 && code <= ranges[after - 1].1
             })
+    }
+
+    /// NFC, or none for a text with a character that a later version assigned. The tables of this build may compose or
+    /// reorder it, and a hash or a key of that text would be one that the Python of this version never makes.
+    pub fn nfc(self, text: &str) -> Option<String> {
+        if text.is_ascii() {
+            return Some(text.to_owned());
+        }
+        (!text.contains(|character| self.predates(character))).then(|| text.nfc().collect())
+    }
+
+    /// `unicodedata.normalize("NFC", text)` under this version, for any text.
+    pub fn composed(self, text: &str) -> String {
+        self.folded(text, |known| known.nfc().collect())
+    }
+
+    /// Fold what this version knows. A later character has no composition, no case and no combining class in it, so it
+    /// ends every context and stays as it is.
+    fn folded(self, text: &str, fold: impl Fn(&str) -> String) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while !rest.is_empty() {
+            let end = rest.find(|character| self.predates(character)).unwrap_or(rest.len());
+            out.push_str(&fold(&rest[..end]));
+            rest = &rest[end..];
+            if let Some(newer) = rest.chars().next() {
+                out.push(newer);
+                rest = &rest[newer.len_utf8()..];
+            }
+        }
+        out
+    }
+
+    /// Whether `str.lower` gives another answer in this version than in this build: the text has a capital sigma beside
+    /// a character whose part in the final-sigma rule changed in between.
+    pub fn is_sigma_unsettled(self, text: &str) -> bool {
+        let is_reclassed = |character: char| {
+            RECLASSED.iter().any(|(changed, since)| *changed == character && (self < *since) != (LOWERCASE < *since))
+        };
+        text.contains('Σ') && text.contains(is_reclassed)
     }
 }
 
@@ -151,6 +191,12 @@ pub fn python_pattern(pattern: &str) -> String {
 /// `str.isspace()`: Unicode's White_Space, and the four information separators that Python counts too.
 pub fn is_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
+}
+
+/// `preserve.extracted_heading_at`: where the line that `heading` opens starts. A site's own title above it can hold the
+/// same words.
+pub fn heading_at(text: &str, heading: &str) -> Option<usize> {
+    text.match_indices(heading).map(|(at, _)| at).find(|at| *at == 0 || text[..*at].ends_with('\n'))
 }
 
 /// `str.lower()`, or none where the supported Pythons do not agree: the text holds a case pair that a version
@@ -234,27 +280,10 @@ pub fn casefold(text: &str) -> Option<String> {
 
 /// The folded text, or none where this build cannot reproduce the version's result.
 pub fn title_fold_v1(text: &str, version: Unicode) -> Option<String> {
-    let reclassed = |character: char| {
-        RECLASSED.iter().any(|(changed, since)| {
-            *changed == character && (version < *since) != (LOWERCASE < *since)
-        })
-    };
-    if text.contains('Σ') && text.contains(reclassed) {
+    if version.is_sigma_unsettled(text) {
         return None;
     }
-    let mut lowered = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        let end = rest
-            .find(|character| version.predates(character))
-            .unwrap_or(rest.len());
-        lowered.push_str(&rest[..end].nfc().collect::<String>().to_lowercase());
-        rest = &rest[end..];
-        if let Some(newer) = rest.chars().next() {
-            lowered.push(newer);
-            rest = &rest[newer.len_utf8()..];
-        }
-    }
+    let lowered = version.folded(text, |known| known.nfc().collect::<String>().to_lowercase());
     let words: Vec<&str> = lowered
         .split(is_space)
         .filter(|word| !word.is_empty())
@@ -325,5 +354,15 @@ mod tests {
         let fold = |version| title_fold_v1("A\u{1c89}", Unicode::named(version).unwrap());
         assert_eq!(fold("15.0.0").as_deref(), Some("a\u{1c89}"));
         assert_eq!(fold("16.0.0").as_deref(), Some("a\u{1c8a}"));
+    }
+
+    /// Python 3.14 (16.0.0) gave the composed text. U+1ACF is a mark that 17.0 added: newer tables put U+0323 before it.
+    #[test]
+    fn a_mark_newer_than_the_version_is_not_reordered_and_gives_no_hash() {
+        let (python, text) = (Unicode::named("16.0.0").unwrap(), "e\u{301} a\u{1acf}\u{323}");
+        assert_eq!(python.composed(text), "é a\u{1acf}\u{323}");
+        assert_eq!(python.nfc(text), None);
+        assert_eq!(python.nfc("e\u{301} a\u{323}").as_deref(), Some("é ạ"));
+        assert_ne!(Unicode::named("17.0.0").unwrap().composed(text), python.composed(text));
     }
 }

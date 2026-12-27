@@ -6171,63 +6171,71 @@ def op_preserve(
         exists — Evidence is append-only, pick a new filename).
     """
     preserve_module = _preserve_module()
-    text = _evidence_text(
-        vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
-        raw_protection=raw_protection, sensitivity=sensitivity,
-    )
-    content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
-    digest, redaction_warnings = text.digest, text.warnings
-    # A text save is one file: the title is the caller's, else the caption's first sentence.
-    page_title = evidence_title_module.capture_title(title, description)
-    # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
-    # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
-    # already there, with the requested family added to its page, beats adding a second copy that no later
-    # reader can tell apart.
     from . import evidence_reuse
+    from .writer_lease import active_manager, active_mutation_request_id
 
-    held = evidence_reuse.reuse(
-        vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-        filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
-    )
-    duplicate = held.duplicate
-    if duplicate is not None:
-        from .mutation_terminal import as_reused
-        from .writer_lease import mark_active_mutation_committed
+    # One hold of the mutation boundary for the checks, the lookup and the write, which a caller that already holds the
+    # boundary re-enters. A vault that is busy says so before anything of the call is read.
+    with active_manager().mutation_guard(
+        vault_root, request_id=active_mutation_request_id(), operation="preserve_evidence", holder_kind="command",
+    ):
+        text = _evidence_text(
+            vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
+            raw_protection=raw_protection, sensitivity=sensitivity,
+        )
+        content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
+        digest, redaction_warnings = text.digest, text.warnings
+        # A text save is one file: the title is the caller's, else the caption's first sentence.
+        page_title = evidence_title_module.capture_title(title, description)
+        # The same lookup the batch command uses. Evidence is append-only, so the same bytes in any family are one fact,
+        # and reporting the copy that is already there, with the requested family added to its page, beats adding a
+        # second copy that no later reader can tell apart.
+        try:
+            held = evidence_reuse.reuse(
+                vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
+                filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
+        duplicate = held.duplicate
+        if duplicate is not None:
+            from .mutation_terminal import as_reused
+            from .writer_lease import mark_active_mutation_committed
 
-        # Nothing is handed to the ledger: this call committed nothing, and the
-        # path it resolved to was recorded by the call that did.
-        receipt = duplicate.receipt(
-            size=len(content.encode("utf-8")) if isinstance(content, str) else None,
-            # The same derivation the stored branch uses, from the sanitized
-            # filename: a name whose sanitized form has a different extension
-            # must not yield two content types for one set of bytes.
-            content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
-        )
-        receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
-        # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
-        if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
-            receipt["sensitivity"] = kept
-        if duplicate.family_added:
-            # The page gained a family: that edit is a committed write.
-            mark_active_mutation_committed()
-            return receipt
-        # Nothing was written, so the call settles with the request identity and no commit.
-        return as_reused(receipt)
-    try:
-        result = preserve_module.preserve(
-            vault_root,
-            scope=scope,
-            category=category,
-            filename=filename,
-            content=content,
-            description=description,
-            raw_protection=raw_protection,
-            sensitivity=sensitivity,
-            title=page_title,
-            domain=domain,
-        )
-    except preserve_module.PreserveError as e:
-        raise ValueError(_leaf_error_message(e)) from e
+            # Nothing is handed to the ledger: this call committed nothing, and the
+            # path it resolved to was recorded by the call that did.
+            receipt = duplicate.receipt(
+                size=len(content.encode("utf-8")) if isinstance(content, str) else None,
+                # The same derivation the stored branch uses, from the sanitized
+                # filename: a name whose sanitized form has a different extension
+                # must not yield two content types for one set of bytes.
+                content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
+            )
+            receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
+            # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
+            if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
+                receipt["sensitivity"] = kept
+            if duplicate.family_added:
+                # The page gained a family: that edit is a committed write.
+                mark_active_mutation_committed()
+                return receipt
+            # Nothing was written, so the call settles with the request identity and no commit.
+            return as_reused(receipt)
+        try:
+            result = preserve_module.preserve(
+                vault_root,
+                scope=scope,
+                category=category,
+                filename=filename,
+                content=content,
+                description=description,
+                raw_protection=raw_protection,
+                sensitivity=sensitivity,
+                title=page_title,
+                domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
     payload = result.as_dict()
     payload["warnings"] = [*redaction_warnings, *payload.get("warnings", ())]
     if not held.available:
@@ -10235,8 +10243,9 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     the way it writes them (`edit_note` takes the shown form back; `vault.render_title_links`). The
     stored bytes, `content_hash` (the hash of the stored file) and `id` are not touched. Only a page
     released in full is shown this way: a lower release level returns a projection, not the page's
-    own text. A raw page (Source, Evidence) keeps its recorded text. A read never builds or copies a
-    resolver: it borrows the resident one, and with none current the links stay as stored.
+    own text. A raw page (Source, Evidence) keeps its recorded text. A caller's read never builds or copies a
+    resolver: it borrows the resident one, and with none current the links stay as stored. Only a read that
+    compares the two readers waits for one (`find.borrow_page_titles`).
     """
     if result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL:
         return result
@@ -10249,7 +10258,7 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     if note_types.Basis(vault_root).selects(str(frontmatter.get("type") or "").casefold(), note_types.raw):
         return result
     visible = egress_module.visible_page_filter(vault_root)
-    resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
+    resolver = find_module.borrow_page_titles(vault_root, visible, schedule_rebuild=False)
     if resolver is None:
         read_door_module.left_to_record(read_door_module.COLD_TITLES)
         return result
