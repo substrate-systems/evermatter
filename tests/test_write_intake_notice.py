@@ -138,6 +138,8 @@ def _slow_valid_login(monkeypatch, seconds: float) -> None:
         return auth_sessions.OriginLogin.VALID
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow)
+    # A check that ran out of time keeps its slot until the issuer answers, which can be after the end of its test.
+    monkeypatch.setattr(write_intake_access, "_ACTIVE_RELEASE_LOGINS", {})
 
 
 def _released(vault: Path, sender, **options) -> dict:
