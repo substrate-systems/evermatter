@@ -54,6 +54,8 @@ significant_drop_in_scrutinee = "deny"
 undocumented_unsafe_blocks = "deny"
 dbg_macro = "deny"
 redundant_clone = "deny"
+# The tests give a function a list with one range on purpose.
+single_range_in_vec_init = "warn"
 # These found only noise: the constants of a published method, and types that a name would not make clearer.
 excessive_precision = "allow"
 type_complexity = "allow"
