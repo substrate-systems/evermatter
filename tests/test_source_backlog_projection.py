@@ -18,6 +18,7 @@ from evermatter import (
     commands,
     due_state_queue,
     due_state_rewrites,
+    extraction_parts,
     freshness,
     preserve,
     set_frontmatter_field,
@@ -112,6 +113,11 @@ def _outstanding_sources(vault: Path) -> int:
 
 def _recomputed_sources(vault: Path) -> int:
     return len(_RECOMPUTE(vault)["categories"]["unprocessed_source"])
+
+
+def _rows_of_writes(categories: dict) -> dict:
+    """The rows that a write refreshes: not the vault-wide name count, which a full pass takes and stamps with its minute."""
+    return {name: rows for name, rows in categories.items() if name != due_state_module.NAME_DRIFT}
 
 
 def _no_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -445,7 +451,7 @@ def test_a_burst_of_rewritten_pages_never_waits_for_the_projection_and_shares_it
 
     assert len(saves) == 2 and threading.current_thread() not in saves
     held = due_state_module.load(vault)
-    assert held["categories"] == _RECOMPUTE(vault)["categories"]
+    assert _rows_of_writes(held["categories"]) == _rows_of_writes(_RECOMPUTE(vault)["categories"])
     assert due_state_module.emission_ledger(vault)["writes"] == counted
     assert due_state_rewrites._WAITING == {}
 
@@ -481,15 +487,17 @@ due_state_rewrites.refresh(root, [root / "last.md"])
 def test_a_rewritten_part_of_a_long_extraction_gets_no_row_of_its_own(imported: tuple[Path, list[str]]) -> None:
     """The full pass reads no hidden part, so a delta that gave one a row would count a file twice until the next pass."""
     vault, sources = imported
-    part = vault / sources[0].replace(".md", ".parts") / "part-002.md"
+    source = vault / sources[0]
+    part = extraction_parts.part_path(source, 2)
     part.parent.mkdir()
     part.write_text(
         "---\ntype: source\ningested_into: []\ncaptured: 2026-01-01\n"
-        f"part_of: ../{Path(sources[0]).name}\n---\n\n# Part 2\n\nThe rest of the text.\n",
+        f"part_of: ../{source.name}\n---\n\n# Part 2\n\nThe rest of the text.\n",
         encoding="utf-8",
     )
 
     _written_again(vault, part.relative_to(vault).as_posix(), "\nMore of it.\n")
 
-    assert due_state_module.load(vault)["categories"] == _RECOMPUTE(vault)["categories"]
+    held = due_state_module.load(vault)["categories"]
+    assert _rows_of_writes(held) == _rows_of_writes(_RECOMPUTE(vault)["categories"])
     assert _outstanding_sources(vault) == 3
