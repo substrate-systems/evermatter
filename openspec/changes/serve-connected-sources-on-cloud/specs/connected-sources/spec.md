@@ -66,17 +66,21 @@ The broker SHALL build each provider request from its own shipped row. Before it
 - **WHEN** the provider's answer holds further fields, or a link on another host
 - **THEN** the cell receives no further field and no such link
 
-### Requirement: The broker knows which cell asks
+### Requirement: A delivery needs a grant for that list
 
-The broker SHALL accept a request that a person makes only with the origin proof that the gateway signed for that request and that cell. It SHALL accept one provider request for each proof, and SHALL refuse a proof that is expired, was used already, or was issued before the broker started.
+The broker SHALL send a list only with a grant that the gateway signed for that cell and exactly those fields. It SHALL take each grant once, and SHALL refuse one that is expired, was issued before the broker started, or was made for another operation, cell or list. A cell SHALL never send its origin proof to the broker for this.
 
-#### Scenario: A proof is sent twice
-- **WHEN** a cell sends a second provider request with a proof that was used already
+#### Scenario: The cell changes the list
+- **WHEN** a cell sends a list that differs in one character from the list that the client sent
 - **THEN** the broker refuses it and sends nothing
 
-#### Scenario: A proof of another cell
-- **WHEN** the switch names one cell and the proof names another
-- **THEN** the broker answers that the provider is off
+#### Scenario: A grant is sent twice
+- **WHEN** a cell sends a second request with a grant that was used already
+- **THEN** the broker refuses it and sends nothing
+
+#### Scenario: A grant for something else
+- **WHEN** a cell sends a list with a grant for a file or a link
+- **THEN** the broker refuses it, and a grant for a list opens no file and no link
 
 ### Requirement: Provider requests stay within limits
 
@@ -87,8 +91,12 @@ A row that is on for Cloud SHALL declare its pace across all cells and its limit
 - **THEN** each further call answers `retry_later` with a time to wait, and the provider gets no request for it
 
 #### Scenario: A long list in a non-Latin script
-- **WHEN** the owner delivers the largest list that the row allows, with titles in a non-Latin script
+- **WHEN** the owner delivers a list of the row's most tracks with ordinary titles in a non-Latin script
 - **THEN** the list is delivered
+
+#### Scenario: A list above the size limit
+- **WHEN** the texts of a list together exceed the size limit
+- **THEN** the call refuses before it sends anything and says to split the list
 
 ### Requirement: Provider traffic leaves no content behind
 
@@ -96,7 +104,7 @@ The broker SHALL keep no list, no answer, no account name and no import link aft
 
 #### Scenario: A failed delivery
 - **WHEN** a provider answers with an error that repeats the list
-- **THEN** no log line and no metric holds a title, an artist or the provider's text
+- **THEN** no reply, no log line and no metric holds the provider's text, and no log line and no metric holds a title or an artist
 
 ### Requirement: A person proves a source account once
 

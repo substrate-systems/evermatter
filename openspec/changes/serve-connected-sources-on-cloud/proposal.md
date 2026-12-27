@@ -30,6 +30,6 @@ None.
 
 - Code: `artifact_broker.py` gains one route, with new modules for the broker side and the cell side; `list_delivery.py`, `connected_sources.py` and the pack change for Soundiiz; `source_refresh.py`, `source_runs.py` and `source_schedule.py` change for ListenBrainz.
 - Platform chart: a provider switch on the artifact broker. No cell setting and no cell network policy changes.
-- The Substrate repository: the Home form, the token check and the grant for ListenBrainz, and one sentence on the privacy page for each provider.
+- The Substrate repository: the gateway's grant for a list; the Home form, the token check and the grant for ListenBrainz, and one sentence on the privacy page for each provider.
 - `docs/cloud-security-model.md` describes the way out and its limits.
 - Rollback: turn the provider off on the broker. The cell then answers as it does today.
