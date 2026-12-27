@@ -1,0 +1,24 @@
+# Start every memory with a plan list
+
+## Why
+
+A person says "I will send the slides by Friday". Evermatter should keep that as a plan. In a new memory no plan list exists, so the assistant must first ask for the list of lists, read an example, copy a long manifest and create the list, and only then add the item. Some assistants stop on the way, and the promise becomes a plain note or is not kept at all.
+
+With a list in place, the same promise is one call.
+
+## What Changes
+
+- **A new memory is created with one plan list**, `Planning/Inbox`. This holds for a memory that a person sets up and for a new Cloud memory.
+- **The shipped example of a plan list declares its two date fields and names the owner as the person to follow up with.** The new list is made from that example, so the two cannot differ.
+- **A memory that exists today gets nothing new.** There the first plan creates the list, as today. Setting up again over an existing memory adds no list either.
+
+## What stays the same
+
+- Which statement becomes a plan, and at which saving level, does not change.
+- The list is an ordinary one: a person can rename, revise or remove it, and it does not come back.
+
+## Impact
+
+- Spec: `planning` (one modified requirement, one added).
+- Code: `init.py`, `planning.py` and the example in `structured_collections.py`.
+- No store version changes, and no stored data is rewritten.
