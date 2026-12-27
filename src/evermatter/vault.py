@@ -7025,6 +7025,7 @@ def _batch_atomic_write_locked(
     _before_first_install: Callable[[], None] | None = None,
     _graph_epoch: bool = True,
     _before_commit_point: Callable[[], None] | None = None,
+    _committed_elsewhere: Callable[[], bool] | None = None,
     _payload_custody: _BatchPayloadCustody | None = None,
     _file_commit_witness: _BatchFileWitness | None = None,
 ) -> list[Path] | DeferredGraphCompletion:
@@ -7496,6 +7497,7 @@ def _batch_atomic_write_locked(
     canonical_started_monotonic = _fast_ack_monotonic()
     additive_guard = None
     file_commit_sealed = False
+    restoring = ExitStack()
     try:
         from . import vocabulary_auxiliaries, vocabulary_gate
         from .writer_lease import (
@@ -7680,7 +7682,13 @@ def _batch_atomic_write_locked(
             # route, where nothing fans out yet live writes spent 0.3-1.8 s there.
             with call_spans.span("commit_tail.mutation_committed"):
                 mark_active_mutation_committed()
-    except Exception as commit_error:
+    except (Exception, request_budget.ReadBudgetExhausted) as commit_error:
+        # A deadline that stopped the batch must not stop the return of its files as well.
+        restoring.enter_context(request_budget.checking(None))
+        if _committed_elsewhere is not None and _committed_elsewhere():
+            # The store's rows name these files, and its owner marked the commit: the files stay.
+            _cleanup_batch_workspaces(workspace_by_parent.values())
+            raise
         if file_commit_sealed or (additive_guard is not None and additive_guard.committed):
             # A seal or a spent authority proves the canonical bytes already committed.
             # A later diagnostic failure must recover that outcome, never
@@ -7811,6 +7819,7 @@ def _batch_atomic_write_locked(
         with call_spans.span("commit_tail.workspace_cleanup"):
             cleanup_retained = _cleanup_batch_workspaces(workspace_by_parent.values())
     finally:
+        restoring.close()
         if additive_guard is not None:
             additive_guard.abort()
         if _payload_custody is not None and _payload_custody.finished is not None:

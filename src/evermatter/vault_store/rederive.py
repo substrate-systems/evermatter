@@ -265,6 +265,8 @@ def changes_rows(
         try:
             return not proof.apply(tx, puts.get(proof.path))
         except sqlite3.Error:
+            if not tx.in_transaction:
+                raise  # SQLite ended the commit's transaction with this error, so no later statement belongs to it
             return True
     languages = configured_overlays(root, (semantic_language_registry.CATEGORY_SPEC,))
     if languages is None:
@@ -316,6 +318,8 @@ def _registers_labels_only(tx: Connection, root: Path, rel: str, put: bytes) -> 
             added = added or len(new) > len(old)
         return added
     except Exception:  # noqa: BLE001 - an overlay that cannot be compared keeps the pass: it costs time, never correctness
+        if not tx.in_transaction:
+            raise  # SQLite ended the commit's transaction with this error, so no later statement belongs to it
         return False
 
 

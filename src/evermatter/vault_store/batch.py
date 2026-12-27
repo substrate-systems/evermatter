@@ -6,8 +6,8 @@ batch commit with their lexical, graph and identity rows in one store transactio
 (``write.commit``). A file that the store holds as a binary, or does not hold at all (a Markdown
 file outside the managed root folder, a machine-local file), is published to disk through the
 file-mode machinery, and the store commit runs inside that batch's rollback window as its last
-step: it records the binary or derives the rows of the file, and a failure of any part restores the
-published files. Only what lives outside the store runs after the commit: the free-text census
+step: it records the binary or derives the rows of the file, and a failure up to that commit restores
+the published files. Only what lives outside the store runs after the commit: the free-text census
 note, the semantic drain's wake and the heat projection.
 """
 
@@ -475,6 +475,7 @@ def _commit(
     anchor_landings: tuple[AnchorLanding, ...] = (),
 ) -> _Plan:
     from ..writer_lease import (
+        CommitUnconfirmed,
         log_active_mutation_phase,
         mark_active_mutation_committed,
         validate_active_write_fence,
@@ -516,6 +517,14 @@ def _commit(
     if file_commit_witness is None and before_publication is not None:
         # The owner's own durable write; the commit does not undo it.
         before_publication()
+    in_store = False
+
+    def committed() -> None:
+        # Marked at the COMMIT itself: a later error can neither undo the files nor free the claim.
+        nonlocal in_store
+        in_store = True
+        if commit_point:
+            mark_active_mutation_committed()
 
     def commit_to_store() -> None:
         from .. import vocabulary_auxiliaries as auxiliaries
@@ -549,8 +558,12 @@ def _commit(
             anchor_landings=anchor_landings,
             registry_audit=audit,
         )
+        nonlocal in_store
         try:
-            store_write.commit(writer, change)
+            store_write.commit(writer, change, committed=committed)
+        except CommitUnconfirmed:
+            in_store = True  # The rows may be there, so the files stay with them.
+            raise
         except StoreConflict as conflict:
             if conflict.path not in change.expect or conflict.path in plan.lifecycle.expect:
                 raise
@@ -574,6 +587,7 @@ def _commit(
                 # A store commit derives its graph rows itself; the epoch is file-mode graph sync.
                 _graph_epoch=False,
                 _before_commit_point=commit_to_store,
+                _committed_elsewhere=lambda: in_store,
                 _before_first_install=before_publication if file_commit_witness is not None else None,
                 _file_commit_witness=file_commit_witness,
             )
@@ -589,13 +603,12 @@ def _commit(
                 before_publication()
                 commit_to_store()
             except Exception:
-                file_commit_witness.retire_rolled_back()
+                if not in_store:
+                    file_commit_witness.retire_rolled_back()
                 raise
             file_commit_witness.seal()
     log_active_mutation_phase("canonical_files_committed", affected_count=len(writes))
     call_spans.mark("canonical_files_committed")
-    if commit_point:
-        mark_active_mutation_committed()
     return plan
 
 
