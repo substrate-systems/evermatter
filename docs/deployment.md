@@ -218,9 +218,11 @@ OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLO
 (default `70`, scale 0 to 100) out of search. The sidecar keeps those words in a
 `## Low-confidence OCR` section. Set the variable to `0` to keep every word searchable in each image that OCR reads from then on.
 
-`EVERMATTER_MEDIA_ENGINES` limits which engines run, for example `documents,ocr`.
-Unset, a personal install runs every engine and a Cloud cell runs none. cellctl
-renders the variable into a Cloud cell, for one cell or as the fleet default.
+`EVERMATTER_MEDIA_ENGINES` selects the exact engines to run. The personal defaults are
+`documents,ocr,speech,frames,previews`. To switch off preview generation, set the list
+to `documents,ocr,speech,frames`. A Cloud cell with no engine selection runs none.
+cellctl renders the variable into a Cloud cell, for one cell or as the fleet default.
+A server with missing codecs still keeps the originals. See [stored media previews](runbooks/cloud-media.md#stored-media-previews).
 HEIC photos are read only with libheif 1.23.7 or newer. The `ml`, `cuda` and `cloud` images and the `image-codecs` extra hold it; with an older one the photos are kept and wait. See `docs/runbooks/cloud-media.md`.
 
 Lean / CPU-only boxes can skip all of this — set

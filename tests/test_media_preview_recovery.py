@@ -1292,3 +1292,78 @@ def test_discovery_batches_new_preview_demands_within_its_limit(vault, monkeypat
         assert claim is not None and claim.binary_path == binary
         assert claim.preview_sha256 == hashlib.sha256(binary.read_bytes()).hexdigest()
     assert ledger.claim_next() is None
+
+
+def test_personal_start_leaves_old_filings_for_explicit_backfill(vault, monkeypatch):
+    from evermatter.__main__ import _backfill_media_main
+
+    with monkeypatch.context() as disabled, library_scope():
+        disabled.setenv(media_engines.ENGINES_ENV, "")
+        saved = preserve.preserve_stream(
+            vault, scope="Test", category="Images", filename="old-photo.jpg",
+            stream=io.BytesIO(_photo(840, 620)), text="Keep this caption.",
+        )
+    binary, page = vault / saved.path, vault / saved.sidecar_path
+    original = binary.read_bytes()
+    monkeypatch.setenv(media_engines.ENGINES_ENV, "previews")
+    monkeypatch.setattr(media_worker.MediaWorker, "start", lambda self: None)
+    worker = server_runtime._start_media_worker(vault)
+    assert worker is not None
+    ledger = media_jobs.MediaJobStore(vault)
+    assert ledger.claim_next() is None
+    before = page.read_bytes()
+    assert media_previews.requested_digest(parse_frontmatter(before.decode())[0], saved.path) is None
+
+    arguments = ["--vault", str(vault), "--no-ocr", "--no-clip"]
+    assert _backfill_media_main([*arguments, "--dry-run"]) == 0
+    assert ledger.claim_next() is None and page.read_bytes() == before
+    assert _backfill_media_main(arguments) == 0
+    claim = ledger.claim_next()
+    assert claim is not None and claim.binary_path == binary
+    assert claim.media_type == media_jobs.PREVIEW_MEDIA_TYPE
+    assert claim.preview_sha256 == hashlib.sha256(original).hexdigest()
+    marked = page.read_bytes()
+    assert parse_frontmatter(marked.decode())[1] == parse_frontmatter(before.decode())[1]
+
+    worker._process(claim)
+    assert media_previews.read(vault, saved.path, claim.preview_sha256) is not None
+    assert _backfill_media_main(arguments) == 0
+    assert ledger.claim_next() is None
+    assert binary.read_bytes() == original and page.read_bytes() == marked
+
+
+@pytest.mark.parametrize("when", ["publish", "acknowledge"])
+def test_full_preview_volume_settles_without_requeue(vault, monkeypatch, when):
+    original = _photo(860, 630)
+    with library_scope():
+        saved = preserve.preserve_stream(
+            vault, scope="Test", category="Images", filename="no-room-for-preview.jpg",
+            stream=io.BytesIO(original),
+        )
+    binary, page = vault / saved.path, vault / saved.sidecar_path
+    before = page.read_bytes()
+    ledger = media_jobs.MediaJobStore(vault)
+    claim = ledger.claim_next()
+    assert claim is not None
+    if when == "acknowledge":
+        assert media_previews.generate(vault, claim, ledger, deadline=None)
+        ledger.defer_preview_acknowledgement(claim, "worker stopped after install")
+        now = time.time() + media_jobs.RETRY_LIMIT_SECONDS
+        monkeypatch.setattr(media_jobs, "time", SimpleNamespace(time=lambda: now))
+        claim = ledger.claim_next()
+        assert claim is not None and claim.preview_finish_error is not None
+
+    def full(_path):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(private_state, "sync_directory", full)
+        media_worker.MediaWorker(vault, execution_mode="process")._process(claim)
+
+    settled = ledger.get(claim.id)
+    assert settled is not None and settled.state == media_jobs.COMPLETED
+    assert settled.last_error is not None
+    assert media_previews.read(vault, saved.path, claim.preview_sha256) is None
+    assert binary.read_bytes() == original and page.read_bytes() == before
+    media_processing.reconcile_all_media(vault)
+    assert ledger.claim_next() is None

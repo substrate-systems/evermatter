@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import collections
 import contextlib
+import errno
 import functools
 import hashlib
 import importlib.util
@@ -1056,7 +1057,9 @@ class MediaWorker:
                     store.finish_preview(job, error=media_jobs.DECODER_WITHHELD)
                 else:
                     log.warning("media preview unavailable (%s)", type(error).__name__)
-                    store.finish_preview(job, error="preview unavailable")
+                    reason = ("preview storage full" if isinstance(error, OSError) and error.errno == errno.ENOSPC
+                              else "preview unavailable")
+                    store.finish_preview(job, error=reason)
             else:
                 return _ProcessOutcome(_PREVIEW_SETTLEMENT, None if installed else "preview unavailable")
         else:

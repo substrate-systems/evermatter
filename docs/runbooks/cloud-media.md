@@ -54,10 +54,14 @@ Media status and stored originals remain available.
 ## Stored media previews
 
 Add `previews` to the cell's media engine selection to generate previews for new image and video filings.
-On personal installs, include `previews` in `EVERMATTER_MEDIA_ENGINES` with the other engines you use.
-Preview generation is off by default. The existing worker claims due preview jobs after ordinary media work.
+Personal installs select `previews` by default. To switch generation off, set
+`EVERMATTER_MEDIA_ENGINES=documents,ocr,speech,frames`. An explicit list replaces the defaults.
+The existing worker claims due preview jobs after ordinary media work.
 Previews can run with the text and CLIP engines off. `EVERMATTER_DISABLE_MEDIA_EXTRACTION` disables the whole worker, including preview generation.
-Enabling previews adds no backfill for existing companions. Source and Evidence capture record preview demand for the exact original digest.
+Enabling previews adds no jobs for previously bound filings without preview demand.
+Run `evermatter backfill-media --no-ocr --no-clip` with previews enabled to request them for earlier images and videos.
+The worker processes those requests when it runs with previews enabled.
+Source and Evidence capture record preview demand for the exact original digest.
 Startup and periodic discovery record demand when they first bind an original or change its binding. A first binding can use an existing prose companion.
 If queue admission fails, media reconciliation can recover that demand while retaining the filing.
 After a restore omits preview records, reconciliation can rebuild previously successful previews for current marked versions.
@@ -74,8 +78,12 @@ A retry leaves extraction results intact.
 The worker keeps one private record of at most 64 KiB per filing, including one JPEG with a long edge of at most 512 pixels.
 
 Use `inspect_memory` with operation `media.preview` and the canonical original path.
-On Cloud, select `frames` to offer this operation.
-Each read adds one keyed record lookup and reads at most 64 KiB of preview state, with a 25 ms p95 lookup budget at 500,000 records.
+On Cloud, select `previews` to offer this operation.
+PDF previews draw page one on request with PDFium. They add no durable job or preview record.
+If the codec is missing, the file cannot be decoded within the limits, or preview storage fills up,
+the saved file remains available and preview generation settles as unavailable.
+A password-protected PDF reports that it is encrypted.
+An image or video preview read adds one keyed record lookup and reads at most 64 KiB of preview state, with a 25 ms p95 lookup budget at 500,000 records.
 Before hydration, the recovery slot checks access-tier, cold-blocked, RAW derived-pixel and path-only disclosure and connector denials.
 The held proof checks current lifecycle state and byte-bound grants. It can hydrate an original to prove custody before release.
 

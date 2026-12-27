@@ -6,6 +6,7 @@
      to `<file>.md`, which must exist);
   2. extracts text (OCR / ASR / PDF) if not already done — text-searchable;
   3. CLIP-embeds images — searchable by visual content.
+  4. requests image and video previews when generation is enabled.
 
 Coverage is the whole KB so a binary filed anywhere a note can live (an invoice
 under `Finance/`, a screenshot under `Sources/`) becomes searchable — not only
@@ -370,7 +371,7 @@ def backfill_media(
     `+timed` marker) so they gain per-segment `[m:ss]` lines — the substrate for
     semantic segmentation. One re-extraction serves both flags when both are requested.
     """
-    from . import media_processing
+    from . import media_previews, media_processing
 
     stats = BackfillStats()
     kb = managed_root(vault_root)
@@ -508,15 +509,16 @@ def backfill_media(
         if need_retime and _person_named_speakers(sidecar):
             need_retime = False
             log_fn(f"  [{i}/{len(files)}] {rel}: not re-timed, because a person named its speakers")
+        preview = media_previews.supports(f) and media_engines.preview_generation_enabled()
         if not (need_sidecar or need_ocr or need_clip or need_scenes or need_rediarize
-                or need_retime):
+                or need_retime or preview):
             stats.skipped += not waits
             continue
         if dry_run:
             todo = " ".join(t for t, on in
                             (("sidecar", need_sidecar), ("ocr", need_ocr), ("clip", need_clip),
                              ("scenes", need_scenes), ("rediarize", need_rediarize),
-                             ("retime", need_retime)) if on)
+                             ("retime", need_retime), ("preview check", preview)) if on)
             log_fn(f"  [{i}/{len(files)}] {rel} -> {todo}")
             stats.sidecars_created += need_sidecar
             stats.extracted += need_ocr
@@ -536,6 +538,11 @@ def backfill_media(
                 stats.skipped += 1
                 continue
             stats.sidecars_created += int(created)
+        if preview:
+            try:
+                media_processing.backfill_preview(canonical_root, canonical_root / f.relative_to(vault_root))
+            except Exception as error:  # noqa: BLE001 - optional work cannot stop the backfill
+                log_fn(f"  [{i}/{len(files)}] {rel} -> could not request a preview ({type(error).__name__})")
         if need_ocr or need_rediarize or need_retime:
             if not _is_automatic_media_candidate(vault_root, f):
                 _purge_suppressed_clip(clip_store, vault_root, f)

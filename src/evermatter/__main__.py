@@ -1737,7 +1737,7 @@ def _backfill_media_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter backfill-media",
         description="Make pre-existing Evidence binaries searchable: write a sidecar if "
-        "missing, extract text (OCR/ASR/PDF), and CLIP-embed images. Idempotent; CPU or GPU.",
+        "missing, queue enabled previews, extract text (OCR/ASR/PDF), and CLIP-embed images. Idempotent; CPU or GPU.",
     )
     parser.add_argument(
         "--vault",
@@ -1752,7 +1752,7 @@ def _backfill_media_main(argv: list[str]) -> int:
     parser.add_argument(
         "--no-ocr",
         action="store_true",
-        help="skip text extraction (sidecar + CLIP only)",
+        help="skip text extraction",
     )
     parser.add_argument("--no-clip", action="store_true", help="skip CLIP image embedding")
     parser.add_argument(

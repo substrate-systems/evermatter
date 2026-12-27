@@ -967,3 +967,33 @@ def test_removal_retires_a_preview_when_an_original_becomes_a_directory(
 
     assert path.is_dir()
     assert media_previews.read(vault, relative, digest) is None
+
+
+@pytest.mark.parametrize("fault", [None, "missing codec", "damaged", "oversized"])
+def test_default_photo_preview_settles_independently_of_the_original(vault, monkeypatch, tmp_path, fault):
+    from evermatter import image_view, media_engines
+
+    monkeypatch.delenv(media_engines.ENGINES_ENV, raising=False)
+    original = b"damaged image" if fault == "damaged" else _photo(900, 600)
+    if fault == "oversized":
+        monkeypatch.setattr(image_view, "MAX_ORIGINAL_BYTES", len(original) - 1)
+    if fault == "missing codec":
+        (tmp_path / "PIL.py").write_text("raise ImportError('codec unavailable')\n", encoding="utf-8")
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+
+    captured = _capture_preview_original(vault, "photo.jpg", original)
+    binary, page = vault / captured.path, vault / captured.sidecar_path
+    before = page.read_bytes()
+    store = media_jobs.MediaJobStore(vault)
+    claim = store.claim_next()
+    assert claim is not None and claim.media_type == media_jobs.PREVIEW_MEDIA_TYPE
+    media_worker.MediaWorker(vault, execution_mode="process")._process(claim)
+
+    settled = store.get(claim.id)
+    assert settled is not None and settled.state == media_jobs.COMPLETED and settled.attempts == 1
+    assert (settled.last_error is None) == (fault is None)
+    jpeg = media_previews.read(vault, captured.path, claim.preview_sha256)
+    assert (jpeg is not None) == (fault is None)
+    assert binary.read_bytes() == original and page.read_bytes() == before
+    media_processing.reconcile_all_media(vault)
+    assert store.claim_next() is None

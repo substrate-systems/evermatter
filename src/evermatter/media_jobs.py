@@ -1812,6 +1812,8 @@ class MediaJobStore:
             try:
                 if media_previews.confirm_install(self.vault_root, job):
                     error = None
+            except media_previews.PreviewStorageFull:
+                error = "preview storage full"
             except (OSError, OpError) as refusal:
                 if isinstance(refusal, OpError) and refusal.code not in _TRANSIENT_OPERATION_CODES:
                     raise
