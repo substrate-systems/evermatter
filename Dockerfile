@@ -749,6 +749,31 @@ LABEL org.opencontainers.image.source="https://github.com/substrate-systems/ever
 # No HEALTHCHECK here by design (design.md D5) — see the `ml` stage's comment
 # above; cellctl reads readiness from the pod's own probes, not from Docker.
 USER 10001:10001
+# Probe the packaged child as the serving user without network access.
+RUN --network=none --mount=type=tmpfs,target=/tmp HOME=/tmp python - <<'PY'
+import asyncio
+import tempfile
+from pathlib import Path
+from evermatter import cell_read_engine, read_engine_client
+
+async def check():
+    if not Path("/usr/share/doc/evermatter-core/THIRD-PARTY.txt").stat().st_size:
+        raise RuntimeError("empty engine notices")
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        engine = cell_read_engine.CellEngine(
+            Path(directory) / read_engine_client.SOCKET_NAME,
+            binary=read_engine_client.engine_binary, memory_bytes=cell_read_engine.MEMORY_BYTES,
+        )
+        engine.start()
+        try:
+            async with asyncio.timeout(engine.ready_seconds):
+                while not engine.ready():
+                    await asyncio.sleep(0.1)
+        finally:
+            await engine.stop()
+
+asyncio.run(check())
+PY
 EXPOSE 8765
 ENTRYPOINT ["evermatter"]
 CMD ["--transport", "http", "--host", "0.0.0.0", "--port", "8765"]
