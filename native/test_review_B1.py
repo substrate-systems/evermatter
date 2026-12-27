@@ -178,20 +178,21 @@ def test_a_removed_project_leaves_the_recall_with_the_index(held):  # noqa: F811
 
     `anchors::misbuilt` compares the projects of the index alone. The catalogue has them from the index of before, and
     the trail counts pages, of which the list of the projects is none."""
-    root = held.root
+    # The map cuts its last entries, and a project without a date is one of them. So the reply has room for all of them.
+    root, roomy = held.root, {**APART, "max_chars": 8_000}
     listed = ("projects:\n  northern-corridor:\n    folder: Northern Corridor\n    category: logistics\n",
               "  kelp-farm:\n    folder: Kelp Farm\n    category: sea\n")
 
     async def scenario() -> None:
         await held.write(PAGES | {PROJECTS: "".join(listed)})
         await asyncio.to_thread(indexed, root)
-        assert "Kelp Farm" in await says(held, APART), "control: the project is on the map"
+        assert "Kelp Farm" in await says(held, roomy), "control: the project is on the map"
         await held.write({PROJECTS: listed[0]})
-        await held.left(APART, "control: the index has the projects of before")
+        await held.left(roomy, "control: the index has the projects of before")
         await asyncio.to_thread(index_follows, root)
-        assert "Kelp Farm" not in await says(held, APART), "the catalogue has the projects of before"
+        assert "Kelp Farm" not in await says(held, roomy), "the catalogue has the projects of before"
         await asyncio.to_thread(catalogued, root, await asyncio.to_thread(store_key, root))
-        assert "Kelp Farm" not in await says(held, APART), "control: both have followed"
+        assert "Kelp Farm" not in await says(held, roomy), "control: both have followed"
 
     held.run(scenario)
 
