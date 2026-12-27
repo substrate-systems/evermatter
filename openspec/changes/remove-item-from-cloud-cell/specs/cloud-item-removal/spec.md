@@ -39,7 +39,7 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 
 ### Requirement: The owner answers for every place that shares text with the item
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. The plan SHALL list every place outside the item that holds one, with the words. No rule and no date SHALL leave a place out. The owner SHALL answer for each: it goes, it is their own text and stays, or they keep the quote and the plan refuses.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. The plan SHALL list every place outside the item that holds one, with the words. No rule and no date SHALL leave a place out, except saved replies and served context, which are removed. The owner SHALL answer for each: it goes, it is their own text and stays, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers.
 
 #### Scenario: The item quotes an older page of the owner
 
@@ -55,6 +55,11 @@ A searched phrase SHALL be a run of eight words of the item's text after normali
 
 - **WHEN** the owner answered for all places but one
 - **THEN** apply does not start
+
+#### Scenario: An answer changes after the approval
+
+- **WHEN** the answers that reach apply differ from those under the approved digest
+- **THEN** apply refuses and changes nothing
 
 ### Requirement: The owner can free an item that a page cites
 
@@ -101,7 +106,7 @@ The Job SHALL refuse a busy cell, pause an idle one and verify a fresh rollback 
 
 ### Requirement: The state registry decides what is carried
 
-The Job SHALL carry every canonical family and every family that the state registry marks as not rebuildable, without the item. It SHALL drop only rebuildable or temporary state. State that the registry does not know SHALL stop the plan. A setting or consent of the account SHALL survive the run.
+The Job SHALL carry every canonical family and every family that the state registry marks as not rebuildable, without the item. It SHALL drop only rebuildable or temporary state. It SHALL carry every table of the canonical store that its owner did not mark as derived. State that neither the registry nor the store schema knows SHALL stop the plan. A setting or consent of the account SHALL survive the run.
 
 #### Scenario: The account has face search on
 
@@ -113,6 +118,11 @@ The Job SHALL carry every canonical family and every family that the state regis
 
 - **WHEN** the owner removes a recording
 - **THEN** the plan lists every voice profile, and the owner drops it or keeps it knowing that it may contain a share of the recording
+
+#### Scenario: A record refers to a removed item with a sensitivity class
+
+- **WHEN** the item is removed and the record stays
+- **THEN** the record keeps the sensitivity class that it had through the item
 
 #### Scenario: A file is unknown
 
