@@ -26,40 +26,40 @@ _KB = "Knowledge Base"
 
 
 def _vault(tmp_path: Path, *lines: str) -> Path:
-    vault = near._vault(tmp_path, {})
+    made = near._vault(tmp_path, {})
     for day, line in enumerate(lines, start=1):
-        near._page(vault, f"note-{day}", [line], day=day)
-    near._refresh(vault)
-    return vault
+        near._page(made, f"note-{day}", [line], day=day)
+    near._refresh(made)
+    return made
 
 
-def _listed(vault: Path, **arguments: Any) -> dict[str, int]:
-    reply = near._search(vault, query="", list_categories=True, **arguments)
+def _listed(made: Path, **arguments: Any) -> dict[str, int]:
+    reply = near._search(made, query="", list_categories=True, **arguments)
     return {entry["category"]: entry["count"] for entry in reply["categories_in_use"]}
 
 
 @needs_fts5
 def test_the_kind_of_a_statement_is_not_counted_as_its_category(tmp_path: Path) -> None:
     """Catches a count of `observation`, the kind of every plain statement, that takes in all of them."""
-    vault = _vault(tmp_path, "- [observation] First. ^aa", "- [goal] Second. ^bb", "- [rule] Third. ^cc")
+    made = _vault(tmp_path, "- [observation] First. ^aa", "- [goal] Second. ^bb", "- [rule] Third. ^cc")
 
-    assert _listed(vault, categories=["observation"]) == {"observation": 1}
-    assert near._search(vault, query="", categories=["observation"])["total"] == 1
+    assert _listed(made, categories=["observation"]) == {"observation": 1}
+    assert near._search(made, query="", categories=["observation"])["total"] == 1
 
 
 @needs_fts5
 def test_a_titled_block_counts_under_its_kind_only_without_a_category_of_its_own(tmp_path: Path) -> None:
     """Catches a repair that drops the titled blocks whose heading is their category."""
-    vault = _vault(
+    made = _vault(
         tmp_path,
         "## Decision: Paint the pier ^aa\n\nBlue.",
         "## Decision: Mend the rope ^bb\ncategory: harbour_work\n\nSoon.",
     )
     searched = {
-        key: near._search(vault, query="", categories=[key]).get("total") for key in ("decision", "harbour_work")
+        key: near._search(made, query="", categories=[key]).get("total") for key in ("decision", "harbour_work")
     }
 
-    assert _listed(vault, categories=["decision", "harbour_work"]) == {
+    assert _listed(made, categories=["decision", "harbour_work"]) == {
         key: total for key, total in searched.items() if total
     }
 
@@ -70,9 +70,9 @@ def test_a_titled_block_counts_under_its_kind_only_without_a_category_of_its_own
 ], ids=["equal", "one of"])
 def test_a_count_keeps_the_category_filter_of_its_request(tmp_path: Path, filters: dict) -> None:
     """Catches a count that drops the request's own category filter when it asks for another category."""
-    vault = _vault(tmp_path, "- [alpha] First. ^aa", "- [zulu] Second. ^bb")
+    made = _vault(tmp_path, "- [alpha] First. ^aa", "- [zulu] Second. ^bb")
 
-    counted = near._search(vault, query="", filters=filters, list_categories=True, categories=["alpha", "zulu"])
+    counted = near._search(made, query="", filters=filters, list_categories=True, categories=["alpha", "zulu"])
 
     assert "zulu" not in {entry["category"] for entry in counted["categories_in_use"]}
     assert {entry["category"]: entry["count"] for entry in counted["categories_in_use"]}.get("alpha", 1) == 1
