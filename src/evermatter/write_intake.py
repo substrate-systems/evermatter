@@ -3125,8 +3125,6 @@ class Admission:
     #: The page that each page field named when the call started, for a replay that runs after the name moved on.
     page_keys: dict[str, str | None] = field(default_factory=dict, init=False)
     page_lookup: write_intake_bound_target.PageLookup | None = field(default=None, init=False, repr=False)
-    #: The names that this save can give to a page, for the replay of a later save that names its page by one.
-    names_written: list[str] = field(default_factory=list, init=False, repr=False)
     _released: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -3153,7 +3151,6 @@ class Admission:
 
     def _take_page_keys(self) -> None:
         """Before an insert opens: the wait for the lookup must hold up no other save."""
-        self.names_written = write_intake_bound_target.names_written(self.command, self.arguments)
         if self.page_lookup is not None:
             self.page_keys = self.page_lookup.keys()
 
@@ -4248,8 +4245,7 @@ class Admission:
             conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, replay_runs = 1 WHERE seq = ?",
                          (self.through_claim.key, self.through_claim.digest, seq))
         write_intake_bound_target.keep(
-            conn, intake_id, self.page_keys, self.page_lookup.sent_at if self.page_lookup is not None else None,
-            self.names_written)
+            conn, intake_id, self.page_keys, self.page_lookup.sent_at if self.page_lookup is not None else None)
         if title is not None:
             _add_titles(conn)
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, title))

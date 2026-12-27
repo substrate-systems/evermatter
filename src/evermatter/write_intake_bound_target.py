@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
 import json
 import logging
@@ -12,7 +11,7 @@ from collections.abc import Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from itertools import count
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Any
 
@@ -25,7 +24,6 @@ from . import (
     record_governance,
     request_budget,
     reserved_paths,
-    vault,
 )
 from .cli_ops import OpError
 from .governance import egress
@@ -40,10 +38,6 @@ _READERS = ThreadPoolExecutor(4, thread_name_prefix="evermatter-intake-page-bind
 _READINGS = BoundedSemaphore(32)
 _UNKNOWN_ROWS = count(1)
 _log = logging.getLogger(__name__)
-#: The longest one-line value that can be a page name: a title, or a path.
-_NAME_CHARS = 1024
-#: The stored answer for a name that several pages held when the call started.
-_SEVERAL = "several"
 #: How a page that is gone, withheld or not named by one path answers a read.
 _UNREAD = (ValueError, page_names.AmbiguousTitle, get_page.GetError, memory_refs.ReferenceError)
 
@@ -62,20 +56,18 @@ def _named_values(command: Any, arguments: Mapping[str, Any]) -> Iterator[tuple[
 
 def page_key(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False,
              shared: bool = False) -> str | None:
-    """Resolve the caller's spelling and read only a page they may see whole. `_SEVERAL` when it names no single page.
+    """Resolve the caller's spelling and read only a page they may see whole. None when it names no single page.
 
-    A reference that two pages hold names neither, so a save bound to it could only be refused; `shared` gives it.
+    An identity that another page holds names neither, so a save cannot be bound to it; `shared` gives it.
     """
     try:
         page = _page(root, _holder(root, field, name, resident_only=resident_only))
-    except page_names.AmbiguousTitle:
-        return _SEVERAL
     except _UNREAD:
         return None
     # A content hash would turn an edit to a page without a ref into a change of identity.
     if page is None or (ref := _ref_of(page)) is None:
         return None
-    return ref if shared or len(memory_refs.owners_without_walk(root, ref) or ()) < 2 else None
+    return ref if shared or set(memory_refs.owners_without_walk(root, ref) or ()) <= {page.path} else None
 
 
 class PageLookup:
@@ -147,58 +139,12 @@ class PageLookup:
             self._reading.cancel()
 
 
-def names_written(command: Any, arguments: Mapping[str, Any]) -> list[str]:
-    """The title and file-name keys that a save's own arguments can give to a page.
-
-    A value of its own field, the title that a text carries, and the file name that each gives. Not the fields that name its target,
-    and not a plain value in a list, which is a link or a tag. A value that names no page is a key that nobody asks for.
-    """
-    try:
-        targets = {field.name for field, _ in _named_values(command, arguments)}
-    except Exception:  # noqa: BLE001 - the call itself refuses arguments that select no operation
-        targets = set()
-    keys: set[str] = set()
-
-    def give(name: str) -> None:
-        keys.update(_name_keys(name))
-        # The file name that a new page gets from its title, in either filename style.
-        keys.update({vault.slugify_title(name), vault.title_key(vault.sanitize_title_filename(name))} - {""})
-
-    def walk(value: Any, at: str, *, listed: bool) -> None:
-        if isinstance(value, Mapping):
-            for key, inner in value.items():
-                walk(inner, f"{at}.{key}" if at else str(key), listed=listed)
-        elif isinstance(value, list | tuple):
-            for inner in value:
-                walk(inner, at, listed=True)
-        elif isinstance(value, str) and value.strip() and at not in targets:
-            if not listed and len(value) <= _NAME_CHARS and len(value.strip().splitlines()) == 1:
-                give(value)
-            # An edit can carry the title's line alone, outside a whole frontmatter block.
-            for text in (value, f"---\n{value.strip()}\n---\n") if "title:" in value else (value,):
-                with contextlib.suppress(ValueError):
-                    fields, body, _ = vault.parse_frontmatter(vault.markdown_lf(text))
-                    if (title := vault.authored_title(fields, body)) is not None:
-                        give(title)
-
-    walk(arguments, "", listed=False)
-    return sorted(keys)
-
-
-def _name_keys(name: str) -> set[str]:
-    """The keys that a page answers to under `name`: a title as written, and a path by its file name too."""
-    file_name = PurePosixPath(name.strip().replace("\\", "/")).name.removesuffix(".md")
-    return {vault.title_key(name), vault.title_key(file_name)} - {""}
-
-
-def keep(conn: sqlite3.Connection, intake_id: str, keys: Mapping[str, str | None], sent_at: float | None,
-         names: list[str]) -> None:
-    if not keys and not names:
+def keep(conn: sqlite3.Connection, intake_id: str, keys: Mapping[str, str | None], sent_at: float | None) -> None:
+    if not keys:
         return
     if "page_keys" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
         conn.execute("ALTER TABLE intake ADD COLUMN page_keys TEXT")
-    conn.execute("UPDATE intake SET page_keys = ? WHERE id = ?", (
-        json.dumps({"keys": keys, "sent_at": sent_at, "names": names}), intake_id))
+    conn.execute("UPDATE intake SET page_keys = ? WHERE id = ?", (json.dumps({"keys": keys, "sent_at": sent_at}), intake_id))
 
 
 def note_accepted(keys: Mapping[str, str | None]) -> None:
@@ -207,9 +153,9 @@ def note_accepted(keys: Mapping[str, str | None]) -> None:
 
 
 def load(row: sqlite3.Row) -> dict[str, str | None]:
-    keys = json.loads(row["page_keys"])["keys"] if "page_keys" in row.keys() and row["page_keys"] else {}
+    keys = json.loads(row["page_keys"]).get("keys") if "page_keys" in row.keys() and row["page_keys"] else {}
     if not isinstance(keys, dict) or any(
-        ref not in (None, _SEVERAL) and not memory_refs.is_canonical_ref(ref) for ref in keys.values()
+        ref is not None and not memory_refs.is_canonical_ref(ref) for ref in keys.values()
     ):
         raise ValueError("invalid queued page identities")
     return keys
@@ -217,42 +163,27 @@ def load(row: sqlite3.Row) -> dict[str, str | None]:
 
 def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None],
            intake_id: str | None = None) -> dict[str, Any]:
-    """The top-level arguments that name a bound page, with its reference in place of the caller's spelling.
+    """The top-level arguments whose name now leads elsewhere, with the reference of the page that it named.
 
-    The reference leads to the page wherever it moved, so a page that took the name is not the target. When the
-    page was replaced and the name left it, the save goes to the replacement, as a save sent now would. A name that
-    a save ahead of `intake_id` gave to another page stays as written: its caller means the page as that save leaves it.
+    The reference leads to the page wherever it moved, so a page that took the name is not the target. The name stays as
+    written when a save ahead of `intake_id` may have moved it, because its caller can mean the page as that save leaves
+    it, and when the page was replaced, because its successor carries it on.
     """
     bound: dict[str, Any] = {}
-    ahead: list[tuple[frozenset[str], frozenset[str]]] | None = None
-    if not any(keys.values()):
-        return bound
     for field, name in _named_values(command, arguments):
-        if (ref := keys.get(field.name)) is None:
+        if (ref := keys.get(field.name)) is None or page_key(root, field, name, shared=True) == ref:
             continue
-        if ref == _SEVERAL:
-            # One of them can hold the name alone by now. To take it would be a choice that the caller did not make.
-            raise OpError(
-                "AMBIGUOUS_REFERENCE", f"{field.name} named several pages when this save was sent, so nothing was changed",
-                "Name the page by its path or id, and send the save again.",
-                details={"committed": False, "status": "terminal"},
-            )
-        if ahead is None:
-            ahead = _named_ahead(root, intake_id)
-        # A save of the bound page itself moves the name to no other page, except to its replacement, handled below.
-        if any(ref not in pages and names & _name_keys(name) for names, pages in ahead):
-            continue
-        if _seen(root, ref) is None:
-            if page_key(root, field, name, shared=True) == ref:
-                continue  # Its folder is not scanned, or a copy repeats its id: the name still leads to it.
+        if _ended_ahead(root, intake_id):
+            return {}
+        if (page := _seen(root, ref)) is None:
             # The same words whoever holds the name now, so the refusal tells nothing of a page the caller may not see.
             raise OpError(
                 "NOT_FOUND", f"the page that {field.name} named when this save was sent is gone: {name}",
                 "Search for the page, then send the save again with the title or path that it has now.",
                 details={"committed": False, "status": "terminal"},
             )
-        if (successors := _successors(root, ref)) and (current := page_key(root, field, name)) != ref:
-            ref = current if current in successors else successors[-1]
+        if page.frontmatter.get("superseded_by"):
+            continue
         top, *inner = field.name.split(".")
         if inner:
             bound[top] = {**bound.get(top, arguments[top]), inner[0]: ref}
@@ -261,25 +192,19 @@ def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping
     return bound
 
 
-def _named_ahead(root: Path, intake_id: str | None) -> list[tuple[frozenset[str], frozenset[str]]]:
-    """For each save queued ahead of `intake_id` that landed after it was sent: the names it wrote, the pages it named.
-
-    Its own arguments say this, so neither its answer nor a page is read. A page file can lag behind its commit.
-    """
+def _ended_ahead(root: Path, intake_id: str | None) -> bool:
+    """Whether a save queued ahead of `intake_id` ended after it was sent. True also when the queue cannot say in time."""
     from . import write_intake
 
-    rows = () if intake_id is None else write_intake._declaration_query(  # noqa: SLF001
+    if intake_id is None:
+        return False
+    ended = write_intake._declaration_query(  # noqa: SLF001
         root, _READ_SECONDS,
-        "SELECT ahead.page_keys FROM intake mine JOIN intake ahead ON ahead.seq < mine.seq WHERE mine.id = ? "
-        "AND ahead.state = ? AND ahead.finished_at >= json_extract(mine.page_keys, '$.sent_at') "
-        "AND ahead.page_keys IS NOT NULL",
-        (intake_id, write_intake.APPLIED), empty=(), all_rows=True,
+        "SELECT EXISTS (SELECT 1 FROM intake mine JOIN intake ahead ON ahead.seq < mine.seq WHERE mine.id = ? "
+        "AND ahead.finished_at >= json_extract(mine.page_keys, '$.sent_at'))",
+        (intake_id,), empty=(0,),
     )
-    if rows is None:
-        raise OpError("MUTATION_BUSY", "the saves ahead of this one could not be read",
-                      details={"committed": False, "status": "retryable"})
-    kept = [json.loads(row) for row, in rows]
-    return [(frozenset(row.get("names") or ()), frozenset(ref for ref in row["keys"].values() if ref)) for row in kept]
+    return ended is None or bool(ended[0])
 
 
 def _holder(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False) -> str:
@@ -295,39 +220,14 @@ def _ref_of(page: get_page.GetResult) -> str | None:
 
 
 def still_named(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None] | None) -> bool:
-    """Whether each bound name still leads to the page that the save meant, or to one that replaced it."""
+    """Whether each bound name still leads to the page that the save meant, or that page was replaced."""
     if not keys or not any(keys.values()):
         return True
-    return _SEVERAL not in keys.values() and all(
-        (ref := keys.get(field.name)) is None
-        or (current := page_key(root, field, name)) == ref or current in _successors(root, ref)
+    return all(
+        (ref := keys.get(field.name)) is None or page_key(root, field, name, shared=True) == ref
+        or ((page := _seen(root, ref)) is not None and bool(page.frontmatter.get("superseded_by")))
         for field, name in _named_values(command, arguments)
     )
-
-
-def _successors(root: Path, ref: str) -> list[str]:
-    """The references of the pages that replaced the page at `ref`, in order, through pages the caller may see whole."""
-    from . import context_task, find
-
-    found: list[str] = []
-    visible = page_names._nameable(root)  # noqa: SLF001 - the lookup of a page name
-    try:
-        page = _page(root, ref)
-        while page is not None and len(found) < context_task.SUCCESSOR_HOPS:
-            links = page.frontmatter.get("superseded_by")
-            link = links[0] if isinstance(links, list) and links else links
-            if not isinstance(link, str):
-                break
-            resolver = page_names._default_resolver(root, wait_for_build=False)  # noqa: SLF001 - the lookup of a page name
-            written = find.successor_link_paths(root, link, resolver=resolver, visible=visible)
-            page = next((seen for path in written if (seen := _seen(root, path)) is not None), None)
-            identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
-            if identity is None or (successor := memory_refs.memory_ref(identity)) in found:
-                break
-            found.append(successor)
-    except _UNREAD:
-        pass  # An unread chain names no further page: the save keeps the page that it was bound to.
-    return found
 
 
 def _seen(root: Path, path: str) -> get_page.GetResult | None:

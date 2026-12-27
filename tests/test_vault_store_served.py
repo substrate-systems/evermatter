@@ -6736,8 +6736,7 @@ def test_a_queued_supersede_marks_the_older_note_that_it_named_in_store_mode(que
         assert b"status: superseded" in view.page(_MOVED).body
 
 
-@pytest.mark.parametrize("on_arrival", [False, True], ids=["title-shared-later", "title-shared-on-arrival"])
-def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(queued_fern, on_arrival):
+def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(queued_fern):
     from test_write_intake_page_identity import (
         _MOVED,
         _PAGE,
@@ -6749,23 +6748,15 @@ def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(
 
     root, draft = queued_fern.root, queued_fern.draft
     second = draft(_TITLE, _SECOND_ID)
-    if on_arrival:
-        commit(root, puts=(write.PagePut(_MOVED, second),))
     with queued_fern.busy():
-        # A save that runs at once refuses a title of two pages itself, so this one waits behind another.
-        assert "queued_write" in call(root, "remember", **QUOKKA, idempotency_key="queued-ahead")
         queued = call(root, "replace_memory", **_SUPERSEDE, idempotency_key="queued-supersede")["queued_write"]
-    if on_arrival:
-        second = draft("Indoor ferns", _SECOND_ID)
     commit(root, puts=(write.PagePut(_MOVED, second),))
     queued_fern.resume.set()
     row = _terminal(root, queued["ref"])
-    assert row["state"] == ("failed" if on_arrival else "applied"), row
-    if on_arrival:
-        assert row["error"]["code"] == "AMBIGUOUS_REFERENCE"
+    assert row["state"] == "applied", row
     with read.snapshot(root) as view:
         assert view.page(_MOVED).body == second
-        assert (b"status: superseded" in view.page(_PAGE).body) is not on_arrival
+        assert b"status: superseded" in view.page(_PAGE).body
 
 
 def test_saves_that_queue_together_are_all_bound_in_store_mode(queued_fern, monkeypatch):
@@ -6782,33 +6773,20 @@ def test_saves_that_queue_together_are_all_bound_in_store_mode(queued_fern, monk
     assert bound_pages(root) == [{"path": memory_refs.memory_ref(_FIRST_ID)}] * 12
 
 
-@pytest.mark.parametrize("gives_the_name", [False, True], ids=["edit-of-the-later-holder", "second-page-of-the-title"])
-def test_only_a_save_ahead_that_gives_the_name_changes_what_it_means_in_store_mode(queued_fern, gives_the_name):
-    from test_write_intake_page_identity import _EDIT, _FIRST_ID, _PAGE, _SECOND_ID, _TAG, _TITLE, _terminal
+def test_an_edit_behind_a_queued_page_of_the_same_title_is_refused_as_ambiguous_in_store_mode(queued_fern):
+    from test_write_intake_page_identity import _EDIT, _TAG, _TITLE, _terminal
 
-    root, draft = queued_fern.root, queued_fern.draft
-    other = "Knowledge Base/Notes/Insights/moss-care.md"
-    commit(root, puts=(write.PagePut(other, draft("Moss care", _SECOND_ID)),))
+    root = queued_fern.root
     with queued_fern.busy():
-        if gives_the_name:
-            ahead = call(root, "remember", **{**QUOKKA, "title": _TITLE, "slug": "fern-care-new"}, idempotency_key="ahead")
-        else:
-            ahead = call(root, "edit_memory", path=other, why="Say it short", idempotency_key="ahead", operation={
-                "kind": "patch_frontmatter", "field": "summary", "value": "Mist the moss."})
+        ahead = call(root, "remember", **{**QUOKKA, "title": _TITLE, "slug": "fern-care-new"}, idempotency_key="ahead")
         edited = call(root, "edit_memory", **_EDIT, idempotency_key="queued-fern")
-    if not gives_the_name:  # The title moves to the other page outside the queue.
-        commit(root, puts=(write.PagePut(_PAGE, draft("Fern watering", _FIRST_ID)),
-                           write.PagePut(other, draft(_TITLE, _SECOND_ID))))
     queued_fern.resume.set()
     row = _terminal(root, ahead["queued_write"]["ref"])
     assert row["state"] == "applied", row
     row = _terminal(root, edited["queued_write"]["ref"])
     rows = store_rows(root, "SELECT path, body FROM store_pages WHERE path LIKE '%/Insights/%'")
     tagged = [path for path, body in rows if _TAG.encode() in bytes(body)]
-    if gives_the_name:  # Two pages hold it, and the save says so.
-        assert (row["state"], row["error"]["code"], tagged) == ("failed", "AMBIGUOUS_REFERENCE", []), row
-    else:
-        assert (row["state"], tagged) == ("applied", [_PAGE]), row
+    assert (row["state"], row["error"]["code"], tagged) == ("failed", "AMBIGUOUS_REFERENCE", []), row
 
 
 def test_an_edit_queued_behind_a_replace_lands_on_the_successor_in_store_mode(queued_fern):

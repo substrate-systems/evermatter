@@ -16,7 +16,6 @@ from test_write_intake import (
     _command,
     _Hold,
     _read_past_busy,
-    _remember_kwargs,
     _send,
     _send_after_deadline,
     _warm_the_corpus,
@@ -146,29 +145,6 @@ def test_a_queued_supersede_by_title_replaces_the_page_that_held_the_title_on_ar
     assert row["state"] == "applied", row
     assert "status: superseded" in (vault / _PAGE).read_text(encoding="utf-8")
     assert second.read_text(encoding="utf-8") == _note(_TITLE, _SECOND_ID)
-
-
-@pytest.mark.parametrize(("command", "call"), [("replace_memory", _SUPERSEDE), ("edit_memory", _EDIT)])
-def test_a_save_whose_title_named_two_pages_on_arrival_chooses_neither(
-    vault, corpus_cache_on, managers, paused_replay, command, call,
-):
-    second = vault / "Knowledge Base/Notes/Insights/fern-care-indoors.md"
-    second.write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")
-    _initial_page(vault)
-    ahead = _remember_kwargs(vault, 1)
-    with _Hold(managers[1], vault):
-        assert "queued_write" in _send(_command("remember"), vault, ahead)
-        # Only a save behind a queue waits with such a title: one that runs at once refuses it itself.
-        queued = _send(_command(command), vault, call)["queued_write"]
-    first = (vault / _PAGE).read_text(encoding="utf-8")
-    second.write_text(_note("Indoor ferns", _SECOND_ID), encoding="utf-8")  # Now the title names one page.
-    _publish_file_changes(vault)
-    paused_replay.set()
-    row = _terminal(vault, queued["ref"])
-    assert (row["state"], row["error"]["code"], row["error"]["committed"]) == ("failed", "AMBIGUOUS_REFERENCE", False)
-    assert row["arguments"] == call
-    assert (vault / _PAGE).read_text(encoding="utf-8") == first
-    assert second.read_text(encoding="utf-8") == _note("Indoor ferns", _SECOND_ID)
 
 
 def test_a_save_that_spent_its_call_time_is_still_bound_to_its_page(vault, corpus_cache_on, managers, paused_replay):
@@ -419,12 +395,13 @@ def test_an_edit_means_its_name_as_the_saves_ahead_of_it_leave_it(
         assert (edit["state"], edit["error"]["code"], tagged) == ("failed", "AMBIGUOUS_REFERENCE", []), edit
 
 
+@pytest.mark.parametrize("identity", [_SECOND_ID, _FIRST_ID], ids=["own-id", "copy-of-a-live-page"])
 def test_a_queued_edit_of_a_page_outside_the_reference_scan_lands_by_its_path(
-    vault, corpus_cache_on, managers, paused_replay,
+    vault, corpus_cache_on, managers, paused_replay, identity,
 ):
     page = vault / "Knowledge Base/_archive/fern-care.md"
     page.parent.mkdir(parents=True, exist_ok=True)
-    page.write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")
+    page.write_text(_note(_TITLE, identity), encoding="utf-8")
     _initial_page(vault)
     with _Hold(managers[1], vault):
         queued = _send(_command("edit_memory"), vault, {**_EDIT, "path": page.relative_to(vault).as_posix()})["queued_write"]
@@ -436,59 +413,40 @@ def test_a_queued_edit_of_a_page_outside_the_reference_scan_lands_by_its_path(
     assert _TAG not in (vault / _PAGE).read_text(encoding="utf-8")
 
 
-def test_an_unrelated_edit_ahead_leaves_a_queued_edit_on_the_page_it_named(
-    vault, corpus_cache_on, managers, paused_replay,
-):
+def test_a_save_behind_another_save_reads_its_name_at_the_replay(vault, corpus_cache_on, managers, paused_replay):
     other = (vault / _PAGE).with_name("moss-care.md")
     other.write_text(_note("Moss care", "0b6b6c3e-4a53-4f0e-9d6c-5a0f1a2b3c4d"), encoding="utf-8")
     _initial_page(vault)
     with _Hold(managers[1], vault):
         refs = [_send(_command("edit_memory"), vault, call)["queued_write"]["ref"]
                 for call in ({**_EDIT, "path": other.relative_to(vault).as_posix()}, _EDIT)]
-        _swap(vault)
-    paused_replay.set()
-    assert [_terminal(vault, ref)["state"] for ref in refs] == ["applied", "applied"]
-    _landed_on_the_moved_page(vault)
-
-
-def test_an_edit_ahead_of_the_page_that_takes_the_name_from_outside_does_not_give_it_the_name(
-    vault, corpus_cache_on, managers, paused_replay,
-):
-    other = (vault / _PAGE).with_name("moss-care.md")
-    other.write_text(_note("Moss care", _SECOND_ID), encoding="utf-8")
-    _initial_page(vault)
-    first = {**_EDIT, "path": other.relative_to(vault).as_posix(), "operation": {
-        "kind": "patch_frontmatter", "field": "summary", "value": "Mist the moss."}}
-    with _Hold(managers[1], vault):
-        refs = [_send(_command("edit_memory"), vault, call)["queued_write"]["ref"] for call in (first, _EDIT)]
-        (vault / _PAGE).write_text(_note("Fern watering", _FIRST_ID), encoding="utf-8")
-        other.write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")
-        _publish_file_changes(vault)
+        _swap(vault)  # From outside the queue, which the replay cannot tell from the work of a save ahead.
     paused_replay.set()
     assert [_terminal(vault, ref)["state"] for ref in refs] == ["applied", "applied"]
     assert _TAG in (vault / _PAGE).read_text(encoding="utf-8")
-    text = other.read_text(encoding="utf-8")
-    assert "Mist the moss." in text and _TAG not in text
+    assert _TAG not in (vault / _MOVED).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("command, call, gives", [
-    ("remember", {"title": "Fern care", "content": "Keep ferns moist."}, True),
-    ("remember", {"title": "Ferns", "slug": "fern-care", "content": "Keep ferns moist."}, True),
-    ("edit_memory", {"path": "Moss care", "operation": {"kind": "patch_frontmatter", "field": "title", "value": "Fern care"}}, True),
-    ("edit_memory", {"path": "Moss care", "operation": {
-        "kind": "replace_string", "old_string": "title: Moss care", "new_string": "title: Fern care"}}, True),
-    ("edit_memory", {"path": "Moss care", "operation": {
-        "kind": "replace_string", "old_string": "# Moss care", "new_string": "# Fern care"}}, True),
-    ("edit_memory", {"path": "Moss care", "operation": {"kind": "append_to_section", "section": "Notes", "content": "Fern care needs shade.\nMoist."}}, False),
-    ("edit_memory", {"path": "Fern care", "operation": {"kind": "patch_frontmatter", "field": "summary", "value": "Moist."}}, False),
-    ("edit_memory", {"path": "Moss care", "operation": {"kind": "patch_frontmatter", "field": "tags", "value": ["Fern care"]}}, False),
-    ("remember", {"title": "Ferns", "content": "See [[Fern care]] first."}, False),
-], ids=["title", "slug", "new title", "title line", "heading", "a sentence", "own target", "tag", "link in the text"])
-def test_the_names_that_a_save_can_give_come_from_its_own_words(command, call, gives):
-    names = set(write_intake_bound_target.names_written(_command(command), call))
-    # A slug gives the file name alone, so a save that uses either spelling of the page counts.
-    spellings = [write_intake_bound_target._name_keys(name) for name in ("Fern care", "Knowledge Base/Notes/Insights/fern-care.md")]
-    assert any(names & keys for keys in spellings) is gives, sorted(names)
+def test_a_chain_of_queued_renames_leads_the_last_edit_to_the_page_that_took_the_name(
+    vault, corpus_cache_on, managers, paused_replay,
+):
+    first, second = ((vault / _PAGE).with_name(name) for name in ("reed.md", "blue.md"))
+    first.write_text(_note("Amber", _FIRST_ID), encoding="utf-8")
+    second.write_text(_note("Blue", _SECOND_ID), encoding="utf-8")
+    _publish_file_changes(vault)
+
+    def rename(page, title):
+        return {"path": page, "why": f"Rename to {title}", "operation": {
+            "kind": "patch_frontmatter", "field": "title", "value": title}}
+
+    calls = (rename(first.relative_to(vault).as_posix(), "Green"), rename(second.relative_to(vault).as_posix(), "Amber"),
+             rename("Amber", "reed"), {**_EDIT, "path": "reed"})
+    with _Hold(managers[1], vault):
+        refs = [_send(_command("edit_memory"), vault, call)["queued_write"]["ref"] for call in calls]
+    paused_replay.set()
+    assert [_terminal(vault, ref)["state"] for ref in refs] == ["applied"] * 4
+    assert _TAG in second.read_text(encoding="utf-8")
+    assert _TAG not in first.read_text(encoding="utf-8")
 
 
 def test_a_copy_with_the_same_id_does_not_stop_a_queued_edit_by_path(vault, corpus_cache_on, managers, paused_replay):

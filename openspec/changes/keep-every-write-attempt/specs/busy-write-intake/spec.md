@@ -42,7 +42,7 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 
 ### Requirement: A queued save lands on the page its caller named
 
-At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that does not queue. A replay SHALL write to that page wherever it moved, or to its successor when a replace retired it and the name left it. It SHALL refuse and keep the input when that page is gone or withheld, or the name held several pages. A name that a save ahead gave to another page, or one not read, SHALL use ordinary replay.
+At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that does not queue. When the name leads elsewhere at the replay, the save SHALL land on the page read, wherever it moved, and SHALL be refused with its input kept when that page is gone or withheld. Ordinary replay by name SHALL hold when a save ahead ended meanwhile, the page was replaced, or no single page was read.
 
 #### Scenario: Another page takes the name of the intended page
 
@@ -51,12 +51,11 @@ At the start of a call the intake SHALL begin a bounded reading, without a vault
 - **THEN** the save lands on the moved page
 - **AND** the page that took the name is unchanged
 
-#### Scenario: A save ahead in the queue gives the name to another page
+#### Scenario: A save ahead in the queue ended after this one was sent
 
 - **WHEN** a create or a rename that gives another page the name is queued, and then a save that names its page by it
 - **THEN** the later save reads the name after the earlier one has run
 - **AND** it is refused as ambiguous when two pages hold the name by then
-- **AND** a save ahead that did not write that name itself changes nothing, also when it edited the page that has the name by then
 
 #### Scenario: The page is gone at the replay
 
@@ -71,8 +70,8 @@ At the start of a call the intake SHALL begin a bounded reading, without a vault
 
 #### Scenario: The title names several pages on arrival
 
-- **WHEN** a queued save names a title that several pages hold, and only one of them holds it at the replay
-- **THEN** the save is refused with its unchanged input and writes nothing
+- **WHEN** a queued save names a title that several pages hold when the call starts
+- **THEN** the save reads the title at the replay, and is refused as ambiguous when several pages still hold it
 
 #### Scenario: The page is renamed while the save waits to be accepted
 
