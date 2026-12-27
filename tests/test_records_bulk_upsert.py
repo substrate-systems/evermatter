@@ -907,6 +907,23 @@ def test_a_log_row_is_proved_by_the_reader_and_the_refusal_names_the_field_at_fa
     records._require_readable_row(closed, {**values, "note": "Partial"})
     assert fault(closed, title="Pull (easy)") == "title"
 
+    # Two fields that are both blank are both named, and one between them that is fine is not.
+    path.write_text(text.replace("        type: string\n    separator:",
+                                 "        type: string\n      - name: place\n        type: string\n      - name: guide\n"
+                                 "        type: string\n    separator:")
+                    .replace("    status:\n      type: enum", "    place: {type: string}\n    guide: {type: string}\n    status:\n      type: enum"),
+                    encoding="utf-8")
+    wide = collections.load_manifest(tmp_path, path)
+    records._require_readable_row(wide, {**values, "place": "Hall", "guide": "Ines"})
+    with pytest.raises(collections.CollectionError) as refused:
+        records._require_readable_row(wide, {**values, "title": " ", "place": "Hall", "guide": " "})
+    assert "'title'" in refused.value.reason and "'guide'" in refused.value.reason and "'place'" not in refused.value.reason
+
+    # A list that declares its log wrongly is refused for that where the file is read, never for this row.
+    for right, wrong in (("    level: 2\n", "    level: two\n"), ("    level: 2\n", ""), ("newest-first\n", "newest\n")):
+        path.write_text(text.replace(right, wrong, 1), encoding="utf-8")
+        records._require_readable_row(collections.load_manifest(tmp_path, path), {**values, "title": " "})
+
 
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
 def test_a_withheld_source_reads_exactly_like_an_absent_one(scalar_vault_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

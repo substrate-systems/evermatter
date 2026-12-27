@@ -4995,14 +4995,19 @@ def _require_readable_row(manifest: collections.CollectionManifest, values: Mapp
         return
     tokens = record_formats.log_grammar_tokens(manifest)
     plain = {**dict.fromkeys(tokens.heading_string_fields, "x"), **({tokens.note_field: None} if tokens.note_field else {})}
-    # The field at fault is the one whose plain value alone makes the row readable.
-    faulty = [name for name, value in plain.items() if record_formats.log_row_is_readable(manifest, {**values, name: value})]
+    at_fault: list[str] = []
+    if record_formats.log_row_is_readable(manifest, {**values, **plain}):
+        # A field is at fault when its own value breaks the row among plain ones; else two of them break it together.
+        at_fault = [name for name in plain if not record_formats.log_row_is_readable(
+            manifest, {**values, **plain, name: values.get(name)})]
+        at_fault = at_fault or [name for name, value in plain.items() if record_formats.log_row_is_readable(
+            manifest, {**values, name: value})][:1]
     signs = ", ".join(repr(sign) for sign in (tokens.separator, tokens.note_open, tokens.note_close) if sign)
-    if faulty:
+    if at_fault:
         issues = [_Issue(
             field=name, code="UNREPRESENTABLE_RECORD_VALUE", received=_value_class(values.get(name)),
             reason=f"the row could not be read back from its log with this {name!r}: give one that is more than spaces "
-                   f"and holds no sign of the heading at its start or end ({signs})") for name in faulty[:1]]
+                   f"and holds no sign of the heading at its start or end ({signs})") for name in at_fault]
     else:
         issues = [_Issue(
             field="", code="UNREPRESENTABLE_RECORD_VALUE", received=_value_class(values), scope="frontmatter",
