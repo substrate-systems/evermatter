@@ -62,6 +62,7 @@ takes no further edit: change the current page instead.
 
 When the note with the newer answer exists already, name it in `by` and send no title or content:
 `supersede_note(note="<old page>", by="<newer page>", why="<why>")`. Both texts stay as they are.
+Give `by` a path, a memory reference or a short id: a title is refused.
 Repeat the call for each further old page that the same note replaces. The newer note must be
 current; when it was itself replaced, the refusal names the note to send.
 

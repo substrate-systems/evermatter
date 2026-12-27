@@ -44,12 +44,9 @@ def test_an_existing_note_takes_the_place_of_an_older_one_in_a_store_vault(store
 
     with principal.request_scope(principal.owner_principal(surface="mcp")):
         before = {page: call("read_page", {"page": page}) for page in (OLD, NEW)}
-        request = {"note": "Tide rule", "by": "Harbour rule", "why": WHY}
-        # The title look-up trails the store after a save of another note; the call still finds the note on arrival.
-        call("create_note", {
-            "title": "Ferry times", "type": "insight", "unlinked_reason": "No other note is about ferries.",
-            "content": "# Ferry times\n\n## Observations\n\n- [finding] The ferry leaves at nine.\n",
-        })
+        request = {"note": "Tide rule", "by": NEW, "why": WHY}
+        by_title = _tool(mcp, "supersede_note", {**request, "by": "Harbour rule"})["error"]
+        assert by_title["code"] == "AMBIGUOUS_REFERENCE" and "00000000-0000-4000-8000-000000000092" in str(by_title)
         admission, carried = write_intake.admission, []
         monkeypatch.setattr(write_intake, "admission", lambda command, injected, arguments: (
             carried.append(arguments.get("by")) or admission(command, injected, arguments)))

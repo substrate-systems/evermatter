@@ -10841,18 +10841,12 @@ def _replacement_shape_refusal(arguments: Mapping[str, Any]) -> Exception | None
 
 
 def _newer_page(vault_root: Path, by: str) -> str:
-    """The path of the page that `by` has meant since the call arrived (`writer_lease._pages_bound_on_arrival`).
-
-    A name that meant no page for certain then is refused if it means one now: that page can be another one than the
-    caller meant.
-    """
+    """The path of the page that `by` has named exactly since the call arrived (`writer_lease._pages_bound_on_arrival`)."""
     from .cli_ops import OpError
 
     dispatched, sent = page_names_module.arrival(by)
     try:
-        path = page_names_module.resolve_page(
-            vault_root, by, prefer=page_names_module.prefer_editable, field="by", by_stem=True,
-        )
+        path = page_names_module.exact_page(vault_root, by, field="by")
     except ValueError as error:
         # The caller that sent this id itself gets the refusal of the id.
         if not dispatched or sent == by or not str(error).startswith("REFERENCE_NOT_FOUND"):
@@ -10862,10 +10856,11 @@ def _newer_page(vault_root: Path, by: str) -> str:
             "NOT_FOUND", f"{named} is not there any more, so it takes no note's place. Nothing was written.",
             remediation="Read the notes, then send the call again with the note that is to stay.",
         ) from error
+    # A path that named a note on arrival was replaced by the note's reference, where it has one.
     if dispatched and (now := page_names_module.lasting_name(vault_root, by, field="by")) != by:
         raise OpError(
-            "TARGET_CHANGED", f"\u201c{by}\u201d named no note for certain when the call arrived, and names one now. "
-            "Nothing was written, because it can be another note than the one you meant.",
+            "TARGET_CHANGED", f"The note at \u201c{by}\u201d can be another one than when the call arrived. "
+            "Nothing was written.",
             remediation=f"Read that note. If it is the right one, send the call again with `by` set to {now}.",
         )
     return path
@@ -19914,12 +19909,9 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
 def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
     """The commit's refusal of a missing or append-only page, the older or the existing newer one, when its lookup is certain.
 
-    A `by` that meant no page for certain on arrival is refused here too, because no replay links it (`_newer_page`).
-    So is a title or a file name: a save that runs before this one may give it to another page, and the caller can
-    mean either. A path, a reference or a short id is exact.
+    A `by` that named no page on arrival is refused also while an open save may add that page: no replay links it
+    (`_newer_page`).
     """
-    from .cli_ops import OpError
-
     by, arguments = arguments.get("by"), _with_by_as_sent(arguments)
 
     def refusal_of(field: str, open_target: Callable[[Path, str], None]) -> Exception | None:
@@ -19934,28 +19926,22 @@ def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any],
         refusal_of("old_path", replace_module.require_predecessor_page)
         or refusal_of("by", replace_module.require_successor_page)
     )
-    if refusal is not None or not public_tools_module.sent(by):
-        return refusal
-    named = str(arguments["by"]).strip()
-    if by != arguments["by"] and page_ids_module.is_page_id(named) or (
-        memory_refs_module.names_reference(named) or page_names_module.names_file(vault_root, named)
+    if refusal is not None or not public_tools_module.sent(by) or by != arguments["by"] or (
+        memory_refs_module.names_reference(by)
     ):
+        return refusal
+    try:
+        with request_budget_module.checking_budget(budget):
+            replace_module.require_successor_page(vault_root, _newer_page(vault_root, by))
         return None
-    if by == arguments["by"]:
-        waiting = OpError(
-            "NOT_FOUND", f"\u201c{named}\u201d names no note for certain now, and a save that waits does not look a name up later.",
-            remediation="If the save that writes that note still waits, send this call again after it. "
-            "Otherwise send the call again with the note's path or reference.",
-        )
-    else:
-        waiting = OpError(
-            "AMBIGUOUS_REFERENCE", f"Other saves run before this one, and one of them may give the name \u201c{named}\u201d "
-            "to another note. Nothing was written.",
-            remediation=f"For the note that has this name now, send this call again with `by` set to {by}. "
-            "For a note that you saved a moment ago, send it after that save, with that note's reference.",
-        )
-    waiting.nothing_to_keep = True  # the kept call could only link what the refusal just called uncertain
-    return waiting
+    except replace_module.ReplaceError as error:
+        refusal = ValueError(_leaf_error_message(error))
+    except request_budget_module.ReadBudgetExhausted:
+        refusal = page_names_module.PageLookupDeadline()
+    except Exception as error:  # noqa: BLE001 - the commit's own refusal
+        refusal = error
+    refusal.nothing_to_keep = True  # type: ignore[attr-defined]  # a redeem of the kept call would get the same refusal
+    return refusal
 
 
 #: The fields of a record or plan save that send it down a route of its own before its collection title is judged: an

@@ -11416,9 +11416,10 @@ def _pages_bound_on_arrival(
 ) -> Callable[..., Any]:
     """Name the page of a `PathRole.bound_on_arrival` argument by its lasting id from here on.
 
-    It stands above the intake, so the queue row, the kept input and the idempotency identity hold the id too. A
-    replay and a redeem keep the value of their row: a name that was not bound when its call arrived could mean
-    another page by now, and the operation refuses it (`commands._replace_by_existing`).
+    It stands above the intake, so the queue row, the kept input and the idempotency identity hold the id too, and a
+    title is refused in every state of the store (`page_names.exact_page`). A replay and a redeem keep the value of
+    their row: a path that was not bound when its call arrived could name another page by now, and the operation
+    refuses it (`commands._newer_page`).
     """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:

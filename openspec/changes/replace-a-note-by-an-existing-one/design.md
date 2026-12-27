@@ -72,23 +72,23 @@ The call writes the newer note, so the caller must be able to write it as well a
 
 ## D8. A call that waits
 
-A call can wait three times: for the lock while it runs, in the queue, and as a refused save that is kept until somebody redeems it. If `by` were looked up by name after the wait, another note could have the name by then. The call would link the wrong note and report success.
+A call can wait three times: for the lock while it runs, in the queue, and as a refused save that is kept until somebody redeems it. A save that lands first can give a title to another note. The call would then link the wrong note and report success, and only the caller can tell which note it means.
 
-So the dispatcher looks `by` up once, when the call arrives, and puts the note's memory reference in its place. The queue, the kept save and the repeat check all hold the reference. A note that moved or got another title is still found. A note that is gone refuses the call. One place serves every surface, because each of them sends its calls through this dispatcher. It stands before the queue, so a call with `by` keeps its turn behind an earlier edit of the same note.
+So `by` is exact in every state of the store: a path, a memory reference or a short id. A title or a file name is refused with `AMBIGUOUS_REFERENCE`, and the refusal gives the reference of the note that has the name now. That costs one more call when an assistant sends a title. A title that names no note, several, or a withheld one gets the refusal that it gets for `note`, so nothing about a withheld note shows.
 
-The lookup uses the caller's own access. A name that is missing, ambiguous or withheld stays as it was sent, and gets the refusal that it gets without a lookup on arrival. The title index either matches the store's present revision or refuses to answer, so a store vault that saved another note a moment ago gives no old answer. An index that is still being built gets a second short wait.
+The dispatcher looks a path or a short id up when the call arrives, with the caller's own access, and puts the note's memory reference in its place. The queue, the kept save and the repeat check hold the reference. A note that moved is still found, and a note that is gone refuses the call. This stands before the queue, so a call with `by` keeps its turn behind an earlier edit. A redeem looks up a `by` among its overrides in the same way.
 
-When the lookup gives no certain answer on arrival, no later one may take its place. If the name means a note when the call runs, the call is refused, and the refusal gives the reference to send. For the same reason such a call does not wait in the queue: its replay could only fail. This also meets a note whose own save still waits in the queue. The caller sends the replacement again after that save.
+A path that names no note on arrival is not linked later, even when a note has it by then. Such a call does not queue, because its replay could only fail. This also meets a note whose own save still waits.
 
-A title can also mean one note now and another one soon, because an earlier save in the queue may write a note with that title or rename one. The caller can mean either note, and only it can tell which. So a call that has to queue names its newer note exactly: by path, reference or short id. A title or a file name is refused, and the refusal gives the reference of the note that has the name now. That costs one more call while the store is busy. Reading the waiting saves for the titles that they may give was tried and dropped: each kind of save gives a title in its own way, and a kind that is missed links the wrong note.
-
-Neither refusal keeps the call for a redeem. The call holds no text that could be lost, and a redeem would link the note that the refusal just called uncertain.
+Two softer rules were tried and dropped. The first bound a title on arrival: it linked the older note of that title while the note that the caller had just saved still waited. The second refused a title only for a call that had to queue: a service that answers each save at once queues nothing, and there the wrong link remained.
 
 Before a call is queued, `by` gets the checks that `note` gets: the reserved-path role, the check of the name, and the check for a missing or append-only page. The checks of a new note's fields do not run. At the replay both notes are judged again, as they then stand. A newer note that was replaced or archived while the call waited refuses it.
 
-An override at a redeem names its note at that moment, so it is looked up then.
+Limits that remain:
 
-Two limits remain. A note without an id of its own, or with an id that a copy shares, is bound by its path. If another note without an id takes exactly that path before the call runs, it is linked. And after a replay or a redeem, the refusal of a note that is gone cannot give its title, because the row holds only the reference. It says "the note in `by`".
+- A note without an id of its own, or with an id that a copy shares, is bound by its path. If another note without an id takes exactly that path before the call runs, it is linked. If the note itself gets an id in between, the call is refused with the reference to send.
+- After a replay or a redeem, the refusal of a note that is gone says "the note in `by`", because the row holds only the reference.
+- `note` still takes a title, and a queued call looks it up by that name at the replay, as every queued save that names its page does. The repair of that belongs to the queue, not to this change.
 
 ## Out of scope
 
