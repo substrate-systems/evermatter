@@ -148,9 +148,31 @@ def test_the_title_as_typed_goes_before_its_form_without_the_article(books):
     add(books, CID, "own", "The Long Night")
     assert row_name_index.run_pass(books.root)
     result = lookup(books, title="The Long Night")
-    assert [row["title"] for row in result["matches"]] == ["The Long Night"] and "shared" not in result
+    assert [row["title"] for row in result["matches"]] == ["The Long Night"]
+    # The reply counts the others and gives the call that lists them.
+    assert [item["rows"] for item in result["shared"]] == [7]
     assert "skips" not in result["summary"]
     assert lookup(books, title="Long Night")["shared"][0]["rows"] == 7
+
+
+def test_rows_without_the_article_follow_the_whole_title_on_every_page(books):
+    for edition, title in [("a", "Lantern's Hour"), ("b", "The Lantern's Hour"), ("c", "lanterns hour"),
+                           ("d", "the lanterns hour")]:
+        add(books, CID, edition, title)
+        add(books, TWIN, edition, title)
+    assert row_name_index.run_pass(books.root)
+    whole = lookup(books, title="the lanterns hour")
+    assert [row["title"] for row in whole["matches"]] == ["the lanterns hour"] * 2 + ["The Lantern's Hour"] * 2 + [
+        "Lantern's Hour", "lanterns hour"] * 2
+    assert whole["coverage"] == "complete"
+    rows, more = [], {}
+    while True:
+        page = lookup(books, title="the lanterns hour", limit=1, **more)
+        rows += page["matches"]
+        if "next_cursor" not in page:
+            break
+        more = {"continuation": page["next_cursor"]}
+    assert rows == whole["matches"]
 
 
 def test_a_shared_value_counts_by_field_and_gives_each_spelling(books):
@@ -277,11 +299,40 @@ def test_a_bad_collection_does_not_hide_matches_in_others(books, monkeypatch, fa
     first = lookup(books, limit=1)
     assert first["coverage"] == "partial", first
     assert "did not fully check 1 Records collection" in first["summary"]
+    assert 'Search "Shelf" directly' in first["summary"]
     assert [row["details"]["edition"] for row in first["matches"]] == ["First"]
     second = lookup(books, limit=1, continuation=first["next_cursor"])
-    assert second["coverage"] == "partial", second
+    assert second["coverage"] == "partial" and 'Search "Shelf" directly' in second["summary"], second
     assert [row["details"]["edition"] for row in second["matches"]] == ["Second"]
     assert "next_cursor" not in second
+
+
+def test_a_collection_whose_index_a_row_contradicts_is_read_again_once(books, monkeypatch):
+    add(books, CID, "First", "A Lantern Under Snow")
+    add(books, TWIN, "First")
+    assert row_name_index.run_pass(books.root)
+
+    def contradict():
+        with closing(sqlite3.connect(row_name_index.sidecar_path(books.root))) as index, index:
+            index.execute("INSERT OR REPLACE INTO names SELECT ?,collection,field,row_id,?,flags FROM names "
+                          "WHERE collection=? AND field='work_name' LIMIT 1", ("the glass harbor", TITLE, CID))
+
+    asked = []
+    monkeypatch.setattr(row_name_index, "request_pass", asked.append)
+    contradict()
+    assert lookup(books)["coverage"] == "partial" and len(asked) == 1
+    lookup(books)
+    assert len(asked) == 1
+    assert row_name_index.run_pass(books.root)
+    assert lookup(books)["coverage"] == "complete"
+    # A fault that comes back in the same rows is not one that a pass mends.
+    contradict()
+    assert lookup(books)["coverage"] == "partial" and len(asked) == 1
+    add(books, CID, "Second", "Another Lantern")
+    assert row_name_index.run_pass(books.root)
+    contradict()
+    lookup(books)
+    assert len(asked) == 2
 
 
 def test_a_list_in_the_natural_key_tells_namesakes_apart(books):

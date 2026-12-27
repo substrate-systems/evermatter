@@ -292,7 +292,9 @@ def _scope(session, request, store_path, stack):
         for cid in unchecked:
             if unchecked[cid] == "outside" and catalogue[cid] == "not_set_up":
                 unchecked[cid] = "undeclared"
-    return binding, unchecked, admitted, index, keys
+    unread = {manifest.collection_id: manifest.title for manifest, _, _ in declared
+              if catalogue[manifest.collection_id] == "incomplete"}
+    return binding, unchecked, unread, admitted, index, keys
 
 
 def _execute_arms(session, arms, *, order_by, limit=None):
@@ -341,6 +343,10 @@ def _seek_arm(scope, rank, request, limit, after):
 
 class _UncheckedCollection(Exception):
     """An admitted collection whose hits cannot be released on this lookup."""
+
+
+class _ContradictedName(_UncheckedCollection):
+    """A row that does not hold the name that a current index has for it."""
 
 
 _READ_ERRORS = (typed_storage.TypedStorageError, QueryError, KeyError, ValueError, sqlite3.DatabaseError)
@@ -509,9 +515,10 @@ def _finish_page(session, scopes, request, codec, page, *, positions=None, keys=
             if row is not None:
                 title = row["title"]
                 if isolate and scope.names:
-                    if (not isinstance(title, str) or not set(keys).intersection(row_names.keys(title, index.stops))
-                            or (title != request.title) != positions[row_id][0]):
-                        raise _UncheckedCollection(cid)
+                    held = row_names.keys(title, index.stops) if isinstance(title, str) else ()
+                    form = _TYPED if title == request.title else _SPELLED if keys[0] in held else _SHORT
+                    if not set(keys).intersection(held) or form != positions[row_id][0]:
+                        raise _ContradictedName(cid)
                 elif title != request.title:
                     if isolate:
                         raise _UncheckedCollection(cid)
@@ -540,6 +547,12 @@ def _finish_page(session, scopes, request, codec, page, *, positions=None, keys=
     return matches, said, continuation
 
 
+#: How many collections a reply names that could not give their matches.
+_NAMED = 3
+#: How a row holds the title, in the order of the answer: as it was typed, in another spelling, or without its article.
+_TYPED, _SPELLED, _SHORT = range(3)
+
+
 def _shared_match(session, index, scope, key, name, n, room):
     cid = scope.manifest.collection_id
     spellings = []
@@ -561,53 +574,55 @@ def _name_groups(session, index, scopes, keys):
     groups, shared, omitted = [], {}, set()
     if not by_id or not keys:
         return groups, shared, omitted
-    seen = set()
-    size = 2
-    # The title as it was typed goes first, so rows that hold only its form without the article never hide its own row.
-    for key in keys:
+    counted, size = {}, 0
+    for form, key in enumerate(keys, _SPELLED):
         for cid, name, flags, n in index.db.execute(
                 "SELECT collection,field,flags,n FROM counts WHERE key=?", (key,)):
             session.check()
             scope = by_id.get(cid)
-            if not scope or name not in scope.names or (cid, name) in seen:
+            # Each row with the whole title has the form without the article too, so an equal count adds no row.
+            if not scope or name not in scope.names or counted.get((cid, name)) == n:
                 continue
-            seen.add((cid, name))
+            counted[cid, name] = n
             if flags or n <= row_names.MAX_ROWS:
-                groups.append((cid, name, key))
+                groups.append((cid, name, key, form))
                 continue
             item = _shared_match(session, index, scope, key, name, n, _PAGE_WIRE_BYTES - size)
-            used = runtime.wire_bytes(item) + 2 if item is not None else _PAGE_WIRE_BYTES
-            if size + used > _PAGE_WIRE_BYTES:
+            used = runtime.wire_bytes(item) if item is not None else _PAGE_WIRE_BYTES
+            if size + used + 2 > _PAGE_WIRE_BYTES:
                 omitted.add(cid)
                 del by_id[cid]
                 size -= sum(runtime.wire_bytes(prior) + 2 for prior in shared.pop(cid, ()))
                 continue
             shared.setdefault(cid, []).append(item)
-            size += used
+            size += used + 2
     return groups, shared, omitted
 
 
-def _name_hits(session, index, groups, request, start, *, different, limit):
-    """Seek each matching field in row order. A row with an exact spelling in any field occurs only in that pass."""
-    if different < start[0]:
+def _name_hits(session, index, groups, request, start, *, form, limit):
+    """Seek each matching field in row order. A row that holds the title in several forms occurs only in the first."""
+    if form < start[0]:
         return
-    for cid, name, key in groups:
-        if (different, cid) < start[:2]:
+    whole = [group for group in groups if group[3] == _SPELLED]
+    for cid, name, key, _ in [group for group in groups if group[3] == _SHORT] if form == _SHORT else whole:
+        if (form, cid) < start[:2]:
             continue
         session.check()
-        after = start[2] if (different, cid) == start[:2] else 0
-        if different:
-            statement = ("SELECT row_id FROM names n WHERE key=? AND collection=? AND field=? AND row_id>? "
-                         "AND spelling<>? AND NOT EXISTS (SELECT 1 FROM names e WHERE e.collection=n.collection "
-                         "AND e.row_id=n.row_id AND e.spelling=? AND e.field IN (SELECT value FROM json_each(?))) "
-                         "ORDER BY row_id LIMIT ?")
-            arguments = (request.title, request.title, json.dumps([field for c, field, _ in groups if c == cid]))
+        after = start[2] if (form, cid) == start[:2] else 0
+        if form == _TYPED:
+            wanted, arguments = "spelling=?", (request.title,)
         else:
-            statement = ("SELECT row_id FROM names WHERE key=? AND collection=? AND field=? AND row_id>? "
-                         "AND spelling=? ORDER BY row_id LIMIT ?")
-            arguments = (request.title,)
+            wanted = "NOT EXISTS (SELECT 1 FROM names e WHERE e.collection=n.collection AND e.row_id=n.row_id AND {} " \
+                     "AND e.field IN (SELECT value FROM json_each(?)))"
+            fields = json.dumps([field for c, field, _, _ in whole if c == cid])
+            if form == _SPELLED:
+                wanted, arguments = "spelling<>? AND " + wanted.format("e.spelling=?"), (request.title, request.title, fields)
+            else:
+                wanted, arguments = wanted.format("e.key=?"), (whole[0][2] if whole else key, fields)
+        statement = (f"SELECT row_id FROM names n WHERE key=? AND collection=? AND field=? AND row_id>? AND {wanted} "  # noqa: S608
+                     "ORDER BY row_id LIMIT ?")
         for row_id, in index.db.execute(statement, (key, cid, name, after, *arguments, limit)):
-            yield (different, cid, row_id), name
+            yield (form, cid, row_id), name
 
 
 def _declared_hits(session, scopes, request, start):
@@ -644,30 +659,28 @@ def _declared_hits(session, scopes, request, start):
                 break
     for rank, row_id in rows:
         manifest = scopes[rank].manifest
-        yield (False, manifest.collection_id, row_id), manifest.title_lookup.field
+        yield (_TYPED, manifest.collection_id, row_id), manifest.title_lookup.field
 
 
 def _ranked_hits(session, scopes, request, start, index, groups):
     hits = dict(_declared_hits(session, scopes, request, start))
     limit = request.limit + 1
-    for position, field in _name_hits(session, index, groups, request, start, different=False, limit=limit):
-        session.charge_visits(1)
-        hits.setdefault(position, field)
-    if len(hits) >= limit:
-        return hits
-    # A full page without an exact lookahead needs only to know whether a continuation exists.
-    probe = len(hits) == request.limit
-    with closing(_name_hits(session, index, groups, request, start, different=True, limit=1 if probe else limit)) as other:
-        for position, field in other:
-            session.charge_visits(1)
-            hits.setdefault(position, field)
-            if probe:
-                break
+    for form in (_TYPED, _SPELLED, _SHORT):
+        if len(hits) >= limit:
+            break
+        # Beside a page that the forms before this one fill, any other row says that the answer goes on.
+        probe = form != _TYPED and len(hits) == request.limit
+        with closing(_name_hits(session, index, groups, request, start, form=form, limit=1 if probe else limit)) as found:
+            for position, field in found:
+                session.charge_visits(1)
+                hits.setdefault(position, field)
+                if probe and len(hits) >= limit:
+                    break
     return hits
 
 
-def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
-    boundary = tuple(json.loads(token["boundary"])) if token else (False, "", 0)
+def _name_page(session, scopes, request, token, codec, index, keys, unchecked, unread):
+    boundary = tuple(json.loads(token["boundary"])) if token else (_TYPED, "", 0)
     start, skipped = boundary[:3], boundary[3] if len(boundary) == 4 else 0
     scopes.sort(key=lambda scope: scope.manifest.collection_id)
     # The cursor already binds the sorted collection scope. Use its ordinals to keep omissions bounded.
@@ -699,6 +712,8 @@ def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
             cid, = error.args
             omitted.add(cid)
             shared_by_id.pop(cid, None)
+            if isinstance(error, _ContradictedName):
+                row_name_index.doubt(session._authorization.root, cid, index.generations[cid])
     for cid in omitted:
         unchecked.setdefault(cid, "incomplete")  # One that is behind as well is still told to be catching up.
     if matches:
@@ -718,6 +733,12 @@ def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
             summary += " The name index is catching up. Try again shortly."
         if "undeclared" in unchecked.values():
             summary += " For stored collections outside the index, declare title_lookup with an index on the title."
+        unread = unread | {scope.manifest.collection_id: scope.manifest.title for scope in scopes
+                           if scope.manifest.collection_id in omitted}
+        if unread:
+            left = [f'"{unread[cid]}"' for cid in sorted(unread)]
+            summary += (f" Search {', '.join(left[:_NAMED])}{f' and {len(left) - _NAMED} more' * (len(left) > _NAMED)}"
+                        " directly: call query_records with the collection, a filter and only the columns needed.")
     if not matches:
         summary += (" The name index skips long text and links. Only declared title indexes can find titles"
                     " over 300 characters or made only of signs, using their exact spelling.")
@@ -758,12 +779,12 @@ def lookup(writer, values, *, private, until=None):
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None
             if token is not None:
                 request = replace(request, as_of=token["as_of"])
-            binding, unchecked, scopes, index, keys = _scope(session, request, writer.handle.path, stack)
+            binding, unchecked, unread, scopes, index, keys = _scope(session, request, writer.handle.path, stack)
             request = replace(request, binding=binding)
             if token is not None:
                 codec.verify(token, binding)
             if index is not None:
-                payload, continuation = _name_page(session, scopes, request, token, codec, index, keys, unchecked)
+                payload, continuation = _name_page(session, scopes, request, token, codec, index, keys, unchecked, unread)
                 matches = payload["matches"]
             else:
                 if not scopes:

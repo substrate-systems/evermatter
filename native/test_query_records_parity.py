@@ -1128,9 +1128,12 @@ def test_a_title_finds_every_spelling_of_a_name_and_the_typed_one_first(ask, vau
         for title in (long, "\u2026"):
             assert titles_of(await asker.compare({"title": title}, title)) == [title]
             assert titles_of(await asker.compare({"title": title.rstrip() + "."}, title)) == []
-        # In each field, the form without the article is looked for only where no row has the typed one.
+        # The rows without the article come after those with the whole title.
         found = await asker.compare({"title": "THE LANTERNS HOUR"}, "a title with its article")
-        assert titles_of(found) == ["The Lantern\u2019s Hour", "Lanterns' hour"], found
+        assert titles_of(found) == ["The Lantern\u2019s Hour", "lanterns hour", "LANTERNS H\u00d3UR", "Lanterns' hour"], found
+        for limit, goes_on in ((1, True), (3, True), (4, False)):
+            left = await asker.agree({"title": "THE LANTERNS HOUR", "limit": limit})
+            assert left == ("title_names" if goes_on else None), limit
         found = await asker.compare({"title": "LANTERNS HOUR"}, "each spelling")
         assert titles_of(found) == ["The Lantern\u2019s Hour", "lanterns hour", "LANTERNS H\u00d3UR", "Lanterns' hour"], found
         found = await asker.compare({"title": "Dunlin"}, "the typed spelling first")
@@ -1140,6 +1143,10 @@ def test_a_title_finds_every_spelling_of_a_name_and_the_typed_one_first(ask, vau
         # The last page still fits, and one row more does not.
         assert await asker.agree({"title": "Dunlin", "limit": 5}) is None
         assert await asker.agree({"title": "Dunlin", "limit": 4}) == "title_names"
+        # The rows with the typed spelling fill the page: with another spelling elsewhere, and with none.
+        assert await asker.agree({"title": "Dunlin", "limit": 3}) == "title_names"
+        assert await asker.agree({"title": "Elan", "limit": 1}) == "title_names"
+        assert await asker.agree({"title": "Wren", "limit": 1}) is None
 
     ask(scenario)
 
@@ -1195,7 +1202,7 @@ def test_a_value_that_many_rows_share_is_counted_and_a_part_of_their_key_lists_t
         found = await asker.compare({"title": "Long night"}, "another shared value")
         assert (found["matches"], found["shared"][0]["rows"]) == ([], 7), found
         found = await asker.compare({"title": "The Long Night"}, "a value that adds an article to a shared one")
-        assert titles_of(found) == ["The Long Night"] and "shared" not in found, found
+        assert titles_of(found) == ["The Long Night"] and [item["rows"] for item in found["shared"]] == [7], found
         assert "skips" not in found["summary"], found
         await add(client, PILOTS, {"pilot": "Torn"})
         await read_names(vault_root)

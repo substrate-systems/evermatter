@@ -37,12 +37,17 @@
 #### Scenario: A title whose form without the article is shared
 
 - **WHEN** six rows hold "Long Night", one row holds "The Long Night", and the owner looks up "The Long Night"
-- **THEN** the reply returns that one row
+- **THEN** the reply returns that one row, and names the shared value with its count and the filter that lists its rows
+
+#### Scenario: Some rows hold the title without its article
+
+- **WHEN** one row holds "The Lantern's Hour", another holds "Lantern's Hour", and the owner looks up "the lanterns hour"
+- **THEN** the reply returns both, the row with the whole title first
 
 #### Scenario: The exact spelling fills the page
 
 - **WHEN** exact matches fill the page
-- **THEN** the lookup seeks other spellings only if needed to establish that there is a continuation, and stops at the first other match
+- **THEN** the lookup seeks other forms of the title only if needed to establish that there is a continuation, and stops at the first other match
 
 #### Scenario: Many rows hold the value
 
@@ -86,7 +91,7 @@ The lookup SHALL prove collection-wide row admission before seeking titles, inde
 #### Scenario: A collection cannot supply its matches
 
 - **WHEN** a collection's projection is damaged, a match cannot be verified, or a matching row or shared-value filter exceeds the reply bound
-- **THEN** the lookup answers from other collections, counts the affected collection as not fully checked, and carries that omission through its continuation
+- **THEN** the lookup answers from other collections, names the affected collection with the direct search that can still find the row, and carries that omission through its continuation
 
 #### Scenario: The index of names is damaged
 

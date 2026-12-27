@@ -27,6 +27,8 @@ COLLECTION_ROWS = 200_000
 KEY_PART, WHOLE_KEY, TITLE = 1, 2, 4
 #: The damaged files, each as it was when a reader or a pass met the damage. A later write makes it worth another try.
 _DAMAGED: dict[Path, tuple[int, int] | None] = {}
+#: The collections with a row that did not hold its name, by the generation, and whether a pass has to read them again.
+_DOUBTED: dict[tuple[Path, str], tuple[int, bool]] = {}
 
 _SCHEMA = (
     shared.COLLECTION_SCHEMA,
@@ -118,6 +120,16 @@ def _mark(root: Path, error: Exception) -> bool:
     return True
 
 
+def doubt(root: Path, cid: str, generation: int) -> None:
+    """A row did not hold the name that a current index has for it. No change of the collection shows that, so the next
+    pass reads the whole collection again. Once for each generation, because the fault can also lie in the rows' own
+    projection, which no pass over names mends."""
+    doubted = root.resolve(), cid
+    if _DOUBTED.get(doubted, (None,))[0] != generation:
+        _DOUBTED[doubted] = generation, True
+        request_pass(root)
+
+
 def _objects(db: sqlite3.Connection) -> frozenset[tuple[str, str]]:
     return frozenset(db.execute("SELECT type, name FROM sqlite_schema"))
 
@@ -205,9 +217,11 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
             for now in standing:
                 now = now._replace(rules=version)
                 before = held.get(now.collection)
-                if before and before.state == now:
+                doubted, again = _DOUBTED.get((root, now.collection), (None, False))
+                if before and before.state == now and not again:
                     continue
                 shared._go_on(root)
+                before = None if again else before
                 try:
                     settled &= shared.visit_settled(store, db, now, before, partial(_visit, root, store, db, stops))
                 except (structured_collections.CollectionError, typed_storage.TypedStorageError, ValueError):
@@ -215,6 +229,8 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
                     with shared._writing(db):
                         db.execute("DELETE FROM names WHERE collection=?", (now.collection,))
                         shared.write_state(db, now, "unreadable")
+                if again and settled:
+                    _DOUBTED[root, now.collection] = doubted, False
     except foreground_priority.BulkCancelled:
         return False
     except (sqlite3.Error, OSError, connection.CollectionStoreError, connection.CollectionStoreUnavailable) as error:

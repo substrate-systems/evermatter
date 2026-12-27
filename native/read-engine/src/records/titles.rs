@@ -10,7 +10,7 @@
 //! A page that needs a cursor is always Python's.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{params, Connection, OptionalExtension, Statement};
 use serde::Deserialize;
@@ -418,6 +418,9 @@ fn by_declaration(
     Ok((J::obj(reply), page.records))
 }
 
+/// `title_lookup._NAMED`: how many collections a reply names that could not give their matches.
+const NAMED: usize = 3;
+
 /// How a search finds the rows of a collection.
 enum By {
     /// By the index of row names, in every field whose values it holds.
@@ -445,8 +448,8 @@ enum Reach {
     Read(Box<Scope>),
     /// Nothing names the rows: the index does not hold the collection, and its manifest declares no title.
     NotSetUp,
-    /// Python could show only some of the rows, or cannot read them yet.
-    Incomplete,
+    /// Python could show only some of the rows, or cannot read them yet. The reply gives the title.
+    Incomplete(String),
 }
 
 fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason> {
@@ -460,16 +463,16 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
     let storage = header_value(&manifest, "storage", query.control).flatten().ok_or_else(refused)?;
     let strategy = storage.get("strategy").and_then(text_of).ok_or_else(refused)?;
     if view_mode != "summary" || strategy != "sqlite" {
-        return Ok(Reach::Incomplete);
+        return Ok(Reach::Incomplete(title));
     }
     let stored = match Stored::open(query.conn, &id, &encoding).map_err(|error| query.failed(error))? {
         Some(stored @ Stored::Native(_)) => stored,
-        Some(Stored::Document) => return Ok(Reach::Incomplete),
+        Some(Stored::Document) => return Ok(Reach::Incomplete(title)),
         None => {
             let published = "SELECT 1 FROM query_projection_mappings WHERE collection_id=?1 AND state='ready' \
                              UNION ALL SELECT 1 FROM typed_encoding_mappings WHERE collection_id=?1 AND state='ready'";
             // The store has published what this build cannot read.
-            return if query.exists(published, [&id])? { Err(Reason::TitleNames) } else { Ok(Reach::Incomplete) };
+            return if query.exists(published, [&id])? { Err(Reason::TitleNames) } else { Ok(Reach::Incomplete(title)) };
         }
     };
     let Schema { fields, natural_key } = serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
@@ -493,7 +496,7 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
     }
     let plain = |name: &String| collection.field(name).is_some_and(|spec| spec.references.is_none());
     if !collection.natural_key.iter().all(plain) {
-        return Ok(Reach::Incomplete);
+        return Ok(Reach::Incomplete(title));
     }
     let mut details: Vec<String> = collection.natural_key.clone();
     let mut field = None;
@@ -510,7 +513,7 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
             let text = collection.field(&field).is_some_and(|spec| spec.kind == Kind::String);
             match title_index(query, &collection.id, &field)? {
                 Some(index) if text => By::Title { field, index },
-                _ => return Ok(Reach::Incomplete),
+                _ => return Ok(Reach::Incomplete(title)),
             }
         }
         _ => By::Names,
@@ -522,7 +525,7 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
         By::Title { field, .. } => read.push(field),
     }
     if !revised(query, &scope.collection.id, &read)? {
-        return Ok(Reach::Incomplete);
+        return Ok(Reach::Incomplete(scope.title));
     }
     Ok(Reach::Read(Box::new(scope)))
 }
@@ -563,6 +566,15 @@ struct Group<'a> {
     scope: usize,
     field: String,
     key: &'a str,
+    form: Form,
+}
+
+/// How a row holds the title, in the order of the answer: as it was typed, in another spelling, or without its article.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Form {
+    Typed,
+    Spelled,
+    Short,
 }
 
 /// `title_lookup._name_groups`: the fields whose rows are few enough to show, or that hold titles, and what the reply
@@ -577,9 +589,9 @@ fn groups<'a>(
         .prepare_cached("SELECT DISTINCT spelling FROM names WHERE key=? AND collection=? AND field=? ORDER BY spelling")
         .map_err(lost)?;
     let (mut groups, mut shared) = (Vec::new(), Vec::<(usize, J)>::new());
-    let mut seen = HashSet::new();
+    let mut before = HashMap::new();
     // A title that starts with a common word is looked for as it is typed first.
-    for key in keys {
+    for (key, form) in keys.iter().zip([Form::Spelled, Form::Short]) {
         let fields = counted
             .query_map([key], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))
@@ -590,11 +602,12 @@ fn groups<'a>(
             let Ok(at) = scopes.binary_search_by(|scope| scope.collection.id.as_str().cmp(&id)) else { continue };
             let scope = &scopes[at];
             let known = matches!(scope.by, By::Names) && scope.names().any(|name| name == field);
-            if !known || !seen.insert((at, field.clone())) {
+            // Each row with the whole title has the form without the article too, so an equal count adds no row.
+            if !known || before.insert((at, field.clone()), rows) == Some(rows) {
                 continue;
             }
             if flags != 0 || rows <= MAX_ROWS {
-                groups.push(Group { scope: at, field, key });
+                groups.push(Group { scope: at, field, key, form });
                 continue;
             }
             let (mut spellings, mut size) = (Vec::new(), 0);
@@ -622,13 +635,12 @@ fn groups<'a>(
     Ok((groups, shared))
 }
 
-/// Where a row stands in the answer: a row that spells the title otherwise comes after those that spell it alike, and
-/// each part goes by collection and row.
-type Position = (bool, usize, i64);
+/// Where a row stands in the answer: by the form in which it holds the title, then by collection and row.
+type Position = (Form, usize, i64);
 
-/// `title_lookup._ranked_hits`: the first `limit` rows of each group, one more than the page holds. A row that spells the
-/// title alike in any field is found only as such. Other spellings are read only while the page may still have room, for
-/// a value that very many rows share takes long to look through.
+/// `title_lookup._ranked_hits`: the first `limit` rows of each group, one more than the page holds. A row that
+/// holds the title in several forms is found only in the first. The later forms are read only while the page may still
+/// have room, for a value that very many rows share takes long to look through.
 fn named(
     query: &Query, scopes: &[Scope], groups: &[Group], index: &Connection, title: &str, limit: usize,
     hits: &mut BTreeMap<Position, String>,
@@ -647,34 +659,48 @@ fn named(
              AND e.spelling=?4 AND e.field IN (SELECT value FROM json_each(?6))) ORDER BY row_id LIMIT ?5",
         )
         .map_err(lost)?;
+    let mut without_article = index
+        .prepare_cached(
+            "SELECT row_id FROM names n WHERE key=?1 AND collection=?2 AND field=?3 \
+             AND NOT EXISTS (SELECT 1 FROM names e WHERE e.collection=n.collection AND e.row_id=n.row_id \
+             AND e.key=?4 AND e.field IN (SELECT value FROM json_each(?6))) ORDER BY row_id LIMIT ?5",
+        )
+        .map_err(lost)?;
+    let whole = || groups.iter().filter(|group| group.form == Form::Spelled);
     // The first field that holds the name is the one that the reply gives.
-    for group in groups {
+    for group in whole() {
         let id = &scopes[group.scope].collection.id;
         let exact = alike
             .query_map(params![group.key, id, group.field, title, limit as i64], |row| row.get::<_, i64>(0))
             .and_then(Iterator::collect::<Result<Vec<_>, _>>)
             .map_err(lost)?;
         for row_id in exact {
-            hits.entry((false, group.scope, row_id)).or_insert_with(|| group.field.clone());
+            hits.entry((Form::Typed, group.scope, row_id)).or_insert_with(|| group.field.clone());
         }
     }
-    // Beside a page that the alike rows fill exactly, any other row says that the answer goes on.
-    let each = if hits.len() + 1 == limit { 1 } else { limit as i64 };
-    for group in groups {
-        // One row more than the page holds is enough to leave the search to Python.
-        if hits.len() >= limit {
-            break;
-        }
-        let id = &scopes[group.scope].collection.id;
-        let fields: Vec<&str> =
-            groups.iter().filter(|other| other.scope == group.scope).map(|other| other.field.as_str()).collect();
-        let fields = serde_json::to_string(&fields).map_err(|_| Reason::TitleNames)?;
-        let other = otherwise
-            .query_map(params![group.key, id, group.field, title, each, fields], |row| row.get::<_, i64>(0))
-            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-            .map_err(lost)?;
-        for row_id in other {
-            hits.entry((true, group.scope, row_id)).or_insert_with(|| group.field.clone());
+    for form in [Form::Spelled, Form::Short] {
+        // Beside a page that the forms before this one fill, any other row says that the answer goes on.
+        let each = if hits.len() + 1 == limit { 1 } else { limit as i64 };
+        for group in groups.iter().filter(|group| group.form == form) {
+            // One row more than the page holds is enough to leave the search to Python.
+            if hits.len() >= limit {
+                return Ok(());
+            }
+            let id = &scopes[group.scope].collection.id;
+            let fields: Vec<&str> =
+                whole().filter(|other| other.scope == group.scope).map(|other| other.field.as_str()).collect();
+            let fields = serde_json::to_string(&fields).map_err(|_| Reason::TitleNames)?;
+            let (statement, apart) = match form {
+                Form::Short => (&mut without_article, whole().next().map_or(group.key, |other| other.key)),
+                _ => (&mut otherwise, title),
+            };
+            let found = statement
+                .query_map(params![group.key, id, group.field, apart, each, fields], |row| row.get::<_, i64>(0))
+                .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                .map_err(lost)?;
+            for row_id in found {
+                hits.entry((form, group.scope, row_id)).or_insert_with(|| group.field.clone());
+            }
         }
     }
     Ok(())
@@ -712,7 +738,7 @@ fn by_names(
     let only = wanted.collection.as_ref().map(|name| chosen(query, name)).transpose()?;
     // Python counts the collections that are files when the caller names none.
     let mut unchecked = if only.is_none() { query.state.file_titles.len() } else { 0 };
-    let (mut behind, mut undeclared) = (false, false);
+    let (mut behind, mut undeclared, mut unread) = (false, false, Vec::new());
     let mut scopes: Vec<Scope> = Vec::new();
     for listed in listed(query, only.as_deref())? {
         let standing = *coverage.collections.get(&listed.id).ok_or(Reason::TitleNames)?;
@@ -727,8 +753,10 @@ fn by_names(
             behind |= standing == Standing::Behind && !keys.is_empty();
             undeclared |= standing == Standing::Uncovered && matches!(reached, Reach::NotSetUp);
         }
-        if let Reach::Read(scope) = reached {
-            scopes.push(*scope);
+        match reached {
+            Reach::Read(scope) => scopes.push(*scope),
+            Reach::Incomplete(title) => unread.push(format!("\"{title}\"")),
+            Reach::NotSetUp => {}
         }
     }
 
@@ -744,7 +772,7 @@ fn by_names(
     for (at, scope) in scopes.iter().enumerate() {
         if let By::Title { field, index } = &scope.by {
             for row_id in scope.titled(query, *index, title, limit + 1)? {
-                hits.insert((false, at, row_id), field.clone());
+                hits.insert((Form::Typed, at, row_id), field.clone());
             }
         }
     }
@@ -754,7 +782,7 @@ fn by_names(
         return Err(Reason::TitleNames);
     }
     let mut statements = HashMap::new();
-    for ((different, at, row_id), field) in &hits {
+    for ((form, at, row_id), field) in &hits {
         let Scope { collection, title: name, details, by } = &scopes[*at];
         let statement = match statements.entry(*at) {
             Entry::Occupied(held) => held.into_mut(),
@@ -764,8 +792,14 @@ fn by_names(
         let holds = |text: &str| match by {
             By::Title { .. } => text == title,
             By::Names => {
-                (text != title) == *different
-                    && rules.keys(text).is_ok_and(|held| held.iter().any(|key| keys.contains(key)))
+                rules.keys(text).is_ok_and(|held| {
+                    let now = match keys.first() {
+                        _ if text == title => Form::Typed,
+                        Some(key) if held.contains(key) => Form::Spelled,
+                        _ => Form::Short,
+                    };
+                    now == *form && held.iter().any(|key| keys.contains(key))
+                })
             }
         };
         page.add(collection, name, details, statement, &Hit { row_id: *row_id, field, named: true }, holds)?;
@@ -795,6 +829,15 @@ fn by_names(
         }
         if undeclared {
             said += " For stored collections outside the index, declare title_lookup with an index on the title.";
+        }
+        if !unread.is_empty() {
+            let more = unread.len().saturating_sub(NAMED);
+            unread.truncate(NAMED);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            said += &format!(
+                " Search {}{more} directly: call query_records with the collection, a filter and only the columns needed.",
+                unread.join(", ")
+            );
         }
     }
     if !found {

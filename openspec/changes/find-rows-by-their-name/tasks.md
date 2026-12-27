@@ -17,6 +17,7 @@
 - [x] 2.9 Give the written spelling first claim on the five recall rows even when the turn adds a leading stopword.
 - [x] 2.10 Keep the answers from other collections when a matching row or shared-value filter cannot be read or fitted.
 - [x] 2.11 Include fully admitted natural-key values in title matches, including lists and objects.
+- [x] 2.12 List the rows without the article after those with the whole title, in both engines, and name a collection that could not give its matches with the search that can.
 
 ## 3. Proof
 
