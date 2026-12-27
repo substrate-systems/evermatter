@@ -25,7 +25,7 @@ What the person's own client sends goes out as asked. The service asks for no se
 ### D3: Limits
 
 - One body of at most 256 KiB as sent, counted in UTF-8 without escapes. The cell checks the size before it sends and names the split into smaller lists. A list of 200 tracks with ordinary names fits in any script. Only this route gets more than the broker's present 64 KiB.
-- A pace for each provider across all cells, and a limit for each cell, as attributes of the row. Soundiiz: 8 requests a minute in all, 2 a minute and 20 a day for one cell. ListenBrainz: the row's own interval.
+- A pace for each provider across all cells, and a limit for each cell, as attributes of the row. Soundiiz: 8 requests a minute in all, 2 a minute and 20 a day for one cell.
 - At a limit the broker sends nothing and names the seconds to wait. The caller answers `retry_later`.
 - The counters live in the broker's memory. It has one replica. A restart clears them, and the provider's own limit still holds. A grant that was issued before the broker started is refused, so a restart admits no grant twice. The chart replaces the broker and never runs two.
 - A restart can also cut a delivery in the middle. The cell never sends a list again by itself, because the first one may have arrived. The reply says so, and the person decides.
@@ -36,21 +36,9 @@ What the person's own client sends goes out as asked. The service asks for no se
 
 The pack's `hosted` column says that the product supports the provider on Cloud. The broker's own setting says for which cells it is on: a list of cells, or a separate value for all. An empty list means no cell. The chart's schema refuses an unknown provider and a malformed cell name. A cell that is not in the list gets `CONNECTED_SOURCE_OFF`, as today. A cell in the `business` column stays refused by the pack, also when all cells are on. The link acquisition setting stays untouched: a change there restarts each cell and also governs links that people save.
 
-### D5: Prove the account once and keep no token
+### D5: Order
 
-The token goes into a form in Home and never into a tool argument, because a chat provider keeps its transcript. Substrate calls `validate-token`, drops the token and signs a grant with the cell, the provider, the account name and an expiry of one year. Home hands the grant to the cell, which keeps it with the connection's run state. The broker checks it for each fetch: the signature, the cell, the provider, the expiry, and that the requested account is the granted one.
-
-A stored token would be a write credential, kept to read public data. A cell's state is part of its backups, which stay under a retention lock, so removing the token would not be true for weeks. A stored token could notice a renamed account and may get a higher request limit. This part is not ready to build. Before that, the design settles four points. A reset or renamed account ends the proof: the grant is short, and Home renews it from an enrollment record that holds no token. That record stays outside a cell's state, so that a disconnect survives a restore of the same cell. Schedules get a share of the pace that a person's own requests cannot use up. Pending imports are checked against the proof as well.
-
-The ListenBrainz part also names, before its security review, the key that signs the grant and the way to end a grant before its year is over. Reopen this decision if the shared address is throttled in practice.
-
-### D6: The schedule on Cloud
-
-A scheduled run has no live request, so it has no origin proof. The grant alone authorizes its fetches. The broker paces all cells on one clock for each provider and serves a person's own request before a scheduled one. On Cloud the default cadence is six hours and the shortest is one hour, as attributes of the row. A cell whose collections are still files refuses, as it does today.
-
-### D7: Order
-
-Soundiiz ships alone and touches nothing that saves pages or records. ListenBrainz follows, because a refresh saves rows and files, and that code is under a freeze while saves move to Rust.
+Soundiiz ships alone and touches nothing that saves pages or records. ListenBrainz follows with a change of its own, `connect-listenbrainz-on-cloud`, because a refresh saves rows and files, and that code is under a freeze while saves move to Rust.
 
 ## Risks / Trade-offs
 
