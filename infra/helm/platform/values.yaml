@@ -430,10 +430,9 @@ lockExtender:
   windowHours: 6
   # The daily scheduled time, UTC, as HH:MM.
   runAt: "03:30"
-  # The updates in flight at once.
+  # The updates in flight at once, and up to 8 cells listed at once. One cell with very many files holds one
+  # of those places, so the others go on.
   parallelism: 8
-  # Qualify the provider's delimiter listing before selecting parallel prefixes.
-  parallelListing: false
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {cpu: 200m, memory: 192Mi}

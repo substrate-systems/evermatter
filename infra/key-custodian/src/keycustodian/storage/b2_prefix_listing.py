@@ -72,17 +72,44 @@ def _leaf_pages(list_names: ListNames, prefix: str) -> Iterator[Page]:
         yield page
 
 
-def parallel_current_pages(list_names: ListNames, pool: Executor, slots: int) -> Generator[Page, None, None]:
-    """Keep up to one page per active prefix and one request in flight for each prefix."""
+def _ordered(partitions: Iterator[Page | str], order: Callable[[str], Any]) -> Iterator[Page | str]:
+    """Yield the prefixes in the caller's order. A failed delimiter listing still yields the prefixes found
+    before it, and then fails."""
+    prefixes: list[str] = []
+    failure: Exception | None = None
+    try:
+        for part in partitions:
+            if isinstance(part, str):
+                prefixes.append(part)
+            else:
+                yield part
+    except Exception as error:  # noqa: BLE001 - raised again below, after the prefixes that were found
+        failure = error
+    yield from sorted(prefixes, key=order)
+    if failure is not None:
+        raise failure
+
+
+def parallel_current_pages(
+    list_names: ListNames, pool: Executor, slots: int, order: Callable[[str], Any] | None = None,
+) -> Generator[Page, None, None]:
+    """Keep up to one page per active prefix and one request in flight for each prefix. A prefix with many
+    pages therefore holds one slot, and the others go on."""
     if slots < 1:
         raise ValueError("prefix listing requires a positive slot count")
     partitions = _partitions(list_names)
+    if order is not None:
+        partitions = _ordered(partitions, order)
     pending: dict[Future[Page | None], Iterator[Page]] = {}
     source_ended = False
+    failure: Exception | None = None
     try:
         while pending or not source_ended:
             while not source_ended and len(pending) < slots:
-                part = next(partitions, None)
+                try:
+                    part = next(partitions, None)
+                except Exception as error:  # noqa: BLE001 - raised below, after the prefixes that were found
+                    part, failure = None, error
                 if part is None:
                     source_ended = True
                 elif isinstance(part, str):
@@ -98,6 +125,8 @@ def parallel_current_pages(list_names: ListNames, pool: Executor, slots: int) ->
                     if page is not None:
                         yield page
                         pending[pool.submit(next, pages, None)] = pages
+        if failure is not None:
+            raise failure
     finally:
         for future in pending:
             future.cancel()

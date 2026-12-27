@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 
@@ -194,7 +193,7 @@ def seed_every_state(fake: FakeB2) -> dict[str, str]:
 
 def test_the_extender_extends_each_due_version_once_and_nothing_else() -> None:
     """The proof plan: a bucket with every lock state over several pages. The calls are exact: the due versions
-    only, as compliance locks ending inside the allowed range, each page's updates before the next listing."""
+    only, as compliance locks ending inside the allowed range."""
     fake = FakeB2()
     ids = seed_every_state(fake)
 
@@ -209,14 +208,10 @@ def test_the_extender_extends_each_due_version_once_and_nothing_else() -> None:
         assert NOW_MS + LOWEST_MS <= body["fileRetention"]["retainUntilTimestamp"] <= NOW_MS + RETENTION_MS
     assert {n: fake.retention_of(ids[n])["mode"] for n in ids if n != "unfinished"} == dict.fromkeys(
         (n for n in ids if n != "unfinished"), "compliance")
-    # Eight names, three a page. Page one (governance, none, just-due) and page two (short, just-clear, long)
-    # are updated before the next page is listed; page three (other, unfinished upload) has nothing due.
-    assert [endpoint for endpoint, _ in fake.calls] == [
-        "b2_list_buckets",
-        "b2_list_file_names", "b2_update_file_retention", "b2_update_file_retention", "b2_update_file_retention",
-        "b2_list_file_names", "b2_update_file_retention",
-        "b2_list_file_names",
-    ]
+    # The bucket's retention is read before anything is listed or changed, and no other call is made.
+    endpoints = [endpoint for endpoint, _ in fake.calls]
+    assert endpoints[0] == "b2_list_buckets" and endpoints.count("b2_list_buckets") == 1
+    assert set(endpoints[1:]) == {"b2_list_file_names", "b2_update_file_retention"}
 
     # The next day's run finds every lock beyond the threshold: nothing is due and no call extends.
     fake.calls.clear()
@@ -405,7 +400,7 @@ def test_a_bucket_missing_from_the_providers_answer_refuses_the_run() -> None:
     assert_refused(fake, run(fake), "retention")
 
 
-def test_parallel_listing_extends_current_uploads_inside_and_outside_cell_prefixes() -> None:
+def test_the_listing_extends_current_uploads_inside_and_outside_cell_prefixes() -> None:
     fake = FakeB2(page_cap=1)
     due = {
         fake.add("loose"),
@@ -419,7 +414,7 @@ def test_parallel_listing_extends_current_uploads_inside_and_outside_cell_prefix
     }
     fake.add("cells/bb/unfinished", action="start")
 
-    report = run(fake, replace(SETTINGS, parallel_listing=True))
+    report = run(fake)
 
     assert (report.complete, report.due, report.extended) == (True, len(due), len(due))
     assert {body["fileId"] for body in fake.updates()} == due
@@ -427,6 +422,60 @@ def test_parallel_listing_extends_current_uploads_inside_and_outside_cell_prefix
     assert {(body.get("prefix"), body.get("delimiter")) for body in requests} == {
         (None, "/"), ("cells/", "/"), ("cells/aa/", None), ("cells/bb/", None), ("extra/", None),
     }
+
+
+def flood(fake: FakeB2, cell: str, files: int) -> None:
+    for index in range(files):
+        fake.add(f"cells/{cell}/{index:04d}")
+
+
+def cells_reached(fake: FakeB2) -> set[str]:
+    return {body["fileName"].split("/")[1] for body in fake.updates()}
+
+
+def test_a_flood_in_the_first_cell_does_not_keep_the_run_from_the_others() -> None:
+    """Defect: one cell's key adds files until the run ends inside that cell, and the later cells' locks run out."""
+    fake = FakeB2(page_cap=1)
+    flood(fake, "aaaa", 200)
+    others = {f"cell{index:02d}" for index in range(12)}
+    for cell in others:
+        fake.add(f"cells/{cell}/pack")
+    fake.seconds_per_update = 6 * 3600 / 60  # the window holds 60 updates
+
+    report = run(fake)
+
+    assert (report.complete, report.reason) == (False, "deadline")
+    assert others <= cells_reached(fake)
+
+
+def test_two_short_runs_reach_cells_in_a_different_order() -> None:
+    """Defect: floods in as many cells as the listing has places stop every run at the same cells."""
+    def reached(day: int) -> set[str]:
+        fake = FakeB2(now=NOW + timedelta(days=day), page_cap=1)
+        for index in range(4):
+            flood(fake, f"flood{index}", 100)
+        for index in range(12):
+            fake.add(f"cells/quiet{index:02d}/pack")
+        fake.seconds_per_update = 6 * 3600 / 40
+        assert run(fake).reason == "deadline"
+        return {cell for cell in cells_reached(fake) if cell.startswith("quiet")}
+
+    runs = [reached(day) for day in range(6)]
+
+    assert len({frozenset(cells) for cells in runs}) > 1
+    assert set().union(*runs) == {f"quiet{index:02d}" for index in range(12)}
+
+
+def test_a_failed_list_of_cells_still_extends_the_cells_before_the_failure() -> None:
+    fake = FakeB2(page_cap=2)
+    for cell in ("aa", "bb", "cc", "dd"):
+        fake.add(f"cells/{cell}/pack")
+    fake.list_failure_on_page = 2  # the root, the first page of cells, then the second page of cells
+
+    report = run(fake)
+
+    assert (report.complete, report.reason) == (False, "listing")
+    assert cells_reached(fake) == {"aa", "bb"}
 
 
 def test_a_date_beyond_the_guard_stops_further_updates_without_undoing_earlier_ones(monkeypatch) -> None:
@@ -494,9 +543,9 @@ def test_a_termination_signal_ends_the_run_with_no_further_update() -> None:
     assert_refused(fake, run(fake, control=control), "deadline")
 
 
-def test_an_unreadable_listing_page_ends_the_run_before_any_update() -> None:
+def test_an_unreadable_listing_page_ends_the_run_and_extends_nothing_of_that_page() -> None:
     fake = FakeB2()
-    seed_every_state(fake)
+    flood(fake, "aaaa", 3)
     fake.files[0]["fileRetention"]["isClientAuthorizedToRead"] = False  # the lock is withheld
 
     assert_refused(fake, run(fake), "listing")
@@ -572,13 +621,13 @@ def test_an_entry_with_an_unknown_action_ends_the_run() -> None:
 
 def test_a_failed_listing_page_ends_the_run_after_the_pages_before_it() -> None:
     fake = FakeB2()
-    ids = seed_every_state(fake)
-    fake.list_failure_on_page = 1  # the second page: the names after the first three
+    flood(fake, "aaaa", 5)
+    fake.list_failure_on_page = 3  # the root, the cells, the cell's first three names, then its last two
 
     report = run(fake)
 
     assert (report.complete, report.reason) == (False, "listing")
-    assert {body["fileId"] for body in fake.updates()} == {ids["governance"], ids["none"], ids["just_due"]}
+    assert {body["fileName"] for body in fake.updates()} == {f"cells/aaaa/{index:04d}" for index in range(3)}
 
 
 def test_a_failed_authorization_ends_the_run_before_any_call() -> None:

@@ -246,13 +246,14 @@ class B2LockClient:
 
     def current_pages(
         self, bucket_id: str, page_size: int, *, stopped: Callable[[], bool] | None = None,
-        pool: Executor | None = None, slots: int = 1,
+        pool: Executor, slots: int, order: Callable[[str], Any] | None = None,
     ) -> Generator[list[CurrentVersion], None, None]:
-        """Current uploads over the whole bucket. A failed page leaves part of the bucket unchecked."""
+        """Current uploads over the whole bucket, one slot per prefix, in the caller's order of prefixes. A
+        failed page leaves part of the bucket unchecked."""
         def list_names(prefix: str, delimiter: str | None) -> Generator[list[dict[str, Any]], None, None]:
             return self._name_pages(bucket_id, page_size, prefix, delimiter, stopped)
 
-        pages = list_names("", None) if pool is None else parallel_current_pages(list_names, pool, slots)
+        pages = parallel_current_pages(list_names, pool, slots, order)
         try:
             for entries in pages:
                 yield [version for version in map(_version, entries) if version is not None]

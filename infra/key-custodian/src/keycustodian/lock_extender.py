@@ -71,7 +71,6 @@ class Settings:
     run_at: tuple[int, int] | None
     parallelism: int
     bucket_id: str
-    parallel_listing: bool = False
 
     def __post_init__(self) -> None:
         if not 1 <= self.retention_days <= 60:
@@ -155,6 +154,12 @@ def target_timestamp(file_id: str, instant: datetime, now: datetime, settings: S
         # The threshold plus a day reaches the retention: there is no room to spread, so the latest allowed date.
         ahead = settings.retention_seconds
     return (int(now.timestamp()) + ahead) * 1000
+
+
+def listing_order(prefix: str, instant: datetime) -> bytes:
+    """A new order of the cells for each run. A flood in several cells can take every listing slot and cut the
+    run short. With a fixed order the same cells would then wait in every run."""
+    return hashlib.sha256(f"{int(instant.timestamp())}\n{prefix}".encode()).digest()
 
 
 def within_guard(target_ms: int, now: datetime, settings: Settings) -> bool:
@@ -306,8 +311,8 @@ class _Run:
         with ThreadPoolExecutor(max_workers=self.settings.parallelism) as pool:
             pages = self.client.current_pages(
                 self.settings.bucket_id, PAGE_SIZE, stopped=stopped,
-                pool=pool if self.settings.parallel_listing else None,
-                slots=min(MAX_PREFIX_PAGES, self.settings.parallelism),
+                pool=pool, slots=min(MAX_PREFIX_PAGES, self.settings.parallelism),
+                order=lambda prefix: listing_order(prefix, window.instant),
             )
             try:
                 while not stopped():
@@ -376,14 +381,13 @@ def main(argv: list[str] | None = None, *, client: httpx.Client | None = None) -
     parser.add_argument("--run-at", type=_time_of_day, help="the scheduled time of day, UTC, HH:MM")
     parser.add_argument("--manual", action="store_true", help="use the provider's current time instead of --run-at")
     parser.add_argument("--parallelism", type=int, required=True, help="updates in flight at once")
-    parser.add_argument("--parallel-listing", action="store_true", help="list backup prefixes in parallel")
     parser.add_argument("--bucket-id", required=True, help="the locked backup bucket")
     args = parser.parse_args(argv)
     if args.run_at is None and not args.manual:
         parser.error("set --run-at for a scheduled run or --manual for an extra run")
     try:
         settings = Settings(args.retention_days, args.margin_days, args.window_hours, None if args.manual else args.run_at,
-                            args.parallelism, args.bucket_id, parallel_listing=args.parallel_listing)
+                            args.parallelism, args.bucket_id)
     except ValueError as error:
         parser.error(str(error))
     key_id, application_key = os.environ.get(KEY_ID_ENV), os.environ.get(APPLICATION_KEY_ENV)
