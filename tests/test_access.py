@@ -444,6 +444,18 @@ def test_an_entry_in_another_letter_case_is_reported(vault: Path, name: str) -> 
     assert access.unread_rules(vault) is None
 
 
+def test_a_copy_in_the_trash_keeps_the_tier_of_its_place_in_each_question_about_writes(vault: Path) -> None:
+    """Catches a question about many paths that answers otherwise than the question about one of them."""
+    copy = "Knowledge Base/_trash/2026-01-01/shut.md"
+    (vault / copy).parent.mkdir(parents=True)
+    (vault / copy).write_text("Shut.", encoding="utf-8")
+    (vault / f"{copy}.meta.json").write_text(json.dumps({"original_path": "Knowledge Base/Private/shut.md"}), encoding="utf-8")
+    assert access.writable_reason_among(vault, (copy,)) is None
+    _write_cfg(vault, "excluded:\n  - Private\n")
+    assert access.writable_reason(vault, copy) is not None
+    assert access.writable_reason_among(vault, ("Knowledge Base/Notes/open.md", copy)) == access.writable_reason(vault, copy)
+
+
 def test_a_report_loses_each_entry_that_names_a_closed_file_and_nothing_else(vault: Path) -> None:
     closed, opened = "Knowledge Base/Private/a.md", "Knowledge Base/Notes/b.md"
     report = {"pages": [closed, opened], "links": [{"from": opened, "to": closed}, {"from": opened, "to": opened}],

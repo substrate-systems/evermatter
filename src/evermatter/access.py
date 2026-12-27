@@ -506,9 +506,10 @@ def _other_case(vault_root: Path, tiers: dict[str, list[str]]) -> str | None:
     from . import layout  # It imports modules that import this one.
 
     for tier, entries in tiers.items():
-        for number, entry in enumerate(layout.read_selectors(tuple(entries)), start=1):
-            found = [_as_spelled(root, entry) for root in (managed_root(vault_root), vault_root)]
-            if any(found) and entry not in found:
+        for number, entry in enumerate(entries, start=1):
+            places = layout.tier_selectors((entry,))
+            found = [(place, _as_spelled(root, place)) for place in places for root in (managed_root(vault_root), vault_root)]
+            if any(spelled for _, spelled in found) and all(spelled != place for place, spelled in found):
                 return (f"Entry {number} under `{tier}:` in {ACCESS_FILENAME} covers nothing, because the vault spells"
                         " that name with other capital letters. Write it as the vault does.")
     return None
@@ -1079,7 +1080,8 @@ def writable_reason_among(vault_root: Path, rel_paths: Iterable[str]) -> str | N
     _fingerprint, cfg, fail_closed = _policy_state(vault_root)
     if not fail_closed and not cfg["excluded"] and not cfg["readonly"]:
         return None
-    tiers = (TIER_EXCLUDED if fail_closed else tier_in(cfg, rel_path) for rel_path in rel_paths)
+    tiers = (TIER_EXCLUDED if _excluded_under(vault_root, cfg, fail_closed, rel_path) else tier_in(cfg, rel_path)
+             for rel_path in rel_paths)
     return next((reason for tier in tiers if (reason := _tier_refusal(tier)) is not None), None)
 
 
