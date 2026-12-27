@@ -92,8 +92,13 @@ def test_the_log_gets_the_place_of_a_panic_and_nothing_else_of_what_the_child_sa
     monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
     privacy_log.install_hosted_log_redaction()
     child = tmp_path / "child"
-    child.write_text("#!/bin/sh\nprintf \"PRIVATE one\\n\\nthread 'main' (7) panicked at src/page.rs:12:5:\\n"
-                     "PRIVATE two\\nthread 'main' panicked at PRIVATE/three.rs:1:1:\\n\" >&2\nexec cat\n")
+    (tmp_path / "said").write_text("""PRIVATE one
+
+thread 'main' (7) panicked at src/page.rs:12:5:
+PRIVATE two
+thread 'main' panicked at PRIVATE/three.rs:1:1:
+""")
+    child.write_text('#!/bin/sh\ncat "${0%/*}/said" >&2\nexec cat\n')
     child.chmod(0o755)
 
     async def run() -> None:
