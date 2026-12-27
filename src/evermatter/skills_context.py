@@ -301,8 +301,9 @@ def compile_listing(
     try:
         pending = set(catalogue.pending())
         # A skill page still owed to the catalogue (an upgrade's re-fold, a deferred or interrupted fold) is not in
-        # the rows: listing the rest as `ready` would say that skill does not exist.
-        behind = behind or any(vault_skills.names_skill_file(path) for path in pending)
+        # the rows: listing the rest as `ready` would say that skill does not exist. A caller that may not see the page
+        # is not told that one waits.
+        behind = behind or any(vault_skills.names_skill_file(path) and caller.sees(path) for path in pending)
         skills = live_skills(caller, catalogue, pending)
         collections, unread = _standing(
             catalogue, _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)

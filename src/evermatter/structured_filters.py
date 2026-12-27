@@ -2040,6 +2040,11 @@ def _parse_predicate(
     return Predicate(field=field, operators=tuple(sorted(parsed, key=lambda item: item[0])))
 
 
+def indexed_page_fields() -> tuple[str, ...]:
+    """The page fields that a filter can name, for the refusal of any other one."""
+    return tuple(sorted(_PAGE_FIELDS))
+
+
 def _parse_field(name: str, path: str) -> FieldReference:
     if name in _PAGE_FIELDS:
         return FieldReference(name=name, namespace="page", path=path)

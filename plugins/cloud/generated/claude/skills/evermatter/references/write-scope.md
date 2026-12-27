@@ -110,6 +110,8 @@ excluded:          # hidden from search and embeddings, and unwritable
 - Move, delete and restore are writes: neither tier gives up a page or takes one in. A folder that contains a
   protected path is not deleted or restored whole, so delete its other files one by one.
 - The server reloads the file on the next call, so no restart is needed.
+- An agent can add a folder to this file, and only a person takes one out, by hand or on the command line; a
+  Cloud vault has neither, so there the owner asks their agent to do it.
 - One folder name may stand in place of a list. A folder name is read as text, so `No` or `2024` needs no quotes.
 - A slip in the file opens nothing that was closed: the rules in force before stay in force, beside each entry
   that can be read. Each reply then carries `access_warning`. Tell the user what it says at once, because a folder

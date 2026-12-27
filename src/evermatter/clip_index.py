@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, TypeVar
 
 import numpy as np
 
-from . import chance_band, index_paths, reserved_paths, sidecar_store, vecstore
+from . import access, chance_band, index_paths, reserved_paths, sidecar_store, vecstore
 from .vector_index_common import vec_gate
 
 _T = TypeVar("_T")
@@ -333,10 +333,12 @@ class ClipIndex:
         )])
 
     def picture_count(self) -> int:
-        """How many distinct paths the index holds: images and videos, each counted once."""
-        return int(self._read_held(
-            lambda connection: connection.execute("SELECT COUNT(DISTINCT file_path) FROM images").fetchone()[0]
-        ))
+        """How many distinct paths outside every `excluded` folder the index holds: images and videos, each counted once."""
+        def counted(connection: sqlite3.Connection) -> int:
+            kept = f" WHERE {opened}" if (opened := access.open_rows(connection, self.vault_root, "file_path")) else ""
+            return int(connection.execute(f"SELECT COUNT(DISTINCT file_path) FROM images{kept}").fetchone()[0])  # noqa: S608
+
+        return self._read_held(counted)
 
     def delete(self, rel_path: str) -> None:
         """Delete one visual key if the sidecar exists."""
