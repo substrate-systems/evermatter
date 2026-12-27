@@ -34,6 +34,8 @@ const SHARE: u32 = 4;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rules {
     version: i64,
+    /// Every table, index and trigger of a whole index, by its type and name (`row_name_index.schema_objects`).
+    parts: HashSet<(String, String)>,
     rules: String,
     stops: HashSet<String>,
     profile: String,
@@ -97,11 +99,23 @@ impl Rules {
         keys(text, &self.stops)
     }
 
-    /// `row_name_index.snapshot`: how the index stands to every collection. None for an index that was made by another
-    /// version or by other rules.
-    pub(crate) fn standing(&self, db: &Connection, store: &Connection) -> rusqlite::Result<Option<Coverage>> {
+    /// `row_name_index._readable`: whether the file is of this version and holds every part of it. Without a trigger the
+    /// counts miss a name while the states say that they are current, so a search would say that no row has the title.
+    fn readable(&self, db: &Connection) -> rusqlite::Result<bool> {
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != self.version {
+            return Ok(false);
+        }
+        let mut objects = db.prepare_cached("SELECT type,name FROM sqlite_schema")?;
+        let found: HashSet<(String, String)> =
+            objects.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok(self.parts.is_subset(&found))
+    }
+
+    /// `row_name_index.snapshot`: how the index stands to every collection. None for an index that was made by another
+    /// version or by other rules, or that lacks a part.
+    pub(crate) fn standing(&self, db: &Connection, store: &Connection) -> rusqlite::Result<Option<Coverage>> {
+        if !self.readable(db)? {
             return Ok(None);
         }
         let mut read = db.prepare_cached(
@@ -493,12 +507,18 @@ mod tests {
         }
     }
 
+    /// What the small indexes of these tests are made of.
+    fn parts() -> HashSet<(String, String)> {
+        [("table", "collections"), ("index", "by_state")].map(|(kind, name)| (kind.to_owned(), name.to_owned())).into()
+    }
+
     #[test]
     fn only_a_current_index_can_answer_even_a_miss() {
         let db = Connection::open_in_memory().unwrap();
         let store = Connection::open_in_memory().unwrap();
         let mut rules = Rules {
             version: 1,
+            parts: parts(),
             rules: "current".into(),
             stops: HashSet::new(),
             profile: "test".into(),
@@ -517,11 +537,16 @@ mod tests {
         db.execute_batch(
             "PRAGMA user_version=1;
              CREATE TABLE collections(collection,instance,generation,head,head_txn,manifest_version,rules,uncovered);
+             CREATE INDEX by_state ON collections(rules);
              INSERT INTO collections VALUES ('a','',1,'head',4,1,'current',NULL);",
         )
         .unwrap();
         assert!(!rules.coverage(&db, &store).unwrap());
         db.execute("UPDATE collections SET uncovered='too many'", []).unwrap();
+        assert!(rules.coverage(&db, &store).unwrap());
+        db.execute("DROP INDEX by_state", []).unwrap();
+        assert!(rules.standing(&db, &store).unwrap().is_none() && rules.coverage(&db, &store).is_err());
+        db.execute("CREATE INDEX by_state ON collections(rules)", []).unwrap();
         assert!(rules.coverage(&db, &store).unwrap());
         rules.version = 2;
         assert!(rules.coverage(&db, &store).is_err());
@@ -539,6 +564,7 @@ mod tests {
         let store = Connection::open_in_memory().unwrap();
         let rules = Rules {
             version: 1,
+            parts: parts(),
             rules: "current".into(),
             stops: HashSet::new(),
             profile: "test".into(),
@@ -557,6 +583,7 @@ mod tests {
         db.execute_batch(
             "PRAGMA user_version=1;
              CREATE TABLE collections(collection,instance,generation,head,head_txn,manifest_version,rules,uncovered);
+             CREATE INDEX by_state ON collections(rules);
              INSERT INTO collections VALUES ('a','',1,'first',1,1,'current',NULL),('b','',3,'other',2,1,'current','too many');",
         )
         .unwrap();

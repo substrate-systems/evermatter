@@ -1037,7 +1037,8 @@ def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask
         # A restored store holds another history up to the same count of changes.
         edit_names(vault_root, "UPDATE collections SET head='0', head_txn=head_txn-1")
         assert "catching up" in (await asker.compare({"title": "Quay"}, "another history"))["summary"]
-        for change in ("PRAGMA user_version=99", "UPDATE collections SET rules='other'"):
+        for change in ("PRAGMA user_version=99", "UPDATE collections SET rules='other'",
+                       "DROP TABLE counts", "DROP INDEX by_spelling", "DROP TRIGGER added"):
             row_name_index.reset(vault_root)
             await read_names(vault_root)
             await asker.compare({"title": "Quay"}, "current")
@@ -1103,6 +1104,8 @@ def test_a_title_finds_every_spelling_of_a_name_and_the_typed_one_first(ask, vau
             "The Lantern\u2019s Hour", "lanterns hour", "LANTERNS H\u00d3UR", "\u00c9lan", "Elan", "\u0141\u00f3d\u017a", "Stra\u00dfe",
             "\u6f6e\u306e\u706f\u53f0", "1984", "Ship 1984", "One two three four five six seven eight nine ten eleven twelve",
             "\"Mole\" / Quay", "\U0001f6a2 Quay", "of the", "the of the", "Dunlin", "dunlin ", " Dunlin",
+            # Names that share a key: the signs, and the end of a run of a script without spaces, are no part of it.
+            "V", "V++", "V#", "\u6771\u4eac\u90fd", "\u6771\u4eac \u4eac\u90fd",
         ]
         await collection(client, PILOTS, LINKS, [{"pilot": name} for name in names])
         # The title in two fields of one row, spelled otherwise in the first.
@@ -1116,7 +1119,7 @@ def test_a_title_finds_every_spelling_of_a_name_and_the_typed_one_first(ask, vau
         await read_names(vault_root)
         asked = [
             *names, "the lantern's hour", "Lantern\u02bcs H\u00f4ur", "a lanterns hour", "ELAN", "lodz", "STRASSE", "\u6f6e\u306e", "\u706f\u53f0",
-            "\u6f6e\u306e\u706f\u53f0 ", "\uff11\uff19\uff18\uff14", "19 84", "mole quay", "quay", "The", "First", "wren", "x" * 300, "x" * 301, "\ud558\ub8e8",
+            "\u6f6e\u306e\u706f\u53f0 ", "\uff11\uff19\uff18\uff14", "19 84", "mole quay", "quay", "The", "First", "wren", "x" * 300, "x" * 301, "\ud558\ub8e8", "v++",
         ]
         for title in asked:
             found = await asker.compare({"title": title}, title)

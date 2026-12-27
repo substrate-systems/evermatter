@@ -1007,12 +1007,13 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
 
 def name_rules(vault_root: Path) -> dict[str, Any]:
     """What makes the keys of the row-name index, for a recall and for a title search. The engine reads no index that was
-    made by other rules."""
+    made by other rules, or that lacks a table, an index or a trigger."""
     from . import collection_profiles, row_name_index, row_names
     from .collection_store import schema
 
     stops = row_names.stopwords(vault_root)
-    return {"version": row_name_index.SCHEMA_VERSION, "rules": row_name_index.rules(stops), "stops": sorted(stops),
+    return {"version": row_name_index.SCHEMA_VERSION, "parts": sorted(row_name_index.schema_objects()),
+            "rules": row_name_index.rules(stops), "stops": sorted(stops),
             "profile": collection_profiles.RECORDS_PROFILE.name, "instance": schema.META_INSTANCE_ID}
 
 
