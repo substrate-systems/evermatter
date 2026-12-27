@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: A total never reads text as a number
+### Requirement: A total refuses a direct argument that is text and no number
 
-`sum`, `avg` and `total` SHALL refuse a text argument that is not wholly a number with `QUERY_SQL_INVALID` and a repair. `sum` and `total` SHALL skip a blank text, and `avg` SHALL refuse it. A row that the call's own FILTER leaves out SHALL NOT count as read. The served contract SHALL say that arithmetic that a statement does itself on text is not checked.
+`sum`, `avg` and `total` SHALL refuse a text argument that is not wholly a number with `QUERY_SQL_INVALID`. They SHALL skip a blank text: over blanks alone `sum` and `avg` answer NULL and `total` answers 0.0. A row that the call's own FILTER leaves out SHALL NOT count as read. The served contract SHALL say that arithmetic that a statement does itself on text, and `min`, `max` and comparisons over text, are not checked.
 
 #### Scenario: A time in the column
 
@@ -12,7 +12,7 @@
 #### Scenario: A blank cell
 
 - **WHEN** the column holds `4` and a blank text
-- **THEN** `sum(length)` answers 4, and `avg(length)` returns `QUERY_SQL_INVALID`
+- **THEN** `sum(length)`, `avg(length)` and `total(length)` each answer 4
 
 #### Scenario: A window total with its own filter
 
@@ -24,16 +24,30 @@
 - **WHEN** a caller sends `sum(length * 1.0)` over a text column
 - **THEN** SQLite's own conversion applies, as the served contract says
 
+### Requirement: The refusal of a total names what to repair
+
+The refusal SHALL give the total that failed as the caller wrote it, and its repair SHALL start with reading the distinct values of the column. Where SQLite needs totals of one function to stay alike, in a compound SELECT that orders by a total, the refusal MAY give each of them. A total inside a saved view SHALL be named by the view's name alone, and nothing of the view's statement SHALL show.
+
+#### Scenario: Several totals in one statement
+
+- **WHEN** a statement has `sum(minutes)` and `avg(length)`, and only `length` holds text that is not a number
+- **THEN** the refusal names `avg(length)`
+
+#### Scenario: A saved view with such a total
+
+- **WHEN** a saved view totals text that is not a number in one of its columns
+- **THEN** each statement that reads the view is refused until the view is repaired, also one that reads another column, and the refusal names the view
+
 ### Requirement: The check on totals never shows
 
-The check on totals SHALL NOT change a relation name, a declared column, an alias or a result name that the caller reads. A result column, a query plan and a message SHALL show the caller's own text. No name in a statement SHALL end the request with an exception.
+A statement that runs without the check and whose totals read no text that is not a number SHALL give the same names and values with it, unless its answer hangs on a row order that it leaves open. The check SHALL NOT show in a result, a plan or a message, and no name SHALL cause an exception. Where the check could change what a name means, the call SHALL return `QUERY_SQL_INVALID` with the repair to name the total with `AS`.
 
 #### Scenario: A collection whose title reads like a total
 
 - **WHEN** a caller selects from a collection titled `Running total (km)`
 - **THEN** the statement reads that collection
 
-#### Scenario: An alias that reads like a total
+#### Scenario: A name that is the text of a total
 
-- **WHEN** a statement names `sum(minutes)` as `Total (min)` and orders by `"Total (min)"`
-- **THEN** the rows come back in that order under that name
+- **WHEN** a statement reads `"sum(minutes)"` from a subquery that has `sum(minutes)` without an alias
+- **THEN** it reads that column

@@ -75,8 +75,8 @@ def get_field(row: Any, dotted: str) -> Any:
     return cur
 
 
-#: Digits that a comma cuts as thousands are cut: 1,234 can mean 1.234 or 1234.
-_GROUPED = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+")
+#: Digits that a comma cuts as thousands are cut: 1,234 can mean 1.234 or 1234. After a 0 it cuts no thousands.
+_GROUPED = re.compile(r"[+-]?(?!0)\d{1,3}(?:,\d{3})+")
 
 
 def _read_number(value: Any) -> tuple[float, str, bool] | None:

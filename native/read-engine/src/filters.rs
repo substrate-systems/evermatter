@@ -192,10 +192,10 @@ fn read_number(value: &J) -> Decided<Option<(f64, &str, bool)>> {
     found.replace(',', ".").parse().map(|number| Some((number, rest, plain))).or(Err(Undecided))
 }
 
-/// `query_compat._GROUPED` over the text of a number: 1,234 can mean 1.234 or 1234.
+/// `query_compat._GROUPED` over the text of a number: 1,234 can mean 1.234 or 1234, and 0,125 only 0.125.
 fn grouped(found: &str) -> bool {
     let whole = found.strip_prefix(['+', '-']).unwrap_or(found);
-    whole.split_once(',').is_some_and(|(first, group)| first.len() <= 3 && group.len() == 3)
+    whole.split_once(',').is_some_and(|(first, group)| !first.starts_with('0') && first.len() <= 3 && group.len() == 3)
 }
 
 /// `query_compat.Totalled`: the numbers that a total reads, and how many of the values it could not read whole.
@@ -299,7 +299,7 @@ mod tests {
     fn a_total_counts_a_bound_and_a_comma_that_may_group_thousands_as_read_in_part() {
         for (value, in_part) in [
             ("1,234", 1), ("-12,500", 1), ("1,234,567", 1), (">= 2", 1), ("~7", 1),
-            ("5,0", 0), ("1234,567", 0), ("0.125", 0), (" -3 ", 0), ("1,2345", 0),
+            ("5,0", 0), ("1234,567", 0), ("0.125", 0), ("0,125", 0), ("-0,125", 0), (" -3 ", 0), ("1,2345", 0),
         ] {
             let mut totalled = Totalled::default();
             totalled.add(&J::str(value)).unwrap();

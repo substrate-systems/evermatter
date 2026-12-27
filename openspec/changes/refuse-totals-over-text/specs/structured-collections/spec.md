@@ -2,7 +2,7 @@
 
 ### Requirement: A total says which values it did not read whole
 
-The older aggregates `sum`, `avg` and `profile` SHALL leave a time such as `1:30:00` out of the numbers. When they leave a value that is not blank out, or read only a part of it, the reply SHALL carry a `note` with both counts. A unit, a leading operator, or a comma that can separate thousands SHALL count as read in part. Filters and sorting SHALL NOT change.
+`sum`, `avg` and `profile` of the `aggregate` option of `query_dataset`, `record_memory` and `plan_memory` SHALL leave a time such as `1:30:00` out of the numbers. When they leave a value that is not blank out, or read only a part of it, the reply SHALL carry a `note` with both counts. A unit, a leading operator, or a comma that can separate thousands SHALL count as read in part; a comma after a leading 0 separates no thousands.
 
 #### Scenario: A time and a unit
 
@@ -16,5 +16,24 @@ The older aggregates `sum`, `avg` and `profile` SHALL leave a time such as `1:30
 
 #### Scenario: Plain numbers
 
-- **WHEN** each value is a plain number or blank
+- **WHEN** each value is a plain number, such as `0,125`, or blank
 - **THEN** the reply carries no note
+
+#### Scenario: A total without a number
+
+- **WHEN** each value of the column is a time
+- **THEN** `sum` and `avg` answer null with `n` 0 and the note that the column has no numeric values
+
+### Requirement: A profile takes its numbers from the same values
+
+In a profile of the `aggregate` option, `min`, `max`, `sum` and `avg` SHALL come from the same numbers. `min:` and `max:` of the same option, filters and sorting SHALL NOT change.
+
+#### Scenario: A time beside numbers
+
+- **WHEN** a column holds `4`, `9` and `1:30:00`
+- **THEN** its profile gives `min` 4, `max` 9, `sum` 13 and `avg` 6.5, with the note
+
+#### Scenario: A profile without a number
+
+- **WHEN** each value of the column is a time
+- **THEN** its profile gives no `min`, `max`, `sum` or `avg`, and the note gives the counts

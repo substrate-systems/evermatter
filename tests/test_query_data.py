@@ -632,9 +632,9 @@ def test_an_operator_or_a_comma_that_may_group_thousands_is_told(value: str, num
 
 
 def test_a_total_over_whole_numbers_carries_no_note() -> None:
-    rows = [{"value": value} for value in ("5,0", "2,50", " 7 ", "1234,567", "0.125", "-3", "", None, 1)]
+    rows = [{"value": value} for value in ("5,0", "2,50", " 7 ", "1234,567", "0.125", "0,125", "-3", "", None, 1)]
     result = qd.evaluate_rows(rows, path="rows", format="json", aggregate="sum:value")
-    assert result.aggregate == {"sum": pytest.approx(1247.192), "n": 7}
+    assert result.aggregate == {"sum": pytest.approx(1247.317), "n": 8}
 
 
 def test_a_total_over_clock_times_alone_is_no_number() -> None:
@@ -656,5 +656,6 @@ def test_a_profile_totals_as_the_aggregate_does() -> None:
     answer = qd.evaluate_rows(rows, path="rows", format="json", aggregate="profile").aggregate
     length, lap = answer["profile"]["columns"]
     assert (length["kind"], length["sum"], length["avg"]) == ("numeric", 95.0, 23.75)
+    assert (length["min"], length["max"]) == (5.0, 45.0), "the first digits of a time are no smallest or largest value"
     assert "3 left out" in length["note"] and length["note"] in answer["dataset_card"]
-    assert "sum" not in lap and "9 left out" in lap["note"]
+    assert not {"min", "max", "sum", "avg"} & set(lap) and lap["kind"] == "numeric" and "9 left out" in lap["note"]

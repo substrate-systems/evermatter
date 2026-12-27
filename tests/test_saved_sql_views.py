@@ -150,8 +150,17 @@ def test_a_total_inside_a_view_is_checked_and_keeps_its_name(bakery):
     assert (used["rows"], [column["name"] for column in used["columns"]]) == ([[1500]], ["sum(flour)"])
     assert select(bakery, 'SELECT "sum(flour)" / 2 FROM "used@Batches"')["rows"] == [[750]]
     save(bakery, "sites", f'SELECT sum(site) AS s FROM "ref:{BATCHES}"')
-    error = refused(select, bakery, 'SELECT s FROM "sites@Batches"')
-    assert error["code"] == "QUERY_SQL_INVALID" and "text that is not a number" in error["expected"]
+    save(bakery, "flour_and_sites", f'SELECT sum(flour) AS f, sum(site) AS s FROM "ref:{BATCHES}"')
+    # One such total in a view refuses each statement that reads the view, also one that reads another column.
+    for name, ask in {
+        "sites": lambda: call(bakery, action="query", collection="Batches", view="sites"),
+        "sites@Batches": lambda: select(bakery, 'SELECT s FROM "sites@Batches"'),
+        "flour_and_sites@Batches": lambda: select(bakery, 'SELECT f FROM "flour_and_sites@Batches"'),
+    }.items():
+        error = refused(ask)
+        assert error["code"] == "QUERY_SQL_INVALID" and "text that is not a number" in error["expected"]
+        assert name in error["expected"] and "Repair that view" in error["repair"]
+        assert "sum(" not in json.dumps(error) and "site)" not in json.dumps(error)
 
 
 def test_a_view_of_a_collection_whose_title_reads_like_a_total_is_found(store):

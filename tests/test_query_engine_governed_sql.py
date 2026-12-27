@@ -1838,6 +1838,8 @@ def test_a_total_over_text_that_is_no_number_is_refused(runs, statement):
     error = refused(runs, statement)
     assert (error["code"], error["at"]) == ("QUERY_SQL_INVALID", "sql")
     assert "text that is not a number" in error["expected"] and "CAST" in error["repair"]
+    total = error["expected"].partition(" reads ")[0]
+    assert total in statement and "(" in total and total[-1] == ")"
 
 
 def test_a_total_over_numbers_and_over_text_that_is_a_number_is_exact(runs):
@@ -1921,11 +1923,28 @@ def test_no_name_of_the_caller_ends_the_request_or_shows_the_check(odd_names, al
     assert "/*__is_number" not in plan and "sum( " not in plan and "total( " not in plan
 
 
-def test_a_blank_text_is_no_part_of_a_sum_and_is_refused_in_an_average(odd_names):
-    """A person leaves a cell blank: a sum skips it, and an average that counted it as 0 would be too low."""
+def test_a_blank_text_is_no_part_of_a_total(odd_names):
+    """A person leaves a cell blank: an average that counted it as 0 would be too low."""
     cells = f"""(SELECT CASE id WHEN 'a' THEN '' WHEN 'b' THEN '  ' ELSE '4' END AS cell FROM "ref:{CID}")"""
-    assert sql(odd_names, f"SELECT sum(cell), total(cell) FROM {cells}")["rows"] == [[4.0, 4.0]]
+    assert sql(odd_names, f"SELECT sum(cell), total(cell), avg(cell) FROM {cells}")["rows"] == [[4.0, 4.0, 4.0]]
     # A blank read as 0.0 would turn the exact integer sum into a rounded one.
     exact = f"""SELECT sum(v) FROM (SELECT 9007199254740993 AS v UNION ALL SELECT '' FROM "ref:{CID}")"""
     assert sql(odd_names, exact)["rows"] == [[9007199254740993]]
-    assert "blank" in refused(odd_names, f"SELECT avg(cell) FROM {cells}")["expected"]
+    nothing = f"SELECT sum(cell), avg(cell), total(cell) FROM {cells} WHERE cell <> '4'"
+    assert sql(odd_names, nothing)["rows"] == [[None, None, 0.0]]
+
+
+def test_the_contract_says_which_reads_of_text_are_not_checked():
+    """A caller that knows only the refusal would trust each other number over text."""
+    said = governed_sql.sql_contract()["totals"]
+    assert "min, max and comparisons over text" in said and "CAST" in said
+
+
+def test_a_percentage_over_the_name_of_a_count_is_answered(odd_names):
+    """Defect: a quoted name that was the argument of a total was rewritten, so a correct statement was refused."""
+    found = sql(odd_names, 'SELECT id, 100.0 * "count(*)" / n AS pct FROM (SELECT id, count(*), sum(count(*)) OVER () '
+                           f'AS n FROM "ref:{CID}" GROUP BY id) ORDER BY id')
+    assert found["rows"] == [["a", 100 / 3], ["b", 100 / 3], ["c", 100 / 3]]
+    found = sql(odd_names, 'SELECT "round(minutes, 1)", mean FROM (SELECT round(minutes, 1), avg(round(minutes, 1)) '
+                           f'OVER () AS mean FROM "ref:{CID}") ORDER BY 1')
+    assert found["rows"] == [[0.5, 135.5 / 3], [45.0, 135.5 / 3], [90.0, 135.5 / 3]]

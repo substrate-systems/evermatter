@@ -309,6 +309,11 @@ def _limit_resources(address_space: int, file_bytes: int) -> None:
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
 
 
+def _short(text: str) -> str:
+    """The caller's own text in a message, cut where it is long."""
+    return text if len(text) <= 120 else text[:119] + "…"
+
+
 def _cost(why: str) -> dict:
     return {"kind": "cost", "why": why}
 
@@ -455,34 +460,52 @@ class _Run:
         self.denied: list[str] = []
         self.tables: dict[str, list[str]] = job["tables"]
         self.unread = {tuple(pair) for pair in job["unread"]}
-        views = job["views"]
-        held = {*job["names"], *job["catalogue"], *(column for columns in job["catalogue"].values() for column in columns)}
-        self.guard = guard = sql_totals.Guard([job["statement"], *(body for _name, body in views)], held)
+        self.views = views = job["views"]
+        written = [job["statement"], *(body for _name, body in views)]
+        self.guard = guard = sql_totals.Guard(written)
+        if guard.unclear is not None:
+            raise _Refused(self._unclear(*guard.unclear))
         self.statement, *bodies = guard.sent
         self.views = [(name, body) for (name, _), body in zip(views, bodies, strict=True)]
-        # The check's own text and nesting come on top of the caller's bounds.
-        grown = max(len(self.statement) - len(job["statement"]),
-                    *(len(sent) - len(body) for (_, sent), (_, body) in zip(self.views, views, strict=True)), 0)
-        room = {sqlite3.SQLITE_LIMIT_SQL_LENGTH: grown, sqlite3.SQLITE_LIMIT_EXPR_DEPTH: 2 * guard.calls}
+        # The check's own text, nesting and program come on top of the caller's bounds. It writes an argument four more
+        # times at most, and discovery has compiled the caller's text within those bounds.
+        grown = max(len(sent.encode("utf-8", "surrogatepass")) - len(body.encode("utf-8", "surrogatepass"))
+                    for sent, body in zip(guard.sent, written, strict=True))
+        room = {sqlite3.SQLITE_LIMIT_SQL_LENGTH: grown, sqlite3.SQLITE_LIMIT_EXPR_DEPTH: 8 * guard.calls,
+                sqlite3.SQLITE_LIMIT_VDBE_OP: 5 * policy.STATEMENT_OPS if guard.calls else 0}
         self.limits = tuple((category, value + room.get(category, 0)) for category, value in policy.SANDBOX_LIMITS)
         #: The refusal of a value that the statement totals, once `_checked` met one.
         self.stopped: dict | None = None
         if guard.calls:
             conn.create_function(guard.name, -1, self._checked, deterministic=True)
 
-    def _checked(self, value, blank_too=0):
+    def _checked(self, value, total):
         """A value that the statement totals, or the end of the statement when it is no number."""
         try:
-            return sql_totals.checked(value, bool(blank_too))
+            return sql_totals.checked(value)
         except ValueError:
+            which, spelled = self.guard.totals[total]
+            why = "text that is not a number, such as a time or an amount with its unit"
+            # The reader may not be allowed to read the view's statement, so the view's name alone says where it is.
             self.stopped = _invalid(
-                "QUERY_SQL_INVALID",
-                "sum, avg or total read text that is not a number, such as a time, an amount with its unit or, in avg, "
-                "a blank text",
-                "Write the conversion of that text in the statement, for example hours and minutes into minutes, or "
-                "leave those rows out with WHERE and tell the user how many. CAST is no conversion: it keeps the number "
-                "that the text starts with and drops the rest.")
+                "QUERY_SQL_INVALID", f"a total in {self._view(which)} reads {why}",
+                "Repair that view so that it converts the text or leaves those rows out, or query the collection "
+                "directly. Until then each statement that reads the view is refused.") if which else _invalid(
+                "QUERY_SQL_INVALID", f"{' or '.join(map(_short, spelled))} reads {why}",
+                "Read the distinct values of the column first. Then write the conversion of that text in the "
+                "statement, for example hours and minutes into minutes, or leave those rows out with WHERE and tell "
+                "the user how many. CAST is no conversion: it keeps the number that the text starts with and drops the "
+                "rest.")
             raise
+
+    def _view(self, which: int) -> str:
+        return f"the saved view {policy.quote(self.views[which - 1][0])}"
+
+    def _unclear(self, which: int, name: str) -> dict:
+        """The refusal of a name that may mean the result column of a total or another column."""
+        found = f"a name in {self._view(which)}" if which else _short(name)
+        return _invalid("QUERY_SQL_INVALID", f"{found} can mean a total beside it or another column",
+                        "Give that total another name with AS, and use that name.")
 
     def answer(self) -> dict:
         conn, statement = self.conn, self.statement
@@ -496,7 +519,8 @@ class _Run:
                 raise _Refused(_invalid("QUERY_SQL_INVALID", "a saved view the statement reads could not be created",
                                         "Retry the call; the view compiled when the statement was resolved.")) from error
         policy.apply_limits(conn, defaults)  # the statement's own limits apply below, as without a view
-        conn.setlimit(sqlite3.SQLITE_LIMIT_VDBE_OP, policy.STATEMENT_OPS)  # the other limits apply at the seal
+        # The other limits apply at the seal.
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VDBE_OP, dict(self.limits)[sqlite3.SQLITE_LIMIT_VDBE_OP])
         try:
             compiled = conn.execute("EXPLAIN " + statement)
         except MemoryError:
@@ -515,9 +539,8 @@ class _Run:
             except sqlite3.Error as error:
                 # It compiled on the catalogue, so it reads a column that neither the authorizer nor the program scan
                 # traced, and the copy left out; refused rather than read as NULL.
-                found = self.guard.label(str(error))
                 raise _Refused(_invalid(
-                    "QUERY_UNSUPPORTED", f"the statement reads a column in a way the SQL mode cannot trace ({found})",
+                    "QUERY_UNSUPPORTED", f"the statement reads a column in a way the SQL mode cannot trace ({error})",
                     "Name each column you read directly, in the select list, WHERE or an ON clause.")) from error
         with closing(compiled):
             # A row marker exists only because SQLite needs one column. It supplies no field value.
@@ -532,8 +555,7 @@ class _Run:
         try:
             if self.job["mode"] == "explain":
                 plan = conn.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
-                return {"answer": {"plan": [{"id": row[0], "parent": row[1], "detail": self.guard.label(row[3])}
-                                            for row in plan]}}
+                return {"answer": {"plan": [{"id": row[0], "parent": row[1], "detail": row[3]} for row in plan]}}
             return {"answer": self._rows(statement)}
         except MemoryError:
             raise
@@ -543,7 +565,7 @@ class _Run:
     def _rows(self, statement: str) -> dict:
         job = self.job
         cursor = self.conn.execute(statement)
-        labels = [self.guard.label(column[0]) for column in cursor.description or ()]
+        labels = [column[0] for column in cursor.description or ()]
         shape = job["shape"] if job["shape"] is not None and len(job["shape"]) == len(labels) else None
         columns = [{"name": label, "type": shape[index]["type"] if shape else "expression"}
                    for index, label in enumerate(labels)]
@@ -571,9 +593,9 @@ class _Run:
 
     def _refusal(self, error: sqlite3.Error) -> dict:
         """The refusal of a statement that failed in the sandbox."""
-        code, message = getattr(error, "sqlite_errorcode", 0) & 255, self.guard.label(str(error))
+        code = getattr(error, "sqlite_errorcode", 0) & 255
         if self.denied:
-            return {"kind": "unsupported", "what": self.guard.label(self.denied[0])}
+            return {"kind": "unsupported", "what": self.denied[0]}
         if self.stopped is not None:
             return self.stopped
         if code == sqlite3.SQLITE_INTERRUPT or self.clock.expired():
@@ -582,11 +604,11 @@ class _Run:
         if code in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_TOOBIG, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_IOERR):
             return _cost("the statement passed the sandbox's byte cap")
         # SQLite reports an over-long pattern as a statement error; the prefix check names the cap to change.
-        if message.startswith("LIKE or GLOB pattern too complex"):
-            return _invalid("QUERY_SQL_INVALID", message,
+        if str(error).startswith("LIKE or GLOB pattern too complex"):
+            return _invalid("QUERY_SQL_INVALID", str(error),
                             f"Use a LIKE or GLOB pattern of at most {policy.LIKE_PATTERN_BYTES} bytes.")
         # The statement compiled against the catalogue and failed on the caller's own admitted values.
-        return _invalid("QUERY_SQL_INVALID", message, "Revise the statement; SQLite stopped it on a value it holds.")
+        return _invalid("QUERY_SQL_INVALID", str(error), "Revise the statement; SQLite stopped it on a value it holds.")
 
 
 def serve(requests, replies) -> None:
