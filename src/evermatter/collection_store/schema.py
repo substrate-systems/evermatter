@@ -1648,6 +1648,12 @@ STORE_PATH_KEYS = (
 )
 
 
+#: Digest expressions used by source removal and their lookup indexes. SQLite matches the expressions verbatim.
+STORE_ORIGINAL_DIGESTS = (
+    ("store_pages_by_original", "frontmatter_json->>'$.binary_sha256'"),
+    ("store_pages_by_governed_original", "frontmatter_json->>'$.governance_companion.artifact_sha256'"),
+)
+
 #: The record of removed Sources lives beside the path keys, outside the schema's revisions, so an older release still
 #: opens the store. Both CHECK lists are closed sets that ``vault_store.removal`` implements.
 STORE_REMOVALS = (
@@ -1658,6 +1664,7 @@ STORE_REMOVALS = (
     "CREATE TABLE IF NOT EXISTS store_removal_keys("
     "kind TEXT NOT NULL CHECK(kind IN ('path', 'page', 'original', 'address', 'reference')), digest TEXT NOT NULL, "
     "removal INTEGER NOT NULL REFERENCES store_removals(id), PRIMARY KEY(kind, digest, removal)) STRICT, WITHOUT ROWID",
+    *(f"CREATE INDEX IF NOT EXISTS {index} ON store_pages({expr})" for index, expr in STORE_ORIGINAL_DIGESTS),
 )
 
 

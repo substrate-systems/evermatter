@@ -493,10 +493,12 @@ def erase(root: Path, operation_id: str, source_identity, expected_source_ref: s
         raise _refuse("SOURCE_ERASURE_DISABLED", "host policy does not enable erasure for this identity system")
     ledger.bind(fence.operation_id, reference, fence.source_hash, identity)
     if mode.store_mode_active(root):
-        status, components, reason = service_erasure.Eraser(
-            root, reference, identity, fence, manager.idempotency.capture_attempts, _stale()).run()
+        eraser = service_erasure.Eraser(root, reference, identity, fence, manager.idempotency.capture_attempts, _stale())
+        status, components, reason = eraser.run()
         result = _report(reference, status, components, reason,
                          retry_after_ms=lambda _components: service_erasure.RETRY_AFTER_MS)
+        if components and (counts := service_erasure.copies_stay(root, reference)):
+            result["copies_stay"] = counts
         source_capture.require_authority(root)
         return result
     eraser = _Eraser(root, reference, identity, fence, ledger, manager)

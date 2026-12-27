@@ -62,7 +62,7 @@ class Confirmed:
 
     ``pages`` and ``originals`` map each path to the hash of its stored bytes. ``rewrites`` are the pages that stay and
     lose copied text; their expected revisions are in ``expect``. ``addresses`` are the saved addresses, none when the
-    Source itself stays. ``citing`` are the memory ids of the pages that stay and link to the set, for the reply.
+    Source itself stays. ``citing`` holds the citing pages' IDs and the path digests of the pages that they cite.
     ``parts`` are page files of the set that the store does not hold, with their hash and memory id: the further parts
     of a long text lie in a dot folder, which no store page can.
     """
@@ -73,7 +73,7 @@ class Confirmed:
     addresses: tuple[str, ...] = ()
     rewrites: tuple[PagePut, ...] = ()
     expect: Mapping[str, Any] = field(default_factory=dict)
-    citing: tuple[str, ...] = ()
+    citing: tuple[tuple[str, tuple[str, ...]], ...] = ()
     parts: Mapping[str, tuple[str, str | None]] = field(default_factory=dict)
 
     def content(self) -> tuple:
@@ -225,6 +225,18 @@ def _matches(conn: Connection, wanted: Iterable[tuple[str, str]]) -> dict[tuple[
             (json.dumps(pairs),),
         )
     }
+
+
+def _import_key(sha256: str) -> str:
+    # A new save can retire an outside-file key without reopening an older import.
+    return digest(f"staged-import:{sha256}")
+
+
+def refused_imports(conn: Connection, *, began: float, digests: Iterable[str]) -> set[str]:
+    """The staged payloads removed since this import began."""
+    keys = {_import_key(sha256): sha256 for sha256 in digests}
+    found = _matches(conn, ((PAGE, key) for key in keys))
+    return {keys[key] for (_, key), removed_at in found.items() if removed_at >= began}
 
 
 def returned_page(conn: Connection, rel: str, body: bytes, *, sha256: str | None = None) -> bool:
@@ -428,7 +440,7 @@ def take_rows(tx: Connection, member: Member) -> Taken:
         payload = write_intake_removal.payload(rel, bytes(body))
         payloads.append(payload.sha256 if payload else None)
         fields = json.loads(fields) if fields else {}
-        copies.extend(tuple(copy) for copy in removal_replicas.copies_named(fields, dict(confirmed.originals)))
+        copies.extend(removal_replicas.copies_named(fields, confirmed.originals))
         captures.append(write_intake_removal.capture_digest(fields.get("source_identity")))
         pages.append((rel, sha256, _identity(fields)))
         # The file holds the page with its relations block, so its bytes return under their own hash.
@@ -500,46 +512,46 @@ _EDGES = (
 
 def related_pages(conn: Connection, pages: Iterable[str], *, incoming: bool = False) -> tuple[str, ...]:
     """The pages outside ``pages`` that have a relationship to one of them, or with ``incoming`` those that state it."""
+    return tuple(sorted({path for path, _ in related_page_pairs(conn, pages, incoming=incoming)}))
+
+
+def related_page_pairs(conn: Connection, pages: Iterable[str], *, incoming: bool = False) -> tuple[tuple[str, str], ...]:
+    """Each retained page and the removed page that its relationship is about."""
     from ..governance import trusted_views
     from . import relationships
 
     units, edges = relationships.unit_source(conn), relationships.edge_source(conn)
-    ends, outgoing = ("r.source_unit_id", "") if incoming else (
-        "r.source_unit_id, r.target_unit_id", "r.source_unit_id IN own OR ")
-    return tuple(path for (path,) in conn.execute(
+    ends, targets = ("r.source_unit_id", "t.parent_path, r.target_page_path") if incoming else (
+        "r.source_unit_id, r.target_unit_id", "s.parent_path, t.parent_path, r.target_page_path")
+    return tuple(conn.execute(
         "WITH going AS (SELECT value FROM json_each(?)), "  # noqa: S608 - trusted source names
-        f"own AS (SELECT id FROM {units} WHERE parent_path IN going) "
-        f"SELECT DISTINCT u.parent_path FROM {edges} r JOIN {units} u ON u.id IN ({ends}) "
-        f"WHERE r.retired_revision IS NULL AND ({outgoing}r.target_unit_id IN own "
-        "OR r.target_page_path IN going) AND u.parent_path NOT IN going "
-        f"AND u.parent_path IN (SELECT path FROM {trusted_views.source(conn, 'store_pages')}) ORDER BY 1",
+        f"own AS (SELECT id, parent_path FROM {units} WHERE parent_path IN going) "
+        f"SELECT DISTINCT u.parent_path, g.value FROM {edges} r JOIN {units} u ON u.id IN ({ends}) "
+        "LEFT JOIN own s ON s.id = r.source_unit_id LEFT JOIN own t ON t.id = r.target_unit_id "
+        f"JOIN json_each(json_array({targets})) g "
+        "WHERE r.retired_revision IS NULL AND g.value IN going AND u.parent_path NOT IN going "
+        f"AND u.parent_path IN (SELECT path FROM {trusted_views.source(conn, 'store_pages')})",
         (json.dumps(sorted(pages)),),
     ))
 
 
-def filing(conn: Connection, digests: Iterable[str], *, by: Iterable[str] | None = None) -> dict[str, list[str]]:
+def filing(conn: Connection, digests: Iterable[str]) -> dict[str, list[str]]:
     """What files each original among ``digests`` that the store still files: its pages first, then its own record.
 
     The store's own pages and records decide: the derived media ledger can answer "unknown". An original that lives in
-    the pool, or that was evicted, has no record of its own, so the page that names its digest is its only filing. With
-    ``by``, only the pages with these memory ids are read.
+    the pool, or that was evicted, has no record of its own, so the page that names its digest is its only filing.
     """
     from ..governance import trusted_views
 
     pages = trusted_views.source(conn, "store_pages")
-    among, wanted = "", (json.dumps(sorted(set(digests))), json.dumps(None if by is None else list(by)))
-    if by is not None:
-        among = (f" AND path IN (SELECT path FROM {trusted_views.source(conn, 'identities')} "  # noqa: S608
-                 "WHERE exomem_id IN (SELECT value FROM json_each(?2)))")
+    wanted = json.dumps(sorted(set(digests)))
     named = " UNION ".join(
-        f"SELECT frontmatter_json->>'{field}' AS sha256, 0 AS own, path FROM {pages} "  # noqa: S608 - fixed names
-        f"WHERE frontmatter_json->>'{field}' IN (SELECT value FROM json_each(?1)){among}"
-        for field in ("$.binary_sha256", "$.governance_companion.artifact_sha256")
+        f"SELECT {expr} AS sha256, 0 AS own, path FROM {pages} "  # noqa: S608 - fixed expressions and names
+        f"WHERE {expr} IN (SELECT value FROM json_each(?1))" for _, expr in schema.STORE_ORIGINAL_DIGESTS
     )
-    record = "" if by is not None else (
-        " UNION SELECT sha256, 1, path FROM store_binaries WHERE sha256 IN (SELECT value FROM json_each(?1))")
+    record = " UNION SELECT sha256, 1, path FROM store_binaries WHERE sha256 IN (SELECT value FROM json_each(?1))"
     found: dict[str, list[str]] = {}
-    for sha256, _, path in conn.execute(f"{named}{record} ORDER BY own, path", wanted[:1 if by is None else 2]):  # noqa: S608
+    for sha256, _, path in conn.execute(f"{named}{record} ORDER BY own, path", (wanted,)):  # noqa: S608
         found.setdefault(sha256, []).append(path)
     return found
 
@@ -553,18 +565,23 @@ def _unit_prefixes(identity: str) -> tuple[str, ...]:
 
 def record(tx: Connection, member: Member, taken: Taken, revision: int) -> int:
     """Write the marker, its work and its keys, after the commit has deleted the set's records."""
-    from . import removal_stays
+    from . import removal_replicas, removal_stays
 
     confirmed, survey = member.confirmed, member.survey
-    stays = [*removal_stays.in_store(tx, survey.files, survey.identities), *survey.disk]
+    stays = [*removal_stays.in_store(tx, survey.files, survey.identities, replicas=survey.replicas), *survey.disk]
     shared = {entry["at"] for entry in stays if entry["kind"] == removal_stays.SHARED}
+    inherited = removal_replicas.last_filing(tx, (sha256 for _, sha256 in survey.files if sha256 not in shared))
+    tracked = {tuple(entry["at"]) for entry in stays if entry["kind"] == removal_stays.REPLICA}
+    stays.extend(removal_replicas.stay(copy, removal_replicas.WAITING)
+                 for copy in inherited if tuple(copy[:2]) not in tracked)
+    copies = dict.fromkeys((*taken.copies, *(tuple(copy) for copy in inherited)))
     work = {
         "pages": [list(page) for page in taken.pages],
         "originals": [list(original) for original in taken.originals],
         "rewritten": [put.rel for put in confirmed.rewrites],
         "related": list(taken.related),
         "earlier": list(taken.earlier),
-        "copies": [list(copy) for copy in taken.copies],
+        "copies": [list(copy) for copy in copies],
         "citing": list(confirmed.citing),
         # A later save retires the keys below, so the work on waiting saves, uploads and links has its own list.
         "addresses": [value for kind, value in taken.keys if kind == ADDRESS],
@@ -582,7 +599,11 @@ def record(tx: Connection, member: Member, taken: Taken, revision: int) -> int:
     )
     marker = cursor.lastrowid
     assert marker is not None
-    keys = [*taken.keys, *((ORIGINAL, value) for value in sorted({sha256 for _, sha256 in taken.originals} - shared))]
+    keys = [
+        *taken.keys,
+        *((ORIGINAL, value) for value in sorted({sha256 for _, sha256 in taken.originals} - shared)),
+        *((PAGE, _import_key(value)) for value in survey.contents),
+    ]
     tx.executemany(
         f"INSERT OR IGNORE INTO {KEYS}(kind, digest, removal) VALUES (?, ?, ?)",  # noqa: S608 - a fixed name
         [(kind, key, marker) for kind, key in keys],

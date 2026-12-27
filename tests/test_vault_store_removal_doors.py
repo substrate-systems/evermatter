@@ -25,6 +25,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_removal import sha, store_rows
 from test_vault_store_removal_replicas import PICTURE, copied, remove  # noqa: F401
+from test_vault_store_served import call as served_call
 from test_vault_store_served import service, worker_writes  # noqa: F401
 
 from evermatter import import_filing, link_acquisition, media_store, readiness, server_runtime
@@ -82,7 +83,8 @@ def job(acquirer, address):
 
 
 @pytest.mark.parametrize("name, raw", [("paper.pdf", PDF), ("a.md", b"# A\n\nThe marigold gauge reads low.\n")])
-def test_an_import_from_before_the_removal_does_not_file_the_source_again(service, stored, name, raw):  # noqa: F811
+@pytest.mark.parametrize("caller", ["agent", "background"])
+def test_an_import_from_before_the_removal_does_not_file_the_source_again(service, stored, name, raw, caller):  # noqa: F811
     """Defect: the files wait in a stage while the owner removes the Source, and the import saves them again. Its
     commit holds no record of the original, so only the page names the original's bytes."""
     filer = import_filing.Filer(stored)
@@ -100,13 +102,30 @@ def test_an_import_from_before_the_removal_does_not_file_the_source_again(servic
     removal.remove(stored, removal.Confirmed(
         reference="evermatter://memory/3f6f4e0a-3a39-4f5e-9f3e-5b2f3f0f9c13",
         pages={page: sha(read.owned_bytes(stored, page))}, originals={original: sha(raw)} if kept else {}))
-    drive(filer, second)
+    if caller == "agent":
+        reply = file_as_agent(stored, second)
+        assert "The owner removed this file's content." in reply["summary"]
+        progress = reply["progress"]
+    else:
+        drive(filer, second)
+        progress = import_filing.read_view(stored, second)["progress"]
 
     assert store_rows(stored, pages) == []
-    progress = import_filing.read_view(stored, second)["progress"]
     assert (progress["filed"], progress["failed"]) == (0, 1)
     projector.Projector(stored).run_pass()
     assert [file.name for file in (stored / page).parent.glob("*") if file.name != "index.md"] == []
+
+    fresh = _stage(stored, files={name: raw}, filing=None)
+    assert file_as_agent(stored, fresh)["progress"]["filed"] == 1
+    assert len(store_rows(stored, pages)) == 1
+
+
+def file_as_agent(root, import_id):
+    for _ in range(40):
+        reply = served_call(root, "adoption_studio", action="file", path=f"_Imports/{import_id}")
+        if reply["filing"] != "working":
+            return reply
+    raise AssertionError("filing did not settle")
 
 
 def drive(filer, import_id):

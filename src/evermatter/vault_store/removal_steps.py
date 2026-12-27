@@ -106,12 +106,16 @@ def _delete_exact(root: Path, rel: str, sha256: str) -> None:
 
 def imports(task: Task) -> None:
     """Delete each staged copy of the Source whose import is done. Any other one is on the list of what stays."""
-    kept = {entry["at"] for entry in task.marker.work["stays"] if entry["kind"] == removal_stays.SHARED}
-    going, _ = removal_stays.imports(task.root, task.marker.work["contents"], kept)
+    contents = task.marker.work["contents"]
+    with task.read() as conn:
+        kept = removal.filing(conn, contents)
+    going, _ = removal_stays.imports(task.root, contents, kept)
     for rel, sha256 in going:
         # This thread holds the vault boundary, which a filing holds too, and not the store thread: it can be a long file.
         with projector._holding_boundary(task.root, "source_removal"):
-            if removal_stays.import_done(task.root, removal_stays.stage_of(rel)):
+            with task.read() as conn:
+                shared = removal.filing(conn, (sha256,))
+            if not shared and removal_stays.import_done(task.root, removal_stays.stage_of(rel)):
                 _delete_exact(task.root, rel, sha256)
         if task.stopped():
             raise Unfinished("the service stopped")

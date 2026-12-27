@@ -119,6 +119,26 @@ def test_the_answer_names_no_title_path_or_text(service):
     assert "survey" not in said and "dawn" not in said
 
 
+def test_complete_erasure_counts_kept_copies_without_naming_them(service):
+    """Defect: erasure reported complete with a staged copy and supplied no evidence that one stayed."""
+    _, result, reference, source_hash = capture(service)
+    staged = service / "_Imports" / "Check later" / "staged.md"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(body_of(service, result["source"]["path"]).encode())
+
+    early = erase(service, reference, source_hash)
+    assert early["status"] == "pending" and early["copies_stay"] == {"staged": 1}
+    clean(service)
+    done = erase(service, reference, source_hash)
+    assert done["status"] == "complete" and done["copies_stay"] == {"staged": 1}
+    assert erase(service, reference, source_hash, operation="erase-two") == done
+    assert "_Imports" not in json.dumps(done) and staged.exists()
+
+    staged.unlink()
+    again = erase(service, reference, source_hash)
+    assert again["status"] == "complete" and "copies_stay" not in again
+
+
 def test_another_hash_or_identity_removes_nothing(service):
     _, result, reference, source_hash = capture(service)
     assert refused(service, reference, "0" * 64) == "SOURCE_ERASURE_STALE"

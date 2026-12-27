@@ -60,9 +60,10 @@ def unavailable(root: Path) -> OpError | None:
     elif not mode.store_mode_for_reads(root):
         reason = "this vault keeps its pages in files, and only a vault in store mode can do it"
         hint = "Delete the Source in the ordinary way, or move the vault to store mode first."
-    elif (base := write_intake_settle._service_base()) is None or (  # noqa: SLF001 - the page's one address
-        (owner := remote_owner_binding()) is None or owner.issuer != base or artifact_recovery.signing_root() is None
-    ):
+    elif (base := write_intake_settle._service_base()) is None:  # noqa: SLF001 - the page's one address
+        reason = "this service has no web address for its confirmation page"
+        hint = "Set up the service's web address and owner sign-in, then try again."
+    elif (owner := remote_owner_binding()) is None or owner.issuer != base or artifact_recovery.signing_root() is None:
         reason = "the owner sign-in that confirms it is missing"
         hint = "Set up the owner's sign-in of this service. Without it, nothing can confirm a removal."
     else:
@@ -134,7 +135,7 @@ def _stays(
     """What the plan and the page say of each thing that will stay, from the list that the commit writes."""
     now = time.time()
     view = removal_stays.View(
-        root, conn, survey.where, now, now, opened, frozenset() if opened is None else removal_stays.closed_now(root),
+        root, conn, survey.where, now, None, opened, frozenset() if opened is None else removal_stays.closed_now(root),
         names={sha256: path for path, sha256 in survey.files if opened is None or opened(path)},
         going=frozenset((*survey.identities, *found.confirmed.originals)),
     )
@@ -163,7 +164,8 @@ def _plan(
             originals={path: value for path, value in confirmed.originals.items() if opened(path)},
             rewrites=tuple(put for put in confirmed.rewrites if opened(put.rel)),
         )
-    citing = [path for path in _citing(conn, found.confirmed) if opened is None or opened(path)]
+    citing = sorted(path for path, targets in _citing(conn, found.confirmed).items()
+                    if opened is None or (opened(path) and any(map(opened, targets))))
     pages = [found.page, *sorted({*confirmed.pages, *confirmed.parts} - {found.page})]
     return {
         "pages_that_go": ("Pages that go", pages),
@@ -177,13 +179,19 @@ def _plan(
     }
 
 
-def _citing(conn: Connection, confirmed: removal.Confirmed) -> list[str]:
-    """The pages that stay and link to a page that goes, or have a relationship to one."""
+def _citing(conn: Connection, confirmed: removal.Confirmed) -> dict[str, set[str]]:
+    """The pages that stay and the pages that each of them cites or relates to."""
     from . import vault
 
     going = {*confirmed.pages, *confirmed.parts}
-    linking = {link.path for links in vault.store_inbound_wikilinks(conn, going).values() for link in links}
-    return sorted({*linking, *removal.related_pages(conn, going)} - going)
+    citing: dict[str, set[str]] = {}
+    for target, links in vault.store_inbound_wikilinks(conn, going).items():
+        for link in links:
+            if link.path not in going:
+                citing.setdefault(link.path, set()).add(target)
+    for path, target in removal.related_page_pairs(conn, going):
+        citing.setdefault(path, set()).add(target)
+    return citing
 
 
 # ------------------------------------------------------------------------------------------------------------- the page
@@ -264,7 +272,7 @@ def _review(root: Path, reference: str) -> Review:
 def _remove(root: Path, reference: str, found: removal_set.SourceSet) -> dict[str, Any]:
     with removal.reader(root) as conn:
         assert conn is not None
-        citing = _identities(conn, _citing(conn, found.confirmed))
+        citing = _citation_receipt(conn, _citing(conn, found.confirmed))
 
     def reread(tx: Connection) -> removal.Confirmed:
         try:
@@ -337,7 +345,13 @@ def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
     left = [place for place in places if place.state != REMOVED]
     with removal.reader(root) as conn:
         assert conn is not None
-        identities = marker.work.get("citing", ())
+        identities = [
+            item[0] if isinstance(item, list) else item
+            for item in marker.work.get("citing", ())
+            if opened is None or (
+                isinstance(item, list) and removal_stays.seen(marker.work["where"], item[1], closed)
+            )
+        ]
         citing = [path for path in _paths(conn, identities) if opened is None or opened(path)]
         # Nothing tells where a page without a reference is, so its count could be that of a closed folder.
         cited_by = {**bounded(citing), "without_a_reference": identities.count("") if opened is None else None}
@@ -370,16 +384,16 @@ def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
 def _first_sentence(left: list[Place], *, everywhere: bool) -> str:
     """The sentence that the agent can repeat. It names each place that still holds the Source, or that nobody could
     check. Without ``everywhere``, the reply leaves closed folders out, so it cannot speak for them."""
+    subject = "The Source" if everywhere else "Outside the folders that the access file closes, the Source"
     if not left:
-        return "The Source is removed." if everywhere else (
-            "Outside the folders that the access file closes, the Source is removed.")
+        return f"{subject} is removed."
     by_end: dict[str, list[str]] = {}
     for place in left:
         by_end.setdefault(_end(place), []).append(place.label)
     named = "; ".join(f"{', '.join(labels)} ({end})" for end, labels in by_end.items())
     if all(place.kept for place in left):
-        return f"The Source is removed from Evermatter, but these places keep some of it or can still hold a copy: {named}."
-    return f"The Source is gone from reading and search, but these places still hold it or could not be checked: {named}."
+        return f"{subject} is removed from Evermatter, but these places keep some of it or can still hold a copy: {named}."
+    return f"{subject} is gone from reading and search, but these places still hold it or could not be checked: {named}."
 
 
 def _end(place: Place) -> str:
@@ -476,12 +490,12 @@ def _marker(root: Path, reference: str) -> removal.Marker:
     return marker
 
 
-def _identities(conn: Connection, paths: list[str]) -> tuple[str, ...]:
-    """The memory ids of ``paths``, because the removal's record keeps no readable path. A page without one is "", so
-    that the reply still counts it."""
-    return tuple(identity or "" for (identity,) in conn.execute(
-        "SELECT i.exomem_id FROM json_each(?) AS p "  # noqa: S608 - a trusted source name
-        f"LEFT JOIN {trusted_views.source(conn, 'identities')} AS i ON i.path = p.value", (json.dumps(paths),),
+def _citation_receipt(conn: Connection, citing: dict[str, set[str]]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Keep the citing page's ID and each target's path digest, without keeping any readable path."""
+    return tuple((identity or "", tuple(sorted(map(removal.path_digest, citing[path]))))
+                 for path, identity in conn.execute(
+        "SELECT p.value, i.exomem_id FROM json_each(?) AS p "  # noqa: S608 - a trusted source name
+        f"LEFT JOIN {trusted_views.source(conn, 'identities')} AS i ON i.path = p.value", (json.dumps(sorted(citing)),),
     ))
 
 

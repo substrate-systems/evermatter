@@ -19,7 +19,8 @@ from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_removal import sha
 from test_vault_store_served import service, worker_writes  # noqa: F401
 
-from evermatter import media_bindings, media_jobs, media_store
+from evermatter import media_bindings, media_jobs, media_store, originals
+from evermatter import vault as vault_module
 from evermatter.vault_store import (
     importer,
     projector,
@@ -119,6 +120,48 @@ def test_a_copy_stays_while_another_source_lists_it(copied):
     remove(copied.root, TWIN)
     assert finish(copied.root).state == removal.REMOVED
     assert _objects(copied.first) == _objects(copied.mirror) == []
+
+
+@pytest.mark.parametrize("condition", ["away", "without_delete"])
+def test_the_first_removal_keeps_its_shared_replica_until_absence_is_proved(copied, tmp_path, monkeypatch, condition):
+    """Defect: the first removal forgets its shared replica when the last filing goes but the replica remains."""
+    copied.file(TWIN)
+    _replicate_all(copied.root)
+    fields = vault_module.parse_frontmatter(read.owned_bytes(copied.root, f"{PICTURE}.md").decode())[0]
+    replica = originals.stored_reference(fields["stored_object"])
+    assert replica is not None
+    with removal.reader(copied.root) as conn:
+        survey = removal_stays.survey(copied.root, conn, removal.Confirmed(
+            reference=None, pages={f"{PICTURE}.md": sha(read.owned_bytes(copied.root, f"{PICTURE}.md"))},
+            originals={PICTURE: sha(BYTES)}))
+    assert any([replica.store, replica.object, sha(BYTES)] in entry.get("copies", ()) for entry in survey.store)
+
+    remove(copied.root, PICTURE)
+    assert finish(copied.root).state == removal.REMOVED
+    away = tmp_path / "unplugged"
+    if condition == "away":
+        copied.first.rename(away)
+    else:
+        monkeypatch.delattr(media_store.FilesystemStore, "delete")
+    remove(copied.root, TWIN)
+
+    def first_removal():
+        with removal.reader(copied.root) as conn:
+            return removal.markers(conn)[0]
+
+    label = f"the copy in the media store {replica.store}"
+    assert label in {place.label for place in replicas_left(copied.root, first_removal())}
+    last = finish(copied.root)
+    assert label in {place.label for place in replicas_left(copied.root, first_removal())}
+    assert label in {place.label for place in replicas_left(copied.root, last)}
+    if condition == "away":
+        assert _objects(away)
+        away.rename(copied.first)
+        assert finish(copied.root).state == removal.REMOVED
+        assert label not in {place.label for place in replicas_left(copied.root, first_removal())}
+        assert _objects(copied.first) == []
+    else:
+        assert _objects(copied.first)
 
 
 def test_a_store_that_is_away_holds_up_nothing_else_and_gets_its_turn(copied, tmp_path):

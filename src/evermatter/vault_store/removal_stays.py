@@ -77,6 +77,8 @@ class Survey:
     files: tuple[tuple[str, str], ...]
     #: The memory id of each page of the set, by its path.
     identities: Mapping[str, str | None]
+    #: The store, object and digest of each replica named by the set.
+    replicas: tuple[tuple[str, str, str], ...]
     #: The folders that each page and file lay in (``seen``).
     where: Mapping[str, Any]
 
@@ -105,7 +107,23 @@ class View:
 
 def look(view: View, entries: Iterable[Entry]) -> list[Place]:
     """Each entry that still keeps something, as a place of the reply. One that a closed folder hides is left out."""
-    return [place for entry in entries if (place := _CHECKS[entry["kind"]](view, entry)) is not None]
+    return [place for _, place in checked(view, entries)]
+
+
+def checked(view: View, entries: Iterable[Entry]) -> Iterator[tuple[str, Place]]:
+    """The visible places and their kinds, for both removal and service erasure."""
+    for entry in entries:
+        kind = entry["kind"]
+        if (place := _CHECKS[kind](view, entry)) is not None:
+            yield kind, place
+        if kind == SHARED and entry.get("copies") and view.sees(entry["at"]) and not _keepers(view, entry["at"]):
+            # A filing can lose its binding outside removal. Until a worker checks the versions, they still count.
+            from . import removal_replicas
+
+            for copy in entry.get("copies", ()):
+                replica = removal_replicas.stay(copy, removal_replicas.WAITING)
+                if (place := _replica(view, replica)) is not None:
+                    yield REPLICA, place
 
 
 # ------------------------------------------------------------------------------------------------------- the list
@@ -116,10 +134,10 @@ def survey(root: Path, conn: Connection, confirmed: Confirmed) -> Survey:
     from .. import originals, write_intake_removal
     from . import removal_replicas
 
-    copies: list[list[str]] = []
+    copies: dict[tuple[str, str, str], None] = {}
     files = dict.fromkeys(confirmed.originals.items())
     identities: dict[str, str | None] = {rel: identity for rel, (_, identity) in confirmed.parts.items()}
-    contents: dict[str, int | None] = {}
+    contents: dict[str, int | None] = {sha256: None for sha256, _ in confirmed.parts.values()}
     #: What leads to each page and file: the digests of its names and of its content.
     about = {rel: {sha256, *removal.names_of(rel, identity)} for rel, (sha256, identity) in confirmed.parts.items()}
     for rel, body, fields, written, size in conn.execute(
@@ -140,7 +158,7 @@ def survey(root: Path, conn: Connection, confirmed: Confirmed) -> Survey:
         if (original := originals.binary_binding(fields)) is not None:
             own[original.sha256] = original.size
             files[original.path, original.sha256] = None
-        copies += removal_replicas.copies_named(fields, confirmed.originals)
+        copies.update(dict.fromkeys(removal_replicas.copies_named(fields, confirmed.originals)))
         contents.update((value, known) for value, known in own.items() if contents.get(value) is None)
         identities[rel] = memory_refs.read_identity(fields).id
         about[rel] = {*own, *removal.names_of(rel, identities[rel])}
@@ -157,20 +175,22 @@ def survey(root: Path, conn: Connection, confirmed: Confirmed) -> Survey:
         for value in digests:
             of.setdefault(value, []).append(len(folders))
         folders.append(sorted(removal.digest(place) for place in access.places_above(root, rel)))
-    store = tuple(in_store(conn, files, identities, going={*identities, *confirmed.originals}))
+    removing = {*identities, *confirmed.originals}
+    store = tuple(in_store(conn, files, identities, going=removing, replicas=copies))
     kept = {entry["at"] for entry in store if entry["kind"] == SHARED}
-    going, _ = imports(root, contents, kept)
-    disk = (*on_disk(root, contents, kept, time.time()),
+    staged_kept = {value for value, paths in removal.filing(conn, contents).items()
+                   if any(path not in removing for path in paths)}
+    going, staged_copies = imports(root, contents, staged_kept)
+    disk = (*staged_copies, *kept_copies(root, time.time()),
             *removal_replicas.staying(root, [copy for copy in copies if copy[2] not in kept]))
-    return Survey(store, disk, tuple(rel for rel, _ in going), contents, tuple(files), identities,
+    return Survey(store, disk, tuple(rel for rel, _ in going), contents, tuple(files), identities, tuple(copies),
                   {"folders": folders, "of": of})
 
 
-def on_disk(root: Path, contents: Mapping[str, int | None], kept: Collection[str], now: float) -> Iterator[Entry]:
-    """The staged copies that stay, the copies on this machine, and the vault's backups when there can be one."""
+def kept_copies(root: Path, now: float) -> Iterator[Entry]:
+    """The copies that this service cannot delete, and its backups when there can be one."""
     from .. import vault_backup
 
-    yield from imports(root, contents, kept)[1]
     for key in _copies(root, now, None):
         yield {"kind": COPY, "at": key}
     if vault_backup.may_exist(Path(root).resolve()):
@@ -178,11 +198,12 @@ def on_disk(root: Path, contents: Mapping[str, int | None], kept: Collection[str
 
 
 def imports(
-    root: Path, contents: Mapping[str, int | None], kept: Collection[str]
+    root: Path, contents: Mapping[str, int | None], kept: Collection[str], *, finished_cleaning: bool = False,
 ) -> tuple[list[tuple[str, str]], list[Entry]]:
     """The staged copies that go with the Source, with their digests, and an entry for each folder in which one stays.
 
     A copy goes once its import is done, unless ``kept`` names it as an original that another Source keeps.
+    At the last check, any copy that is still there stays on the list.
     """
     going, staying = [], {}
     done: dict[str, bool] = {}
@@ -190,7 +211,7 @@ def imports(
         folder = stage_of(rel)
         if folder not in done:
             done[folder] = import_done(root, folder)
-        if done[folder] and value not in kept:
+        if done[folder] and value not in kept and not finished_cleaning:
             going.append((rel, value))
         else:
             staying.setdefault(folder, {})[value] = contents[value]
@@ -199,24 +220,25 @@ def imports(
 
 def in_store(
     conn: Connection, files: Iterable[tuple[str, str]], identities: Mapping[str, str | None], *,
-    going: Iterable[str] = (),
+    going: Iterable[str] = (), replicas: Iterable[tuple[str, str, str]] = (),
 ) -> Iterator[Entry]:
     """The originals among ``files`` that a page outside ``going`` files too, and the Records rows that cite one of the
     pages. ``identities`` are the memory ids of these pages, whose rows the commit has deleted already."""
-    yield from shared(conn, (sha256 for _, sha256 in files), going=going)
+    yield from shared(conn, (sha256 for _, sha256 in files), going=going, replicas=replicas)
     for collection, rows in _citing_rows(conn, identities).items():
         yield {"kind": RECORDS, "at": collection, "rows": {name: sorted(ids) for name, ids in rows.items()}}
 
 
-def shared(conn: Connection, digests: Iterable[str], *, going: Iterable[str] = ()) -> Iterator[Entry]:
-    """An entry for each original that a page outside ``going`` files, with the memory ids of those pages."""
+def shared(conn: Connection, digests: Iterable[str], *, going: Iterable[str] = (),
+           replicas: Iterable[tuple[str, str, str]] = ()) -> Iterator[Entry]:
+    """An entry for each original that another Source files, including its replicas."""
     out = set(going)
+    copies: dict[str, list[list[str]]] = {}
+    for store, name, value in replicas:
+        copies.setdefault(value, []).append([store, name, value])
     for value, paths in removal.filing(conn, digests).items():
-        if keepers := [path for path in paths if path not in out]:
-            yield {"kind": SHARED, "at": value, "by": [identity for (identity,) in conn.execute(
-                f"SELECT exomem_id FROM {trusted_views.source(conn, 'identities')} "  # noqa: S608 - a trusted name
-                "WHERE path IN (SELECT value FROM json_each(?)) AND exomem_id IS NOT NULL", (json.dumps(keepers),),
-            )]}
+        if any(path not in out for path in paths):
+            yield {"kind": SHARED, "at": value, "copies": copies.get(value, [])}
 
 
 def _citing_rows(conn: Connection, identities: Mapping[str, str | None]) -> dict[str, dict[str, set[int]]]:
@@ -226,6 +248,7 @@ def _citing_rows(conn: Connection, identities: Mapping[str, str | None]) -> dict
     from ..kbdir import managed_relative
 
     names: dict[str, str] = {}
+    links: dict[str, str] = {}
     for rel, identity in identities.items():
         page = removal.path_digest(rel)
         names.update((form, page) for path in (rel, managed_relative(rel)) for form in (path, path.removesuffix(".md")))
@@ -233,7 +256,8 @@ def _citing_rows(conn: Connection, identities: Mapping[str, str | None]) -> dict
             reference = memory_refs.memory_ref(identity)
             match = reference_index.link_match(reference)
             assert match is not None
-            names |= {context_refs.stored(reference): page, context_refs.emitted(reference): page, match: page}
+            names |= {context_refs.stored(reference): page, context_refs.emitted(reference): page}
+            links[match] = page
     wanted = json.dumps(sorted(names))
     cited = conn.execute(
         "SELECT row_id, canonical_ref FROM version_source_bindings WHERE canonical_ref IN (SELECT value FROM json_each(?1)) "
@@ -242,8 +266,10 @@ def _citing_rows(conn: Connection, identities: Mapping[str, str | None]) -> dict
         "FROM item_sources) WHERE name IN (SELECT value FROM json_each(?1)) "
         "UNION SELECT r.row_id, r.match FROM item_references r JOIN item_reference_state s "
         "ON s.collection_id = r.collection_id AND s.field_path = r.field_path AND s.target_id = ?2 "
-        "WHERE r.match IN (SELECT value FROM json_each(?1))", (wanted, structured_collections.LINK_TARGET),
+        "WHERE r.match IN (SELECT value FROM json_each(?3))",
+        (wanted, structured_collections.LINK_TARGET, json.dumps(sorted(links))),
     ).fetchall()
+    names.update(links)
     of = dict(conn.execute("SELECT row_id, collection_id FROM item_rows WHERE row_id IN (SELECT value FROM json_each(?))",
                            (json.dumps(sorted({row for row, _ in cited})),)))
     found: dict[str, dict[str, set[int]]] = {}
@@ -253,13 +279,8 @@ def _citing_rows(conn: Connection, identities: Mapping[str, str | None]) -> dict
     return found
 
 
-def settled(view: View, held: Iterable[Entry], found: Iterable[Entry]) -> list[Entry]:
-    """The list once the text is cleaned out: each entry that still keeps something, and what a last look found."""
-    kept = {_key(entry): entry for entry in held if look(view, (entry,))}
-    return list((kept | {_key(entry): entry for entry in found}).values())
-
-
-def _key(entry: Entry) -> tuple[str, str]:
+def key(entry: Entry) -> tuple[str, str]:
+    """The identity of a place on the list, independent of the last check's result."""
     return entry["kind"], json.dumps(entry["at"])
 
 
@@ -284,13 +305,11 @@ def seen(where: Mapping[str, Any], digests: Iterable[str], closed: frozenset[str
 
 
 def _shared(view: View, entry: Entry) -> Place | None:
-    """Another Source's original. The bytes are looked for too, because a page can go and leave them."""
+    """Another Source's original, or the bytes left on this machine after that Source goes."""
     value = entry["at"]
-    # The pages that kept it at the commit answer by their ids. Any other page needs a look at the whole store.
-    filing = removal.filing(view.conn, (value,), by=entry["by"]) or removal.filing(view.conn, (value,))
-    keepers = [path for path in filing.get(value, ()) if path not in view.going]
-    if not view.sees(value) or not (keepers or _has_bytes(view.root, value)):
+    if not view.sees(value):
         return None
+    keepers = _keepers(view, value)
     if keepers and view.opened is not None and not (keepers := [path for path in keepers if view.opened(path)]):
         return None
     if value in view.names:
@@ -298,9 +317,16 @@ def _shared(view: View, entry: Entry) -> Place | None:
     else:
         label = "a file of the Source"
     if not keepers:
-        return Place(label, REMAINING, "no page files it now, but its bytes are still in the vault", kept=True)
-    return Place(f"{label}, which {keepers[0]} also keeps", REMAINING, "another Source keeps the same file",
-                 "remove that Source too", kept=True)
+        return (Place(label, REMAINING, "no page files it now, but its bytes are still in the vault", kept=True)
+                if _has_bytes(view.root, value) else None)
+    label = f"{label}, which {keepers[0]} also keeps"
+    if stores := sorted({store for store, _, _ in entry.get("copies", ())}):
+        label = f"{label}, with replicas in {', '.join(stores)}"
+    return Place(label, REMAINING, "another Source keeps the same file", "remove that Source too", kept=True)
+
+
+def _keepers(view: View, value: str) -> list[str]:
+    return [path for path in removal.filing(view.conn, (value,)).get(value, ()) if path not in view.going]
 
 
 def _has_bytes(root: Path, value: str) -> bool:
@@ -316,13 +342,31 @@ def _has_bytes(root: Path, value: str) -> bool:
 
 
 def _staged(view: View, entry: Entry) -> Place | None:
-    """The copies that wait in the folder of an import."""
+    """A staged copy that belongs to the owner, waits for filing, or shares its original."""
     folder = entry["at"]
-    if not any(view.sees(value) and (view.opened is None or view.opened(rel))
-               for rel, value in staged(view.root, entry["files"], folder)):
+    label = f"the import folder {folder}"
+    if view.opened is not None and not view.opened(folder):
         return None
-    return Place(f"the import folder {folder}", REMAINING, "it holds a copy of the Source that waits for an import",
-                 "finish that import, or delete the copy there", kept=True)
+    try:
+        digests = {value for rel, value in staged(view.root, entry["files"], folder)
+                   if view.sees(value) and (view.opened is None or view.opened(rel))}
+    except OSError:
+        if not any(view.sees(value) for value in entry["files"]):
+            return None
+        return Place(label, UNKNOWN, "Evermatter could not read the folder", kept=True)
+    if not digests:
+        return None
+    registered, done = _import_status(view.root, folder)
+    if done:
+        other = next((path for paths in removal.filing(view.conn, digests).values() for path in paths
+                      if path not in view.going and (view.opened is None or view.opened(path))), None)
+        reason = "it still holds a staged copy" if other is None else f"another Source, {other}, uses the same original"
+        return Place(label, REMAINING, reason, "delete the staged copy there", kept=True)
+    if registered:
+        return Place(label, REMAINING, "it holds a copy of the Source that waits for an import",
+                     "finish that import, or delete the copy there", kept=True)
+    return Place(label, REMAINING, "it holds a copy in a folder that belongs to you",
+                 "delete the staged copy there", kept=True)
 
 
 def staged(root: Path, contents: Mapping[str, int | None], folder: str | None = None) -> Iterator[tuple[str, str]]:
@@ -330,12 +374,19 @@ def staged(root: Path, contents: Mapping[str, int | None], folder: str | None = 
     digest. A file of the right size that cannot be read counts as a copy."""
     from ..import_stage import STAGE_DIR
 
-    for directory, folders, names in os.walk(Path(root) / (folder or STAGE_DIR)):
+    def unreadable(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    for directory, folders, names in os.walk(Path(root) / (folder or STAGE_DIR), onerror=unreadable):
         folders[:] = [] if folder == STAGE_DIR else sorted(folders)
         for name in sorted(names):
             path = Path(directory) / name
             try:
                 info = path.lstat()
+            except FileNotFoundError:
+                continue
+            try:
                 sized = [value for value, size in contents.items() if size is None or size == info.st_size]
                 if not sized or not stat.S_ISREG(info.st_mode):
                     continue
@@ -344,7 +395,9 @@ def staged(root: Path, contents: Mapping[str, int | None], folder: str | None = 
             except FileNotFoundError:
                 continue
             except OSError:
-                value = sized[0]
+                for value in sized:
+                    yield path.relative_to(root).as_posix(), value
+                continue
             if value in sized:
                 yield path.relative_to(root).as_posix(), value
 
@@ -358,13 +411,23 @@ def stage_of(rel: str) -> str:
 def import_done(root: Path, folder: str) -> bool:
     """Whether every file of the import in ``folder`` was filed. An import that nobody filed yet still needs its files,
     and a folder that no import made is the owner's."""
-    from .. import adoption_run, vault
+    return _import_status(root, folder)[1]
 
+
+def _import_status(root: Path, folder: str) -> tuple[bool, bool]:
+    """Whether an import owns the folder and whether it filed everything."""
+    from .. import adoption_run, import_filing, import_stage, vault
+
+    import_id = PurePosixPath(folder).name
+    if not vault.is_import_id(import_id):
+        return False, False
+    registered = (import_stage.read_receipt(root, import_id) is not None
+                  or import_filing.read_record(root, import_id) is not None)
     try:
-        return vault.is_import_id(PurePosixPath(folder).name) and adoption_run.filing_done(
-            root, folder, adoption_run.AdoptionRunStore(root).runs_at(folder))
+        runs = adoption_run.AdoptionRunStore(root).runs_at(folder)
+        return registered or bool(runs), adoption_run.filing_done(root, folder, runs)
     except adoption_run.AdoptionRunError:
-        return False
+        return registered, False
 
 
 def _records(view: View, entry: Entry) -> Place | None:
@@ -466,10 +529,14 @@ def _older(path: Path, moment: float) -> bool:
 
 
 def _replica(view: View, entry: Entry) -> Place | None:
-    """A copy in a media store without a delete. Nothing here can read whether it is still there."""
+    """A copy whose absence the worker could not prove."""
+    from . import removal_replicas
+
     if not view.sees(entry["of"]):
         return None
     store, name = entry["at"]
+    if entry["why"] == removal_replicas.WAITING:
+        return Place(f"the copy in the media store {store}", REMAINING, entry["why"])
     return Place(f"the copy in the media store {store}", REMAINING, entry["why"], f"delete the object {name} there",
                  kept=True)
 

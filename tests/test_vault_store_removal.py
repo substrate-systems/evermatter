@@ -290,6 +290,24 @@ def test_a_file_that_returns_is_reported_and_not_adopted(source, writer, importi
     assert (source / rel).read_bytes() == raw
 
 
+def test_an_outside_note_that_only_cites_a_removed_source_is_adopted(source, writer, importing):  # noqa: F811
+    """Defect: treating a mentioned Source reference as the note's own identity blocks an unrelated note."""
+    project(source, writer)
+    removal.remove(source, confirmed())
+    project(source, writer)
+    rel = "Knowledge Base/Notes/Independent observation.md"
+    raw = (f"---\ntitle: Independent observation\ntype: note\n---\n"
+           f"# Independent observation\n\nSee evermatter://memory/{ID}.\n").encode()
+    on_disk(source, rel, raw)
+
+    report = importing.sweep()
+    derivation.drain(source.resolve(), writer)
+
+    assert rel in report.imported and rel not in report.returned
+    assert store_rows(source, "SELECT body FROM store_pages WHERE path = ?", rel) == [(raw,)]
+    assert indexed(source, rel) == [(rel,)]
+
+
 def test_the_owner_deletes_a_returned_file_only_as_it_was_shown(source, writer, importing):  # noqa: F811
     """Defect: the choice deletes a file that the person changed after it was shown, or any file that a caller names."""
     project(source, writer)

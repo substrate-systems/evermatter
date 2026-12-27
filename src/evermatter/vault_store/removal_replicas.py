@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
+from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any
 
 from .. import held_fs, originals
@@ -32,14 +33,18 @@ PROBE_SECONDS = 2.0
 NO_DELETE = "Evermatter cannot delete in this store"
 COLLECTED = "the store deletes it once no backup names it"
 GIVEN_UP = "the owner gave this store up"
+WAITING = "Evermatter has yet to confirm that the store deleted it"
+_SHARED = "another filing lists the object"
 
 
-def copies_named(fields: dict[str, Any], confirmed: dict[str, str]) -> list[list[str]]:
+def copies_named(fields: dict[str, Any], confirmed: Mapping[str, str]) -> list[tuple[str, str, str]]:
     """The copies that a removed page lists for an original of the confirmed set, as the marker keeps them."""
     digest = confirmed.get(originals.bound_path(fields) or "")
+    if digest is None and (original := originals.binary_binding(fields)) is not None:
+        digest = original.sha256
     if digest is None:
         return []
-    return [[copy.store, copy.object, digest] for copy in _listed(fields)]
+    return [(copy.store, copy.object, digest) for copy in _listed(fields)]
 
 
 def _listed(fields: dict[str, Any]) -> tuple[originals.StoredObject, ...]:
@@ -47,7 +52,7 @@ def _listed(fields: dict[str, Any]) -> tuple[originals.StoredObject, ...]:
     return ((first,) if first else ()) + originals.replica_references(fields.get(originals.REPLICAS))
 
 
-def staying(root: Path, copies: Iterable[list[str]]) -> Iterator[removal_stays.Entry]:
+def staying(root: Path, copies: Iterable[tuple[str, str, str]]) -> Iterator[removal_stays.Entry]:
     """An entry for each of these copies that is in a store without a delete. A store that is away can have one."""
     from .. import media_store
 
@@ -55,9 +60,9 @@ def staying(root: Path, copies: Iterable[list[str]]) -> Iterator[removal_stays.E
         try:
             why = _no_delete(root, copy[0], media_store.store_for(root, copy[0]))
         except media_store.MediaStoreError:
-            continue
+            why = WAITING
         if why is not None:
-            yield _stays(copy, why)
+            yield stay(copy, why)
 
 
 def _no_delete(root: Path, store: str, backend: object) -> str | None:
@@ -80,17 +85,15 @@ def replicas(task: Task) -> None:
     away: dict[str, None] = {}
     for copy in list(task.marker.work["versions"]):
         store, name, digest = copy
-        if store in away:
-            continue
-        if media_store.store_reachable(task.root, store, time.monotonic() + PROBE_SECONDS) is False:
-            away[store] = None
-            continue
+        reachable = store not in away and media_store.store_reachable(
+            task.root, store, time.monotonic() + PROBE_SECONDS) is not False
         try:
-            kept = _delete(task, store, name, digest)
+            kept = _delete(task, store, name, digest, reachable=reachable)
         except (media_store.MediaStoreError, held_fs.HeldFsError, OSError):
+            kept = WAITING
+        if kept == WAITING:
             away[store] = None
-        else:
-            task.update(lambda work, copy=copy, kept=kept: _settled(work, copy, kept))
+        _settled(task, copy, kept)
         if task.stopped():
             raise Unfinished("the service stopped")
     if away:
@@ -150,7 +153,7 @@ def _settle(task: Task, writer: CollectionWriter) -> None:
         task.update_in(tx, settled)
 
 
-def _delete(task: Task, store: str, name: str, digest: str) -> str | None:
+def _delete(task: Task, store: str, name: str, digest: str, *, reachable: bool) -> str | None:
     """Delete one copy that no other original shares, and return why it stays when it does.
 
     The vault boundary, which a publication also takes, is held from that read until the copy is gone. This thread holds
@@ -161,11 +164,13 @@ def _delete(task: Task, store: str, name: str, digest: str) -> str | None:
     with projector._holding_boundary(task.root, "source_removal"):
         ledger = _ledger(task.root)
         if _shared(task, ledger, store, name, digest):
-            return None
+            return _SHARED
         backend = media_store.store_for(task.root, store)
+        why = _no_delete(task.root, store, backend)
+        if not reachable and why != NO_DELETE:
+            return WAITING
         if ledger is not None:
             _forget_damage(ledger, store, name)
-        why = _no_delete(task.root, store, backend)
         if why is None:
             backend.delete(name)
         elif why == COLLECTED:
@@ -200,15 +205,87 @@ def _shared(task: Task, ledger: MediaJobStore | None, store: str, name: str, dig
     return False
 
 
-def _settled(work: dict[str, Any], copy: list[str], kept: str | None) -> None:
-    work["versions"] = [other for other in work["versions"] if other != copy]
-    work["stays"] = [entry for entry in work["stays"] if entry["at"] != copy[:2]]
-    if kept is not None:
-        work["stays"].append(_stays(copy, kept))
+def _settled(task: Task, copy: list[str], kept: str | None) -> None:
+    def write(writer: CollectionWriter) -> None:
+        with writer.handle.transaction(collection_free=True) as tx:
+            def own(work: dict[str, Any]) -> None:
+                # The owner may have given up the store while the check was running.
+                if copy not in work["versions"]:
+                    if kept is None:
+                        _set_copy(work, copy, kept)
+                    return
+                if kept != WAITING:
+                    work["versions"].remove(copy)
+                _set_copy(work, copy, kept, own=True)
+
+            task.update_in(tx, own)
+            for marker_id, work in _tracking(tx, (copy[2],), except_id=task.marker.id):
+                if _set_copy(work, copy, kept):
+                    _write_work(tx, marker_id, work)
+
+    task.store(write)
 
 
-def _stays(copy: list[str], why: str) -> removal_stays.Entry:
-    return {"kind": removal_stays.REPLICA, "at": copy[:2], "of": copy[2], "why": why}
+def _set_copy(work: dict[str, Any], copy: list[str], why: str | None, *, own: bool = False) -> bool:
+    """Apply one version's proof wherever the list covers it, whether shared or on its own."""
+    entries = work["stays"]
+    shared = next((entry for entry in entries if entry["kind"] == removal_stays.SHARED and entry["at"] == copy[2]), None)
+    replica = next((entry for entry in entries if entry["kind"] == removal_stays.REPLICA and entry["at"] == copy[:2]), None)
+    named = shared is not None and copy in shared.get("copies", ())
+    if not (own or named or replica):
+        return False
+    if replica is not None:
+        entries.remove(replica)
+    if why == _SHARED:
+        if shared is None:
+            entries.append({"kind": removal_stays.SHARED, "at": copy[2], "copies": [copy]})
+        elif not named:
+            shared.setdefault("copies", []).append(copy)
+    else:
+        if named:
+            shared["copies"].remove(copy)
+        if why is not None:
+            # A failed check cannot replace a known reason that the copy stays.
+            entries.append(replica if why == WAITING and replica is not None else stay(copy, why))
+    return True
+
+
+def stay(copy: Iterable[str], why: str) -> removal_stays.Entry:
+    store, name, digest = copy
+    return {"kind": removal_stays.REPLICA, "at": [store, name], "of": digest, "why": why}
+
+
+def _tracking(tx: Connection, digests: Iterable[str], *, except_id: int = 0) -> list[tuple[int, dict[str, Any]]]:
+    """Read only removal markers that track one of these originals or replica versions."""
+    return [(marker_id, json.loads(work)) for marker_id, work in tx.execute(
+        f"SELECT id, work FROM {removal.MARKERS} WHERE id <> ? AND EXISTS ("  # noqa: S608 - a fixed name
+        "SELECT 1 FROM json_each(work, '$.stays') s WHERE coalesce(s.value->>'of', s.value->>'at') "
+        "IN (SELECT value FROM json_each(?)))", (except_id, json.dumps(sorted(set(digests)))),
+    )]
+
+
+def _write_work(tx: Connection, marker_id: int, work: dict[str, Any]) -> None:
+    tx.execute(f"UPDATE {removal.MARKERS} SET work = ? WHERE id = ?",  # noqa: S608 - a fixed name
+               (json.dumps(work, separators=(",", ":")), marker_id))
+
+
+def last_filing(tx: Connection, digests: Iterable[str]) -> list[list[str]]:
+    """Carry earlier shared versions into the removal of their last filing in the same commit."""
+    unbound = set(digests)
+    unbound.difference_update(removal.filing(tx, unbound))
+    if not unbound:
+        return []
+    copies = {}
+    for marker_id, work in _tracking(tx, unbound):
+        shared = [copy for entry in work["stays"]
+                  if entry["kind"] == removal_stays.SHARED and entry["at"] in unbound
+                  for copy in entry.get("copies", ())]
+        for copy in shared:
+            _set_copy(work, copy, WAITING)
+            copies[tuple(copy)] = copy
+        if shared:
+            _write_work(tx, marker_id, work)
+    return list(copies.values())
 
 
 def _forget_damage(ledger: MediaJobStore, store: str, name: str) -> None:
@@ -231,9 +308,6 @@ def stores_away(marker: Marker) -> list[str]:
 def give_up(task: Task, store: str) -> None:
     """The owner says that ``store`` never comes back: its copies count as kept, with no end date."""
 
-    def change(work: dict[str, Any]) -> None:
-        lost = [copy for copy in work["versions"] if copy[0] == store]
-        work["versions"] = [copy for copy in work["versions"] if copy[0] != store]
-        work["stays"].extend(_stays(copy, GIVEN_UP) for copy in lost)
-
-    task.update(change)
+    for copy in task.marker.work["versions"]:
+        if copy[0] == store:
+            _settled(task, copy, GIVEN_UP)

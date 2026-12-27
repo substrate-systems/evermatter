@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_import_filing import _stage
+from test_maintenance_jobs import _as_caller
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_recurring_outcomes import INCIDENTS_PATH, incident_manifest
 from test_source_removal import (  # noqa: F401
@@ -27,6 +28,7 @@ from test_source_removal import (  # noqa: F401
     FILM_ID,
     IDS,
     ORIGINAL,
+    PART,
     REVIEW,
     SOURCES,
     VTT,
@@ -49,7 +51,7 @@ from test_write_intake_confirmation import browser  # noqa: F401
 from evermatter import access, state_paths, vault_backup
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
-from evermatter.governance import raw_protection
+from evermatter.governance import principal, raw_protection
 from evermatter.vault_store import (
     importer,
     projector,
@@ -69,7 +71,6 @@ WITH_TWIN = {
     TWIN_FILE: VTT,
 }
 #: A Source as an import writes it, whose text is not the bytes of its file.
-GULL = f"{SOURCES}/Imported/gull.md"
 GULL_FILE = b"# Gull\r\n\r\nThe zqwgull calls.\r\n"
 ALSO_KEEPS = f"which {TWIN} also keeps"
 ROWS = "the Records collection “Incidents”"
@@ -152,41 +153,76 @@ def test_an_original_that_another_source_keeps_is_on_the_list_until_that_source_
     nothing_stays(service)
 
 
-def test_a_staged_copy_of_an_open_import_is_on_the_list_until_it_is_gone(service, browser):  # noqa: F811
-    """Defect: a file waits for an import with the removed bytes, and no list names its folder."""
-    folder = f"_Imports/{_stage(service, files={'film.vtt': VTT}, filing=None)}"
+@pytest.mark.parametrize("payload", [VTT, pages()[PART]], ids=["original", "text part"])
+def test_a_staged_copy_of_an_open_import_is_on_the_list_until_it_is_gone(service, browser, payload):  # noqa: F811
+    """Defect: the reply omits a staged file, including the bytes of a text part held only on disk."""
+    folder = f"_Imports/{_stage(service, files={'staged.txt': payload}, filing=None)}"
     stays(browser, service, f"the import folder {folder}")
-    assert (service / folder / "film.vtt").read_bytes() == VTT
+    assert (service / folder / "staged.txt").read_bytes() == payload
 
-    (service / folder / "film.vtt").unlink()
+    (service / folder / "staged.txt").unlink()
 
     nothing_stays(service)
 
 
-@pytest.mark.parametrize("extra", [{GULL: page(
-    "Gull", "imported_from: gull.md", f"original_sha256: {sha(GULL_FILE)}", f"original_bytes: {len(GULL_FILE)}",
-    identity="00000000-0000-4000-8000-000000000098", text="The zqwgull calls.",
-)}], indirect=True)
-def test_a_staged_copy_goes_when_its_import_is_done(service, browser):  # noqa: F811
-    """Defect: the folder of a finished import keeps the file that the Source was made from, and nothing says so. Or
-    the removal takes another file of that import."""
+def test_a_finished_import_is_removable_after_backfilling_its_reference(service, browser):  # noqa: F811
+    """Defect: asking to remove any imported text implies it already has a memory reference."""
     files = {"gull.md": GULL_FILE, "tern.md": b"# Tern\n\nThe tern is quiet.\n"}
     folder = f"_Imports/{_stage(service, files=files, filing=None)}"
+    call(service, "adoption_studio", action="start", path=folder, consume=False)
     for _ in range(40):
         if (reply := call(service, "adoption_studio", action="file", path=folder))["filing"] != "working":
             break
     assert reply["filing"] == "done", reply
     copy = service / folder / "gull.md"
     assert copy.read_bytes() == GULL_FILE
+    with removal.reader(service) as conn:
+        [(gull,)] = conn.execute(
+            "SELECT path FROM store_pages WHERE frontmatter_json->>'$.original_sha256' = ?", (sha(GULL_FILE),)
+        )
+    with pytest.raises(OpError, match="no memory reference yet"):
+        ask(service, gull)
+    owner = principal.owner_principal(surface="cli")
+    preview = _as_caller(owner, "cli", vault=service, mode="backfill-ids")
+    backfilled = _as_caller(owner, "cli", vault=service, mode="backfill-ids", dry_run=False,
+                            plan_id=preview["plan_id"], why="give imported pages references")
+    assert backfilled["assigned_refs"][gull]
+    projector.Projector(service).run_pass()
 
-    plan = ask(service, GULL)
+    plan = ask(service, gull)
     assert f"{folder}/gull.md" in plan["files_that_go"]["first"]
     assert f"{folder}/gull.md" in opened(browser, plan)[0]
-    confirmed(browser, service, GULL)
+    confirmed(browser, service, gull)
     finish(service)
 
     assert not copy.exists() and (service / folder / "tern.md").read_bytes() == files["tern.md"]
-    assert ask(service, GULL)["state"] == "removed"
+    assert ask(service, gull)["state"] == "removed"
+
+
+def test_a_loose_staged_copy_belongs_to_the_owner(service, browser):  # noqa: F811
+    """Defect: a loose staged copy is described as waiting for an import that does not exist."""
+    relative = "_Imports/Check later"
+    plant(service, {f"{relative}/film.vtt": VTT})
+    stays(browser, service, f"the import folder {relative}")
+    [copy] = [place for place in ask(service)["left"] if relative in place["place"]]
+    assert "belongs to you" in copy["reason"]
+    assert (service / relative / "film.vtt").read_bytes() == VTT
+
+
+@pytest.mark.parametrize("extra", [WITH_TWIN], indirect=True)
+def test_a_finished_import_keeps_a_staged_copy_for_its_other_source(service, browser, monkeypatch):  # noqa: F811
+    """Defect: a finished import's shared copy is described as awaiting filing."""
+    folder = f"_Imports/{_stage(service, files={'film.vtt': VTT}, filing=None)}"
+    monkeypatch.setattr(removal_stays, "_import_status", lambda root, path: (True, path == folder))
+    plan = ask(service)
+    [copy] = [entry for entry in plan["what_stays"]["first"] if folder in entry]
+    assert TWIN in copy and "another Source" in copy
+    assert TWIN in opened(browser, plan)[0]
+    confirmed(browser, service)
+    finish(service)
+    [copy] = [place for place in still(service, folder)["left"] if folder in place["place"]]
+    assert TWIN in copy["reason"]
+    assert (service / folder / "film.vtt").read_bytes() == VTT
 
 
 def test_the_records_rows_that_cite_the_source_are_on_the_list(service, browser):  # noqa: F811
@@ -205,6 +241,36 @@ def test_the_records_rows_that_cite_the_source_are_on_the_list(service, browser)
     with closing(sqlite3.connect(connection.store_path(service))) as conn, conn:
         conn.execute("DELETE FROM item_rows")
     nothing_stays(service)
+
+
+def test_records_count_source_attribution_and_current_reference_links(service, browser):  # noqa: F811
+    """Defect: a path, title or link in a superseded row version counts as a current Source link."""
+    rows_that_cite(service, FILM)
+
+    def guards():
+        return call(service, "record_memory", action="inspect", collection=INCIDENTS_PATH)["lifecycle_guards"]
+
+    def append(label, link):
+        return call(service, "record_memory", action="append", collection=INCIDENTS_PATH, why="log observation",
+                    expected_container_hash=guards()["expected_container_hash"],
+                    item={"occurred_on": "2026-01-02", "summary": label, "status": "open", "related_notes": [link]})
+
+    reference = f"evermatter://memory/{FILM_ID}"
+    append("current reference", reference)
+    held = append("earlier reference", reference)
+    append("path with a heading", f"[[{FILM[:-3]}#Dawn film]]")
+    append("title with a heading", "[[Dawn film#Dawn film]]")
+    call(service, "record_memory", action="update", collection=INCIDENTS_PATH, item_key=held["item_key"],
+         expected_item_version=held["after_item_hash"], expected_container_hash=guards()["expected_container_hash"],
+         changes={"related_notes": []}, why="take out the link")
+
+    plan = ask(service)
+    assert any("2 rows cite the Source" in entry for entry in plan["what_stays"]["first"])
+    assert "2 rows cite the Source" in opened(browser, plan)[0]
+    confirmed(browser, service)
+    for reply in replies(service):
+        [entry] = [place for place in reply["left"] if place["place"] == ROWS]
+        assert entry["reason"].startswith("2 rows cite the Source.")
 
 
 @pytest.mark.parametrize("known", ["a configuration", "an earlier backup"])
@@ -253,6 +319,20 @@ def test_a_copy_that_removal_leaves_alone_is_on_the_list_until_it_is_deleted(ser
 
 
 @pytest.mark.parametrize("extra", [WITH_TWIN], indirect=True)
+def test_a_new_backup_stage_is_outside_the_finished_removal(service, browser):  # noqa: F811
+    """Defect: a backup stage made from the cleaned vault replaces an old retained copy in the reply."""
+    stage = state_paths.vault_state_dir(service) / "vault-backup" / "exomem-state-stage"
+    stage.mkdir(parents=True)
+    sample = stage / "snapshot"
+    sample.write_bytes(VTT)
+    stays(browser, service, "the staged state of a backup")
+
+    sample.write_bytes(b"a snapshot of the cleaned vault")
+    cleaned = time.time() + 1
+    os.utime(stage, (cleaned, cleaned))
+    nothing_stays(service)
+
+
 def test_each_file_that_still_holds_the_source_is_named(service, browser):  # noqa: F811
     """Defect: a place keeps the bytes or the text, and it is on no list, so no reply can name it."""
     _stage(service, files={"film.vtt": VTT, "film.md": pages()[FILM]}, filing=None)
@@ -340,6 +420,32 @@ def test_the_count_of_rows_leaves_out_what_cites_a_closed_page(service, browser)
     assert reason().startswith("1 row cites the Source.")
     close(service)
     assert reason().startswith("2 rows cite the Source.")
+
+
+def test_the_first_sentence_stays_scoped_when_backups_can_hold_a_copy(service, browser, configured):  # noqa: F811
+    """Defect: a configured backup switched the first sentence to a whole-vault claim with a closed folder."""
+    configured()
+    close(service, "Sources/Threads")
+    confirmed(browser, service)
+    for reply in replies(service):
+        assert reply["user_summary"].startswith("Outside the folders that the access file closes, the Source ")
+        assert "the backups of this vault" in reply["user_summary"]
+
+
+@pytest.mark.parametrize("extra", [{REVIEW: page(
+    "Dawn review", identity=IDS[REVIEW], kind="note", text=f"It cites [[{COMMENTS[:-3]}]].",
+)}], indirect=True)
+def test_a_citation_with_only_closed_targets_is_absent_from_every_reply(service, browser):  # noqa: F811
+    """Defect: an open page that cites only closed comments discloses that those comments belong to the Source."""
+    close(service, "Sources/Threads")
+    plan = ask(service)
+    assert REVIEW not in plan["cited_by"]["first"]
+    assert REVIEW in opened(browser, plan)[0]
+    confirmed(browser, service)
+    for reply in replies(service):
+        assert REVIEW not in reply["name_stays"]["cited_by"]["first"]
+    close(service)
+    assert REVIEW in ask(service)["name_stays"]["cited_by"]["first"]
 
 
 def test_no_reason_counts_the_files_of_a_closed_folder(service, browser):  # noqa: F811

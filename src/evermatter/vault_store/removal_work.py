@@ -249,15 +249,21 @@ def advance(task: Task) -> bool:
 def _settle(task: Task) -> None:
     """Look once more at what stays, and then forget each name of the Source. The text is out of every other place."""
     work, now = task.marker.work, time.time()
+    before = {removal_stays.key(entry): entry for entry in work["stays"]}
     with task.read() as conn:
-        view = removal_stays.View(task.root, conn, work["where"], task.marker.removed_at, None)
-        shared = list(removal_stays.shared(conn, (sha256 for _, sha256 in task.originals)))
-        copies = removal_stays.on_disk(task.root, work["contents"], {entry["at"] for entry in shared}, now)
-        stays = removal_stays.settled(view, work["stays"], [*shared, *copies])
+        view = removal_stays.View(task.root, conn, work["where"], task.marker.removed_at, now)
+        shared = removal_stays.shared(conn, (sha256 for _, sha256 in task.originals))
+        _, staged = removal_stays.imports(task.root, work["contents"], (), finished_cleaning=True)
+        found = {removal_stays.key(entry): entry for entry in (*shared, *staged, *removal_stays.kept_copies(task.root, now))}
+        checked = {key: entry for key, entry in before.items() if removal_stays.look(view, (entry,))}
 
     def forget(work: dict[str, Any]) -> None:
-        # The owner can give up a media store at any time, which adds an entry.
-        work["stays"] = [*stays, *(entry for entry in work["stays"] if entry not in task.marker.work["stays"])]
+        # A later removal or an owner can settle a replica while the disk checks run. Keep that newer proof.
+        current = {removal_stays.key(entry): entry for entry in work["stays"]}
+        stays = {key: entry for key, entry in (found | checked).items()
+                 if key not in before or current.get(key) == before[key]}
+        stays.update((key, entry) for key, entry in current.items() if before.get(key) != entry)
+        work["stays"] = list(stays.values())
         for name in work.keys() - _KEPT_WORK:
             del work[name]
         work["cleaned"] = now
@@ -479,6 +485,13 @@ def places_of(
 
     for name, step in places.STEPS.items():
         state, reason = results.get(name, (REMAINING, "the work has not reached it"))
+        if name == "replicas" and opened is not None and state != REMOVED:
+            versions = marker.work.get("versions", marker.work.get("copies"))
+            if versions is not None and not any(
+                removal_stays.seen(marker.work["where"], (digest,), closed) for _, _, digest in versions
+            ):
+                continue
+            reason = "Evermatter has yet to confirm deletion of the replicas"
         add(Place(step.label, state, reason))
     for key, entry in state_registry.STATE.items():
         if key in results:
