@@ -203,7 +203,7 @@ def test_an_expired_connection_or_one_for_another_provider_fetches_nothing(start
     (503, b"{}"),
     (500, b"{}"), (404, b'{"live": false}'), (302, b""), (200, b"no json"), (200, b"[]"), (200, b"{}"),
     (200, b'{"live": 0}'), (200, b'{"live": false, "reason": "ended"}'), (200, b'{"live": true}'),
-    (200, json.dumps(live(ACCOUNT, CELL, cell=None)).encode()),
+    (200, json.dumps(live(ACCOUNT, None)).encode()),
     (200, json.dumps(live("two\nlines", CELL)).encode()),
     (200, json.dumps(live(ACCOUNT, CELL, earlier_account=7)).encode()),
     (200, json.dumps(live(ACCOUNT, CELL, expires_at="2099-01-01T00:00:00")).encode()),
