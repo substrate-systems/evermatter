@@ -2,7 +2,7 @@
 
 ### Requirement: Exact-title lookup returns matching Records rows
 
-`query_records` SHALL accept a title, with optional collection, limit and continuation. It SHALL use a declared title index, or, for the unrestricted owner, the derived index of row names. The latter SHALL ignore letter case, spacing, accents and apostrophes. A match SHALL carry its title, fully released scalar identifying details, and released collection and row provenance. Distinct matching rows SHALL remain distinct.
+`query_records` SHALL accept a title, with optional collection, limit and continuation. It SHALL use a declared title index or, for the unrestricted owner, the name index. The latter SHALL ignore letter case, spacing, accents and apostrophes. A match SHALL carry its title, fully released identifying details and released collection and row provenance. The owner's name lookup SHALL include natural-key fields, including lists and objects. Distinct matching rows SHALL remain distinct.
 
 #### Scenario: Two collections hold the same title
 
@@ -39,10 +39,20 @@
 - **WHEN** six rows hold "Long Night", one row holds "The Long Night", and the owner looks up "The Long Night"
 - **THEN** the reply returns that one row
 
+#### Scenario: The exact spelling fills the page
+
+- **WHEN** exact matches fill the page
+- **THEN** the lookup seeks other spellings only if needed to establish that there is a continuation, and stops at the first other match
+
 #### Scenario: Many rows hold the value
 
 - **WHEN** more than five rows hold the value in a field that is neither key nor declared title
 - **THEN** the reply names the collection, the field and the count, and the filter that lists the rows
+
+#### Scenario: Two rows differ only in a list in their natural key
+
+- **WHEN** two matching rows have the same title and scalar key values, and one key lists a different set of markings
+- **THEN** the matches show their stored lists as distinct identifying details
 
 #### Scenario: The caller lists or queries Records without an exact title
 
@@ -72,6 +82,11 @@ The lookup SHALL prove collection-wide row admission before seeking titles, inde
 
 - **WHEN** the unrestricted owner looks up "the lanterns hour", the declared index holds "The Lantern's Hour", and the index of names has not read the last commit
 - **THEN** the reply reports partial coverage, says that the title can still be stored, and advises to try again
+
+#### Scenario: A collection cannot supply its matches
+
+- **WHEN** a collection's projection is damaged, a match cannot be verified, or a matching row or shared-value filter exceeds the reply bound
+- **THEN** the lookup answers from other collections, counts the affected collection as not fully checked, and carries that omission through its continuation
 
 #### Scenario: The index of names is damaged
 
