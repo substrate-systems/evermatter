@@ -4,6 +4,8 @@
   - Proof: `tests/test_request_latency_contract.py` passes, and it fails when a command is taken out of both rows.
 - [x] 1.2 Record in `move-store-writer-out-of-process` which decisions D5 replaces.
   - Proof: its proposal names this change and the three decisions.
+- [ ] 1.3 Audit the core's saves once a day, off by default, and report the result in the service's status.
+  - Proof: `tests/test_save_audit.py` passes. `native/test_served_saves.py` audits the saves of the core itself without a difference.
 
 ## 2. Pieces
 
@@ -19,6 +21,18 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 2.8 The protocol, with a setting that brings the Python listener and its filter back until 2.9.
 - [ ] 2.9 Retirement of Python's core paths, after an explicit approval.
   - Before it: the core computes the list of due items itself. Until then the worker computes it, and during a recall the engine asks the door's copy of it, never the worker (D1, D10).
+- [ ] 2.10 A core that can be neither closed nor killed stops the shutdown of the service from passing in silence. Today `collection_store/runtime.py` writes a warning, and nothing that a person reads tells of it. It holds back no switch: a core that its service cannot stop saves nothing once the service is gone.
+  - Proof: a test holds such a core through a shutdown, and the service's next status names it.
+- [ ] 2.11 Before a store-mode vault takes a source erasure: `source_eraser.py` also removes the text from the save journals of the core and from the `core.result.*` rows. Both keep it for days after a save, and the erasure of a store-mode vault is refused until then.
+  - Proof: a test erases a source that the core saved, and finds its text in neither.
+- [ ] 2.12 Before `save_evidence` or `save_source` may be switched on: a file that Python placed for a core which then died, and that the importer registered before the save was settled, goes or is named for the owner. Today it stays in the vault, and nothing is lost.
+  - Proof: a test imports the placed file between the death of the core and the settling of its save.
+- [ ] 2.13 Before `save_evidence` or `save_source` may be switched on: a save that a retry or the sweep settles gets the same work after it as one that answers its own call. Today `save_door.follow_settled` calls neither the `follow` of the kept file nor `_advise_text`, as `save_route.run` does. So the reading of the file waits for the file watcher or the next sweep, the upload is not released, the names of its tables are not stored, and the answer does not say what the text is near to.
+  - Proof: a test settles such a save by a retry and by the sweep, and finds the same work done as after a save that answered.
+- [ ] 2.14 Before the door hands saves over (`save_settle.arriving`): `IdempotencyStore.run` also does the work after a save whose token arrives with the request and is already saved. Today it only answers there, with and without a key, and only a test comes in this way.
+  - Proof: a test hands over a token that is saved, and finds the line in the log and the heat once.
+- [ ] 2.15 Before `save_evidence` or `save_source` may be switched on: the folder of the core's journals outlives a loss of power right after a vault's first save that places a file. `Route.grant` makes the folder and does not sync the one above it. It runs at every save, so it syncs only when it made the folder.
+  - Proof: a test counts one sync of the folder above at the first grant, and none at the next.
 
 ## 3. Reads 1 (design D10)
 
@@ -113,3 +127,22 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
   - Proof: a private report names the release and the window for each command.
 - [ ] 6.2 Archive this change with `openspec archive`. Run the strict gate before and after.
+
+## Save withdrawal (design D18)
+
+- [ ] Record the store audit number and collection transaction heads before the first core save of an opening.
+- [ ] Close the interval on withdrawal, resume its Python derivations after a restart and show completion in status.
+- [ ] Run the withdrawal drill with both writers and a Python-only twin in Full CI.
+- [ ] Check that the comparison sees a planted fault in each derived table.
+- [ ] Derive the pages again that link to a page of the interval or name it, and take back one save of each open command in the drill.
+  - Proof: the drill and `tests/test_save_rebuild.py` are red with a wrong row of such a page until the rebuild reaches it.
+- [ ] Put the earlier text of a note back with `revert` in the drill, after a save by the core and a withdrawal.
+- [ ] Judge what a save did against its request in the daily audit, by the exact rules of D12.
+  - Proof: no difference over the conformance cases and the histories, and a difference for a lost line, a moved line, a changed word and a lost value.
+- [ ] Remove outcomes and journals that are older than 30 days in the audit's daily run, also after a withdrawal.
+- [ ] Hand an operation back to Python that no real request proved, by a list beside `_OPEN` that names the operations of each command.
+- [ ] Ask 50 recorded requests of each command again, with both programs, on a private copy from before them. Count only the ones that the core saved, and name each command that has fewer.
+- [ ] Change the shared config file under one lock, and read the switch back.
+- [ ] Show the switches, the saves of each program, the reasons, the added time and what a rebuild left out in the plain `evermatter status`.
+- [ ] Say in `docs/release.md` what to do before a release without save rebuild is installed.
+- [ ] Measure the rebuild for 10, 1,000 and 10,000 saves in an invented vault on the runner.

@@ -356,11 +356,12 @@ def _merge(
 
 
 def _repoint(
-    text: str, moves: Sequence[tuple[str, str]], identity: tuple[str, str] | None
+    vault_root: Path, text: str, moves: Sequence[tuple[str, str]], identity: tuple[str, str] | None
 ) -> str:
     """`text` with each link and memory reference to the copy naming the canonical page, origin carriers excepted."""
+    spellings = vault.case_spellings(vault_root, [old for old, _new in moves], [text])
     for old, new in moves:
-        text = semantic_writes.rewrite_wikilinks_for_move(text, old, new)[0]
+        text = semantic_writes.rewrite_wikilinks_for_move(text, old, new, spellings.get(old, ()))[0]
     if identity is None:
         return text
     old_id, new_id = identity
@@ -449,7 +450,7 @@ def prepare(vault_root: Path, args: Mapping[str, Any], projection: Projection) -
     }
     for page in cited:
         text, chain = _current(vault_root, page, projection, None)
-        texts[page] = (text, _repoint(text, moves, identity), chain)
+        texts[page] = (text, _repoint(vault_root, text, moves, identity), chain)
     pages = []
     for path, (before, after, chain) in texts.items():
         after_hash = vault.content_hash(after)

@@ -204,6 +204,18 @@ def test_three_deadlines_in_a_row_or_short_memory_begin_a_rest(ends, rests):
     assert (rest.reason, rest.lasts(), rest.lets_in()) == (rests, rests is not None, rests is None)
 
 
+def test_a_late_read_that_is_taken_back_leaves_the_late_reads_after_an_answer():
+    """Catches a caller without a login whose refusal comes late, and then ends the rest that the reads of others began."""
+    rest = Rest()
+    strangers = rest.ended("deadline")
+    assert rest.ended(None) is None
+    for _ in range(3):
+        rest.ended("deadline")
+    rest.not_let_in(strangers)
+    assert (rest.reason, rest.lasts()) == ("deadlines", True)
+    assert rest.ended("deadline") is None, "a read that ends during a rest counts in no row"
+
+
 @pytest.mark.parametrize("breaks", [False, True])
 def test_a_tool_that_fails_after_the_release_leaves_the_read_to_the_worker(breaks):
     """Catches an error that the caller gets as the answer. The flow has said by then that it served the read, and MCP sends
@@ -768,6 +780,28 @@ def test_after_a_rest_one_read_tries_the_door_and_decides_for_all_others(on, eng
             assert await on.read() == ("served" if then == "one more" else then)
             assert len(on.in_door) == asked + (then != "resting")
             assert bool(on.door.status()["resting"]) is (then == "resting")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", read_door.NOT_LET_IN)
+def test_a_late_read_of_a_caller_who_is_not_let_in_begins_no_rest(on, status):
+    """Catches a caller without a login who sends every reader's requests to Python, by requests whose login takes long."""
+    async def scenario():
+        async with on:
+            on.engine, let_in = passes_for("deadline"), on.worker
+            for _ in range(2):
+                await on.read()
+            on.worker = lambda: status
+            for _ in range(3):
+                assert await on.read(gets=b"") == "deadline"
+            rest = on.door._rests["read_memory"]
+            on.worker = let_in
+            assert await on.read() == "deadline" and await on.read() == "resting", "the reads of a reader still count"
+            rest.until, on.worker = 0.0, lambda: status
+            assert await on.read(gets=b"") == "deadline"
+            on.engine, on.worker = lambda attempt: mcp(REPLY), let_in
+            assert await on.read() == "served", "nor does it lengthen a rest that is over"
 
     asyncio.run(scenario())
 
