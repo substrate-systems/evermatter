@@ -11,11 +11,11 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
-import shutil
+import logging
+import os
 import string
-import subprocess
-import sys
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -23,13 +23,15 @@ import httpx2
 import pytest
 from fastmcp.client.auth import OAuth
 from mcp.shared.auth import AuthorizationCodeResult
+from test_cloud_download_ticket import CONTRACT, EXAMPLE
+from test_cloud_download_ticket import clock as clock
 from test_cloud_upload_bridge import LOGIN_A, TOKEN, _mcp_origin, _run, _sign, _tool
 from test_cloud_upload_bridge import cell as cell
 from test_media_store import _configure, _offload, _preserved
 from test_media_store import selected_store as selected_store
 from test_upload_send_line import _command_findings
 
-from evermatter import cloud_download_client, cloud_origin, media_store, package_skills
+from evermatter import cloud_download_client, cloud_origin, media_store, privacy_log
 from evermatter.cloud_download_client import CloudDownloadError
 from evermatter.cloud_import_client import CloudImportClientConfig, add_endpoint_arguments
 from evermatter.governance import scrubber
@@ -283,6 +285,130 @@ def test_no_link_on_a_cell_where_the_upload_bridge_is_off(cell, monkeypatch):
 
     (handed,) = result["artifacts"]
     assert "link" not in handed and "http" not in json.dumps(handed)
+
+
+def _headers_with_key(key):
+    return {**_headers_with_app_origin(key), CONTRACT["key_header"]: EXAMPLE["header_value"]}
+
+
+def _ticket_of(path):
+    mac = hmac.new(bytes.fromhex(EXAMPLE["key_hex"]), path.encode(), hashlib.sha256).hexdigest()
+    return f"{CONTRACT['ticket_prefix']}{EXAMPLE['payload'].encode().hex()}:{mac}"
+
+
+def test_the_contracts_header_and_path_give_the_contracts_address_and_ticket(cell, clock):
+    key, app, vault = cell
+    path = _preserved(vault, filename=EXAMPLE["path"].rsplit("/", 1)[-1]).relative_to(vault).as_posix()
+    assert path == EXAMPLE["path"] and LOGIN_A["resource"] == EXAMPLE["resource"]
+    clock.seconds += 100.25
+
+    async def scenario(client):
+        return [await _tool(client, "download_files", {"pages": [path]}, headers)
+                for headers in (_headers_with_key(key), _headers_with_app_origin(key))]
+
+    with_key, without = _run(app, scenario)
+
+    (handed,) = with_key["artifacts"]
+    assert handed["fetch"] == {"url": EXAMPLE["fetch_url"], "ticket": EXAMPLE["fetch_ticket"], "valid_for_seconds": 799}
+    # The reply for the agent's shell names no command, and what the person may read holds no ticket.
+    assert not _command_findings(with_key)
+    mac = EXAMPLE["mac_hex"]
+    assert mac not in with_key["outcome"] and mac not in handed["outcome"] and mac not in handed["link"]
+    assert json.dumps(with_key).count(mac) == 1
+    # Everything else equals the reply of a release that has no `fetch`.
+    del handed["fetch"]
+    assert with_key == without
+
+
+def test_each_file_of_a_batch_has_its_own_ticket_and_the_time_left_when_the_batch_ends(cell, clock, monkeypatch):
+    """Defects this prevents: a ticket that opens a second file, and a life counted from before a slow fetch."""
+    from evermatter import artifact_recovery
+
+    key, app, vault = cell
+    paths = [_preserved(vault, filename=name).relative_to(vault).as_posix() for name in ("one.txt", "two.txt")]
+    real, slow = artifact_recovery.describe, 0
+
+    def describe(*args, **kwargs):
+        found = real(*args, **kwargs)
+        clock.seconds += slow
+        return found
+
+    monkeypatch.setattr(artifact_recovery, "describe", describe)
+
+    async def scenario(client):
+        nonlocal slow
+        replies = []
+        for seconds in (0, 200, 450):
+            slow = seconds
+            clock.seconds = EXAMPLE["signed_at"]
+            pages = [paths[0], "Evidence/missing.txt", paths[1]]
+            replies.append(await _tool(client, "download_files", {"pages": pages}, _headers_with_key(key)))
+        return replies
+
+    quick, later, too_late = _run(app, scenario)
+
+    for reply, left in ((quick, 900), (later, 500)):
+        first, refused, second = reply["artifacts"]
+        assert "error" in refused and "fetch" not in refused
+        for handed, path in ((first, paths[0]), (second, paths[1])):
+            assert handed["fetch"]["ticket"] == _ticket_of(path)
+            assert parse_qs(urlsplit(handed["fetch"]["url"]).query)["path"] == [path]
+            assert handed["fetch"]["valid_for_seconds"] == left
+        assert first["fetch"]["ticket"] != second["fetch"]["ticket"]
+    # The key ran out while the second file was read: no file carries a dead ticket, and each keeps its link.
+    assert "fetch" not in json.dumps(too_late)
+    assert [handed["link"] for handed in too_late["artifacts"] if "link" in handed] == [
+        handed["link"] for handed in quick["artifacts"] if "link" in handed]
+    assert too_late["outcome"] == quick["outcome"]
+
+
+def test_no_fetch_on_a_cell_where_the_upload_bridge_is_off(cell, clock, monkeypatch):
+    key, app, vault = cell
+    _, path = _preserved_original(vault)
+    monkeypatch.setattr(cloud_origin, "upload_enabled", lambda: False)
+
+    result = _cloud_tool_result(app, _headers_with_key(key), path)
+
+    assert result["artifacts"][0]["artifact"]["path"] == path
+    assert "fetch" not in json.dumps(result)
+
+
+def test_no_fetch_for_a_path_that_the_scrubber_reads_as_a_credential(cell, clock):
+    """Defect this prevents: `fetch` whose address is the scrubber's notice, which the agent then runs the block with."""
+    key, app, vault = cell
+    path = _preserved(vault, filename="token=" + "abcd" * 5 + ".txt").relative_to(vault).as_posix()
+
+    result = _cloud_tool_result(app, _headers_with_key(key), path)
+
+    (handed,) = result["artifacts"]
+    assert handed["link"] == scrubber.NOTICE
+    assert "fetch" not in json.dumps(result)
+
+
+def test_neither_the_ticket_nor_its_key_reaches_a_log_an_error_or_a_file(cell, clock, tmp_path, monkeypatch, caplog):
+    key, app, vault = cell
+    # A hosted cell blanks most records. Without that, each record stands here as its author wrote it.
+    monkeypatch.setattr(privacy_log, "_redact_for_hosted_cell", lambda record: record)
+    _, path = _preserved_original(vault)
+    caplog.set_level(logging.DEBUG)
+    reply = _cloud_tool_result(app, _headers_with_key(key), path)
+    refused = _cloud_tool_result(app, _headers_with_key(key), "Evidence/missing.txt")
+
+    ticket = reply["artifacts"][0]["fetch"]["ticket"]
+    secrets = (EXAMPLE["key_hex"], ticket.rsplit(":", 1)[1])
+    raw = repr(bytes.fromhex(EXAMPLE["key_hex"]))
+    assert ticket == _ticket_of(path)
+    assert "error" in refused["artifacts"][0] and not any(secret in json.dumps(refused) for secret in secrets)
+    assert caplog.records
+    for record in caplog.records:
+        seen = f"{record.getMessage()} {vars(record)}"
+        assert not any(secret in seen for secret in (*secrets, raw)), record.name
+    folders = {vault, tmp_path, Path(os.environ["EVERMATTER_STATE_ROOT"])}
+    files = [file for folder in folders for file in folder.rglob("*") if file.is_file()]
+    assert any(file.is_relative_to(os.environ["EVERMATTER_STATE_ROOT"]) for file in files)
+    for file in files:
+        data = file.read_bytes()
+        assert not any(secret.encode() in data or bytes.fromhex(secret) in data for secret in secrets), file
 
 
 DATA = b"an exact original " * 500
@@ -707,16 +833,6 @@ def test_a_client_from_before_this_change_refuses_the_link_option_before_it_sign
     assert refused.value.code == 2
 
 
-def _skill_command(release="9.9.9"):
-    """The download command as the packaged skill writes it."""
-    source = Path(cloud_download_client.__file__).parent / "_scaffold" / "_Schema" / "references" / "tools.md"
-    text = package_skills.render_shipped_markdown(source.read_text(encoding="utf-8"), release)
-    section = text.split("## Recover a stored original\n")[1].split("\n## ")[0]
-    (block,) = [part.split("```")[0] for part in section.split("```sh\n")[1:]]
-    return block.strip()
-
-
-@pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None, reason="runs the skill's line with sh")
 @pytest.mark.parametrize(("saved", "served_name", "kept"), [
     ("Evidence/-it's \"q\" $(touch pwned) `touch pwned` caf\u00e9 \u6771.txt",
      "-it's \"q\" $(touch pwned) `touch pwned` caf\u00e9 \u6771.txt",
@@ -724,9 +840,9 @@ def _skill_command(release="9.9.9"):
     ("Evidence/../../-up;&|.txt", "../../escaped.txt", "-up;&|.txt"),
     ("Evidence/line\nbreak.txt", "line\nbreak.txt", None),
 ], ids=["quotes-and-substitutions", "traversal", "newline"])
-def test_a_hostile_saved_name_stays_one_quoted_word_and_inside_the_output_folder(
-        cell, tmp_path, capsys, monkeypatch, saved, served_name, kept):
-    """The reply's link, the skill's own line run by a real shell, then the client with what that line passed it."""
+def test_a_hostile_saved_name_is_plain_text_in_each_address_and_stays_inside_the_output_folder(
+        cell, clock, tmp_path, capsys, monkeypatch, saved, served_name, kept):
+    """The reply's `link` and `fetch.url`, then the command-line client with that link."""
     from evermatter import artifact_recovery
 
     key, app, vault = cell
@@ -736,24 +852,13 @@ def test_a_hostile_saved_name_stays_one_quoted_word_and_inside_the_output_folder
         "path": saved, "sha256": DIGEST, "size": len(DATA), "file_name": saved.rsplit("/", 1)[-1],
         "mime_type": "text/plain", "mime_type_source": "filename"})
 
-    (handed,) = _cloud_tool_result(app, _headers_with_app_origin(key), path)["artifacts"]
+    (handed,) = _cloud_tool_result(app, _headers_with_key(key), path)["artifacts"]
     link = handed["link"]
 
-    assert set(link) <= set(string.ascii_letters + string.digits + "-._~:/?=%")
-    assert parse_qs(urlsplit(link).query)["path"] == [saved]
-
-    home, work, tools = tmp_path / "home", tmp_path / "work", tmp_path / "tools"
-    for folder in (home, work, tools):
-        folder.mkdir()
-    launcher = tools / "uvx"
-    launcher.write_text('#!/bin/sh\nprintf \'%s\\0\' "$@" >"$HOME/../argv"\n', encoding="utf-8")
-    launcher.chmod(0o755)
-    subprocess.run(["sh", "-c", _skill_command().replace("LINK", link)], cwd=work, check=True, timeout=30,
-                   env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"})
-    argv = (tmp_path / "argv").read_text(encoding="utf-8").split("\0")[:-1]
-    out = f"{home}/.evermatter/downloads"
-    assert argv == ["evermatter@9.9.9", "cloud", "download", "--out", out, "--link", link]
-    assert list(work.iterdir()) == []
+    for address in (link, handed["fetch"]["url"]):
+        assert set(address) <= set(string.ascii_letters + string.digits + "-._~:/?=%")
+        assert parse_qs(urlsplit(address).query)["path"] == [saved]
+    assert handed["fetch"]["ticket"] == _ticket_of(saved)
 
     def served():
         response = _served()
@@ -761,16 +866,16 @@ def test_a_hostile_saved_name_stays_one_quoted_word_and_inside_the_output_folder
         return response
 
     _serve_cli(monkeypatch, lambda request: served())
-    from evermatter.__main__ import main as exomem_main
-
-    status = exomem_main([*argv[1:3], *ENDPOINTS, *argv[3:]])
+    home, out = tmp_path / "home", tmp_path / "home" / "downloads"
+    home.mkdir()
+    status = _cli(out, "--link", link)
     report = json.loads(capsys.readouterr().out)
 
     files = _files(home)
     if kept is None:
         assert status == 1 and report["error"] == "FILE_NAME_UNAVAILABLE" and files == []
     else:
-        assert status == 0 and files == [Path(out) / DIGEST[:12] / kept] and files[0].read_bytes() == DATA
+        assert status == 0 and files == [out / DIGEST[:12] / kept] and files[0].read_bytes() == DATA
 
 
 def test_a_saved_name_that_looks_like_a_credential_has_its_link_blanked(cell):

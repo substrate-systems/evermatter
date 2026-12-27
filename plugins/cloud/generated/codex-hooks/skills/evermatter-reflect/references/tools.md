@@ -261,25 +261,17 @@ downloads only what the provider rows allow, and you download nothing here.
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
 2. A file has no link when the reply gives none, or gives a `link` that is not a web address, such as a
-   blocked-credential notice. Never pass such a value on. Name the page, say that this file has no link, and say what
-   the person can do: on Evermatter Cloud, "Export everything" under "Your data" on their Home page holds every
+   blocked-credential notice. Never pass such a value on. If the file holds `fetch`, go to step 4.
+   Name the page, say that this file has no link, and say what the person can do: on Evermatter Cloud,
+   "Export everything" under "Your data" on their Home page holds every
    stored original, when Home offers it; on a personal server, the reply's `path` names the file in their memory
    folder.
 3. A personal server: give the person the reply's link, which opens in any browser. Compare the file's size and
    SHA-256 with the reply before you say it is back.
-4. Evermatter Cloud, when you need the files yourself, your shell has network and `uvx`, and there is a browser on
-   the same computer as that shell that the person can sign in to: tell the person that a sign-in page may open, then
-   run this once, with one `--link 'LINK'` for each file, eight at most in one run.
-
-   ```sh
-   uvx evermatter@0.262.0 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
-   ```
-
-   `LINK` is a reply's `link`, exactly as it gives it, in single quotes. Never put a file's name or path in the
-   command, and leave out a link that holds a quote or a space. The command asks for one sign-in and waits up to five
-   minutes for it, and its first run installs the client: give the shell call ten minutes. It prints one result for
-   each link, in their order. A result with `ok` true names the file's `path`, and its size and SHA-256 matched. For
-   every other file, give the person its link; after `LINK_NOT_ACCEPTED`, only when a download reply gave that link.
+4. On Evermatter Cloud, fetch the file yourself only if you need its contents for the task or the person asks for
+   it on this computer. If they only want the file, give just the link. With no link, say so as step 2 does.
+   When the file holds `fetch` and your shell has network and `curl`, follow "Fetch a saved file" in
+   [the upload block](upload-block.md). Never show the person a `fetch` value.
 5. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
    only if the download does not start do they open the link again.
 
