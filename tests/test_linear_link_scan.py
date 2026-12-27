@@ -152,6 +152,8 @@ class _CutLinks:
 
     _cut_links = egress._ArtifactReferenceGate._cut_links
     _is_visible_path = egress._ArtifactReferenceGate._is_visible_path
+    _unanswered_names = egress._ArtifactReferenceGate._unanswered_names
+    _operation_text = False
 
     def _answered(self, page: str, _wikilink: bool) -> bool:
         return page in ("Ax", "a/Ax", "b")
@@ -185,20 +187,53 @@ def _opened_and_not_closed(gate: _CutLinks, text: str) -> set[tuple[int, int]]:
     return found
 
 
+def _hidden_at_one_end(text: str) -> set[tuple[int, int]]:
+    """The links whose brackets the start of `text` or an ellipsis hides, read sign by sign: the definition."""
+    found: set[tuple[int, int]] = set()
+    at, opened, cut, half, depth = 0, 0, 0, None, 0
+    while at < len(text):
+        dots = next((mark for mark in egress._ELLIPSIS if text.startswith(mark, at)), None)
+        if dots is not None:
+            end = at + len(dots)
+            if half is not None and text[half + 1:at].strip() and text[end:end + 1] != "]":
+                found.add((half, at))
+            opened, cut, half, depth, at = end if opened is None else opened, end, None, 0, end
+            continue
+        double = text[at + 1:at + 2] == text[at]
+        if text[at] == "\n":
+            opened, cut, half, depth = None, None, None, 0
+        elif text[at] == "[":
+            if cut is not None and not text[cut:at].strip() and not double:
+                half = at
+            else:
+                depth += 1
+        elif text[at] == "]":
+            if half is not None and not depth and not double:
+                half = None
+            elif depth:
+                depth -= 1
+            elif opened is not None and double:
+                lead = text[opened:at]
+                if lead.strip():
+                    found.add((at - len(lead.lstrip()), at + 2))
+                opened, cut, half = None, None, None
+        at += 1
+    if half is not None and text[half + 1:].strip():
+        found.add((half, len(text)))
+    return found
+
+
 def test_cut_links_are_marked_as_if_each_were_read_by_itself() -> None:
-    gate, rng, several = _CutLinks(), random.Random(13), 0
+    gate, rng, several, hidden = _CutLinks(), random.Random(13), 0, 0
+    merged = egress._ArtifactReferenceGate._merged
     parts = ("[[", "[[", "[[", "[", "]", "\n", "`", "...", "|", "#", " ", "\r", "a", "Ax", "a/", "b", "/c", "x.md", "!", "\u2028")
     for _ in range(60_000):
-        # A letter in front, so that the start of the text hides no opening bracket.
-        text = "a" + "".join(rng.choice(parts) for _ in range(rng.randrange(14)))
-        if "]]" in text or "..." in text and "[" in text.replace("[[", ""):
-            continue  # The other half of the search reads these.
-        expected = _opened_and_not_closed(gate, text)
-        found = list(gate._cut_links(text, []))
-        merged = egress._ArtifactReferenceGate._merged
-        assert merged(text, found) == merged(text, list(expected)), repr(text)
-        several += len(expected) > 1
-    assert several > 1_000
+        text = "".join(rng.choice(parts) for _ in range(rng.randrange(14)))
+        opened, ends = _opened_and_not_closed(gate, text), _hidden_at_one_end(text)
+        assert merged(text, list(gate._cut_links(text, []))) == merged(text, [*opened, *ends]), repr(text)
+        several += len(opened) > 1
+        hidden += bool(ends)
+    assert several > 1_000 and hidden > 1_000
 
 
 @pytest.mark.parametrize("opened", ["[[a ", "[[a] ", "`[[a", "[[ ", "[a"])
@@ -228,7 +263,9 @@ def test_many_hidden_file_names_are_found_in_linear_time(name: str) -> None:
     text = " ".join(f"[[a/{name}" for name in names) + "\n" + " ".join(names)
     started = time.process_time()
     assert sum(1 for _ in egress._name_spans(text, set(names))) == len(names)
-    assert time.process_time() - started < 4
+    links = [(match.start(), match.end()) for match in re.finditer(r"\[\[a/n ?\d+\.md", text)]
+    assert sum(1 for _ in _CutLinks()._unanswered_names(text, links, [])) == len(names) == len(links)
+    assert time.process_time() - started < 8
 
 
 def test_replacing_found_links_is_sub() -> None:
