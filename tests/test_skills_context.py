@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import shutil
 import sqlite3
 import uuid
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import yaml
-from conftest import initialize_vault_state_offline
+from _public_call import public_call
+from conftest import FIXTURE_VAULT, initialize_vault_state_offline
+from fastmcp import Client
+from test_activate_context_surface import _surface_server
 from test_context_catalogue import _built, _seed, _write
 from test_domain_profiles import GAMES_TURN, GENERAL_TURN, _seed_profiles
 from test_domain_profiles import _activate as _activate_profiles
@@ -31,6 +37,7 @@ from evermatter import (
     lexstore,
     memory_refs,
     query_log,
+    recall_summary,
     request_budget,
     served_context,
     skills_context,
@@ -1059,3 +1066,85 @@ def test_a_cut_listing_tells_a_restricted_caller_nothing_of_a_hidden_skill(skill
 
     assert hidden["state"] == "behind"
     assert hidden == absent
+
+
+@pytest.fixture
+def cut_through_the_connector(skills_vault, monkeypatch):
+    """Ask through the connector. The time of a recall that is `cut` runs out once its listing decided one page, and the
+    store then reads no page's scopes. The recall gets its time back for its terminal filter."""
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(skills_vault))
+    shutil.copytree(FIXTURE_VAULT / KB / "_Schema", skills_vault / KB / "_Schema", dirs_exist_ok=True)
+    mcp = _surface_server(monkeypatch)
+    egress = skills_context.egress
+    classify, scopes, asked = egress.classify_units, egress.deciding_scopes, request_budget.cut_at_deadline
+
+    def ask(caller, *, cut: bool, detail: str = "full") -> dict:
+        until: list[float] = []
+
+        def decides_one_page(*args, **kwargs):
+            if until:
+                return None
+            found = scopes(*args, **kwargs)
+            until.append(request_budget.current().deadline)
+            request_budget.current().deadline = 0.0
+            return found
+
+        def of_the_listing(root, units, **how):
+            with monkeypatch.context() as patched:
+                if "held" in how:
+                    patched.setattr(egress, "deciding_scopes", decides_one_page)
+                return classify(root, units, **how)
+
+        def is_cut(stage: str) -> bool:
+            answer = asked(stage)
+            if until and stage == "working_set.skills":
+                request_budget.current().deadline = until[0]
+            return answer
+
+        async def invoke():
+            async with Client(mcp) as client:
+                return await client.call_tool(*public_call("activate_context", {
+                    "turn": TURN, "response_detail": detail, "max_chars": 20000}))
+
+        with monkeypatch.context() as patched:
+            patched.setattr(principal, "resolve_mcp_principal", lambda: caller)
+            if cut:
+                patched.setattr(egress, "classify_units", of_the_listing)
+                patched.setattr(request_budget, "cut_at_deadline", is_cut)
+            packet = recall_summary.expand(asyncio.run(invoke()).structured_content)
+        assert bool(until) is cut
+        return packet["skills"]
+
+    return ask
+
+
+def _signed_in():
+    """The restricted caller, as the connector knows one that signed in."""
+    return replace(_external(), issuer_family="mcp-oauth")
+
+
+@pytest.mark.parametrize("detail", ["compact", "full"])
+def test_a_verdict_that_the_deadline_made_is_not_kept_for_the_next_recall(skills_vault, cut_through_the_connector, detail):
+    _withhold(skills_vault, MID, ceiling=0)
+    _refresh(skills_vault)
+    for caller, visible in ((principal.owner_principal(surface="mcp"), ["alpha", "mid", "zeta"]), (_signed_in(), ["alpha", "zeta"])):
+        cut = cut_through_the_connector(caller, cut=True, detail=detail)
+        assert _names(cut) == ["alpha"]
+        # The short form has the note and no field for the state.
+        assert "items may be missing" in cut["note"] and cut.get("state", "behind") == "behind"
+
+        whole = cut_through_the_connector(caller, cut=False, detail=detail)
+        assert _names(whole) == visible and "note" not in whole
+
+
+def test_a_cut_listing_through_the_connector_is_the_same_with_and_without_a_hidden_skill(
+    skills_vault, cut_through_the_connector,
+):
+    _withhold(skills_vault, MID, ceiling=0)
+    _refresh(skills_vault)
+    hidden = cut_through_the_connector(_signed_in(), cut=True)
+    (skills_vault / MID).unlink()
+    _refresh(skills_vault)
+
+    assert cut_through_the_connector(_signed_in(), cut=True) == hidden
+    assert hidden["state"] == "behind"
