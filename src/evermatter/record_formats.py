@@ -2969,8 +2969,8 @@ def _selected_query(
                          "offset": offset, "aggregate": aggregate, "date_from": date_from, "date_to": date_to,
                          "date_column": date_column, "string_columns": string_columns}
             cols = None
-            if date_column is None and (date_from or date_to or aggregate) and DEFAULT_DATE_COLUMN in store.fields:
-                # The default date column applies only when the default columns hold it.
+            if date_column is None and aggregate and DEFAULT_DATE_COLUMN in store.fields:
+                # Without bounds, `latest` orders by the default date column only when the default columns hold it.
                 cols = inferred(store.leading_for_inference(query_data.INFERENCE_ROWS))
             infer = cols is None and (bool(aggregate) or not columns)
             selection = store.select(legacy.normalize(columns_available=cols or (), **arguments),
@@ -3444,6 +3444,14 @@ def query_collection(
         if _projects_links(link_fields, columns=columns, aggregate=aggregate, date_column=date_column,
                            date_from=date_from, date_to=date_to):
             raise RecordsSnapshotIneligible("projected_links", beside=True)
+    if date_column is None and (date_from or date_to):
+        # The declaration decides, never a row. The query repeats the column, so a continuation from when the first
+        # rows chose it no longer matches: its offset could count rows outside the bounds. `checked` can be the whole
+        # manifest, which would tell a caller that a withheld field exists. An expanded child field leaves its rows,
+        # and its own columns are in every one.
+        declared = (manifest if readable is None else readable).schema.fields
+        if DEFAULT_DATE_COLUMN in declared and selected_child != DEFAULT_DATE_COLUMN:
+            date_column = DEFAULT_DATE_COLUMN
     query: dict[str, Any] = {
         "filters": filters or [],
         "columns": columns,

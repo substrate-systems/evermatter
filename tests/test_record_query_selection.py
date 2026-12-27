@@ -21,7 +21,7 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import _evidence
 
-from evermatter import call_spans, record_governance
+from evermatter import call_spans, query_data, record_formats, record_governance, record_page
 from evermatter import structured_collections as collections
 from evermatter.collection_store import reader, typed_storage
 from evermatter.collection_store.preview import preview_store
@@ -300,3 +300,97 @@ def test_a_whole_summary_read_stops_decoding_at_its_deadline(store, monkeypatch)
     with whole_read_only(), pytest.raises(collections.CollectionError) as failure:
         query(store, sort_by="title", limit=3)
     assert failure.value.code == "QUERY_TIMEOUT"
+
+
+def undated(store, count):
+    """Rows without a date, first in every order that a read takes them in."""
+    for number in range(count):
+        store.append_record(CID, item={"title": f"Row {number}"}, item_key=f"0000000{number}-0000-4000-8000-000000000000",
+                            why="observe")
+
+
+def dated(store, *days):
+    for day in days:
+        store.append_record(CID, item={"title": f"Day {day}", "date": day},
+                            item_key=f"9{day.replace('-', '')[1:]}-0000-4000-8000-000000000000", why="observe")
+
+
+@pytest.mark.parametrize("summary", [True, False], ids=["summary-typed", "items-json"])
+def test_default_date_bounds_follow_the_declaration_not_the_first_rows(store, monkeypatch, summary):
+    """A bound on the declared date is dropped when the first rows hold none, so every row answers. The aggregate
+    without bounds and the default columns keep their rule."""
+    monkeypatch.setattr(query_data, "INFERENCE_ROWS", 2)
+    make(store, summary=summary, items=[])
+    undated(store, 4)
+
+    def both(**arguments):
+        with selections() as made:
+            routed = query(store, **arguments)
+        with whole_read_only():
+            assert answer(query(store, **arguments)) == answer(routed), arguments
+        assert made, arguments
+        return routed
+
+    assert both(date_from="2026-01-01").total_matched == 0, "the bound applies before any row is dated"
+    dated(store, "2026-01-01", "2026-01-03")
+    for bounds, titles in (
+        ({"date_from": "2026-01-02"}, {"Day 2026-01-03"}),
+        ({"date_to": "2026-01-02"}, {"Day 2026-01-01"}),  # no undated row
+        ({"date_from": "2026-01-01", "date_to": "2026-01-03"}, {"Day 2026-01-01", "Day 2026-01-03"}),
+    ):
+        found = both(**bounds)
+        assert ({row["title"] for row in found.rows}, found.total_matched) == (titles, len(titles)), bounds
+        assert answer(found) == answer(both(date_column="date", **bounds)), "the named column reads the same"
+        assert both(aggregate="count", **bounds).aggregate == {"count": len(titles)}
+    assert both(aggregate="latest:title").aggregate["latest_by"] == "title"
+    assert both(aggregate="latest:title", date_to="2026-01-02").aggregate["latest_by"] == "date"
+    assert "date" not in both(limit=1).columns
+
+
+def test_a_continuation_from_before_the_bounds_applied_is_refused(store, monkeypatch):
+    """Its offset counted rows outside the bounds, so going on from it would skip dated rows in silence."""
+    monkeypatch.setattr(query_data, "INFERENCE_ROWS", 2)
+    make(store, summary=True, items=[])
+    undated(store, 3)
+    dated(store, "2026-01-01", "2026-01-02", "2026-01-03")
+    bounds = {"date_from": "2026-01-01", "sort_by": "title", "limit": 1}
+
+    for page in (None, record_page.PageRequest()):
+        asked = bounds if page is None else {**bounds, "page": page}
+        first = query(store, **asked)
+        before = {**first.query, "date_column": None}
+        if page is not None:
+            before = record_formats.flat_cursor_query(record_page.fingerprint(CID, before, first.page.mode))
+        token = record_formats._encode_continuation(
+            {"collection_id": CID, "snapshot": first.snapshot, "query": before, "offset": 1})
+        with pytest.raises(collections.CollectionError) as refused:
+            query(store, **asked, continuation=token)
+        assert refused.value.code == "INVALID_RECORD_CONTINUATION"
+
+        titles, more = [], None
+        while True:
+            shown = query(store, **asked, continuation=more)
+            titles += [row["title"] for row in shown.rows]
+            if (more := shown.continuation) is None:
+                break
+        assert titles == ["Day 2026-01-01", "Day 2026-01-02", "Day 2026-01-03"]
+
+
+def test_a_withheld_date_leaves_no_trace_in_a_query_with_bounds(store):
+    """Applied bounds, a smaller count or the name of the column would tell a caller that a withheld date exists."""
+    make(store, summary=False, items=[], fields=FIELDS.replace("{type: date}", "{type: date, classification: location}"))
+    undated(store, 2)
+    dated(store, "2026-01-01", "2026-01-03")
+
+    plain = query(store, _external(), page=record_page.PageRequest())
+    found = query(store, _external(), date_from="2026-01-02", page=record_page.PageRequest())
+    assert (found.rows, found.columns, found.total_matched) == (plain.rows, plain.columns, 4)
+    asked = {**plain.query, "date_from": "2026-01-02"}
+    assert asked["date_column"] is None
+    assert found.query == asked, "the reply names no column that the caller did not name"
+    assert found.page.fingerprint == record_page.fingerprint(CID, asked, "default")
+    assert query(store, _external(), aggregate="count", date_from="2026-01-02").aggregate == {"count": 4}
+    with pytest.raises(collections.CollectionError) as refused:
+        query(store, _external(), date_from="2026-01-02", date_column="date")
+    assert refused.value.code == "INVALID_RECORD_QUERY_FIELD"
+    assert query(store, date_from="2026-01-02").total_matched == 1, "the owner's bounds apply"

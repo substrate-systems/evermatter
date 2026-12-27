@@ -402,3 +402,35 @@ def json_dump(value: object) -> str:
     import json
 
     return json.dumps(value, sort_keys=True)
+
+
+@pytest.mark.parametrize("expand", [None, "measurements"], ids=["rows", "expanded-rows"])
+def test_default_date_bounds_of_a_file_collection_follow_the_declaration(tmp_path: Path, expand: str | None) -> None:
+    """The bounds of a query and of a saved view are dropped when no first row holds the declared date, also when each
+    row is expanded into its child rows. Where no date is declared, they are still ignored."""
+    path = tmp_path / setup_collection(tmp_path).path
+
+    def append(number: int, day: str | None = None) -> None:
+        item = {**values(child_count=1), "observed_on": f"2026-08-0{number}"}
+        if day is not None:
+            item["date"] = day
+        records.append_record(tmp_path, collections.load_manifest(tmp_path, path), item=item,
+                              item_key=f"0000000{number}-0000-4000-8000-000000000000", why="seed a row")
+
+    def matched(**query: object) -> int:
+        manifest = collections.load_manifest(tmp_path, path)
+        return record_formats.query_collection(tmp_path, manifest, **query).total_matched
+
+    append(1)
+    append(2)
+    assert matched(expand_child=expand, date_from="2026-01-02") == 2, "nothing declares a date"
+    text = path.read_text(encoding="utf-8")
+    text = text.replace("    subject:\n", "    date:\n      type: date\n    subject:\n", 1)
+    shaping = "" if expand is None else f"      expand_child: {expand}\n"
+    path.write_text(text.replace("record_presentation:\n", (
+        f'views:\n  recent:\n    query:\n      date_from: "2026-01-02"\n{shaping}record_presentation:\n'), 1), encoding="utf-8")
+
+    assert matched(view="recent") == matched(expand_child=expand, date_from="2026-01-02") == 0
+    append(3, "2026-01-01")
+    append(4, "2026-01-03")
+    assert matched(view="recent") == matched(expand_child=expand, date_from="2026-01-02") == 1

@@ -1932,7 +1932,8 @@ def test_a_number_that_no_reply_of_the_engine_holds_is_left_to_python(ask):
 
 
 def test_date_bounds_read_the_named_column_or_the_date(ask):
-    """A bound on another column, or one that is dropped, shows rows from outside the asked days."""
+    """A bound on another column, or one that is dropped, shows rows from outside the asked days. A declared date
+    decides the default, so the engine answers also where no row holds one."""
     async def scenario(client, asker):
         await collection(client, WORKS, HARBOR.replace("    built: {type: date}", "    date: {type: date}\n    built: {type: date}"), [
             {**row, **({"date": f"2026-01-0{n + 1}"} if n else {})} for n, row in enumerate(VESSELS)])
@@ -1944,6 +1945,18 @@ def test_date_bounds_read_the_named_column_or_the_date(ask):
             page = await asker.compare({"collection": CID, "columns": ["vessel"], "options": bounds}, json.dumps(bounds))
             assert count is None or page["total_matched"] == count, bounds
         await asker.compare({"collection": CID, "options": {"date_from": "2026-01-03"}}, "every column")
+        await walk(asker, {"collection": CID, "columns": ["vessel"], "limit": 2, "options": {"date_from": "2026-01-03"}}, 5)
+        counted = await asker.compare({"collection": CID, "options": {"date_from": "2026-01-03", "aggregate": "count"}}, "count")
+        assert counted["aggregate"] == {"count": 5}
+        charts = "Knowledge Base/Records/Charts/_collection.md"
+        await collection(client, charts, CHARTS.replace("    sheet: ", "    date: {type: date}\n    sheet: "), [
+            {"edition": edition, "name": "Bay"} for edition in ("First", "Second")])
+        for options, count in (({"date_from": "2026-01-03"}, 0), ({"date_to": "2026-01-03"}, 0)):
+            page = await asker.compare({"collection": CHARTED, "options": options}, "declared, and no row holds it")
+            assert page["total_matched"] == count, options
+        newest = await asker.compare(
+            {"collection": CHARTED, "options": {"date_to": "2026-01-03", "aggregate": "latest:name"}}, "bounds give the order")
+        assert newest["aggregate"] == {"latest_by": "date", "row": None}
         await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
         assert await asker.agree({"collection": "Pilots", "options": {"date_from": "2026-01-03"}}) == "args_unported", \
             "Python drops a bound that has no column, and says so"
