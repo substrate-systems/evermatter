@@ -1117,15 +1117,16 @@ impl Query<'_> {
         self.conn
             .prepare(&format!(
                 "SELECT i.item_key,i.row_version,i.payload_hash,t.committed_at,\
-                 t.operation='legacy_import' AND t.legacy_event_json IS NULL,i.view_path,{} \
+                 t.operation='legacy_import' AND t.legacy_event_json IS NULL,i.view_path,{},{} \
                  FROM {} JOIN txns t ON t.txn_id=i.updated_txn WHERE i.row_id=?",
+                collection.stored.current(),
                 collection.stored.row_columns(),
                 collection.stored.join()
             ))
             .map_err(|error| self.failed(error))
     }
 
-    /// A row as the store holds it.
+    /// A row as the store holds it. The stored cells must be of the row's own version.
     fn stored_row(&self, statement: &mut Statement, collection: &Collection, row_id: i64) -> Result<(Head, J), Reason> {
         let mut rows = statement.query([row_id]).map_err(|error| self.failed(error))?;
         let row = rows.next().map_err(|error| self.failed(error))?.ok_or(Reason::PageUnported)?;
@@ -1140,9 +1141,12 @@ impl Query<'_> {
             })
         };
         let head = head().map_err(|error| self.failed(error))?;
+        if row.get::<_, Option<bool>>(6).map_err(|error| self.failed(error))? != Some(true) {
+            return Err(Reason::PageUnported);
+        }
         let stored = collection
             .stored
-            .row(self.conn, &self.memo, row, 6, self.state.limits.max_row_bytes)
+            .row(self.conn, &self.memo, row, 7, self.state.limits.max_row_bytes)
             .map_err(|fault| self.fault(fault))?;
         if !read::canonical_uuid(&head.key) || !bounded_json(&stored) {
             return Err(Reason::PageUnported);

@@ -58,7 +58,7 @@ from evermatter import (
     structured_collections,
 )
 from evermatter import server as server_module
-from evermatter.collection_store import ownership, served_import
+from evermatter.collection_store import connection, ownership, served_import
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.governance import lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
@@ -961,6 +961,29 @@ def damage_names(root: Path, table: str) -> None:
         file.write(b"\xff" * size)
 
 
+def cells(store) -> list[str]:
+    """The tables that hold the present rows cell by cell."""
+    return [name for name, in store.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'cq_*'")]
+
+
+def change_unindexed(root: Path, old: str, new: str) -> None:
+    """Change a cell while the indexes on its table are hidden, so that they still find the row by the old value."""
+    with contextlib.closing(sqlite3.connect(connection.store_path(root), isolation_level=None, timeout=20)) as store:
+        indexes = "type='index' AND name GLOB 'cq_*' AND sql IS NOT NULL"
+        hidden = store.execute(f"SELECT * FROM sqlite_schema WHERE {indexes}").fetchall()
+        store.execute("PRAGMA writable_schema=ON")
+        store.execute(f"DELETE FROM sqlite_schema WHERE {indexes}")
+        store.execute("PRAGMA writable_schema=RESET")
+        changed = 0
+        for table in cells(store):
+            for column in [row[1] for row in store.execute(f'PRAGMA table_info("{table}")') if row[2] != "INTEGER"]:
+                changed += store.execute(f'UPDATE "{table}" SET "{column}"=? WHERE "{column}"=?', (new, old)).rowcount
+        store.execute("PRAGMA writable_schema=ON")
+        store.executemany("INSERT INTO sqlite_schema VALUES (?,?,?,?,?)", hidden)
+        store.execute("PRAGMA writable_schema=RESET")
+    assert hidden and changed == 1, (len(hidden), changed)
+
+
 def titles_of(reply: dict) -> list[str]:
     return [row["title"] for row in reply["matches"]]
 
@@ -1018,7 +1041,14 @@ def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask
             row_name_index.reset(vault_root)
             await read_names(vault_root)
             damage_names(vault_root, table)
+            met = await asyncio.to_thread(asker.query, {"title": "Quay"})
+            assert met.reason == "title_names", (table, met)
+            # This name has no count, so its search reads no damaged page of the names. Python's mark in the file is all
+            # that tells the engine of the damage.
+            clean = await asyncio.to_thread(asker.query, {"title": "Gannet"})
+            assert clean.served == (table == "names"), (table, clean)
             await unread(f"a damaged page of {table}")
+            await asker.left({"title": "Gannet"}, "title_names")
         row_name_index.reset(vault_root)
         await read_names(vault_root)
         row_name_index.reset(vault_root)
@@ -1144,7 +1174,9 @@ def test_a_value_that_many_rows_share_is_counted_and_a_part_of_their_key_lists_t
         await read_names(vault_root)
         found = await asker.compare({"title": "north quay"}, "a part of the key")
         assert len(found["matches"]) == 6 and "shared" not in found, found
-        found = await asker.compare({"title": "torn"}, "a shared value")
+        found, served = await asker.both({"title": "torn"})
+        same_bytes(found, served, "a shared value")
+        assert [record["path"] for record in served.records] == [CHARTED_AT], served.records
         [shared] = found["shared"]
         assert (found["matches"], shared["rows"], shared["field"]) == ([], 6, "remark"), found
         assert sorted(shared["filters"][0]["value"]) == sorted(set(remarks))
@@ -1225,6 +1257,34 @@ def test_a_name_that_the_row_does_not_hold_is_never_shown(ask, vault_root, names
     ask(scenario)
 
 
+def test_a_title_search_shows_no_cells_that_are_not_the_row_s_own(ask, vault_root, names_at_rest):  # noqa: F811
+    """A damaged store can hold the cells of another version, or an index that does not follow them."""
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        await collection(client, CHARTED_AT, CHARTS, [
+            {"edition": "First", "name": "Quay"}, {"edition": "Second", "name": "Fulmar"}])
+        await published(vault_root)
+        await read_names(vault_root)
+        # The names of this register are behind, so its declared index finds the rows.
+        await add(client, CHARTED_AT, {"edition": "Third", "name": "Dunlin"})
+        for title in ("Wren", "Quay", "Fulmar"):
+            assert titles_of(await asker.compare({"title": title}, "sound")) == [title]
+
+        async def refused(title: str) -> None:
+            oracle = await asker.left({"title": title}, "title_names")
+            assert (oracle["coverage"], oracle["matches"]) == ("unavailable", []), oracle
+
+        change_unindexed(vault_root, "Fulmar", "Gannet")
+        await refused("Fulmar")
+        with contextlib.closing(sqlite3.connect(connection.store_path(vault_root), timeout=20)) as store, store:
+            for table in cells(store):
+                assert store.execute(f'UPDATE "{table}" SET row_version=row_version+1').rowcount
+        for title in ("Wren", "Quay"):
+            await refused(title)
+
+    ask(scenario)
+
+
 def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(ask, vault_root, names_at_rest, monkeypatch):  # noqa: F811
     charts = {
         "closed": CHARTS.replace("lifecycle: active", "lifecycle: closed"),
@@ -1243,6 +1303,9 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
             "    remark:", "    calls: {type: array, items: {type: object}}\n    remark:"),
         "with a link": CHARTS.replace(
             "name: {type: string, required: true}", "name: {type: string, required: true}\n    home: {type: link}"),
+        "keyed by other rows": CHARTS.replace("edition: {type: string, required: true}", (
+            f"edition: {{type: string, required: true, references: {{collection: {LINKED}}}}}")).replace(
+            "[sheet, checked, edition]", "[sheet, checked]"),
     }
 
     async def scenario(client, asker):
@@ -1255,7 +1318,8 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
             row = {"edition": "First", "name": "Quay", "checked": "2030-05-01", "sheet": 4}
             row |= {"nested": {"legend": {"scale": 1.0, "signs": ["\u00e9", "b"]}, "depth": 12.0, "wet": True,
                                "drawn": "2026-01-02T03:04:05Z"}, "with a link": {"home": "[[Wren]]"},
-                    "tabled": {"calls": [{"ship": "[[Wren]]"}]}, "keyed by a link": {"edition": "[[Wren]]"}}.get(kind, {})
+                    "tabled": {"calls": [{"ship": "[[Wren]]"}]}, "keyed by a link": {"edition": "[[Wren]]"},
+                    "keyed by other rows": {"edition": "Quay"}}.get(kind, {})
             await collection(client, path, manifest.replace(CHARTED, identity).replace("title: Charts", f"title: {kind}"), [row])
         await published(vault_root)
 

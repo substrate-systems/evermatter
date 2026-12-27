@@ -43,6 +43,8 @@ JOIN_SECONDS = 2.0
 BATCH_ROWS = 500
 BUSY_TIMEOUT_SECONDS = 1.0
 STOP_SECONDS = 2.0
+#: How long after a pass that failed the next one starts without a commit or a reader that asks for it.
+RETRY_SECONDS = 60.0
 
 #: An entry's rowid says where its value stands: ((collection number * _ROWS) + row id) * _POSITIONS + field position.
 #: So the entries of a row, and those of a collection, are one range, and a lookup inside a collection stops at its bound.
@@ -384,12 +386,14 @@ def _parsed(stems: str, runs: str, kind: str) -> Value:
 
 @dataclass(eq=False)
 class _Passes:
-    """The passes of one vault that this process serves. `asked` is when the oldest start came that no pass took yet."""
+    """The passes of one vault that this process serves. `asked` is when the oldest start came that no pass took yet, and
+    `failed` whether the last pass did not end."""
 
     root: Path
     stop: threading.Event = field(default_factory=foreground_priority.StopEvent)
     asked: float | None = None
     thread: threading.Thread | None = None
+    failed: bool = False
 
 
 _LOCK = threading.Lock()
@@ -447,10 +451,19 @@ class PassRunner:
                 continue
             with _LOCK:
                 passes.asked = None
+            done = False
             try:
-                self.run(passes.root, stop=passes.stop)
+                done = self.run(passes.root, stop=passes.stop)
             except Exception:  # noqa: BLE001 - the index is derived; recall says that it is behind, and the next start tries again
                 log.warning("%s failed", self.name, exc_info=True)
+            if not done and not passes.failed and not passes.stop.is_set():
+                # The read engine answers from an index that is behind and asks for no pass, so a store at rest would
+                # stay so. One more pass, because an error that lasts would fail each of them.
+                again = threading.Timer(RETRY_SECONDS, self.request_pass, (passes.root,))
+                again.daemon = True
+                with contextlib.suppress(RuntimeError):  # no thread left for it
+                    again.start()
+            passes.failed = not done
 
 
 _runner = PassRunner("exomem-record-word-index", lambda root, stop: run_pass(root, stop=stop))

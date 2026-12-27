@@ -82,13 +82,31 @@ def test_a_damaged_index_leaves_the_declared_titles_and_one_pass_builds_it_again
     found = lookup(books)
     assert found["coverage"] == "partial" and [row["title"] for row in found["matches"]] == ["The Glass Harbor"]
     assert "did not fully check" in found["summary"] and asked
-    missed = lookup(books, title="lanterns hour")
-    assert not missed["matches"] and "may still be stored" in missed["summary"]
+    # The mark in the file tells another process of the damage. A process that starts now builds the file in one pass too.
+    for marked in (True, False):
+        if not marked:
+            row_name_index._DAMAGED.clear()
+        assert row_name_index.damaged(books.root) == marked
+        for title in ("lanterns hour", "gannet"):
+            missed = lookup(books, title=title)
+            assert not missed["matches"] and "may still be stored" in missed["summary"], (marked, title)
     assert row_name_index.run_pass(books.root)
     with closing(sqlite3.connect(row_name_index.sidecar_path(books.root))) as index:
         assert index.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     assert [row["title"] for row in lookup(books, title="lanterns hour")["matches"]] == ["The Lantern's Hour"]
     assert lookup(books)["coverage"] == "complete"
+
+
+def test_a_damaged_index_that_takes_no_mark_is_not_read_again_here(books):
+    add(books, CID, "Second", "The Lantern's Hour")
+    assert row_name_index.run_pass(books.root)
+    damage(books.root, "names")
+    with closing(sqlite3.connect(row_name_index.sidecar_path(books.root), isolation_level=None)) as index:
+        index.execute("BEGIN IMMEDIATE")
+        assert lookup(books, title="lanterns hour")["matches"] == []
+        assert index.execute("PRAGMA user_version").fetchone() == (row_name_index.SCHEMA_VERSION,)
+        # This title has no count, so its search would not meet the damage.
+        assert "may still be stored" in lookup(books, title="gannet")["summary"]
 
 
 def test_a_recall_that_meets_the_damage_asks_for_a_new_index(books, monkeypatch):
