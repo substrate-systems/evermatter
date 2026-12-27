@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import re
+import signal
 import time
 from collections.abc import Callable
 
@@ -75,7 +76,7 @@ def test_section_headings_are_what_the_pattern_found() -> None:
     ],
     ids=["blocks", "relations", "observations", "claims", "graph", "records", "signature", "excerpt"],
 )
-@pytest.mark.timeout(5, method="signal", func_only=True)
+@pytest.mark.timeout(5, method="signal" if hasattr(signal, "SIGALRM") else "thread", func_only=True)
 @pytest.mark.parametrize("unit", [" ", "\t", " #", "a ", "#"])
 def test_a_long_heading_is_read_at_once(read: Callable[[str], object], unit: str) -> None:
     page = "## a" + unit * 50_000 + "b\n\ntext\n"

@@ -6,6 +6,7 @@ import itertools
 import random
 import re
 import sys
+import signal
 import time
 from types import SimpleNamespace
 
@@ -218,7 +219,7 @@ def test_projector_heading_sections():
         assert exomem_vault._sections(text) == expected, repr(text)
 
 
-@pytest.mark.timeout(5, method="signal", func_only=True)
+@pytest.mark.timeout(5, method="signal" if hasattr(signal, "SIGALRM") else "thread", func_only=True)
 @pytest.mark.parametrize(
     "reader",
     ["url", "paren", "dash", "source", "field", "copula", "object", "payload", "tags", "code", "env", "backref", "projector"],
