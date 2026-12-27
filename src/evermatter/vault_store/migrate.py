@@ -29,6 +29,7 @@ from .. import (
     index_sync,
     lexstore,
     memory_refs,
+    source_erasure,
     state_migration,
     state_paths,
     vault,
@@ -112,8 +113,8 @@ class Staged:
     #: The link tables that the one derivation of the files fills, so staging copies their rows from it.
     derived_link_tables: list[str] = field(default_factory=list)
     #: How the graph sidecar's rows differed from the files' derivation, which staging took instead.
-    graph_sidecar: tuple[verify.Difference, ...] = ()
-    #: The same for the reference sidecar, or why it was not compared: staging takes no row from it.
+    graph_sidecar: SidecarDrift = field(default_factory=lambda: SidecarDrift(not_checked="staging did not compare it"))
+    #: The same for the reference sidecar. Both name why they were not compared: staging takes no row from either.
     reference_sidecar: SidecarDrift = field(
         default_factory=lambda: SidecarDrift(not_checked="staging did not compare it")
     )
@@ -220,7 +221,7 @@ def stage(
     verify.derive_expected(vault_root, expected)
     staged.timings["derive_expected_s"] = time.perf_counter() - started
     started = time.perf_counter()
-    staged.graph_sidecar = _graph_sidecar_differences(vault_root, expected, staged)
+    staged.graph_sidecar = _graph_sidecar_drift(vault_root, expected, staged)
     staged.timings["graph_sidecar_s"] = time.perf_counter() - started
     started = time.perf_counter()
     staged.reference_sidecar = _reference_sidecar_drift(vault_root, expected, staged)
@@ -341,22 +342,37 @@ def _graph_row_tables(staged: Staged) -> list[str]:
     return [name for name in staged.graph_tables if name not in epistemic_graph.BUILD_STAMP_TABLES]
 
 
-def _graph_sidecar_differences(
-    vault_root: Path, expected: Path, staged: Staged
-) -> tuple[verify.Difference, ...]:
-    """How the graph sidecar's rows differ from the derivation in ``expected``, taken instead."""
+def _graph_sidecar_state(vault_root: Path) -> str | None:
+    """Why the graph sidecar is not at this release's schema version, or None when it is."""
+    return _sidecar_state(epistemic_graph.sidecar_path(vault_root), "graph_meta", epistemic_graph.SCHEMA_VERSION)
+
+
+def _graph_sidecar_drift(vault_root: Path, expected: Path, staged: Staged) -> SidecarDrift:
+    """How the graph sidecar's rows differ from the derivation in ``expected``, taken instead.
+
+    Staging takes no graph row from that sidecar, so one that is absent, at another schema version or unreadable is
+    reported as not compared and never refuses. A vault that moves inside an update always has the last release's.
+    One that was not compared gives staging no stamp either, so this reads the stamps as well.
+    """
+    if (state := _graph_sidecar_state(vault_root)) is not None:
+        return SidecarDrift(
+            not_checked=f"the graph index is {state}, not at version {epistemic_graph.SCHEMA_VERSION}"
+        )
     path = epistemic_graph.sidecar_path(vault_root)
-    if not path.is_file():
-        return ()
-    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
-        tables = _graph_row_tables(staged)
-        # An older file-mode sidecar has no unit-link or unit-category projection. Stage those tables
-        # from the fresh derivation and compare the graph rows the old sidecar holds.
-        present = schema_objects(sidecar)
-        for optional in ("graph_unit_links", epistemic_graph.UNIT_CATEGORIES):
-            if optional not in present and optional in tables:
-                tables.remove(optional)
-        return verify.compare_tables(sidecar, expected, only=tables).differences
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
+            tables = _graph_row_tables(staged)
+            # An older file-mode sidecar has no unit-link or unit-category projection. Stage those tables
+            # from the fresh derivation and compare the graph rows the old sidecar holds.
+            present = schema_objects(sidecar)
+            for optional in ("graph_unit_links", epistemic_graph.UNIT_CATEGORIES):
+                if optional not in present and optional in tables:
+                    tables.remove(optional)
+            for stamps in epistemic_graph.BUILD_STAMP_TABLES:
+                sidecar.execute(f"SELECT key, value FROM {stamps}").fetchall()
+            return SidecarDrift(verify.compare_tables(sidecar, expected, only=tables).differences)
+    except sqlite3.Error as error:
+        return SidecarDrift(not_checked=f"the graph index could not be read: {type(error).__name__}: {error}")
 
 
 def _reference_sidecar_drift(vault_root: Path, expected: Path, staged: Staged) -> SidecarDrift:
@@ -394,7 +410,7 @@ def _copy_sidecars(
     needs no reference sidecar.
     """
     lexical_sidecar = lexstore.lexical_path(vault_root)
-    graph_sidecar = epistemic_graph.sidecar_path(vault_root)
+    graph_stamped = staged.graph_sidecar.not_checked is None
     sources = [
         (
             lexical_sidecar if lexical_sidecar.is_file() else expected,
@@ -402,9 +418,9 @@ def _copy_sidecars(
         ),
         (expected, [*_graph_row_tables(staged), *staged.refs_tables, *staged.derived_link_tables]),
     ]
-    if graph_sidecar.is_file():
+    if graph_stamped:
         sources.append((
-            graph_sidecar,
+            epistemic_graph.sidecar_path(vault_root),
             [name for name in staged.graph_tables if name in epistemic_graph.BUILD_STAMP_TABLES],
         ))
     sources = tuple(sources)
@@ -420,12 +436,12 @@ def _copy_sidecars(
                         _copy_table(conn, source, table)
             if not lexical_sidecar.is_file():
                 lexstore.stamp_catalogue_schema(conn)
-            if not graph_sidecar.is_file():
+            if not graph_stamped:
                 conn.execute(
                     "INSERT OR REPLACE INTO main.graph_meta(key, value) VALUES ('schema_version', ?)",
                     (str(epistemic_graph.SCHEMA_VERSION),),
                 )
-            # The stamp table stays the sidecar's when one exists: the schema stamp and instance that
+            # The stamp table stays the sidecar's when a current one exists: the schema stamp and instance that
             # readers key on are no derivation's. Only the registry stamps move to the derivation of
             # the rows. A cold build seeds them from the files' own derivation context.
             for key, value in epistemic_graph.graph_registry_stamps(vault_root):
@@ -482,11 +498,12 @@ def verify_staged(
     return comparison, verify.projection_differences(conn, work / "projection")
 
 
-def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
+def preflight(vault_root: Path, *, cell_admitted: bool = False, creates_store: bool = False) -> dict:
     """Refuse a vault that cannot enter store mode; otherwise count what a migration would take. It takes no lease.
 
     Check platform support, the release capability, the lease, the store, the current
-    mode, the vault marker and the sidecars before staging any changes.
+    mode, the vault marker and the sidecars before staging any changes. ``creates_store`` is for a
+    caller that creates an absent collection store before it moves the pages, so its absence is no refusal.
     """
     admission.require_owner(vault_root, "store-mode migrate")
     if platform_refusal := capability.vault_store_migration_platform_refusal():
@@ -507,11 +524,18 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
     availability.require_supported_lease()
-    if not connection.store_path(vault_root).is_file():
+    if reason := source_erasure.still_needed(vault_root):
+        raise OpError(
+            "VAULT_STORE_SOURCE_ERASURE_IN_USE",
+            f"{reason}, and store mode cannot erase a captured Source yet, so the vault stays in file mode",
+            "Finish each started erasure and leave EVERMATTER_SOURCE_ERASURE_POLICY without enabled systems, "
+            "or keep this vault in file mode.",
+        )
+    if not creates_store and not connection.store_path(vault_root).is_file():
         raise OpError(
             "VAULT_STORE_NEEDS_COLLECTION_STORE",
-            "this vault has no collection store, and store mode never creates one",
-            "Run `evermatter collections migrate` or create a summary collection first.",
+            "this vault has no collection store, and the step that moves the pages creates none",
+            "Run `evermatter store-mode migrate --apply` with a --why, which creates the store first.",
         )
     if mode.store_mode_active(vault_root):
         raise OpError("VAULT_STORE_ALREADY_ACTIVE", "this vault is already in store mode")
@@ -521,6 +545,7 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
     cold_sidecars = _require_sidecars(vault_root)
     skipped: list[ownership.Skipped] = []
     listed = list(ownership.iter_owned(vault_root, on_skip=skipped.append))
+    _refuse_partial_walk(skipped)
     owned = Counter(file.ownership for file in listed)
     refuse_case_twins(
         file.rel for file in listed
@@ -534,15 +559,16 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
     if cold_sidecars:
         report["cold_build"] = {
             "sidecars": sorted(cold_sidecars),
-            "apply": "derives the missing index rows from the files; unit revisions start fresh",
+            "apply": "derives these index rows from the files"
+            + ("; unit revisions start fresh" if "lexical" in cold_sidecars else ""),
         }
     if waiting := file_collections_notice(vault_root):
         report["file_collections"] = waiting
     # The dry run derives nothing, so it cannot say how far the graph or reference sidecar trails the files.
     report["graph_sidecar"] = {
         "checked": False,
-        "apply": "stages the graph tables from the files, so a stale graph index does not refuse "
-        "it, and reports how many rows the graph index differed by",
+        "apply": "stages the graph tables from the files, so an absent, older or stale graph index does not refuse "
+        "it, and reports how many rows it differed by, or that it was not checked",
     }
     report["reference_sidecar"] = {
         "checked": False,
@@ -694,33 +720,24 @@ def file_collections_notice(vault_root: Path) -> dict | None:
 
 
 def _require_sidecars(vault_root: Path) -> frozenset[str]:
-    """Refuse an unusable present sidecar; return the absent ones that staging builds cold.
+    """Refuse an unusable present lexical sidecar; return the sidecars that staging builds cold.
 
     A fresh vault or an export moved to a fresh machine can have no prior index. The migration
-    then derives those rows from the files, and lexical unit revisions start fresh. A sidecar
+    then derives those rows from the files, and lexical unit revisions start fresh. A lexical sidecar
     that exists but cannot be read or is at another schema still refuses, because silently
-    discarding its unit revisions would rewrite references the owner cannot see.
+    discarding its unit revisions would rewrite references the owner cannot see. The graph sidecar
+    holds nothing that the files do not give, so one in any such state is built cold.
     """
-    sidecars = (
-        ("lexical", lexstore.lexical_path(vault_root), "meta", lexstore.SCHEMA_VERSION),
-        (
-            "graph",
-            epistemic_graph.sidecar_path(vault_root),
-            "graph_meta",
-            epistemic_graph.SCHEMA_VERSION,
-        ),
-    )
-    cold = set()
-    for label, path, table, wanted in sidecars:
-        if (state := _sidecar_state(path, table, wanted)) is not None:
-            if state == "missing":
-                cold.add(label)
-                continue
-            raise OpError(
-                "VAULT_STORE_SIDECAR_NOT_READY",
-                f"the {label} index is {state}, not at version {wanted}",
-                "Start the service once so that it builds the indexes, stop it, then run this command again.",
-            )
+    cold = set() if _graph_sidecar_state(vault_root) is None else {"graph"}
+    state = _sidecar_state(lexstore.lexical_path(vault_root), "meta", lexstore.SCHEMA_VERSION)
+    if state == "missing":
+        cold.add("lexical")
+    elif state is not None:
+        raise OpError(
+            "VAULT_STORE_SIDECAR_NOT_READY",
+            f"the lexical index is {state}, not at version {lexstore.SCHEMA_VERSION}",
+            "Start the service once so that it builds the indexes, stop it, then run this command again.",
+        )
     return frozenset(cold)
 
 
@@ -743,27 +760,24 @@ def _sidecar_state(path: Path, table: str, wanted: int) -> str | None:
 
 
 def dry_run(vault_root: Path) -> dict:
-    """What a migration would do, from the preflight alone: no lease, no staging and nothing written."""
-    return {"status": "dry-run", **preflight(Path(vault_root).resolve())}
+    """What the owner's migration would do, from the preflight alone: no lease, no staging and nothing written."""
+    root = Path(vault_root).resolve()
+    creates = not connection.store_path(root).is_file()
+    return {"status": "dry-run", **preflight(root, creates_store=creates), "creates_collection_store": creates}
 
 
-def _sidecar_report(differences: tuple[verify.Difference, ...]) -> dict:
-    """What the apply says of a sidecar that it compared: the rows that differed, and the first keys."""
-    return {
-        "checked": True,
-        "differing_rows": sum(difference.rows for difference in differences),
-        "tables": {
-            difference.table: {"rows": difference.rows, "keys": list(difference.keys)}
-            for difference in differences
-        },
-    }
-
-
-def _reference_sidecar_report(drift: SidecarDrift) -> dict:
-    """What the apply says of the reference sidecar: its drift, or that it was not checked and why."""
+def _sidecar_report(drift: SidecarDrift) -> dict:
+    """What the apply says of a sidecar: the rows that differed and the first keys, or that it was not checked and why."""
     if drift.not_checked is not None:
         return {"checked": False, "reason": drift.not_checked}
-    return _sidecar_report(drift.differences)
+    return {
+        "checked": True,
+        "differing_rows": sum(difference.rows for difference in drift.differences),
+        "tables": {
+            difference.table: {"rows": difference.rows, "keys": list(difference.keys)}
+            for difference in drift.differences
+        },
+    }
 
 
 def apply_route(
@@ -824,7 +838,13 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
     _require_no_other_claim(root, writer)
     # The report compares the graph sidecar with the files, so the repair that a stopped service
     # left queued goes in first, and the count names only what the sync missed.
-    caught_up = catch_up_graph_work(root)
+    caught_up = catch_up_graph_work(root) if _graph_sidecar_state(root) is None else None
+    # Only the word index holds the unit revisions, so staging copies its rows. The proof below refuses a vault whose
+    # index is behind the files, as a stop right after a save leaves it, or holds rows of an earlier release without
+    # their body offset. No operator repairs a hosted cell by hand, so both go in first. An absent index is built cold.
+    # The index is opened anew: a handle that this process already holds can name the place of an earlier state root.
+    if lexstore.lexical_path(root).is_file():
+        lexstore.LexicalStore(root).refresh(repair_legacy_structure=True)
     revision = _next_revision(writer.connection)
     # An activation that died before its commit left the id and no mode row; this run records the id again and goes on.
     resumed = state_migration.VAULT_STORE_COMPATIBILITY_ID in (
@@ -836,9 +856,12 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         work = Path(scratch)
         expected = work / "expected.sqlite"
         with connection.staging_store(work / "staged.sqlite") as conn:
+            # Private to this run: `_install` copies the rows in one durable transaction, and
+            # `remove_stale_staging` drops what a crash leaves. Syncing each DDL statement only costs time.
+            conn.execute("PRAGMA synchronous=OFF")
             staged = stage(root, conn, expected, revision=revision)
             timings.update(staged.timings)
-            _refuse_partial_walk(staged)
+            _refuse_partial_walk(staged.skipped)
             started = time.perf_counter()
             comparison, unprojected = verify_staged(conn, expected, work)
             timings["verify_s"] = time.perf_counter() - started
@@ -889,7 +912,7 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         "verified_tables": len(comparison.tables),
         **({"unit_aliases_restored": restored_aliases} if aliases_from is not None else {}),
         "graph_sidecar": _sidecar_report(staged.graph_sidecar),
-        "reference_sidecar": _reference_sidecar_report(staged.reference_sidecar),
+        "reference_sidecar": _sidecar_report(staged.reference_sidecar),
         **({"graph_catch_up": caught_up} if caught_up else {}),
         "timings": {name: round(seconds, 2) for name, seconds in timings.items()},
     }
@@ -906,10 +929,8 @@ def _next_revision(conn: sqlite3.Connection) -> int:
     return 1 if row is None else int(row[0]) + 1
 
 
-def _refuse_partial_walk(staged: Staged) -> None:
-    unreadable = [
-        item.rel for item in staged.skipped if item.reason is ownership.SkipReason.UNREADABLE
-    ]
+def _refuse_partial_walk(skipped: Iterable[ownership.Skipped]) -> None:
+    unreadable = [item.rel for item in skipped if item.reason is ownership.SkipReason.UNREADABLE]
     if unreadable:
         raise OpError(
             "VAULT_STORE_WALK_INCOMPLETE",
