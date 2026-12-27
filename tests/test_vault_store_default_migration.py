@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from filelock import FileLock
-from record_fixtures import LEDGER_MANIFEST_TEXT, ledger_item
+from record_fixtures import LEDGER_MANIFEST_TEXT, init_vault_without_lists, ledger_item
 from test_collection_store_migration import (
     MIGRATE,
     OPERATOR,
@@ -133,7 +133,7 @@ def test_the_default_migration_backs_up_then_moves_collections_and_pages(vault_r
 
 def test_the_default_migration_enrols_an_empty_store_for_a_vault_with_no_collections(vault_root, monkeypatch):
     """A vault with nothing to migrate still gets the collection store that store mode needs."""
-    init_vault(vault_root)
+    init_vault_without_lists(vault_root)
     calls = []
     _recording_backup(monkeypatch, calls)
 
@@ -165,7 +165,7 @@ def _ledger_in(root, manifest_path):
 def test_the_default_migration_moves_a_root_layout_vault_and_its_file_collection(vault_root, monkeypatch):
     """Defect: the audit scan read `Knowledge Base/log.md` in every vault, so a root-layout vault, the layout
     every new vault gets, was refused "the migration inputs changed at the final comparison" and kept file mode."""
-    init_vault(vault_root, vault_layout=Layout.ROOT)
+    init_vault_without_lists(vault_root, vault_layout=Layout.ROOT)
     _ledger_in(vault_root, "Records/Publications/_collection.md")
     assert (vault_root / "log.md").is_file() and not (vault_root / "Knowledge Base").exists()
     _recording_backup(monkeypatch, [])
@@ -181,7 +181,7 @@ def test_the_default_migration_moves_a_root_layout_vault_and_its_file_collection
 def test_a_vault_without_its_activity_log_names_the_missing_log(vault_root, monkeypatch):
     """A collection's audit history lives in the activity log. Without the log the collection waits in files and
     its blocker names the log, instead of a refusal that says the inputs changed."""
-    init_vault(vault_root)
+    init_vault_without_lists(vault_root)
     _ledger_in(vault_root, "Knowledge Base/Records/Publications/_collection.md")
     (vault_root / "Knowledge Base/log.md").unlink()
     _recording_backup(monkeypatch, [])
@@ -707,7 +707,7 @@ def test_the_owner_keeps_referent_counts_after_the_default_migration_enrols_an_e
     gate stays open for the owner, who still receives the counts that only the owner may see."""
     from evermatter import commands, writer_lease
 
-    init_vault(vault_root)
+    init_vault_without_lists(vault_root)
     for folder, entity_type, title in (("People", "person", "Jane Zephyr"), ("Organizations", "organization", "Acme Corp"),
                                        ("Organizations", "organization", "Secretco Holdings")):
         page = vault_root / "Knowledge Base" / "Entities" / folder / f"{title.lower().replace(' ', '-')}.md"

@@ -31,3 +31,4 @@ A dated item adds `window_start` and `window_end` to a list that lacks them. The
 - **An empty list that nobody uses.** It is one small file. The agenda and the recall show items, not empty lists.
 - **A second list.** A person who imports a memory with a list of its own has two. An add must then name its list, as today.
 - **Code that expects a new memory without collections.** The tests that create a memory show it.
+- **A count in the most detailed search reply.** Once a store holds a list, that reply leaves out the owner's count of names it rejected. It does so today in each memory whose store holds a list, and no result changes.
