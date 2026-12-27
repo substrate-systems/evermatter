@@ -110,7 +110,8 @@ main and the helper transcripts gained. Files that a finished helper or the repl
 kept, are named in one reminder, at most twice each, whatever else the turn saved. A file older than the session
 does not count, nor does a path in a code block of the reply or a file beside one that only the reply names. Files
 that only the reply names continue a turn at most once per capture-reminder cooldown, and those that wait come
-together. The check runs after the two others are decided and only until a fixed time, and the next Stop goes on
+together. A document that the conversation's own calls name and create counts without a report and keeps that pace.
+The check runs after the two others are decided and only until a fixed time, and the next Stop goes on
 where it ended.
 
 Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
@@ -677,7 +678,7 @@ _COLON, _COMMA = re.compile(r"\s*:\s*"), re.compile(r"\s*,\s*")
 
 
 def _cut_object(text: str, start: int) -> _Cut:
-    """Read an object that breaks off, such as an answer that a shell printed only in part."""
+    """Read an object that breaks off, such as an answer that a shell printed or a client passed on only in part."""
     decoder, found, at = json.JSONDecoder(), _Cut(), re.compile(r"\{\s*").match(text, start)
     with suppress(ValueError, RecursionError):
         while at:
@@ -685,7 +686,9 @@ def _cut_object(text: str, start: int) -> _Cut:
             if not isinstance(key, str) or not (at := _COLON.match(text, end)):
                 break
             value, end = decoder.raw_decode(text, at.end())
-            found[key], at = value, _COMMA.match(text, end)
+            at = _COMMA.match(text, end)
+            if at or not isinstance(value, (int, float)):  # the cut can shorten a number and leave a number
+                found[key] = value
     return found
 
 
@@ -1784,6 +1787,11 @@ FILE_CHECK = (
     "ticket alone keeps no file. Skip scratch, program code, secrets and files the user already had. Keep outside pages and "
     "papers that a conclusion cites too: save_source with the url. Tell the user which files could not be kept."
 )
+#: The same text when it lists documents that no report names: some of those are only notes.
+_OWN_FILE_CHECK = FILE_CHECK.replace("Keep each one that the work rests on", "Keep each finished result").replace(
+    "scratch, program code", "working notes, drafts, code")
+#: What an own call can write for reading. No report points at such a file, so its format is the only sign.
+_DOCUMENTS = (".md", ".html", ".pdf", ".docx", ".odt", ".pptx")  # nosemgrep: ep-word-set -- a closed list of file formats, no vocabulary: no user adds one.
 #: Seconds after the process started. A look ends at the first, and at the second the hook answers without it: a client
 #: can stop the hook after five, and the older reminders must be out by then. Progress is saved twice a second.
 _LOOK_ENDS, _FILE_CHECK_ENDS, _SAVE_SECONDS = 1.5, 2.5, 0.5
@@ -1798,6 +1806,56 @@ def _path_words(text: str) -> Iterator[str]:
             word = re.sub(r":\d+(-\d+)?$", "", word.strip().rstrip(".:"))
             if "." in word or "/" in word or os.sep in word:
                 yield word
+
+
+def _is_document(path: str) -> bool:
+    return path.lower().endswith(_DOCUMENTS)
+
+
+def _with_variables(command: str) -> str:
+    """The command with each plain variable that it sets itself put in, and the working directory as `.`.
+
+    A variable that a program or a loop fills stays as it stands.
+    """
+    values, room = {"HOME": os.path.expanduser("~"), "PWD": "."}, [100_000]  # a value can hold others, so it can grow
+
+    def put(match: re.Match) -> str:
+        if name := match["name"]:
+            found = values.get(name, match[0])
+        else:
+            given = match["value"]
+            found = given if given[0] == "'" else _VARIABLE.sub(lambda use: put(use) if use["name"] else use[0], given)
+            values[match["set"]] = found.strip("\"'")
+            found = f"{match['set']}={found}"
+        room[0] -= len(found)
+        return found if room[0] > 0 else match[0]
+
+    return _VARIABLE.sub(put, re.sub(r"\$\(pwd\)|`pwd`", ".", command))
+
+
+#: A plain `NAME=value`, or a use of a variable, in a shell command.
+_VARIABLE = re.compile(
+    r"""(?<![\w$])(?P<set>[A-Za-z_]\w*)=(?P<value>"[^"\n]*"|'[^'\n]*'|[^\s;&|<>()"'`]+)|\$\{?(?P<name>[A-Za-z_]\w*)\b\}?""")
+
+
+def _command_words(command: str) -> list[str]:
+    """What can be a folder or a file in a shell command: each quoted text, and each word between shell marks, in order."""
+    command = _with_variables(command.replace("\\ ", "\0"))  # a folder whose name has a space
+    quoted = re.finditer(r"\"([^\"\n]+)\"|'([^'\n]+)'", command)
+    plain = re.finditer(r"([^\s\"'`=;&|<>(),]+)()", command)
+    found = [(match.start(), (match[1] or match[2] or "").replace("\0", " ")) for match in (*quoted, *plain)]
+    return [word.rstrip(".:") or word for _, word in sorted(found) if word]  # `.` and `..` are folders
+
+
+def _ends(words: Iterable[str], limit: int) -> list[str]:
+    """The first and the last different words. A command names its result there, and what a page links between them."""
+    each = [*dict.fromkeys(words)]
+    return each if len(each) <= limit else [*each[:limit // 2], *each[-(limit // 2):]]
+
+
+def _temporary_folders() -> list[str]:
+    """Where scratch files go. A client can use `/tmp` while `TMPDIR` names another folder."""
+    return [os.path.realpath(each) for each in ("/tmp", os.environ.get("TMPDIR"), os.environ.get("TEMP")) if each]
 
 
 def _without_fences(text: str) -> str:
@@ -1873,11 +1931,12 @@ class _FileCheck:
     def __init__(self, transcript: Path, place: Path | None = None) -> None:
         self.transcript, self.session = transcript, transcript.with_suffix("")
         self.place = place or self.session / "evermatter-files.json"
-        self.saved_at, self.stored, self.apart, rows = 0.0, b"", {}, []
+        self.saved_at, self.stored, self.apart, self.trees, self.left_out, rows = 0.0, b"", {}, {}, {}, []
         self.memory = {"read": {}, "reports": [], "folders": {}, "calls": {}, "tickets": {}, "proofs": {}}
         with suppress(FileNotFoundError):
             self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
             *rows, self.memory = json.loads(self.stored)
+        self.own = self.memory.setdefault("own", {})  # path to time: what the conversation's own calls name
         self.files, self.began = {row["path"]: row for row in rows}, 0.0  # 0: unknown, so no file is older
         with suppress(Exception), open(transcript, "rb") as stream:
             self.began = _row_time(next(row for row in _rows(stream) if "timestamp" in row))
@@ -1889,6 +1948,8 @@ class _FileCheck:
             waits = self._take_in(data)
             self._list()
             listed = True
+            self._digest()  # first, so that no own document delays a file that a report names
+            self._list_own()
             self._digest()
         proofs = self.memory["proofs"]
         sent = {path: proofs[name] for name, path in self.memory["tickets"].items() if name in proofs}
@@ -1949,8 +2010,8 @@ class _FileCheck:
                                            "words": words, "folders": [], "bare": [], "main": main})
 
     def _read(self, path: Path) -> None:
-        """Note the proofs in the rows that a transcript gained."""
-        marks = [b'"upload"', *map(str.encode, _PROOF_MARKS)]
+        """Note the proofs in the rows that a transcript gained, and what the conversation's own calls name."""
+        marks, documents = [b'"upload"', *map(str.encode, _PROOF_MARKS)], [*map(str.encode, _DOCUMENTS)]
         with open(path, "rb") as stream:
             at = stream.seek(self.memory["read"].get(path.name, 0))
             for line in stream:
@@ -1959,6 +2020,9 @@ class _FileCheck:
                 if any(mark in line for mark in marks):
                     with suppress(Exception):
                         self._note_proofs(json.loads(line))
+                if path == self.transcript and b'"tool_use"' in line and any(map(line.lower().count, documents)):
+                    with suppress(Exception):
+                        self._note_calls(json.loads(line))
                 at = self.memory["read"][path.name] = at + len(line)
                 self._tick()
 
@@ -1972,6 +2036,57 @@ class _FileCheck:
                 if path := calls.pop(block.get("tool_use_id"), ""):
                     self.memory["tickets"].update(dict.fromkeys(_issued_tickets(block.get("content")), path))
                 self.memory["proofs"].update(dict.fromkeys(_proofs(block.get("content")), _row_time(row)))
+
+    def _note_calls(self, row: dict) -> None:
+        """Note what each call that names a document can mean."""
+        for block in _content_blocks(row.get("message")):
+            name, given, words = block.get("name"), block.get("input"), []
+            if name == "Bash":
+                words = _command_words(given["command"])
+            elif name == "Write" or name == "Edit":
+                words = [given["file_path"]]
+            # A command can hold a long text too. No path is longer.
+            words = [word for word in words if len(word) <= 4096]
+            if documents := _ends(filter(_is_document, words), 100):
+                words = [*documents, *_ends((word for word in words if not _is_document(word)), 400)]
+                self._await(row.get("cwd") or "", _row_time(row) - 0.05, words)  # a file system's clock can be behind
+
+    def _await(self, cwd: str, since: float, words: list[str]) -> None:
+        """Wait for each document that one call can mean, from the first call on that names it.
+
+        A call can give the folder apart, as in `E=/srv/notes; cat > $E/RESULT.md`, so each name is tried in each folder,
+        and so is a path that starts in one, as in `cd /srv/study && cat > notes/RESULT.md`. No path starts in a folder that
+        only a document's own path gives.
+        """
+        paths, folders, beside, names, below = [], [], [], [], []
+        for word in words:
+            path = _local_path(cwd, word)
+            if _is_document(word):
+                names.append(os.path.basename(word))
+                if "$" in word or "{" in word:
+                    continue  # its folder is a variable
+                paths.append(path)
+                if os.path.dirname(word) and not word.startswith(("/", "~")):
+                    below.append(word)
+                path = os.path.dirname(path)
+            if path and os.path.isdir(path):
+                (beside if _is_document(word) else folders).append(path)
+        places = _ends((*folders, *beside), 20)  # a page can link into many folders, so those of the command stand first
+        names, below = _ends(names, 20), _ends(below, 20)
+        within = {path: os.path.dirname(path) for path in paths}  # a path to the folder that answers for it
+        for place in places:
+            for path in (_local_path(place, name) for name in ([*names, *below] if place in folders else names)):
+                within.setdefault(path, place if path.startswith(place.rstrip(os.sep) + os.sep) else os.path.dirname(path))
+        for path, folder in within.items():
+            # A path that can never count would take the place of one that can.
+            if path and not self._is_left_out(folder):
+                self.own[path] = min(since, self.own.pop(path, since))  # the newest stands last
+
+    def _is_left_out(self, folder: str) -> bool:
+        if folder not in self.left_out:
+            real = Path(os.path.realpath(folder))
+            self.left_out[folder] = any(map(real.is_relative_to, _temporary_folders())) or self._is_apart(real)
+        return self.left_out[folder]
 
     def _list(self) -> None:
         """List the files that the reports name, then the files of their type beside those that a helper names."""
@@ -2010,9 +2125,34 @@ class _FileCheck:
                         self._add(os.path.join(folder, name), since)
             del folders[folder]
 
+    def _list_own(self) -> None:
+        """List the documents that own calls name and that were created after the call. One that does not exist yet waits: a
+        command can still run in the background. One that is older was only read."""
+        for path, since in [*self.own.items()]:
+            self._tick()
+            if path not in self.files:
+                try:
+                    info, created = os.lstat(path), 0.0
+                except (OSError, ValueError):
+                    continue
+                with suppress(Exception):
+                    created = _created(path, info)
+                if (created or info.st_mtime) >= since:
+                    if not self._changed(path, 0.0):
+                        continue  # such as an empty file, which a command still fills
+                    self._add(path, 0.0, main=True)
+                    self.files[path]["own"] = True
+            del self.own[path]
+        for path in [*self.own][:-500]:
+            del self.own[path]
+
     def _add(self, path: str, since: float, *, main: bool = False) -> None:
         row = {"path": path, "since": since, "changed": 0.0, "sha256": "", "named": 0, "kept": False, "main": main}
         row = self.files.setdefault(path, row)
+        if row.get("own"):
+            if not self._changed(path, since):
+                return  # it only lies beside a report
+            del row["own"]
         row.update(since=min(since, row["since"]), main=main and row.get("main", False))
 
     def _changed(self, path: str, since: float) -> float:
@@ -2032,12 +2172,19 @@ class _FileCheck:
 
     def _is_apart(self, real: Path) -> bool:
         return self.transcript.parent in (real, *real.parents) or any(
-            os.path.exists(up / ".git") or up.name.startswith(".") for up in (real, *real.parents))
+            up.name.startswith(".") or self._has_tree(up) for up in (real, *real.parents))
+
+    def _has_tree(self, folder: Path) -> bool:
+        """Whether a git tree starts here. Asked once for each folder, because a look is slow on a network drive."""
+        if folder not in self.trees:
+            self.trees[folder] = os.path.exists(folder / ".git")
+        return self.trees[folder]
 
     def _digest(self) -> None:
         """Digest each new or changed file, the new ones first. Drop one that is no result of this work."""
         for path, row in sorted(self.files.items(), key=lambda item: bool(item[1]["sha256"])):
-            if row["named"] > 1:
+            reported = "asked" in row and not row.get("own")  # a report names a former own document
+            if row["named"] > (2 if row.get("own") else 1) and not reported:
                 continue  # never named again
             self._tick()
             if (changed := self._changed(path, row["since"])) and changed == row["changed"]:
@@ -2052,20 +2199,67 @@ class _FileCheck:
     def due(self, pace: float, *, joins: bool) -> list[str]:
         """The files to name now, each counted as named: at most twice per path and per bytes.
 
-        Files that only the main reply names wait for `pace` seconds after the last such naming, unless this Stop
-        continues the turn anyway (`joins`). An agent that names a new file in each reply is not held at each Stop.
+        Files that only the main reply names wait for `pace` seconds after the last such naming, and own documents after
+        the last naming of either kind, unless this Stop continues the turn anyway (`joins`). An agent that names a new
+        file in each reply is not held at each Stop, and a note never delays a file that the reply names. An own document
+        can be named a third time, when its bytes changed after the second.
         """
-        due, times, now = [], {}, time.time()
-        paced = not joins and 0 <= now - self.memory.get("main_named", 0.0) < pace
+        due, times, now = [], {False: {}, True: {}}, time.time()  # how often a text was named: in a report, and at all
+        said, own = (not joins and 0 <= now - self.memory.get(key, 0.0) < pace for key in ("main_named", "own_named"))
         for row in self.files.values():
-            times[row["sha256"]] = max(times.get(row["sha256"], 0), row["named"])
+            if not row.get("own") and row.get("asked", row["sha256"]) != row["sha256"]:
+                del row["asked"]  # a report names a former own document and can mean the finished text: a new file
+                row["named"] = 0
+            for each in (False, True):
+                if not self._is_new(row) and (each or not self._began_own(row)):  # a note never silences a reported copy
+                    times[each][row["sha256"]] = max(times[each].get(row["sha256"], 0), row["named"])
         for path, row in self.files.items():
-            if row["changed"] and not row["kept"] and times[row["sha256"]] < 2 and not (paced and row.get("main")):
-                row["named"] = times[row["sha256"]] + 1
+            left = times[self._began_own(row)].get(row["sha256"], 0) < 2 and row["named"] < (3 if self._is_new(row) else 2)
+            waits = said or own if row.get("own") else said and row.get("main")
+            if row["changed"] and not row["kept"] and left and not waits:
                 due.append(path)
-        if any(self.files[path].get("main") for path in due):
-            self.memory["main_named"] = now
+        due = self._arranged(due)
+        for path in due:
+            row = self.files[path]
+            row["named"] = max(row["named"], times[self._began_own(row)].get(row["sha256"], 0)) + 1
+            if row.get("own"):
+                self.memory["own_named"] = now
+            elif row.get("main"):
+                self.memory["main_named"] = now
+            if self._began_own(row):
+                row["asked"] = row["sha256"]
         return due
+
+    @staticmethod
+    def _began_own(row: dict) -> bool:
+        return "own" in row or "asked" in row
+
+    @staticmethod
+    def _is_new(row: dict) -> bool:
+        """Whether a document that began as an own one has bytes that no reminder asked about."""
+        return _FileCheck._began_own(row) and row.get("asked") != row["sha256"]
+
+    def _arranged(self, due: list[str]) -> list[str]:
+        """The documents that a report names, its other files and the own documents, each newest first.
+
+        An own document without room for its name waits for the next reminder. A file of a report does not, so a note
+        joins only where each name of a report that stands without it still stands.
+        """
+        def rank(path: str) -> tuple[int, float]:
+            row = self.files[path]
+            return 2 if row.get("own") else 0 if _is_document(path) else 1, -row["changed"]
+
+        def shown(paths: list[str]) -> set[str]:
+            return {os.path.join(folder, name) for folder, _count, names in self._by_folder(paths) for name in names}
+
+        due = sorted(due, key=rank)
+        listed = [path for path in due if not self.files[path].get("own")]
+        reported = shown(listed)
+        for path in [path for path in due if self.files[path].get("own")][:40]:  # a reminder shows eight names
+            if path in (names := shown([*listed, path])) and names >= reported:
+                listed.append(path)
+        names = shown(listed)
+        return [path for path in listed if path in names or not self.files[path].get("own")]
 
     def save(self) -> None:
         rows = ",\n".join(map(json.dumps, (*self.files.values(), self.memory)))
@@ -2073,18 +2267,25 @@ class _FileCheck:
             _state_core().write_nudge_file(self.place, content)
             self.stored = content
 
-    def text(self, due: list[str]) -> str:
-        """The reminder, with three folders and eight names at most: the list has them all."""
-        folders = {}
+    @staticmethod
+    def _by_folder(due: list[str]) -> list[tuple[str, int, list[str]]]:
+        """Each folder with the number of its files and the names to show: three folders and eight names at most."""
+        folders: dict[str, list[str]] = {}
         for folder, name in map(os.path.split, due):
             folders.setdefault(folder, []).append(name)
-        parts, each = [], 8 // min(3, len(folders))
-        for folder, names in islice(folders.items(), 3):
-            shown = [_shown(name, 60) for name in names[:each]] + ["…"] * (len(names) > each)
-            parts.append(f"{_shown(folder, 160)}: {len(names)} ({', '.join(shown)})")
+        each = 8 // min(3, len(folders) or 1)
+        return [(folder, len(names), names[:each] if place < 3 else []) for place, (folder, names) in enumerate(folders.items())]
+
+    def text(self, due: list[str]) -> str:
+        """The reminder. The list has all files."""
+        parts, folders = [], self._by_folder(due)
+        for folder, count, names in folders[:3]:
+            shown = [_shown(name, 60) for name in names] + ["…"] * (count > len(names))
+            parts.append(f"{_shown(folder, 160)}: {count} ({', '.join(shown)})")
         if len(folders) > 3:
             parts.append(f"{len(folders) - 3} more folders")
-        return FILE_CHECK.format(files="; ".join(parts), place=_shown(str(self.place), 320))
+        text = _OWN_FILE_CHECK if any(self.files[path].get("own") for path in due) else FILE_CHECK
+        return text.format(files="; ".join(parts), place=_shown(str(self.place), 320))
 
 
 #: How Antigravity tells an agent that its helper started, and that it stopped without a message of its own.
@@ -2199,9 +2400,9 @@ class _AntigravityFileCheck(_FileCheck):
                     helper["runs"] = False
                     stopped.add(name)
 
-    def due(self, pace: float, *, joins: bool) -> list[str]:
+    def _arranged(self, due: list[str]) -> list[str]:
         """The due files, those that no reminder listed first. One that gets no line is named all the same."""
-        due = sorted(super().due(pace, joins=joins), key=lambda path: self.files[path].get("listed", False))
+        due = sorted(due, key=lambda path: self.files[path].get("listed", False))
         for path in due[: self._fit(due)[0]]:
             self.files[path]["listed"] = True
         return due
