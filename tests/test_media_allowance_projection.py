@@ -23,7 +23,7 @@ import threading
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import test_vault_store_media as store_media_suite
@@ -2067,6 +2067,91 @@ def test_a_bound_page_whose_broken_header_lost_its_fields_keeps_the_total_unknow
         head = media_bindings.head_total(stored)
         assert head.state == media_bindings.UNKNOWN
         assert [blocked for blocked, _reason in head.blockers] == [companion]
+
+
+def test_a_broken_companion_that_was_moved_after_the_damage_keeps_the_total_unknown(stored, selected_store, store_thread):
+    """Catches a prior binding that is looked up by the new path only: the move would drop the original's bytes."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    assert media_store.offload(stored, path) is not None
+    assert media_bindings.follow_store(stored)
+    companion = originals.sidecar_path(path).relative_to(stored).as_posix()
+    put_page(store_thread, companion, RUN_ON.format("").encode())
+    assert media_bindings.follow_store(stored)
+    moved = f"Knowledge Base/_trash/{PurePosixPath(companion).name}"
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=(write.PagePut(moved, RUN_ON.format("").encode()),),
+        deletes=(write.PageDelete(companion),))))
+    for refresh in (media_bindings.follow_store, media_bindings.rebuild):
+        refresh(stored)
+        head = media_bindings.head_total(stored)
+        assert head.state == media_bindings.UNKNOWN
+        assert moved in [blocked for blocked, _reason in head.blockers]
+
+
+def _unknown_after(stored, page):
+    """The total is unknown because of ``page``, now and after a rebuild."""
+    for refresh in (lambda: None, lambda: media_bindings.rebuild(stored)):
+        refresh()
+        head = media_bindings.head_total(stored)
+        assert head.state == media_bindings.UNKNOWN
+        assert page in [blocked for blocked, _reason in head.blockers]
+
+
+def test_a_broken_companion_that_is_renamed_keeps_the_total_unknown(stored, selected_store, store_thread):
+    """Catches an owner who renames the page that blocks the total: the new name says nothing of the original."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    companion, renamed = f"{NOTES}/counted-1.bin.md", f"{NOTES}/renamed.md"
+    media_bindings.follow_until(stored)
+    assert media_bindings.head_total(stored).used_bytes == 30
+    put_page(store_thread, companion, RUN_ON.format("").encode())
+    media_bindings.follow_until(stored)
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", moves=(write.PageMove(companion, renamed),))))
+    media_bindings.follow_until(stored)
+    _unknown_after(stored, renamed)
+
+
+@pytest.mark.parametrize("refresh", [media_bindings.check_outside, media_bindings.rebuild], ids=["sweep", "rebuild"])
+def test_a_counted_page_outside_the_store_that_breaks_makes_the_total_unknown(stored, selected_store, store_thread, refresh):
+    """Catches a page that counts through a side row only, whose damage would drop its original from the total."""
+    allow(selected_store, stored, 100)
+    outside = f"{NOTES}/.outside/original.bin"
+    companion = stored / f"{outside}.md"
+    companion.parent.mkdir()
+    companion.write_bytes(counted_page(outside, 20, "first-version"))
+    assert media_bindings.recover(stored)
+    companion.write_bytes(RUN_ON.format("").encode())
+    assert refresh(stored)
+    _unknown_after(stored, f"{outside}.md")
+
+
+def test_a_page_outside_the_store_that_never_closes_its_header_leaves_the_total_known(stored, selected_store, store_thread):
+    """Catches a projection that calls a page unknown which the census leaves out."""
+    allow(selected_store, stored, 100)
+    page = stored / f"{NOTES}/.outside/plain.md"
+    page.parent.mkdir()
+    page.write_bytes(b"---\nA rule, then prose.\n")
+    assert media_bindings.recover(stored)
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+    assert media_allowance.reference_usage(stored).used_bytes == 0
+
+
+def test_a_displaced_page_that_breaks_keeps_the_total_unknown(stored, selected_store, store_thread):
+    """Catches an older version that only a page elsewhere names: its damage would drop that version from the total."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    original = path.relative_to(stored).as_posix()
+    assert media_store.offload(stored, path) is not None
+    older, old_page = read.owned_bytes(stored, f"{original}.md"), f"{NOTES}/Older reference.md"
+    put_page(store_thread, f"{original}.md", counted_page(original, 30, "new-version"))
+    put_page(store_thread, old_page, older)
+    assert media_bindings.rebuild(stored)
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+    put_page(store_thread, old_page, RUN_ON.format("").encode())
+    media_bindings.follow_until(stored)
+    _unknown_after(stored, old_page)
 
 
 def test_a_projection_from_the_release_before_drops_the_row_of_a_broken_page_that_names_no_original(

@@ -184,12 +184,12 @@ def test_invalid_header_makes_the_whole_allowance_unknown_and_is_named(custody, 
 
 # A lost line break runs one field into the next, as a hand edit can leave it.
 RUN_ON = b"---\ntype: task\nlinks:\n  - kind: x\n    label: some text readytags: [a, b]\n# comment\n%s---\nBody.\n"
-NESTED = b"---\ndeep: " + b"[" * 3000 + b"]" * 3000 + b"\n---\n"
+NESTED = b"---\n%s: " + b"{a: " * 3000 + b"1" + b"}" * 3000 + b"\n---\n"
 
 
 @pytest.mark.parametrize("folder", ["Evidence", "_trash"])
 @pytest.mark.parametrize("broken", [
-    RUN_ON % b"", b"---\nvalue: 1\nvalue: 2\n---\n", b"---\n- a scalar sequence\n---\n", b"---\nA rule, then prose.\n", NESTED,
+    RUN_ON % b"", b"---\nvalue: 1\nvalue: 2\n---\n", b"---\n- a scalar sequence\n---\n", b"---\nA rule, then prose.\n", NESTED % b"deep",
     RUN_ON % b"" + b"The body may say stored_object.\n",
 ], ids=["run-on", "duplicate-key", "sequence-root", "unterminated", "too-deep", "word-in-the-body"])
 def test_a_broken_header_that_can_name_no_original_leaves_the_total_known(custody, broken, folder):
@@ -207,8 +207,9 @@ def test_a_broken_header_that_can_name_no_original_leaves_the_total_known(custod
 @pytest.mark.parametrize("broken", [
     RUN_ON % b"stored_object:\n  schema: 1\n", RUN_ON % b'"stored\\x5fobject":\n  schema: 1\n',
     RUN_ON % b'"stored_\\\n  object":\n  schema: 1\n', RUN_ON % b"evidence_file: a.bin\n",
+    RUN_ON % b"replicas:\n  - store: other\n", RUN_ON % b"original_retirement_meta: x\n", NESTED % b"stored_object",
     b"---\nstored_object:\n  schema: 1\n", b"\xef\xbb\xbf\xef\xbb\xbf---\nvalue: 1\n---\n", b"---\rvalue: 1\r---\r",
-], ids=["reference", "escaped", "joined-lines", "original-without-reference", "unterminated", "repeated-marks", "lone-returns"])
+], ids=["reference", "escaped", "joined-lines", "original-without-reference", "replica", "retired", "too-deep", "unterminated", "repeated-marks", "lone-returns"])
 def test_a_broken_header_that_may_name_an_original_keeps_the_total_unknown_and_is_named(custody, broken, folder):
     """Catches a rule that reads a damaged companion as an ordinary note and undercounts what the store holds."""
     vault, page, header = custody

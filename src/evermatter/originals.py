@@ -136,8 +136,8 @@ def bound_path(fields: dict[str, object]) -> str | None:
 _DESCRIBING_FIELDS = (*SCALAR_POINTERS, GOVERNANCE_COMPANION, "original_filename", "binary_sha256", "media_type", "parent_media")  # nosemgrep: ep-word-set -- closed card-schema field names, not vocabulary.
 
 
-#: A header that holds none of these can neither name a stored copy nor bind an original.
-_NAMING_FIELDS = (*_DESCRIBING_FIELDS, "stored_object", "binary_size", NESTED_PATH_KEY)  # nosemgrep: ep-word-set -- closed card-schema field names, not vocabulary.
+#: A header that holds none of these can neither name a stored copy nor describe or bind an original.
+_NAMING_FIELDS = (*_DESCRIBING_FIELDS, *sorted(CUSTODY_FIELDS), "binary_size", NESTED_PATH_KEY)  # nosemgrep: ep-word-set -- closed card-schema field names, not vocabulary.
 #: The escapes with which a quoted YAML key can spell a letter or join two lines, so that a plain search misses the key.
 _KEY_ESCAPE = re.compile("\\\\[xuU\r\n\x85\u2028\u2029]")
 

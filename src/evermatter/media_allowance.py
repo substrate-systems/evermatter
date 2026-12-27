@@ -256,7 +256,7 @@ class ReferenceUnknown(ValueError):
 class NamesNoOriginal(ValueError):
     """A page whose header does not parse and whose text can name no original (`originals.refused_header_names_none`).
 
-    The census counts nothing for it, as for any page without those fields. It is still an unreadable page: a caller
+    The census counts nothing for it, unless the media ledger records an original of its name. It is still an unreadable page: a caller
     that looks for the companion of one original must not take it for a page that was read."""
 
 
@@ -338,9 +338,11 @@ def bound_references(
                 try:
                     fields = parse_frontmatter(text, custody=True)[0]
                 except (ValueError, RecursionError) as error:
-                    if (reported := refused(text, error)) is error:
-                        raise
-                    raise reported from error
+                    if (reported := refused(text, error)) is not error:
+                        raise reported from error
+                    if isinstance(error, RecursionError):  # The page's own fault, so the walk names it and goes on.
+                        raise ValueError("the page's front matter is nested too deeply to read") from error
+                    raise
                 bound = page_reference(path, fields, store.store, placements)
             except originals.DisplacedReference as error:
                 displaced.append((path, error))
@@ -395,16 +397,19 @@ def advisory_reference_usage(vault_root: Path) -> ReferenceUsage:
 
 
 def _reference_usage(vault_root: Path, *, hold_boundary: bool) -> ReferenceUsage:
+    from . import media_bindings
     from .writer_lease import get_manager
 
     vault = Path(vault_root).resolve()
     versions: dict[tuple[str, str, str], tuple[originals.BinaryBinding, originals.StoredObject]] = {}
     live_paths: dict[tuple[str, str, str], str] = {}
     blockers: list[Blocker] = []
+    nameless: list[tuple[str, NamesNoOriginal]] = []
 
     def blocked_by(path: str, error: Exception) -> None:
         if isinstance(error, NamesNoOriginal):
-            return  # It holds no stored bytes, so the total is known without it.
+            nameless.append((path, error))
+            return
         blockers.append(Blocker(path, str(error)[:REASON_MAX_CHARS] or type(error).__name__))
         blockers.sort(key=lambda item: item.path)
         del blockers[BLOCKERS_SHOWN:]
@@ -428,7 +433,12 @@ def _reference_usage(vault_root: Path, *, hold_boundary: bool) -> ReferenceUsage
                 # A displaced page's original reads missing at its path, so it is no candidate for reuse.
                 if not displaced and not trash_metadata.is_trash_path(path):
                     live_paths.setdefault(key, binary.path)
-    except UNREADABLE:  # The walk itself failed, so any note named so far is not the whole reason: name none.
+            # Such a page holds no stored bytes, unless the ledger still records an original of its name.
+            recorded = media_bindings.Recorded(vault)
+            for path, error in nameless:
+                if recorded.names_original(path):
+                    blocked_by(path, ValueError(str(error)))
+    except (*UNREADABLE, sqlite3.Error):  # The walk itself failed, so any note named so far is not the whole reason: name none.
         return ReferenceUsage(None, datetime.now(UTC).isoformat())
     if blockers:  # Notes that failed one by one: the census is unknown, and says which notes and why.
         return ReferenceUsage(None, datetime.now(UTC).isoformat(), {}, tuple(blockers))

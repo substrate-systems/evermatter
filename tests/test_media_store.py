@@ -1755,6 +1755,76 @@ def test_a_copy_of_a_companion_page_lists_its_evicted_original_once(vault: Path,
     assert listed == [path.relative_to(vault).as_posix()]
 
 
+# A lost line break runs one field into the next, as a hand edit can leave it.
+BROKEN_HEADER = b"---\nlabel: some text readytags: [a, b]\n---\nBody.\n"
+
+
+@pytest.mark.parametrize("moved_to", [None, "_trash/2026-01-01", "_trash/2026-01-01/{stem}-2.md", "Notes/Elsewhere"],
+                         ids=["in place", "trash", "numbered trash", "moved"])
+def test_a_companion_that_lost_its_fields_keeps_the_count_unknown_while_the_ledger_names_its_original(
+        vault: Path, selected_store, moved_to):
+    """Catches an undercount: the damaged text names no original, but the ledger recorded one for this page."""
+    from evermatter import media_allowance
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    companion = path.with_name(f"{path.name}.md")
+    page = companion if moved_to is None else vault / "Knowledge Base" / moved_to.format(stem=companion.stem)
+    if page.suffix != ".md":
+        page /= companion.name
+    companion.unlink()
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_bytes(BROKEN_HEADER)
+
+    usage = media_allowance.reference_usage(vault)
+
+    assert usage.used_bytes is None
+    assert [blocker.path for blocker in usage.blockers] == [page.relative_to(vault).as_posix()]
+
+
+def test_an_eviction_pass_keeps_the_ledger_row_of_an_original_whose_companion_broke(vault: Path, selected_store):
+    """Catches a pass that prunes the only sign of a stored original: the count would drop it and name no page."""
+    from evermatter import media_allowance, media_jobs, media_store
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    with media_store.open_original(vault, path):
+        pass  # a read records the cache binding that an eviction needs
+    companion = path.with_name(f"{path.name}.md")
+    whole = companion.read_bytes()
+    companion.write_bytes(BROKEN_HEADER)
+    ledger = media_jobs.MediaJobStore(vault)
+
+    assert media_store._cached_original(vault, ledger, path) == media_store.KEPT
+    assert media_allowance.reference_usage(vault).used_bytes is None
+
+    companion.write_bytes(whole)
+    assert media_allowance.reference_usage(vault).used_bytes == path.stat().st_size
+
+    companion.write_bytes(b"---\ntype: task\n---\nA whole page that names no stored copy.\n")
+    assert media_store._cached_original(vault, ledger, path) == media_store.PRUNED
+
+
+@pytest.mark.parametrize("folder", ["Notes", "_trash"])
+def test_without_the_store_a_broken_note_that_names_no_original_does_not_stop_the_bindings(
+        vault: Path, selected_store, folder):
+    """Catches a file-mode rebuild that fails on one damaged note, which keeps every local copy of a stored original."""
+    from evermatter import media_bindings
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    note = vault / "Knowledge Base" / folder / "a-note.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_bytes(BROKEN_HEADER)
+    assert media_bindings.rebuild(vault)
+    assert not media_bindings.prepare_delta(vault, [note.relative_to(vault).as_posix()]).bindings
+
+    path.with_name(f"{path.name}.md").write_bytes(BROKEN_HEADER)
+    with pytest.raises(ValueError, match="INVALID_FRONTMATTER"):
+        media_bindings.prepare_delta(vault, [path.with_name(f"{path.name}.md").relative_to(vault).as_posix()])
+    assert not media_bindings.rebuild(vault)
+
+
 def test_an_export_keeps_an_evicted_original_whose_broken_companion_no_longer_names_it(vault: Path, selected_store):
     """Catches a damaged companion that the count leaves out and the export then takes for a page it has read: the
     archive would lack the original, although the media ledger still names its stored version."""
@@ -1763,7 +1833,7 @@ def test_an_export_keeps_an_evicted_original_whose_broken_companion_no_longer_na
     path = _preserved(vault)
     _offload(vault, path)
     assert media_store.evict(vault, path)
-    path.with_name(f"{path.name}.md").write_bytes(b"---\nlabel: some text readytags: [a, b]\n---\nBody.\n")
+    path.with_name(f"{path.name}.md").write_bytes(BROKEN_HEADER)
     binding = originals.binding_for(vault)
     assert binding is not None
 

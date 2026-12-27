@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -20,7 +21,7 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from . import (
@@ -871,6 +872,61 @@ def _names_no_original(data: bytes) -> bool:
         return False  # Text that cannot be read proves nothing about what it names.
 
 
+#: The number that Trash puts into a file name whose slot is taken (`delete_file.free_trash_path`).
+_TRASH_NUMBER = re.compile(r"-\d+(?=\.)")
+
+
+class Recorded:
+    """What the media ledger still knows of a page that lost its own fields. It is read once, when the first page asks.
+
+    The file name of every recorded original, without its folder, because the page may have been moved or deleted since.
+    A namesake elsewhere then keeps the page unknown, which refuses offload but loses no count. And the original that
+    each side row names for its page, which a displaced page or one that the store does not own has under any name.
+    """
+
+    def __init__(self, vault: Path) -> None:
+        self._vault = vault
+        self._names: frozenset[str] | None = None
+        self.rows: dict[str, str] = {}
+        #: The broken pages that the reader of this object left out, with the reason of each.
+        self.left_out: list[tuple[str, str]] = []
+
+    def _read(self) -> frozenset[str]:
+        ledger = _ledger(self._vault, create=False)
+        if not ledger.path.exists():
+            return frozenset()
+        with closing(ledger._connect(readonly=True)) as conn:
+            known = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if "media_reference_rows" in known:
+                self.rows.update(conn.execute("SELECT companion_rel, binary_rel FROM media_reference_rows "
+                                              "WHERE binary_rel IS NOT NULL"))
+            return frozenset(
+                row[0].rpartition("/")[2].casefold()
+                for table in ("media_cache", _CACHE_WITNESSES, "media_bindings", "media_reference_rows") if table in known
+                for row in conn.execute(f"SELECT binary_rel FROM {table} WHERE binary_rel IS NOT NULL"))  # noqa: S608
+
+    def names_original(self, page: str) -> bool:
+        """Whether a side row names an original for this page, or one is recorded whose companion has its file name.
+
+        A name that Trash numbered is also compared without its number.
+        """
+        from .preserve import markdown_originals
+
+        if self._names is None:
+            self._names = self._read()
+        name = PurePosixPath(page).name
+        names = (name, *(name[:found.start()] + name[found.end():] for found in _TRASH_NUMBER.finditer(name)))
+        return page in self.rows or any(
+            original.casefold() in self._names for one in names for original in (one[:-3], *markdown_originals(one)))
+
+    def leaves_out(self, rel: str, data: bytes, error: BaseException) -> bool:
+        """Whether a page that the custody parser refused can be left out: neither its text nor the ledger names an original."""
+        if not _names_no_original(data) or self.names_original(rel):
+            return False
+        self.left_out.append((rel, _reason(error)))
+        return True
+
+
 def _derive(vault: Path, rel: str, data: bytes, fields: dict[str, object], marker: object, *,
             selected: Basis | None, placements: trash_metadata.PlacementCensus | None, include_retired: bool,
             displaced: bool, resolved_root: Path | None = None) -> Binding | None:
@@ -1097,6 +1153,7 @@ def prepare_delta(vault: Path, paths: Iterable[str], *, images: Mapping[str, byt
                 companions.update(row[0] for row in conn.execute(
                     f"SELECT companion_rel FROM media_bindings WHERE binary_rel IN ({placeholders})", batch))
     selected = selected if selected is not None else basis(vault)
+    recorded = Recorded(vault)
     bindings = []
     for rel in sorted(companions):
         if images is not None and rel in images:
@@ -1109,7 +1166,15 @@ def prepare_delta(vault: Path, paths: Iterable[str], *, images: Mapping[str, byt
                 if error.code != "MISSING":
                     raise
                 data = None
-        if data is not None and (binding := from_page(vault, rel, data, selected=selected)) is not None:
+        if data is None:
+            continue
+        try:
+            binding = from_page(vault, rel, data, selected=selected)
+        except (ValueError, RecursionError) as error:
+            if not recorded.leaves_out(rel, data, error):
+                raise
+            continue
+        if binding is not None:
             bindings.append(binding)
     return PreparedDelta(tuple(sorted(set(paths) | companions)), tuple(bindings))
 
@@ -1153,7 +1218,8 @@ def _unknown(rel: str, error: BaseException, *, flagged: bool, owned: bool = Tru
 
 def classify(vault: Path, rel: str, data: bytes, *, selected: Basis,
              placements: trash_metadata.PlacementCensus, include_retired: bool = False,
-             owned: bool = True, prior_binary: str | None = None, resolved_root: Path | None = None) -> PageFacts:
+             recorded: Recorded, owned: bool = True, prior_binary: str | None = None,
+             resolved_root: Path | None = None) -> PageFacts:
     """The per-page rule that the owner census and the projection share (design D3), for one page's bytes.
 
     A page that the store does not own (``owned`` false) gets no binding row and no eviction flag. Raises a class
@@ -1164,10 +1230,11 @@ def classify(vault: Path, rel: str, data: bytes, *, selected: Basis,
     try:
         fields, _body, marker = _parse(data)
     except (ValueError, UnicodeError, RecursionError) as error:
-        # The page binds nothing, as a page without those fields does. One that was bound before may have lost its
-        # fields with the damage, so it stays unknown.
-        if prior_binary is None and _names_no_original(data):
+        # The page binds nothing, as a page without those fields does. One that was bound before, or whose original
+        # the ledger still records, may have lost its fields with the damage, so it stays unknown.
+        if prior_binary is None and recorded.leaves_out(rel, data, error):
             return PageFacts()
+        prior_binary = prior_binary or recorded.rows.get(rel)
         if not isinstance(error, RecursionError):
             return PageFacts(side=_unknown(rel, error, flagged=True, owned=owned, binary_rel=prior_binary))
         # Front matter nested too deep fails on every read of these bytes, so it is the page's fault, as a page
@@ -1300,7 +1367,9 @@ def _derive_round(vault: Path, conn: sqlite3.Connection, view, paths: Iterable[s
     paths = tuple(dict.fromkeys(paths))
     resolved_root = vault.resolve()
     read_pages: dict[str, PageFacts] = {}
+    gone: set[str] = set()
     placements = trash_metadata.PlacementCensus(vault)
+    recorded = Recorded(vault)
     pending = {rel for rel in paths if rel.lower().endswith(".md")} | _rows_naming(conn, paths)
     while pending:
         prior = _published_binaries(conn, pending)
@@ -1309,16 +1378,22 @@ def _derive_round(vault: Path, conn: sqlite3.Connection, view, paths: Iterable[s
             data = bodies.get(rel)
             reading[:] = [rel]
             facts = PageFacts() if data is None or _skipped(rel) else classify(
-                vault, rel, data, selected=selected, placements=placements, prior_binary=prior.get(rel),
+                vault, rel, data, selected=selected, placements=placements, recorded=recorded, prior_binary=prior.get(rel),
                 resolved_root=resolved_root)
             if facts.displaced is not None:
                 raise _Displaced(rel)
             read_pages[rel] = facts
+            if data is None:
+                gone.add(rel)
         reading.clear()
         named = {facts.binding.binary_rel for rel in pending if (facts := read_pages[rel]).binding is not None}
         named.update(prior.values())
         pending = _rows_naming(conn, named) - read_pages.keys()
     placements.require_current()
+    # A broken page that is gone in the round in which another appears was renamed: the new name keeps its original.
+    if recorded.left_out and (lost := sorted(recorded.rows[rel] for rel in gone & recorded.rows.keys())):
+        for rel, reason in recorded.left_out:
+            read_pages[rel] = PageFacts(side=_unknown(rel, ValueError(reason), flagged=True, binary_rel=lost[0]))
     filings: dict[str, list[str]] = defaultdict(list)
     for rel, facts in read_pages.items():
         if facts.binding is not None:
@@ -1973,6 +2048,7 @@ def _rebuild_files(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
         placements = trash_metadata.PlacementCensus(vault)
         try:
             displaced: list[tuple[originals.DisplacedReference, Binding]] = []
+            recorded = Recorded(vault)
             for rel, data in _pages(vault):
                 try:
                     binding = from_page(vault, rel, data, selected=selected, placements=placements, include_retired=True)
@@ -1982,6 +2058,10 @@ def _rebuild_files(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                                       include_retired=True, displaced=True)
                     if found is not None:
                         displaced.append((error, found))
+                    continue
+                except (ValueError, RecursionError) as error:
+                    if not recorded.leaves_out(rel, data, error):
+                        raise
                     continue
                 if binding is not None:
                     conn.execute("INSERT INTO binding_census VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2464,6 +2544,7 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
             conn.execute(f"CREATE TEMP TABLE side_census AS SELECT {_SIDE_COLUMNS} FROM media_reference_rows WHERE 0")
             conn.execute("CREATE UNIQUE INDEX temp.side_census_companion ON side_census(companion_rel)")
             placements = trash_metadata.PlacementCensus(vault)
+            recorded = Recorded(vault)
             displaced: list[tuple[str, originals.DisplacedReference, Binding | None, bool, bool]] = []
 
             def take(rel: str, facts: PageFacts, *, owned: bool) -> None:
@@ -2491,13 +2572,14 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                     if _skipped(rel):
                         continue
                     reading[:] = [rel]
-                    take(rel, classify(vault, rel, data, selected=selected, placements=placements,
+                    take(rel, classify(vault, rel, data, selected=selected, placements=placements, recorded=recorded,
                                        include_retired=True, prior_binary=prior.get(rel)), owned=True)
             for rel, data, error in _left_out(vault, reading):
                 if data is None:
                     _put_sides(conn, [_unknown(rel, error, flagged=False, owned=False)], table="side_census")
                 else:
-                    take(rel, classify(vault, rel, data, selected=selected, placements=placements, owned=False),
+                    take(rel, classify(vault, rel, data, selected=selected, placements=placements, recorded=recorded,
+                                       owned=False),
                          owned=False)
             reading.clear()
             _confirm_pages(conn, ledger, displaced, selected)
@@ -2646,7 +2728,7 @@ def _left_out(vault: Path, reading: list[str]) -> Iterator[tuple[str, bytes | No
     """
     from .kbdir import managed_join, managed_root_rel
     from .runtime_resources import SEMANTIC_SOURCE_MAX_BYTES
-    from .vault import read_frontmatter_header
+    from .vault import UnterminatedFrontmatter, read_frontmatter_header
     from .vault_store import ownership
 
     failed: list[tuple[str, BaseException]] = []
@@ -2682,7 +2764,11 @@ def _left_out(vault: Path, reading: list[str]) -> Iterator[tuple[str, bytes | No
             reading[:] = [waiting[0]]
             yield waiting[0], waiting[1], None
     for rel, error in failed:
-        yield rel, None, error
+        # A header that never closes is the whole page, so the per-page rule reads it as any other page.
+        if isinstance(error, UnterminatedFrontmatter):
+            yield rel, error.header, None
+        else:
+            yield rel, None, error
     for rel, kind in changed.items():
         reading[:] = [rel]
         if kind == "directory":
@@ -2727,6 +2813,7 @@ def check_outside(vault: Path) -> bool:
     try:
         selected = basis(vault)
         placements = trash_metadata.PlacementCensus(vault)
+        recorded = Recorded(vault)
         rows: dict[str, SideRow] = {}
         displaced: list[tuple[str, originals.DisplacedReference, Binding | None, bool, bool]] = []
         # The walk yields to requests between entries only in a bulk pass, and every sweep runs this one.
@@ -2738,7 +2825,7 @@ def check_outside(vault: Path) -> bool:
                         return False
                     rows[rel] = _unknown(rel, error, flagged=False, owned=False)
                     continue
-                facts = classify(vault, rel, data, selected=selected, placements=placements, owned=False)
+                facts = classify(vault, rel, data, selected=selected, placements=placements, recorded=recorded, owned=False)
                 if facts.side is not None:
                     rows[rel] = facts.side
                 if facts.displaced is not None:
