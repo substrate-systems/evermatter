@@ -1396,7 +1396,7 @@ def _keep_partial(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     It records each stored file, and its stored call sends only the files not stored. A resend
     of the whole call that lands closes it (`keep_with_files`). Returns the marked refusal.
     """
-    from . import cli_ops, save_answer, write_intake, write_intake_pins
+    from . import cli_ops, write_intake, write_intake_pins
 
     stored = write_intake_pins.stored()
     captured = capture(vault_root, command, leaf)
@@ -1406,8 +1406,7 @@ def _keep_partial(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     rest, total = write_intake_pins.without_stored(captured.arguments, stored, declared)
     if total <= len(stored):
         return None  # every file is stored: nothing is left to send
-    attempt = replace(captured.attempted(cli_ops.public_refusal(error) or {}), arguments=rest,
-                      answer_by=save_answer.wait_deadline())
+    attempt = replace(captured.attempted(cli_ops.public_refusal(error) or {}), arguments=rest)
     kept = keep_with_files(Path(vault_root), attempt, saved=[dict(file.receipt) for file in stored],
                            sent=captured.arguments)
     mark(error, kept, fill=captured.fill, partly=(len(stored), total))

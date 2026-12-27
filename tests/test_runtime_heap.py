@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import sys
 import threading
 import time
 import weakref
@@ -25,9 +26,9 @@ def tended(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(runtime_heap, "LOOK_SECONDS", 0.05)
     monkeypatch.setattr(runtime_heap, "QUIET_SECONDS", 0.05)
     monkeypatch.setattr(runtime_heap, "LONG_SECONDS", 0.0)  # each full collection freezes what it left
+    monkeypatch.setattr(runtime_heap, "_thawed", False)  # an earlier module may have unloaded a model
     yield
     gc.unfreeze()
-    runtime_heap._thawed = False
 
 
 def _dead_and_frozen() -> weakref.ref[_Page]:
@@ -120,6 +121,8 @@ def test_the_count_disturbs_no_other_thread() -> None:
                 failed.append(error)
 
     builders = [threading.Thread(target=build, daemon=True) for _ in range(2)]
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(0.0001)  # so that a thread gets its turn within a short count too
     gc.callbacks.append(heap.keep)
     try:
         for builder in builders:
@@ -132,6 +135,7 @@ def test_the_count_disturbs_no_other_thread() -> None:
         for builder in builders:
             builder.join(30)
         gc.callbacks.remove(heap.keep)
+        sys.setswitchinterval(interval)
     assert ballast and heap.added
     assert not failed
 
