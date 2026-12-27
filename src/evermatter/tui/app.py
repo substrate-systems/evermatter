@@ -96,12 +96,18 @@ class PlainText(LineFilter):
     """Drops the control characters of a drawn line, which a terminal would obey instead of showing them.
 
     Every widget draws through the filters of the app, so this holds for each saved title, path and text. The line
-    was laid out with no width for them, so it keeps its width.
+    was laid out with no width for them, so it keeps its width. The address of a link is no drawn text, so a link
+    whose address holds one is drawn without it.
     """
 
     def apply(self, segments: list[Segment], background: Color) -> list[Segment]:
         return [
-            Segment(text if control else _CONTROL.sub("", text), style, control) for text, style, control in segments
+            Segment(
+                text if control else _CONTROL.sub("", text),
+                style.update_link(None) if style and style.link and _CONTROL.search(style.link) else style,
+                control,
+            )
+            for text, style, control in segments
         ]
 
 

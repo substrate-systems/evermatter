@@ -283,7 +283,8 @@ def _dispatch_main(raw: list[str]) -> int:
     # `evermatter remember ...`, etc. Product commands take precedence over old
     # short aliases when a name overlaps.
     if raw and not raw[0].startswith("-") and raw[0] in _core_op_names():
-        with _json_output() if "--json" in raw else contextlib.nullcontext():
+        # What it prints for a person holds no control character already, so this changes its JSON only.
+        with _json_output():
             return _core_op_main(raw)
     if raw and not raw[0].startswith("-") and raw[0] in _simple_cli_action_names():
         with _plain_command(raw[0], raw):
@@ -5996,7 +5997,7 @@ def _plain_command(name: str, argv: list[str]) -> Iterator[None]:
     """`_plain_output` for a whole command, but `_json_output` for its JSON, and neither for the streams that
     `_AS_WRITTEN` names."""
     as_written = _AS_WRITTEN.get(name, ())
-    as_json = "--json" in argv
+    as_json = name in _ONLY_JSON or "--json" in argv
     with _plain_output(as_written=(*as_written, "stdout") if as_json else as_written):
         with _json_output() if as_json and "stdout" not in as_written else contextlib.nullcontext():
             yield
@@ -6721,14 +6722,15 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
     }
 )
 #: The streams that a table entry writes to a program or moves the cursor on, so `_plain_output` leaves them alone:
-#: JSON that needs no `--json`, the progress bars of a download, and a screen. A stream of bytes has no text to change.
+#: the progress bars of a download, and a screen. A stream of bytes has no text to change.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _AS_WRITTEN: dict[str, tuple[str, ...]] = {
-    "attach": ("stdout",),
-    "intake": ("stdout",),
     "warm": ("stderr",),
     "tui": ("stdout", "stderr"),
 }
+#: The table entries whose stdout is JSON without a `--json`.
+# nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
+_ONLY_JSON: frozenset[str] = frozenset({"attach", "intake"})
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`
 # but those. `_is_cli_only_invocation` reads it at call time.
 _CLI_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(_COMMANDS) - _WITHOUT_CLI_LOG
