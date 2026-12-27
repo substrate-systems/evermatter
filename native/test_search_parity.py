@@ -1240,4 +1240,112 @@ def test_a_search_does_not_name_a_page_taken_back(vault_root, engine, revoked): 
                 assert (refused.reason, refused.reply, refused.records) == ("governance", None, [])
             assert (await python_search(client, args))["hits"] == []
 
+
+@pytest.mark.parametrize("detail", ["compact", "full"])
+def test_unit_shortcuts_match_the_worker(vault_root, engine, tmp_path, monkeypatch, detail):
+    import random
+
+    from evermatter import read_door_search
+    from evermatter.vault_store import media as store_media
+
+    client_engine = read_engine_client.ReadEngineClient(engine[1])
+    client_engine.reopen_store(1)
+    log = tmp_path / "log" / "queries.jsonl"
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log.parent))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    seed = 12017 if detail == "compact" else 12018
+    print(f"Unit search seed {seed}, {detail}")
+    rng = random.Random(seed)
+    folder = kbdir.managed_root(vault_root).relative_to(vault_root) / "Insights"
+    paths = [(folder / f"Vestrol sounding {at:02}.md").as_posix() for at in range(12)]
+
+    async def scenario():
+        async with serving() as client:
+            await call(client, "create_note", {"title": "Veltrin marker", "type": "insight",
+                       "unlinked_reason": "standalone", "content": "- [fact] A marker."})
+            writes = []
+            for at, path in enumerate(paths):
+                title = f"Vestrol sounding {at:02}"
+                body = (
+                    f"- [finding, risk] Zindle {rng.choice(('moors', 'drifts'))} at marker {at}. ^zindle\n"
+                    f"- [fact] Borvic stays at marker {at}.\n\n"
+                    "## Decision\n\n"
+                    f"- id: plan\n\nNeralin moves before dusk at marker {at}.\n"
+                )
+                front = dict(type="insight" if at % 2 else "pattern",
+                             tags=["zindle" if at % 3 else "borvic"],
+                             updated=f"2025-02-{2 + at // 2:02}")
+                if at:
+                    front["project"] = "zindle" if at % 2 else "borvic"
+                writes.append(vault.PlannedWrite(path=vault_root / path,
+                              content=file_page(4000 + at, title, body, **front)))
+            special = (folder / "Fervin gate.md").as_posix()
+            writes.append(vault.PlannedWrite(path=vault_root / special, content=file_page(
+                4200, "Fervin gate", "## Open question\n\n- category: design, constraint\n\nWhy does Fervin creak?",
+                type="insight")))
+            broad = (folder / "Fervin entries.md").as_posix()
+            writes.append(vault.PlannedWrite(path=vault_root / broad, content=file_page(
+                4201, "Fervin entries", "\n".join(f"- [fernal] Fervin entry {index}." for index in range(65)),
+                type="insight")))
+            await asyncio.to_thread(store_media.on_store_thread, vault_root,
+                                    lambda: vault.batch_atomic_write(writes, vault_root=vault_root))
+            await settled(vault_root, [*paths, special, broad])
+
+            async def agree(args):
+                before = len(logged_searches(log))
+                oracle = await python_search(client, args)
+                assert "error" not in oracle, (args, oracle)
+                served = await asyncio.to_thread(engine_search, client_engine, vault_root, args)
+                assert (served.status, served.reason) == ("served", None), (args, oracle, served)
+                assert json.dumps(served.reply) == json.dumps(oracle), (args, oracle, served.reply)
+                [logged] = logged_searches(log)[before:]
+                assert served.intents == [{"kind": "query_log", **logged}], args
+                assert read_door_search.hits(served) == [hit["parent_path"] for hit in oracle["hits"]]
+                assert [(record["path"], record["unit"], json.loads(record["fragment"])) for record in served.records
+                        if record["fragment"]] == [
+                    (hit["parent_path"], hit["unit_ref"], hit) for hit in oracle["hits"]
+                ]
+                counted = {record["path"] for record in served.records if not record["fragment"]}
+                assert counted == ({paths[0]} if "to no project" in oracle.get("notice", "") else set())
+                return oracle
+
+            for options, count in [
+                ({"categories": ["findings"]}, 12),
+                ({"categories": ["risk"], "kinds": ["observation"]}, 12),
+                ({"categories": ["risk"], "kinds": ["decision"]}, 0),
+                ({"kinds": ["decision"]}, 12),
+                ({"categories": ["decision"]}, 12),
+            ]:
+                oracle = await agree({"options": options, "detail": detail, "limit": 16})
+                assert len(oracle["hits"]) == count, options
+            assert not (await agree({"options": {"categories": ["risk"]}, "tags": [" zindle"], "detail": detail}))["hits"]
+            [rich] = (await agree({"options": {"categories": ["constraint"], "kinds": ["open question"]},
+                                   "detail": detail}))["hits"]
+            assert rich["categories"] == ["design", "constraint"]
+            broad_args = {"options": {"categories": ["fernal"]}, "limit": 1}
+            assert len((await python_search(client, broad_args))["hits"]) == 1
+            refused = await asyncio.to_thread(engine_search, client_engine, vault_root, broad_args)
+            assert (refused.status, refused.reason, refused.reply) == ("not_served", "unit_search_unported", None)
+            for mode, floor in [("keyword", ""), ("hybrid", "At least ")]:
+                oracle = await agree({"query": "zindle", "projects": ["zindle"], "detail": detail,
+                                      "options": {"categories": ["risk"], "mode": mode}})
+                assert f"{floor}1 more match belongs to no project" in oracle["notice"]
+            for _ in range(110):
+                categories, kinds = rng.choice([
+                    (["risk"], None), ([" FINDINGS "], ["Observation"]), (None, ["decision"]),
+                    (["fact"], ["decision"]), (["decision", "risk"], []), (["zindle"], None),
+                ])
+                options = {"categories": categories, "kinds": kinds, "rerank": False}
+                query = rng.choice(["", "  ", "zindle", "drifting zindle", '"moves before"'])
+                if query.strip():
+                    options["mode"] = rng.choice(["hybrid", "keyword"])
+                args = {"query": query, "options": options, "detail": detail, "limit": rng.choice([1, 4, 15])}
+                if rng.randrange(2):
+                    args["types"] = rng.choice([[], [" INSIGHT "], ["pattern"]])
+                if rng.randrange(2):
+                    args["tags"] = rng.choice([[], ["ZINDLE"], ["borvic"]])
+                if rng.randrange(2):
+                    args["projects"] = rng.choice([[], [" zindle "], ["borvic"]])
+                await agree(args)
+
     asyncio.run(scenario())

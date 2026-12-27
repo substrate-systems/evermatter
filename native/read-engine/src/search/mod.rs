@@ -27,6 +27,7 @@ pub mod rank;
 mod referents;
 mod rest;
 pub mod semantic;
+mod unit_search;
 mod stem;
 pub mod ties;
 mod timed;
@@ -98,6 +99,7 @@ pub struct State {
     pub ranking: rank::Config,
     pub graph: graph::Config,
     units: units::Vocabulary,
+    unit_search: unit_search::Vocabulary,
     /// The worker's day, `YYYY-MM-DD`.
     pub today: String,
     /// The types of a captured Source (`note_types.captured_source`).
@@ -222,7 +224,8 @@ impl Moves {
 pub struct Admitted {
     read: read::State,
     search: State,
-    query: Query,
+    query: Option<Query>,
+    units: Option<unit_search::Asked>,
     /// The person or the thing that the query asks for by a noun.
     cue: Option<referents::Cue>,
     /// The query's vector; none while the encoder loads.
@@ -276,11 +279,15 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
 /// The decisions that read no store. They run before the window opens.
 pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     let (read, search) = open(request, &["mcp", "rest"])?;
+    pagination::check_more(&request.args)?;
+    let units = if read.surface.kind == "rest" { None } else { unit_search::arguments(&request.args, &search)? };
+    if let Some(units) = units {
+        return Ok(Admitted { read, search, query: None, units: Some(units), cue: None, vector: None, pictured: None });
+    }
     // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
     if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
         return Err(Reason::VectorLane);
     }
-    pagination::check_more(&request.args)?;
     let asked = if read.surface.kind == "rest" {
         rest::arguments(&request.args, search.default_limit)?
     } else {
@@ -304,7 +311,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     let vector = encoded(search.vectors.as_ref().map(|vectors| &vectors.encoder), Reason::VectorLane)?;
     let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
     let pictured = encoded(pictures.filter(|_| resident.pictured()), Reason::ImageLane)?;
-    Ok(Admitted { read, search, query, cue, vector, pictured })
+    Ok(Admitted { read, search, query: Some(query), units: None, cue, vector, pictured })
 }
 
 /// `search_memory`'s arguments (`public_tools.SearchMemory`) that the port applies.
@@ -341,7 +348,8 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
                 for (option, value) in value.as_object().ok_or(Reason::ArgsUnported)? {
                     match (option.as_str(), value) {
                         // It refuses a null for `scope`, and one for `file_types` beside the argument of that name.
-                        ("rerank" | "exclude_file_types", Value::Null) => {}
+                        ("rerank" | "exclude_file_types" | "categories" | "kinds", Value::Null) => {}
+                        ("categories" | "kinds", Value::Array(values)) if values.is_empty() => {}
                         ("rerank", Value::Bool(false)) => asked.never_rerank = true,
                         ("rerank", Value::Bool(true)) => return Err(Reason::Reranker),
                         ("scope", Value::String(scope)) if scope == "vault" => asked.vault = true,
@@ -413,7 +421,11 @@ pub fn serve(
     window: &mut Window,
     resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, query, cue, vector, pictured } = admitted;
+    let Admitted { read: state, search, query, units, cue, vector, pictured } = admitted;
+    if let Some(units) = units {
+        return unit_search::serve(request, state, search, units, window);
+    }
+    let query = query.as_ref().ok_or(Reason::BadFrame)?;
     let control = window.control();
     // Whatever is missing loads beside the rest, so that one refusal warms all of it.
     let mut cold = false;

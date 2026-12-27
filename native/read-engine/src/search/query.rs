@@ -181,7 +181,7 @@ fn unsafe_case(c: char) -> bool {
 }
 
 /// `literal_needles`: each quoted phrase whole, then each other word. A phrase opens only where a word starts.
-fn needles(norm: &str) -> Vec<String> {
+pub(super) fn needles(norm: &str) -> Vec<String> {
     let text: Vec<char> = norm.chars().collect();
     let mut found = Vec::new();
     let mut at = 0;

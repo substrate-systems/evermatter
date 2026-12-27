@@ -104,6 +104,26 @@ impl Filters {
         J::obj([("types", written(0)), ("projects", written(1)), ("tags", written(2))])
     }
 
+    /// Unit shortcuts test a unit's own parent, even when a page lane would rank it for a Source.
+    pub fn parent(&self, reader: &Reader, path: &str, unfiled: bool) -> Result<bool, Reason> {
+        let mut sql = String::from("SELECT 1 FROM pages p WHERE p.path = ?");
+        let mut values = vec![Sql::Text(path.to_owned())];
+        if unfiled {
+            sql += " AND p.projects_json IS NULL";
+        }
+        for (name, column, held) in self.tests()? {
+            if unfiled && name == "projects" {
+                continue;
+            }
+            let marks = vec!["?"; held.len()].join(",");
+            let drops = if name == "exclude_file_types" { "NOT " } else { "" };
+            sql += &format!(" AND {drops}EXISTS(SELECT 1 FROM json_each(p.{column}) j WHERE j.value IN ({marks}))");
+            values.extend(held.into_iter().map(Sql::Text));
+        }
+        let mut stmt = reader.conn.prepare_cached(&sql).map_err(reader.fail(Reason::StoreError))?;
+        stmt.exists(params_from_iter(values)).map_err(reader.fail(Reason::StoreError))
+    }
+
     /// The pages that pass, or None without a filter (`find._metadata_eligible_filter_paths`).
     pub fn pages(&self, reader: &Reader, pages: &Pages, scope: &str) -> Result<Option<Eligible>, Reason> {
         let tests = self.tests()?;

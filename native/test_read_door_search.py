@@ -335,3 +335,50 @@ def test_a_withheld_or_deleted_page_cannot_leave_in_a_rest_search(rest_service):
     service.until(lambda: path not in ask().text, 120)
     gone, way = pages.in_time(service, ask)
     assert way == "served" and gone.json()["data"]["hits"] == []
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["withheld", "deleted"])
+def test_a_unit_hit_still_needs_its_parent_at_release(service, deleted):
+    service.running(**ON)
+    marker = "Fesklin" if deleted else "Tervoll"
+    page = pages.created(service, f"{marker} sounding", f"{marker} measures the flume.")
+    ask = search(service, marker, options={"kinds": ["observation"], "mode": "keyword"})
+    control, way = pages.in_time(service, ask)
+    wire = result_of(control)["structuredContent"]
+    assert way == "served" and wire.get("result", wire)["hits"][0]["parent_path"] == page["path"], wire
+
+    vault = service.root / "vault"
+    managed = kbdir.managed_root(vault)
+    governance = managed / "_Governance"
+    aside = service.root / marker
+    relative = (vault / page["path"]).relative_to(managed).as_posix()
+    scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+    moves = {}
+    for kind, body in (
+        ("scopes", f'id: {scope}\nname: Closed\npaths: [{json.dumps(relative)}]\n'),
+        ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\n'
+                  f'audience: {"external" if deleted else "owner"}\nceiling: 0\n'),
+    ):
+        folder = aside / kind
+        folder.mkdir(parents=True)
+        (folder / "closed.yaml").write_text("governance_version: 1\n" + body, encoding="utf-8")
+        moves[governance / kind] = folder
+    if deleted:
+        tombstones = governance / "deletion-tombstones"
+        moves[tombstones] = aside / tombstones.name
+        assert service.run(
+            "import json, os; from pathlib import Path; from evermatter.governance import lifecycle\n"
+            f"*rules, marker = moves = {[(str(place), str(away)) for place, away in moves.items()]!r}\n"
+            "for place, away in rules: os.rename(away, place)\n"
+            "begun = lifecycle.begin_deletion(Path(os.environ['EVERMATTER_VAULT_PATH']), "
+            f"source_rel={page['path']!r}, trash_rel={str(managed.relative_to(vault) / '_trash' / 'Fesklin.md')!r})\n"
+            "for place, away in moves: os.rename(place, away)\n"
+            "print(json.dumps(begun.governed))"
+        ) is True
+
+    # A release decision on the parent is needed even when its only name in the reply is on the unit.
+    with service.meanwhile(moves):
+        response, way = pages.in_time(service, ask)
+        assert way == "withheld"
+        wire = result_of(response)["structuredContent"]
+        assert not wire.get("result", wire)["hits"], wire

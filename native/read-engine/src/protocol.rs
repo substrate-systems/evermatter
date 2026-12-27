@@ -49,6 +49,8 @@ pub enum Reason {
     SearchMoreUnported,
     /// A nonpositive search limit cannot be represented exactly in the query log.
     SearchLimitUnported,
+    /// A category or kind search needs an interpretation, option or candidate window the port cannot prove.
+    UnitSearchUnported,
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -162,6 +164,7 @@ impl Reason {
             Reason::SearchRestLinksUnported => "search_rest_links_unported",
             Reason::SearchMoreUnported => "search_more_unported",
             Reason::SearchLimitUnported => "search_limit_unported",
+            Reason::UnitSearchUnported => "unit_search_unported",
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",

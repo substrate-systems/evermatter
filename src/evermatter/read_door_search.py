@@ -29,12 +29,16 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
     if arguments.get("continuation") is not None:
         # Only the worker holds the governed projection snapshots these tokens name.
         return "search_more_unported"
+    unit_search = bool(arguments.get("categories") or arguments.get("kinds"))
     if arguments.get("deep") and arguments.get("graph_enrich"):
         return "graph_enrich_unported"
-    if arguments.get("projects") and (arguments.get("query") or "").strip():
+    if unit_search and arguments.get("deep"):
+        # The worker packs unit hits, while the door's pack takes page hits.
+        return "unit_search_unported"
+    if not unit_search and arguments.get("projects") and (arguments.get("query") or "").strip():
         # Python also says how many matches belong to no project (`commands._unfiled_matches_notice`).
         return "projects_unported"
-    if read_engine_search_state.reranks(arguments.get("query") or "", arguments.get("rerank")):
+    if not unit_search and read_engine_search_state.reranks(arguments.get("query") or "", arguments.get("rerank")):
         return "reranker"
     return None
 
@@ -59,9 +63,15 @@ def hits(answer: read_engine_client.EngineReply) -> list[str]:
     """The page or dataset of each hit, as the search's log row names them. Passes a reply that shows a hit that no
     record names: nothing here could decide its release. A search that finds nothing has none, and leaves."""
     logged = [row["path"] for intent in answer.intents if intent["kind"] == "query_log" for row in intent["top_k"]]
-    if len(logged) != len(answer.reply["hits"]) or not {record["path"] for record in answer.records}.issuperset(logged):
+    hits = answer.reply["hits"]
+    if len(logged) != len(hits):
         raise Pass("unrecorded")
-    return logged
+    # The worker's query log only looks for page fields. A unit names its parent in the hit instead.
+    shown = [hit.get("parent_path") if hit.get("result_type") == "semantic_unit" else path
+             for hit, path in zip(hits, logged, strict=True)]
+    if not {record["path"] for record in answer.records}.issuperset(shown):
+        raise Pass("unrecorded")
+    return shown
 
 
 def commits(root: Path) -> tuple[int, int] | None:

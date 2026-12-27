@@ -26,7 +26,7 @@ pub struct Config {
     rrf_k: i64,
     compiled_boost: f64,
     source_penalty: f64,
-    superseded_penalty: f64,
+    pub(super) superseded_penalty: f64,
     candidate_multiplier: usize,
     candidate_floor: usize,
     pub graph_seed_cap: usize,
@@ -103,7 +103,7 @@ impl Policy {
     }
 
     /// `lifecycle_statuses.Basis.classify` against the superseded class.
-    fn superseded(&self, facts: &Facts) -> Result<bool, Reason> {
+    pub(super) fn superseded(&self, facts: &Facts) -> Result<bool, Reason> {
         match facts.status.as_deref() {
             Some(status) => Ok(self.superseded.contains(&registry_token(status)?)),
             None => Ok(false),
