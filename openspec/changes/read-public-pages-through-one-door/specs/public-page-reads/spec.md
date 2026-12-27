@@ -12,7 +12,7 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 
 #### Scenario: An option is wrong
 
-- **WHEN** a read lacks an option that the file marks as required, or has a value that is not allowed
+- **WHEN** a required option is missing, or a supplied value is empty after normalization or outside its type or bounds
 - **THEN** it is refused before any cost, and the refusal names the option and what fits
 
 #### Scenario: A save could keep only the link
@@ -32,7 +32,7 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 
 ### Requirement: A reviewed file decides which reads are open
 
-A read or option SHALL be open only when the packaged file says so. A new read and a changed price SHALL stay closed until a review has opened them. A read that costs more than one credit SHALL be closed. An option that costs more or has no upper limit SHALL be closed, while its read stays open.
+A read or option SHALL be open only when the packaged file says so. A new read and an entry whose original pricing inputs changed SHALL stay closed until review. A read that costs more than one credit SHALL be closed. An option that costs more or has no upper limit SHALL be closed, while its read stays open without it.
 
 #### Scenario: The supplier adds a site
 
@@ -79,9 +79,14 @@ A reply SHALL come in parts of a bounded size, in the order of the site, and SHA
 - **WHEN** replies to a comment need a token that came with the comment under another name
 - **THEN** the reply holds a handle for it under the name of the option, and a call with the handle works while the reply is kept
 
+#### Scenario: An agent asks for a free view after the reply expires
+
+- **WHEN** a call names an item or any part, including part 1, and its reply is gone
+- **THEN** the system refuses without sending or counting a read
+
 ### Requirement: Words can be found in a reply
 
-A call that names a read and words SHALL return only the passages of that reply that hold any of them, the best match first, where a rarer word counts more. Every text of the reply SHALL be searched, and each passage SHALL show the words themselves. The reply SHALL say how many passages hold all of the words, name each word that stands nowhere, say that the rest is left out, and name the free call for the whole reply. While the reply is kept, this SHALL cost nothing.
+A call with a read and words SHALL search page values and show matching passages, rarest matches first. A passage SHALL keep its transcript or item and name the free view that contains its words. The reply SHALL count passages with all the words, name missing words and point to the whole kept reply. A search of a kept reply SHALL cost nothing.
 
 #### Scenario: One sentence in a long transcript
 
@@ -122,6 +127,11 @@ A reply SHALL be kept only in the person's own cell or server, for the time that
 - **WHEN** a second account does a read that a first account did a minute ago
 - **THEN** it gets its own reply from the supplier, and nothing tells it of the first
 
+#### Scenario: Requests for the same page overlap
+
+- **WHEN** requests for the same normalized read in one vault overlap in one process
+- **THEN** one request goes out and each caller gets its outcome, including a failure
+
 ### Requirement: Spending is bounded
 
 Each read SHALL reserve its charge before the request and settle the stated charge after it. An account SHALL have one monthly allowance and a brake against fast repetition, on a personal server too. A read that the supplier does not charge SHALL cost the account nothing.
@@ -148,7 +158,7 @@ Outside the words of the page itself, no reply, error, finding view, option text
 #### Scenario: A person has used part of the allowance
 
 - **WHEN** a read succeeds
-- **THEN** the reply says how many of the month's reads the account has used, and nothing about credits or the supplier account
+- **THEN** the reply says how many of the current UTC month's reads the account has used, even for a kept reply or a read that counted as zero
 
 #### Scenario: A comment mentions the supplier
 
