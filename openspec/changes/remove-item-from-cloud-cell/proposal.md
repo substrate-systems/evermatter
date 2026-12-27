@@ -23,7 +23,7 @@ None.
 
 ## Impact
 
-The run stops one cell, and the plan says for how long. The normal restore history starts at the clean backup after a successful run. Launch on each storage mode depends on a disposable rehearsal. Production runs require permission for that run.
+The run stops one cell, and the plan says for how long. Each approval has a wait of 24 hours with a second factor and of seven days without one. The normal restore history starts at the clean backup after a successful run. Launch on each storage mode depends on a disposable rehearsal. Production runs require permission for that run.
 
 ## Out of scope
 
@@ -32,6 +32,7 @@ The run stops one cell, and the plan says for how long. The normal restore histo
 - Blocking access while retaining the item. That keeps the underlying bytes.
 - Result events. The operator gives the account holder the result.
 - Personal servers. Their backup and authority boundaries differ.
+- Accounts so large that the cell would be away for more than 90 minutes. The plan refuses and says so.
 - Single rows. Row history follows the collection contract.
 - An item that is only in Trash. Its restore comes first.
 - An item whose text a record holds, in its current or an earlier version. Record history cannot be edited, so the plan refuses and names the record, unless the owner answers that the text may stay there. A record that only refers to the item is no obstacle.
