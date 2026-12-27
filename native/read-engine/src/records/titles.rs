@@ -578,8 +578,8 @@ fn groups<'a>(
         .map_err(lost)?;
     let (mut groups, mut shared, mut sharing) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen = HashSet::new();
-    // A title that starts with a common word is looked for without it first.
-    for key in keys.iter().rev() {
+    // A title that starts with a common word is looked for as it is typed first.
+    for key in keys {
         let fields = counted
             .query_map([key], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))
@@ -784,8 +784,10 @@ fn by_names(
             said += " For stored collections outside the index, declare title_lookup with an index on the title.";
         }
     }
-    said += " The name index skips long text and links. Only declared title indexes can find titles over 300 characters \
-             or made only of signs, using their exact spelling.";
+    if !found {
+        said += " The name index skips long text and links. Only declared title indexes can find titles over 300 \
+                 characters or made only of signs, using their exact spelling.";
+    }
     let covered = match (unchecked, scopes.is_empty()) {
         (0, _) => "complete",
         (_, false) => "partial",

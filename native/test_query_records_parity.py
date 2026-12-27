@@ -1108,7 +1108,9 @@ def test_a_value_that_many_rows_share_is_counted_and_a_part_of_their_key_lists_t
         keyed = CHARTS.replace("natural_key: [edition]", "natural_key: [name, edition]").replace(
             "title_lookup:\n  field: name\n  details: [sheet, checked, edition]\n", "")
         await collection(client, CHARTED_AT, keyed, [
-            {"edition": f"{n}", "name": "North quay", "remark": remark} for n, remark in enumerate(remarks)])
+            {"edition": f"{n}", "name": "North quay", "remark": remark} for n, remark in enumerate(remarks)] + [
+            {"edition": f"{n}", "name": "South quay", "remark": remark}
+            for n, remark in enumerate(["Long night"] * 6 + ["The Long Night"])])
         await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
         await published(vault_root)
         await read_names(vault_root)
@@ -1120,6 +1122,10 @@ def test_a_value_that_many_rows_share_is_counted_and_a_part_of_their_key_lists_t
         assert sorted(shared["filters"][0]["value"]) == sorted(set(remarks))
         listed = await asker.compare({"collection": shared["collection"]["ref"], "filters": shared["filters"]}, "its rows")
         assert listed["total_matched"] == 6
+        found = await asker.compare({"title": "Long night"}, "another shared value")
+        assert (found["matches"], found["shared"][0]["rows"]) == ([], 7), found
+        found = await asker.compare({"title": "The Long Night"}, "a value that adds an article to a shared one")
+        assert titles_of(found) == ["The Long Night"], found
         await add(client, PILOTS, {"pilot": "Torn"})
         await read_names(vault_root)
         found = await asker.compare({"title": "torn"}, "a shared value beside a row")
