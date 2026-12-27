@@ -78,6 +78,7 @@ A reply SHALL come in parts of a bounded size, in the order of the site, and SHA
 
 - **WHEN** replies to a comment need a token that came with the comment under another name
 - **THEN** the reply holds a handle for it under the name of the option, and a call with the handle works while the reply is kept
+- **AND** no open option makes the supplier leave that value out
 
 #### Scenario: An agent asks for a free view after the reply expires
 
@@ -125,7 +126,12 @@ A call with a read and words SHALL search page values, numbers and links include
 
 ### Requirement: Replies stay with the person
 
-A reply SHALL be kept only in the person's own cell or server, for the time that the settings give, and in no backup. The broker SHALL keep no reply and no record of what was read.
+A reply SHALL be kept only in the person's own cell or server, for the time that the settings give, and in no backup that the system makes. The broker SHALL keep no reply and no record of what was read.
+
+#### Scenario: A cell is backed up while it keeps a reply
+
+- **WHEN** the cell's backup runs within hours of a read
+- **THEN** the backup holds nothing of the reply
 
 #### Scenario: Two accounts ask the same
 
@@ -146,6 +152,11 @@ Each read SHALL reserve its charge before the request and settle the stated char
 - **WHEN** it asks for reads faster than the brake allows
 - **THEN** it is told how many seconds to wait, and nothing is charged
 
+#### Scenario: Some accounts use up their allowance
+
+- **WHEN** many accounts have used all of their reads of the month, and the balance is above its floor
+- **THEN** every other account goes on reading
+
 #### Scenario: A reply states more than was reserved
 
 - **WHEN** one read costs more than its known price
@@ -165,6 +176,11 @@ Outside the words of the page itself, no reply, error, finding view, option text
 
 - **WHEN** a read succeeds
 - **THEN** the reply says how many of the current UTC month's reads the account has used, even for a kept reply or a read that counted as zero
+
+#### Scenario: The use cannot be checked
+
+- **WHEN** a kept reply is shown while the count of the month cannot be asked for
+- **THEN** the page is shown, and the reply says that the use of this month could not be checked and that no read was counted
 
 #### Scenario: A comment mentions the supplier
 

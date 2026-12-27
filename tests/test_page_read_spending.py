@@ -283,17 +283,14 @@ def test_a_new_month_gives_a_new_allowance(reader):
     assert one.read("account-a", POST, {}, 1).used == 1
 
 
-def test_a_new_day_opens_the_ceiling_of_all_accounts(reader):
-    clock = Clock()
-    one = reader(Limits(day_credits=1, day_credits_an_account=1, accounts=1, balance_floor=None), clock=clock)
-    one.read("account-a", POST, {}, 1)
-    assert refusal(one.read, "account-b", POST, {}, 1) == ("day", "Reading public pages is paused until tomorrow.")
-    # A second account with the tool raises the ceiling.
-    one.limits = Limits(day_credits=1, day_credits_an_account=1, accounts=2, balance_floor=None)
-    one.read("account-b", POST, {}, 1)
-    assert refusal(one.read, "account-b", POST, {}, 1)[0] == "day"
-    clock.now += DAY
-    one.read("account-b", POST, {}, 1)
+def test_accounts_that_use_up_their_allowance_leave_the_others_reading(reader):
+    """Defect: a limit that all accounts share lets a few busy ones pause everybody."""
+    one = reader(Limits(month_credits=2, balance_floor=None))
+    for number in range(40):
+        one.read(f"busy-{number}", POST, {}, 1)
+        one.read(f"busy-{number}", POST, {}, 1)
+        assert refusal(one.read, f"busy-{number}", POST, {}, 1)[0] == "allowance"
+    assert one.read("quiet", POST, {}, 1).used == 1
 
 
 def test_a_purchase_reopens_paused_reads_without_a_restart(reader, site):
@@ -380,6 +377,21 @@ def test_the_operator_hears_of_a_low_balance_and_how_much_to_buy(reader, site):
         assert one.check_balance()
         state = one.operator_state()
         assert (state.alert, state.balance, state.credits_a_day, state.buy) == (alert, balance, 10, buy)
+
+
+def test_a_rush_of_one_day_warns_before_the_floor(reader, site):
+    """Defect: only full days counted, so the first word after a rush was that reading had paused."""
+    clock = Clock()
+    one = reader(Limits(burst_reads=100), clock=clock)
+    site.balance = 1_000
+    one.check_balance()
+    one.read("account-a", POST, {}, 1)
+    clock.now += DAY
+    for _ in range(40):
+        one.read("account-a", POST, {}, 1)
+    state = one.operator_state()
+    # 40 today against an average of 1: the 459 above the floor cover fewer than 14 such days.
+    assert (state.alert, state.balance, state.credits_a_day, state.buy) == ("low", 959, 1, 101)
 
 
 def test_a_lost_ledger_starts_new_counts(reader, tmp_path, site):
@@ -495,11 +507,6 @@ def test_neither_key_nor_query_nor_account_leaves_the_module(reader, requests, s
 def test_a_wrong_setting_is_named(wrong):
     with pytest.raises(ValueError, match=next(iter(wrong))):
         Limits(**wrong)
-
-
-def test_the_day_ceiling_is_the_larger_of_the_two():
-    assert (Limits().day_ceiling, Limits(accounts=40).day_ceiling, Limits(accounts=41).day_ceiling) == (2_000, 2_000, 2_050)
-    assert Limits.personal(accounts=41).day_ceiling is None
 
 
 def test_a_slow_reply_is_lost_at_its_own_limit(reader, site):

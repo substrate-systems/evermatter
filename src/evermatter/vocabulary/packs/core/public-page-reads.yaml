@@ -83,6 +83,9 @@ generator:
   price_words: \bcredits?\b|\bcosts?\b|\bcharg|\bpaid opt|\bbill(s|ed|ing)?\b|\bfees?\b
   private_words: \bcach(e|ed|ing)\b|\bpaid mode\b|allow_long_transcription|\bscrap(er|ing)\b|\d{15,}|\bceil\(|\bbase \w+ price\b
   plain_words:
+  - [' ?Supports a trim option\.', '']
+  - [' and a trim option for lighter responses', '']
+  - [', including with trim=true', '']
   - ['\bScrape(s?)\b', Read\1]
   - ['\bscrape(s?)\b', read\1]
   - ['\bendpoint(s?)\b', read\1]
@@ -278,8 +281,8 @@ entries:
           text: What to sort by
           values: [latest, popular]
         region: {text: 'Country code passed to the profile-feed source. Defaults to US. If a profile should have videos but returns none, try another relevant two-letter country code.'}
-        include_pinned: {text: 'Whether to include pinned posts. Defaults to true. Set to false to exclude posts marked as pinned, including with trim=true.', type: boolean}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        include_pinned: {text: 'Whether to include pinned posts. Defaults to true. Set to false to exclude posts marked as pinned.', type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         max_cursor: {text: Cursor to get more videos. Get 'max_cursor' from previous response.}
       items: [aweme_list]
       fields: [desc, author.nickname, author.unique_id, create_time, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
@@ -397,7 +400,7 @@ entries:
         options: {url: 8f7dfbf6d6215adf07382c42e56af78a6da42fd52699af3d5fa75d80bdead023, trim: 6fe3b9ab0afb7da73a7ebda4e4029c895a147ab7e4b151cfe9287327c5d7f9ec, cursor: 6792a8b12913daa8288278119a250908c7e993684f0807e091e2151928125838}
       options:
         url: {text: TikTok video URL, required: true}
-        trim: {text: Set to true to get a trimmed response, type: boolean}
+        trim: {text: Set to true to get a trimmed response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         cursor: {text: Cursor to get more comments. Get 'cursor' from previous response., type: number}
       items: [comments]
       fields: [text, user.nickname, user.unique_id, create_time, digg_count, reply_comment_total]
@@ -444,7 +447,7 @@ entries:
         options: {handle: 554167c6885d3ede55bef14417e52f709f3387c5ea5397e9ab576a9efc341fdf, trim: 6fe3b9ab0afb7da73a7ebda4e4029c895a147ab7e4b151cfe9287327c5d7f9ec, min_time: 31175509307060aa1199572bab916ceda3245f2c0e7838ce948e07d900cb5c80}
       options:
         handle: {text: TikTok handle, required: true}
-        trim: {text: Set to true to get a trimmed response, type: boolean}
+        trim: {text: Set to true to get a trimmed response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         min_time: {text: Used to paginate. Get 'min_time' from previous response., type: number}
       items: [followings]
       fields: [nickname, signature, unique_id, follower_count]
@@ -467,7 +470,7 @@ entries:
       options:
         handle: {text: TikTok handle}
         user_id: {text: User id. Use this for faster response times.}
-        trim: {text: Set to true to get a trimmed response, type: boolean}
+        trim: {text: Set to true to get a trimmed response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         min_time: {text: Used to paginate. Get 'min_time' from previous response., type: number}
       items: [followers]
       fields: [nickname, unique_id, follower_count]
@@ -489,7 +492,7 @@ entries:
         options: {query: 8f91aa7c93cad3ac7bd55b47c1a306beceb0cc9641a4d77f8c4f76b57dd8a9ac, trim: 6fe3b9ab0afb7da73a7ebda4e4029c895a147ab7e4b151cfe9287327c5d7f9ec, cursor: 442a8ac8098e858cf482d8bd78387dc08c7efd4b552849a437342b4bf2ada697}
       options:
         query: {text: Search query for users, required: true}
-        trim: {text: Set to true to get a trimmed response, type: boolean}
+        trim: {text: Set to true to get a trimmed response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         cursor: {text: Cursor to get more users. Get 'cursor' from previous response., type: number}
       items: [users]
       fields: [nickname, unique_id, follower_count]
@@ -527,7 +530,7 @@ entries:
       options:
         hashtag: {text: 'Hashtag to search for (without #)', required: true}
         region: {text: 'Region the proxy will be set to. Note: this isn''t going to grab you all tiktoks from this region, you''re just setting the proxy there.'}
-        trim: {text: Set to true to get a trimmed response, type: boolean}
+        trim: {text: Set to true to get a trimmed response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         cursor: {text: Cursor to get more videos. Get 'cursor' from previous response., type: number}
       items: [aweme_list]
       fields: [desc, author.nickname, author.unique_id, create_time_utc, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
@@ -582,7 +585,7 @@ entries:
           text: Sort by
           values: [relevance, most-liked, date-posted]
         region: {text: 'Note, this doesn''t filter the tiktoks only in a specfic region, it puts the proxy there.'}
-        trim: {text: Set to true to get a trimmed response, type: boolean}
+        trim: {text: Set to true to get a trimmed response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         cursor: {text: Cursor to get more videos. Get 'cursor' from previous response., type: number}
       items: [items]
       fields: [desc, author.nickname, author.unique_id, create_time, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
@@ -642,7 +645,7 @@ entries:
         options: {region: efc3e319dc9d828626f2273da6ffb238dd8eed85a05784bf38b71f12525a03c0, trim: 1ee6fb8e8715cf7d105d0bcef7fd6f24dd33f92c4ad38585b7c8c49be33f55cf}
       options:
         region: {text: Where you want the proxy to be., required: true}
-        trim: {text: Set to true to get a trimmed response., type: boolean}
+        trim: {text: Set to true to get a trimmed response., type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       items: [aweme_list]
       fields: [desc, author.nickname, create_time, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
       gives:
@@ -874,7 +877,7 @@ entries:
         handle: {text: Instagram handle. Use user_id for faster response times.}
         region: {text: 'Two-letter country code (ASCII letters, case-insensitive), for example TH.'}
         require_play_counts: {text: Only the literal query value 'true' enables this check., type: boolean}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         max_id: {text: Max id to get more reels. Get 'max_id' from previous response.}
       items: [items]
       fields: [caption.text, user.username, taken_at, play_count, like_count, comment_count, url]
@@ -2595,7 +2598,7 @@ entries:
           type: boolean
           amounts: [10, 30, per minute]
           price_note: Short transcription adds no charge to the one-read page price.
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       gives:
         snapshot.page_id: {option: pageId}
         snapshot.page_profile_uri:
@@ -2653,7 +2656,7 @@ entries:
           values: [ALL, IMAGE, VIDEO, MEME, IMAGE_AND_MEME, NONE]
         start_date: {text: Impressions start date. Needs to be in YYYY-MM-DD format.}
         end_date: {text: Impressions end date. Needs to be in YYYY-MM-DD format.}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         cursor: {text: Cursor to paginate through results}
       items: [searchResults]
       fields: [snapshot.body.text, snapshot.title, page_name, start_date, end_date, is_active, url]
@@ -2694,7 +2697,7 @@ entries:
           values: [total_impressions, relevancy_monthly_grouped]
         start_date: {text: 'Start date to search for. Format: YYYY-MM-DD'}
         end_date: {text: 'End date to search for. Format: YYYY-MM-DD'}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         cursor: {text: Cursor to paginate through results}
       items: [results]
       fields: [snapshot.body.text, snapshot.title, page_name, start_date, end_date, is_active, url]
@@ -2940,7 +2943,7 @@ entries:
         options: {handle: 3ac776b4383e07d22f4ebe81a42db0645f6d21c5317a021173b22d2fe62ea1cd, trim: cbae57944cd6125a841def07bbbbad9d5d2c6e2957cc254675994a86833891b2}
       options:
         handle: {text: Twitter handle, required: true}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       items: [tweets]
       fields: [legacy.full_text, legacy.created_at, views.count, legacy.favorite_count, legacy.retweet_count, legacy.reply_count, url]
       gives:
@@ -2960,7 +2963,7 @@ entries:
         options: {url: c2325fadab148e09cf7412c47ad7562f7d19ba5d3f6b92d04f16e23506fbd481, trim: cbae57944cd6125a841def07bbbbad9d5d2c6e2957cc254675994a86833891b2}
       options:
         url: {text: Tweet URL, required: true}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       gives:
         core.user_results.result.core.screen_name: *id001
       discovery: [thread at a status link]
@@ -3062,7 +3065,7 @@ entries:
         sort:
           text: Sort order
           values: [best, hot, new, top, rising]
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         after: {text: After to get more posts. Get 'after' from previous response.}
       items: [posts]
       fields: [title, selftext, author, created_utc, score, num_comments, url]
@@ -3230,7 +3233,7 @@ entries:
       options:
         handle: {text: Truth Social username}
         user_id: {text: Truth Social user id. Use this for faster response times. It is the 'id' field in the profile read.}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         next_max_id: {text: Used to paginate to next page}
       items: [posts]
       fields: [text, created_at, replies_count, reblogs_count, favourites_count, url]
@@ -3288,7 +3291,7 @@ entries:
         options: {handle: 72232faff3b4edc6fe7e118b00cf898fcddedb8d39c0ac7c45fc8fddbf0c6713, trim: cbae57944cd6125a841def07bbbbad9d5d2c6e2957cc254675994a86833891b2}
       options:
         handle: {text: Threads username, required: true}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       items: [posts]
       fields: [caption.text, user.username, taken_at, like_count, url]
       gives:
@@ -3309,7 +3312,7 @@ entries:
         options: {url: b8c8d5d5fe37a2274c0fbc1e4ef0fa9b3624c1ecdf3800d9337025646f319d34, trim: cbae57944cd6125a841def07bbbbad9d5d2c6e2957cc254675994a86833891b2}
       options:
         url: {text: The URL of the post to get, required: true}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       items: [comments]
       fields: [caption.text, user.username, taken_at, like_count]
       gives:
@@ -3318,7 +3321,7 @@ entries:
       example_fields: b60297fda983d81603f1766c3e7a542718a0670db4e7ff53fbee3875c1c6df01
   /v1/threads/search:
     label: 'Threads: Search by Keyword'
-    description: Searches Threads for posts matching a keyword, returning up to 10 results with caption text, like_count, reshare_count, direct_reply_count, user info, and image_versions2. Supports a trim option.
+    description: Searches Threads for posts matching a keyword, returning up to 10 results with caption text, like_count, reshare_count, direct_reply_count, user info, and image_versions2.
     attributes:
       site: threads
       state: open
@@ -3328,7 +3331,7 @@ entries:
         options: {query: 5a2e331090436a1d7239276b51977c237ef4e5a73cc4073bc125d3234d2c4e30, trim: cbae57944cd6125a841def07bbbbad9d5d2c6e2957cc254675994a86833891b2}
       options:
         query: {text: Keyword to search for, required: true}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       items: [posts]
       fields: [caption.text, user.username, taken_at, like_count]
       gives:
@@ -3404,7 +3407,7 @@ entries:
       example_fields: ca96543921f94d0bf4c6e28c7aab7bb19bc196abd6d8556ff10e2d9f04963100
   /v1/pinterest/search:
     label: 'Pinterest: Search'
-    description: Searches Pinterest for pins matching a query, returning results with id, url, title, description, images, link, domain, board info, and pinner details. Supports pagination via cursor and a trim option for lighter responses.
+    description: Searches Pinterest for pins matching a query, returning results with id, url, title, description, images, link, domain, board info, and pinner details. Supports pagination via cursor.
     attributes:
       site: pinterest
       state: open
@@ -3414,7 +3417,7 @@ entries:
         options: {query: 55a314e493e68e3b61e574b5cb3cf07c585fd4bb0b297d893872c597d3377cb5, trim: cbae57944cd6125a841def07bbbbad9d5d2c6e2957cc254675994a86833891b2, cursor: 3d02ccc1c864ccef7e06c206051dee480538f8b6083f0d5002ed5702fda1b26b}
       options:
         query: {text: Search query, required: true}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         cursor: {text: Cursor}
       items: [pins]
       fields: [description, pinner.full_name, pinner.username, created_at, url]
@@ -3438,7 +3441,7 @@ entries:
         options: {url: ae755116f25e3a11ddf34e9a64041fd5918c440e3a811a2c37e2b4f0f7b5a885, trim: cbae57944cd6125a841def07bbbbad9d5d2c6e2957cc254675994a86833891b2}
       options:
         url: {text: Pinterest pin URL, required: true}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       gives:
         originPinner.username: {option: handle}
       example_fields: 6b844b9c1719e50a5b93faf98fc7ea2c7f29998b4fc897d106e23daadce287e5
@@ -3470,7 +3473,7 @@ entries:
       example_fields: 6da8c042dafff59c57aebd8b850233e239402228a130ae32603045da5be56655
   /v1/pinterest/user/boards:
     label: 'Pinterest: User Boards'
-    description: Fetches a paginated list of boards for a Pinterest user, returning each board's name, url, description, pin_count, follower_count, owner info, cover_images, and created_at. Supports pagination via cursor and a trim option for lighter responses.
+    description: Fetches a paginated list of boards for a Pinterest user, returning each board's name, url, description, pin_count, follower_count, owner info, cover_images, and created_at. Supports pagination via cursor.
     attributes:
       site: pinterest
       state: open
@@ -3480,7 +3483,7 @@ entries:
         options: {handle: e4c69c4384e628928bb33f0ac26112de8d9a0d3185a89816778804f234006e06, trim: cbae57944cd6125a841def07bbbbad9d5d2c6e2957cc254675994a86833891b2}
       options:
         handle: {text: The username of the user to get boards for., required: true}
-        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
       items: [boards]
       fields: [name, pin_count, follower_count, url]
       gives:
@@ -3522,7 +3525,7 @@ entries:
       example_fields: 8da7f4d656881e12ab09b60ffbf7388b3880b2b488c3203490203f1367658155
   /v1/pinterest/board:
     label: 'Pinterest: Board'
-    description: Fetches a paginated list of pins from a Pinterest board by URL, returning each pin's id, description, title, images, board info, pin_join annotations, and aggregated_pin_data. Board Pins include created_at when available, including with trim=true.
+    description: Fetches a paginated list of pins from a Pinterest board by URL, returning each pin's id, description, title, images, board info, pin_join annotations, and aggregated_pin_data. Board Pins include created_at when available.
     attributes:
       site: pinterest
       state: open
@@ -3532,7 +3535,7 @@ entries:
         options: {url: 5bb34404fe275cbde793e29b1f320b1d5146231ad689794508722efda85fdcd7, trim: 482b7c58f38b60ad6cbc3b9debfe7233a411d2dc784de7b162b4c39e33349066, cursor: 01ccaaa9b594568bb91929e414d83cc7d25ae2f0e47eb551adacb9cf23b92ed9}
       options:
         url: {text: The URL of the board to get, required: true}
-        trim: {text: Set to true for a trimmed down version of the response., type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response., type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         cursor: {text: The cursor to get the next page of results}
       items: [pins]
       fields: [title, description, pinner.username, link]
@@ -3602,7 +3605,7 @@ entries:
       example_fields: 6aa5f6bb30a2e9b272fbbf6260a1ae257c35acd06ae6529d99f709234f538f07
   /v1/twitch/user/schedule:
     label: 'Twitch: User Schedule'
-    description: Fetches a user's schedule by handle, returning a list of scheduled events with start time, end time, title, description, and thumbnail URL. Supports pagination via cursor and a trim option for lighter responses.
+    description: Fetches a user's schedule by handle, returning a list of scheduled events with start time, end time, title, description, and thumbnail URL. Supports pagination via cursor.
     attributes:
       site: twitch
       state: open

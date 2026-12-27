@@ -37,7 +37,6 @@ REFUSALS: Mapping[str, str] = MappingProxyType({
     "price": "This read costs {price} credits. A read that costs more than {most} is closed.",
     "brake": "Wait {seconds} seconds.",
     "allowance": "You have used {used} of {allowance} reads this month.",
-    "day": "Reading public pages is paused until tomorrow.",
     "read_closed": "This read is closed, because it cost more than its price. Other reads still work.",
     "read_closed_for_month": "This read is closed until next month, because it cost more than its price. Other reads still work.",
     "invalid": "An option holds characters that cannot be sent. Nothing was counted.",
@@ -85,7 +84,7 @@ class Supplier:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Limits:
-    """The settings of D6, for Cloud. `Limits.personal` changes the three that need an operator."""
+    """The settings of D6, for Cloud. `Limits.personal` changes the two that need an operator."""
 
     #: The allowance of one account for a UTC month.
     month_credits: int = 500
@@ -93,18 +92,13 @@ class Limits:
     reads_a_minute: int = 10
     #: The most that one read may cost.
     read_credits: int = 1
-    #: The ceiling of all accounts for a UTC day: the larger of `day_credits` and `day_credits_an_account` for each of
-    #: `accounts`, the number of accounts that have the tool. None is no ceiling.
-    day_credits: int | None = 2_000
-    day_credits_an_account: int = 50
-    accounts: int = 0
     #: Reads stop before the supplier's balance falls below this. None is no floor, and no balance is needed.
     balance_floor: int | None = 500
     balance_seconds: int = 3_600
     #: A read that cost more than its price opens again with the next UTC month. Without it, only an operator opens it.
     closed_for_month: bool = False
-    #: The operator is warned when the balance above the floor covers less than `warn_days` at the rate of the last
-    #: `rate_days`, and told what to buy for the next `buy_days`.
+    #: The operator is warned when the balance above the floor covers less than `warn_days`, at the rate of the last
+    #: `rate_days` or of today when that is higher, and told what to buy for the next `buy_days` at the average rate.
     rate_days: int = 7
     warn_days: int = 14
     buy_days: int = 60
@@ -118,7 +112,7 @@ class Limits:
             value = getattr(self, field.name)
             if field.name == "closed_for_month":
                 continue
-            if value is None and field.name in ("day_credits", "balance_floor"):
+            if value is None and field.name == "balance_floor":
                 continue
             if type(value) is not int or value < 0:
                 raise ValueError(f"{field.name} must be a whole number of at least 0")
@@ -128,11 +122,7 @@ class Limits:
 
     @classmethod
     def personal(cls, **changes: int) -> Limits:
-        return cls(day_credits=None, balance_floor=None, closed_for_month=True, **changes)
-
-    @property
-    def day_ceiling(self) -> int | None:
-        return None if self.day_credits is None else max(self.day_credits, self.day_credits_an_account * self.accounts)
+        return cls(balance_floor=None, closed_for_month=True, **changes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,8 +227,8 @@ class PageReader:
             raise PageReadRefused("brake", seconds=seconds)
         try:
             held = self._ledger.reserve(
-                account, read, price, month_cap=limits.month_credits, day_cap=limits.day_ceiling,
-                balance_floor=limits.balance_floor, now=self._clock(), closed_for_month=limits.closed_for_month)
+                account, read, price, month_cap=limits.month_credits, balance_floor=limits.balance_floor,
+                now=self._clock(), closed_for_month=limits.closed_for_month)
         except CreditLedgerUnavailable:
             held = None
         if held is None:
@@ -365,8 +355,10 @@ class PageReader:
             alert = "unknown" if limits.balance_floor is not None else None
         else:
             usable = view.available - (limits.balance_floor or 0)
-            rate = view.credits_a_day or 0
-            buy = max(0, math.ceil(rate * limits.buy_days) - usable)
+            average = view.credits_a_day or 0
+            rate = max(average, view.credits_today)
+            # A purchase after a rush covers the warning too, but not two months of rushes.
+            buy = max(0, math.ceil(max(average * limits.buy_days, rate * limits.warn_days)) - usable)
             if usable < limits.read_credits:
                 alert = "floor"
             elif usable < rate * limits.warn_days:

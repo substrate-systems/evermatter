@@ -180,6 +180,17 @@ def test_a_price_in_an_option_closes_the_option_and_not_the_read(text):
     assert attributes["/v1/birdsite/post"]["state"] == "open"
 
 
+def test_a_closed_option_keeps_its_reason_when_its_text_changes():
+    before, name = reviewed(), "/v1/birdsite/post/comments"
+    before["entries"][name]["attributes"]["options"]["cursor"]["closed"] = "it leaves out values"
+    later = description()
+    for text in ("Another cursor", "A third cursor"):
+        later["paths"][name]["get"]["parameters"][1]["description"] = text
+        before, _ = script.next_file(later, before)
+        option = before["entries"][name]["attributes"]["options"]["cursor"]
+        assert option["closed"] == f"it leaves out values; {script.PRICE_CHANGED}"
+
+
 def test_a_new_option_of_a_reviewed_read_comes_out_closed():
     def longer(paths):
         paths["/v1/birdsite/post"]["get"]["parameters"].append({"name": "deep", "in": "query", "schema": {"type": "boolean"}})

@@ -36,6 +36,15 @@ def test_an_option_that_costs_more_than_one_credit_is_closed_everywhere(option):
     assert [read.name for read in having if not read.options[option].get("closed")] == []
 
 
+def test_no_open_read_offers_a_trimmed_reply_or_speaks_of_one():
+    """A trimmed reply can lack the values that a further read needs, and a description once advertised a closed option."""
+    having = [read for read in reads().values() if read.open and "trim" in read.options]
+
+    assert having
+    assert [read.name for read in having if "trim" not in read.always and not read.options["trim"].get("closed")] == []
+    assert [read.name for read in reads().values() if "trim option" in read.description or "trim=" in read.description] == []
+
+
 def test_an_open_option_with_a_listed_rate_has_reviewed_one_read_terms():
     """Transcription options with a per-minute rate used to have no recorded flat-price terms."""
     unreviewed = [(read.name, name) for read in reads().values() if read.open for name, facts in read.options.items()

@@ -27,13 +27,13 @@ None.
 
 One new tool in the tool list, and one more sentence in the reply of `save_source` for links that the tool can read. On Cloud: one more operation for the artifact broker with its gateway grant, a supplier key, a settings file and a small volume for the credit count. The privacy page names the supplier and what it receives before Cloud users get the tool.
 
-Cost: at most 500 credits for each account and month, at the supplier's price below one US dollar. Credits are bought in packs in advance: 25,000 for 47 US dollars on the supplier's price page of 25 December 2026. The free credits cover the first part of the proof, and the first pack comes before the rest (task 3.3).
+Cost: at most 500 credits for each account and month. Credits are bought in packs in advance, so a fault can spend no more than the pack. The proof on real models needs the first pack (task 3.2).
 
-The unmerged change `transcribe-youtube-links-on-cloud` is withdrawn when this one ships. Its transport and credit ledger move here. Its cache was shared between users and waited for proof that a page is public, and this change shares nothing. The search for videos without a supplier key (`research-a-question-across-videos`) is a separate change and keeps its own tool.
+The transport and the credit ledger of the unmerged change `transcribe-youtube-links-on-cloud` move here. Its outcome does not: a person on Cloud who saves a video link still gets a citation without the words of the video. This tool reads those words in a chat and saves nothing by itself. So that change stays open. When this one ships, its text is rewritten to save the words through this change's broker, without the cache that was shared between users. `ingest-media-links` and `research-a-question-across-videos` keep waiting for it. The search for videos without a supplier key (`research-a-question-across-videos`) is a separate change and keeps its own tool.
 
 ## Out of scope
 
-- Saving. `save_source` saves a page that the person wants to keep, as today.
+- Saving. `save_source` saves a page that the person wants to keep, as today. On Cloud a saved video link stays without its words until `transcribe-youtube-links-on-cloud` ships.
 - Posting, following, or anything that needs the person's own login.
 - Pages behind a login or marked private.
 - Reads and options that cost more than one credit, such as storing a video file or fetching all replies in one read. One of them could empty an allowance unnoticed. They can open later, with their price shown first.
