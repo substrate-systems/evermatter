@@ -864,7 +864,9 @@ def _with_parts(vault_root: Path, canonical: str, answer: dict[str, Any]) -> dic
     """Add the state of the video's captions and comments to the answer of a save that stored, or found, its Source."""
     from . import link_comments, public_pages
 
-    if answer["outcome"] == SAVED_LINK_ONLY and (call := public_pages.call_for(canonical)):
+    # No text of the page is there, and none is on its way: only the link was kept, the fetch failed, or a file has no text.
+    without_text = answer["outcome"] in (SAVED_LINK_ONLY, FAILED, REFUSED, UNCLASSIFIED) or answer.get("text") == TEXT_NONE
+    if without_text and (call := public_pages.call_for(canonical)):
         step = f"To read what the page says, call {call}. Finding is free."
         answer = {**answer, "next_step": f"{_sentence(answer['next_step'])} {step}" if answer.get("next_step") else step}
     if answer["outcome"] not in _STATES_A_VIDEO:
