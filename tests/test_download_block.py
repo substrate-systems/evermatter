@@ -396,7 +396,7 @@ def test_the_ticket_never_reaches_a_process_listing_or_the_tools_environment(tmp
 
     assert rc == KEPT and TICKET not in output, output
     seen = listing.read_text()
-    assert f"evermatter {url} {DIGEST}" in seen and "Authorization" not in arguments.read_text()
+    assert f"evermatter {url} sha256:{DIGEST}" in seen and "Authorization" not in arguments.read_text()
     for shown in (seen, arguments.read_text(), environment.read_text()):
         assert not any(part in shown for part in _capsule_and_mac())
     assert not [line for line in environment.read_text().splitlines() if line.startswith("T=")]
