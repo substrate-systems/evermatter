@@ -3,7 +3,8 @@ name = "evermatter-read-engine"
 # Only the companion wheel ships this binary. Its pyproject.toml carries the release version, which the binary reports.
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.90"
+# The version that `rust-toolchain.toml` pins. Cargo refuses an older one, whose Unicode tables are older too.
+rust-version = "1.101.0"
 publish = false
 license = "FSL-1.1-ALv2"
 

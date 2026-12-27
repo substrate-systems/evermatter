@@ -272,6 +272,21 @@ pub fn title_fold_v1(text: &str, version: Unicode) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Catches a compiler or a crate whose tables `AGES` and `RECLASSED` were not checked against.
+    #[test]
+    fn the_tables_of_the_compiler_and_of_the_crate_are_the_ones_that_this_file_describes() {
+        let described = AGES[AGES.len() - 1].0;
+        assert_eq!(
+            LOWERCASE, described,
+            "the compiler's Unicode tables (left) are not the ones that `AGES` ends with (right). Build with the version \
+             in rust-toolchain.toml. To change that version, bring `AGES` and `RECLASSED` to the new tables first"
+        );
+        assert_eq!(
+            COMPOSITION, described,
+            "the Unicode tables of unicode-normalization (left) are not the ones that `AGES` ends with (right)"
+        );
+    }
+
     #[test]
     fn a_toolchain_or_crate_with_newer_tables_is_named_here_and_not_in_a_stored_index() {
         for version in ["14.0.0", "15.0.0", "15.1.0", "16.0.0", "17.0.0"] {

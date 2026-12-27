@@ -1,0 +1,9 @@
+# The one Rust version for the read engine: CI, the release wheels and every contributor build with it. The Unicode
+# tables behind `str::to_lowercase` come with the compiler, and the engine reproduces keys that Python stored
+# (`native/read-engine/src/fold.rs`), so a new version is a change to review and not one of a runner's image.
+# It lies at the root because rustup looks for it from the working directory upwards. `rust-version` in
+# `native/read-engine/Cargo.toml` names the same version for a build without rustup.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy"]

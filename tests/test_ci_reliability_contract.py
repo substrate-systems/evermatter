@@ -959,6 +959,18 @@ def _engine_test_runner():
     return module
 
 
+def test_one_exact_rust_version_builds_the_engine() -> None:
+    """Catches a compiler that changes with a runner's image, and a manifest that lets an older one build the engine."""
+    pinned = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+    manifest = tomllib.loads((ROOT / "native/read-engine/Cargo.toml").read_text(encoding="utf-8"))
+    assert re.fullmatch(r"\d+\.\d+\.\d+", pinned), "name one release, not a channel that moves"
+    assert manifest["package"]["rust-version"] == pinned
+    # Each of these would choose a compiler before rustup reads the file.
+    chooses = re.compile(r"RUSTUP_TOOLCHAIN|rust-toolchain:|rustup (?:default|override|toolchain)|\bcargo \+")
+    scripts = [*(ROOT / ".github/workflows").glob("*.yml"), *(ROOT / "native").glob("*.sh")]
+    assert [path.name for path in scripts if chooses.search(path.read_text(encoding="utf-8"))] == []
+
+
 def test_every_engine_test_module_is_in_one_part() -> None:
     """Catches a new module that no job runs, one that two jobs run, and one in a folder or under a name that is missed."""
     runner = _engine_test_runner()
@@ -1037,8 +1049,8 @@ def _imported_modules(path: Path) -> set[str]:
 def test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine() -> None:
     """Catches a module that decides access beside those of NATIVE_PATHS, and that the engine's own tests already use."""
     package = ROOT / "src/evermatter"
-    # These three answer whether a page may be read. A module that they and the engine's tests both use holds a part of
-    # the rule, but for the modules below: those find, name or parse a file and refuse nobody.
+    # These three answer whether a page may be read. The list below records shared imports that the test exempts.
+    # It includes vault_store/read.py, which applies the caller's page cut to leave out pages they may not see.
     deciders = [package / "access.py", package / "governance/membership.py", package / "governance/page_admission.py"]
     no_rule = {f"src/evermatter/{name}.py" for name in (
         "context_refs", "extraction_parts", "kbdir", "note_types", "preserve", "scene_frames", "state_paths", "vault",

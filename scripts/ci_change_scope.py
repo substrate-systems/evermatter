@@ -77,10 +77,11 @@ _DOCS_TREES = ("docs", "openspec")
 # so it builds the engine. The workflow and the modules that only supply a value of the frame are left out: they change
 # in too many pull requests for a Rust build in each. Full on main and before a release builds the engine after any
 # change.
-# `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` and
-# `test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine` name a path that is missing.
+# The tests check files embedded by the engine and some of the files that supply its frame. For access rules they
+# check modules imported by both a test under native/ and one of access.py, governance/membership.py or
+# governance/page_admission.py. The rest of the list is kept by hand.
 NATIVE_PATHS = (
-    "native/", "benchmarks/read_conformance/", "scripts/ci_change_scope.py",
+    "native/", "rust-toolchain.toml", "benchmarks/read_conformance/", "scripts/ci_change_scope.py",
     "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
     # Decides what a read may show.
     "src/evermatter/access.py", "src/evermatter/governance/", "src/evermatter/collection_store/governance.py",
