@@ -373,11 +373,18 @@ def match_overlay(root: Path, spec: RegistrySpec, relative_path: str, *,
 
 def bound_scopes(root: Path, path: str, compiled: Any) -> frozenset[str] | None:
     """Supply assigned registry membership without decoding its definitions."""
+    storage = bound_storage(root)
+    return None if storage is None else scopes_from_storage(storage, path, compiled)
+
+
+def bound_storage(root: Path) -> _ScopeStorage | None:
+    """The prepared registry binding map, for a caller that asks for many pages; None when nothing is bound."""
     from ..governance import connector_boundary
+
     requirement = connector_boundary.read_requirement(root)
     if requirement is None or requirement["version"] == 1:
         return None
-    return scopes_from_storage(_bound_storage(root, requirement["vocabulary"]), path, compiled)
+    return _bound_storage(root, requirement["vocabulary"])
 
 
 _ScopeStorage = tuple[tuple[str | None, str, tuple[str, ...], frozenset[str]], ...]
