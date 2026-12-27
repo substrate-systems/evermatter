@@ -1315,7 +1315,7 @@ def apply_section_edit(
         matches = [i for i in matches if headings[i].level == supplied.level] or matches
     if len(matches) > 1:
         spelled = [f"{'#' * headings[i].level} {readable[i]}" for i in matches]
-        choices = ", ".join(f"{name!r} ({n} of {len(matches)})" for n, name in enumerate(spelled, start=1))
+        choices = ", ".join(f"'{name}' ({n} of {len(matches)})" for n, name in enumerate(spelled, start=1))
         if fixed_heading:
             read, replace_tool = _section_text_edit_tools()
             next_step = (

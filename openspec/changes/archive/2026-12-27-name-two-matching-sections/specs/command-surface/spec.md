@@ -7,7 +7,7 @@ An `edit_section` edit SHALL change a section only when the given heading names 
 #### Scenario: Two sections match
 
 - **WHEN** a page has `## Status` and `### Status` and a caller sends the heading `Status`
-- **THEN** the edit is refused with `AMBIGUOUS_MATCH`, the refusal lists both headings as written, and the page is unchanged
+- **THEN** the edit is refused with `AMBIGUOUS_MATCH`, the refusal lists each heading with its level and title, and the page is unchanged
 
 #### Scenario: The caller gives the level
 
@@ -16,7 +16,7 @@ An `edit_section` edit SHALL change a section only when the given heading names 
 
 ### Requirement: A section edit leaves the text around it alone
 
-Text outside the edited section MUST keep its bytes, line endings included, except the `updated` stamp. The server MUST refuse new text that leaves a Markdown block open over the text below it.
+The change of a section MUST keep the bytes of the body outside it, line endings included. Only a section that is added at the end of the page replaces the blank lines that ended the page. The server MUST refuse new text that leaves a Markdown block open over the text below it.
 
 #### Scenario: New text leaves a block open
 

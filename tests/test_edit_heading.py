@@ -351,6 +351,16 @@ def test_a_closed_block_of_html_is_taken_beside_the_next_section(vault, position
     assert block in again and again.endswith("\n\n## Last\n\nKept below.\n")
 
 
+def test_the_refusal_shows_a_title_as_it_can_be_sent(vault) -> None:
+    title = r"North\south"
+    body = f"# Page\n\n### {title}\n\nOne.\n\n## {title}\n\nTwo.\n"
+    with pytest.raises(edit_module.EditError) as refused:
+        edit_module.apply_section_edit(body, title, "replace", "Changed.", vault)
+    shown = refused.value.reason.split("'")[3]
+    changed, _ = edit_module.apply_section_edit(body, shown, "replace", "Changed.", vault)
+    assert "One." not in changed and "Two." in changed
+
+
 def test_a_line_of_spaces_ends_a_block_of_html(vault) -> None:
     body = "# Quay\n \nThe text below.\n"
     text, _ = edit_module.apply_section_edit(body, "Quay", "prepend", "<x>", vault)
