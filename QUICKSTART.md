@@ -481,6 +481,7 @@ variant too, for example `--settings ~/.claude/settings.json##os.Msys`.
 
 | Lifecycle event | Claude Code | Codex CLI 0.144.3 |
 | --- | --- | --- |
+| `Stop` | capture and file checks | capture and local helper-file checks |
 | `PreCompact(manual|auto)` | write checkpoint | write checkpoint |
 | `SessionEnd` | write checkpoint | unsupported; not registered |
 | `SessionStart(compact|resume)` | validate and reinject | validate and reinject |

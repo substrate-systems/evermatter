@@ -147,6 +147,7 @@ from datetime import datetime
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path, PureWindowsPath
+from tempfile import gettempdir
 from typing import NamedTuple
 
 #: When this process started, as near as every system tells: the processor time that it used so far lies before now.
@@ -1928,6 +1929,8 @@ class _FileCheck:
     permission question, is also this check's memory: a row per file, then one row with the proofs and what waits.
     Each step leaves the memory whole, so a look that ends or is killed at any point goes on from the last save."""
 
+    _neighbours = True
+
     def __init__(self, transcript: Path, place: Path | None = None) -> None:
         self.transcript, self.session = transcript, transcript.with_suffix("")
         self.place = place or self.session / "evermatter-files.json"
@@ -2105,7 +2108,7 @@ class _FileCheck:
                     report["folders"].append(folder)
                     if self._changed(path, since):
                         self._add(path, since, main=bool(report.get("main")))  # absent in an older hook's memory
-                        if folder not in roots and not report.get("main"):
+                        if self._neighbours and folder not in roots and not report.get("main"):
                             types, extension = folders.setdefault(folder, {}), os.path.splitext(name)[1]
                             types[extension] = min(since, types.get(extension, since))
                 elif path and os.path.basename(word) == word:
@@ -2164,11 +2167,14 @@ class _FileCheck:
             if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= _FILE_MAX_BYTES and info.st_mtime >= since:
                 if self.apart[folder] or os.path.basename(path).startswith("."):
                     return 0.0
-                with suppress(Exception):  # whatever goes wrong in this call, the file counts
-                    if 0 < _created(path, info) < self.began:
-                        return 0.0  # an older file that this session only changed
-                return info.st_mtime
+                if self._created_for_session(path, info):
+                    return info.st_mtime
         return 0.0
+
+    def _created_for_session(self, path: str, info: os.stat_result) -> bool:
+        with suppress(Exception):  # Claude Code and Antigravity accept an unknown creation time
+            return not 0 < _created(path, info) < self.began
+        return True
 
     def _is_apart(self, real: Path) -> bool:
         return self.transcript.parent in (real, *real.parents) or any(
@@ -2448,6 +2454,117 @@ class _AntigravityFileCheck(_FileCheck):
         return super()._changed(path, since)
 
 
+
+class _CodexFileCheck(_FileCheck):
+    """Use local rollout metadata to find helpers and terminal events to read their final text."""
+
+    _neighbours = False
+
+    def __init__(self, transcript: Path, data: dict) -> None:
+        self.root = self._metadata(transcript)
+        super().__init__(transcript)
+        self.began = _row_time(self.root)
+        self.temps = Path(gettempdir()).resolve()
+        self.sessions = transcript.parents[3]
+        self.day = transcript.parent.relative_to(self.sessions).parts
+        if self.root["id"] != data["session_id"] or self.sessions.name != "sessions":
+            raise ValueError("unrecognised Codex rollout")
+        self.turns = self.memory.setdefault("turns", {})
+
+    @staticmethod
+    def _metadata(path: Path) -> dict:
+        with path.open("rb") as stream:
+            first = stream.readline(_REPORT_BYTES)
+        if not first.endswith(b"\n") or (row := json.loads(first))["type"] != "session_meta":
+            raise ValueError("unreadable Codex rollout header")
+        return row["payload"]
+
+    def _rollouts(self, folder: Path, day: tuple[str, ...] = ()) -> Iterator[Path]:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                self._tick()
+                if len(day) < len(self.day):
+                    date = (*day, entry.name)
+                    if entry.name.isdecimal() and date >= self.day[:len(date)] and entry.is_dir(follow_symlinks=False):
+                        yield from self._rollouts(Path(entry.path), date)
+                elif entry.name.startswith("rollout-") and entry.name.endswith(".jsonl") and entry.is_file(follow_symlinks=False):
+                    yield Path(entry.path)
+
+    def _take_in(self, data: dict) -> bool:
+        waits = self._follow(self.transcript, self.root, helper=False)
+        for path in self._rollouts(self.sessions):
+            if path == self.transcript:
+                continue
+            meta = self._metadata(path)
+            source = meta.get("source")
+            if not isinstance(source, dict) or not isinstance(subagent := source.get("subagent"), dict):
+                continue
+            if (spawn := subagent.get("thread_spawn")) and (
+                spawn["parent_thread_id"] == self.root["id"] or meta.get("session_id") == self.root["id"]
+            ):
+                waits = self._follow(path, meta, helper=True) or waits
+        return waits
+
+    def _follow(self, path: Path, meta: dict, *, helper: bool) -> bool:
+        key = str(path.relative_to(self.sessions))
+        turn = self.turns.setdefault(key, {"cwd": meta["cwd"], "running": None})
+        read = self.memory["read"]
+        with path.open("rb") as stream:
+            at = stream.seek(read.get(key, 0))
+            while line := stream.readline(_REPORT_BYTES):
+                self._tick()
+                if not line.endswith(b"\n"):
+                    return True  # a partial or oversized row could hold a save
+                row = json.loads(line)
+                payload = row["payload"]
+                if row["type"] == "turn_context":
+                    turn["cwd"] = payload["cwd"]
+                elif row["type"] == "response_item":
+                    self._codex_proofs(row, turn["cwd"], key)
+                elif helper and row["type"] == "event_msg":
+                    self._helper_event(payload, turn)
+                at = read[key] = at + len(line)
+        return turn["running"] is not None
+
+    def _helper_event(self, event: dict, turn: dict) -> None:
+        kind = event["type"]
+        if kind == "task_started":
+            turn["running"] = event["turn_id"]
+        elif kind == "turn_aborted":
+            turn["running"] = None
+        elif kind == "task_complete":
+            turn["running"] = None
+            report = event.get("last_agent_message")
+            if isinstance(report, str) and report and not event.get("error"):
+                self._note_report([_FILE_LINK.sub(_linked_path, report)], turn["cwd"], self.root, main=False)
+
+    def _codex_proofs(self, row: dict, cwd: str, key: str) -> None:
+        payload = row["payload"]
+        kind, call = payload["type"], f"{key}:{payload.get('call_id')}"
+        calls = self.memory["calls"]
+        if kind == "function_call":
+            arguments = json.loads(payload["arguments"])
+            upload = arguments.get("upload") if isinstance(arguments, dict) else None
+            if isinstance(upload, dict) and isinstance(path := upload.get("path"), str):
+                calls[call] = _local_path(cwd, path)
+        elif kind in ("function_call_output", "custom_tool_call_output"):
+            output = payload.get("output")
+            path = calls.pop(call, "")
+            if _exit_code_failed(output):
+                return
+            if path:
+                self.memory["tickets"].update(dict.fromkeys(_issued_tickets(output), path))
+            proofs = self.memory["proofs"]
+            for proof in _proofs(output):
+                proofs[proof] = max(proofs.get(proof, 0.0), _row_time(row))
+
+    def _is_apart(self, real: Path) -> bool:
+        parents = (real, *real.parents)
+        return self.temps in parents or self.sessions.parent in parents or super()._is_apart(real)
+
+    def _created_for_session(self, path: str, info: os.stat_result) -> bool:
+        return _created(path, info) > self.began
+
 def _row_time(row: dict) -> float:
     return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
 
@@ -2459,13 +2576,23 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
     """
     transcript = data.get("transcript_path") or data.get("transcriptPath")
     client = _hook_client()
-    if client not in ("claude", "antigravity") or not (level == "balanced" or level == "maximal") or not transcript:
+    if client not in ("claude", "antigravity", "codex") or not (level == "balanced" or level == "maximal") or not transcript:
         return ""
 
     def check() -> str:
+        if client == "codex" and (data.get("hook_event_name") != "Stop" or not _local_path("", transcript)):
+            return ""
         path = Path(transcript).resolve()
-        files = _FileCheck(path) if client == "claude" else _AntigravityFileCheck(path, data)
-        due = files.due(pace, joins=joins) if files.look(data) and not continuing else []
+        if client == "codex":
+            files: _FileCheck = _CodexFileCheck(path, data)
+        elif client == "antigravity":
+            files = _AntigravityFileCheck(path, data)
+        else:
+            files = _FileCheck(path)
+        ready = files.look(data)
+        if client == "codex" and time.monotonic() >= _STARTED + _LOOK_ENDS:
+            ready = False
+        due = files.due(pace, joins=joins) if ready and not continuing else []
         files.save()  # before the text: a file whose naming cannot be counted is never named
         return files.text(due) if due else ""
 

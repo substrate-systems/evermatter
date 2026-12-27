@@ -421,6 +421,12 @@ codex mcp add evermatter --env EVERMATTER_VAULT_PATH="/path/to/vault" -- evermat
 `--transport stdio` is not optional: the server defaults to HTTP, so a config
 that omits it starts a web server on port 8765 instead of speaking MCP.
 
+At `balanced` and `maximal`, Codex uses local session logs to check for
+files named by finished helpers that have no recorded save. The assistant
+decides which files the work rests on. The check applies to local CLI rollouts
+and skips temporary, hidden, pre-session and Git working-tree files.
+[Codex rollout evidence](../openspec/changes/check-codex-helper-files/design.md)
+
 Check deployed Claude Code and Codex hooks:
 
 ```bash
@@ -432,6 +438,7 @@ Claude/Codex envelope and output adapters:
 
 | Lifecycle event | Claude Code | Codex CLI 0.144.3 |
 | --- | --- | --- |
+| `Stop` | capture and file checks | capture and local helper-file checks |
 | `PreCompact(manual|auto)` | structural checkpoint | structural checkpoint |
 | `SessionEnd` | structural checkpoint | unsupported; no Evermatter registration |
 | `SessionStart(compact|resume)` | validated reinjection | validated reinjection |

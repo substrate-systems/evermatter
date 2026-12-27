@@ -105,9 +105,12 @@ the server only.
 
 The Codex edition, `generated/codex-hooks`, is named `evermatter`. It carries the Cloud MCP server,
 the skills and `hooks/hooks.json` with the retrieval, tool-result, capture and continuation hooks. The
-hooks run the canonical scripts with `--client codex --activation-mode mcp`, keep state in
+hooks run the canonical scripts with `--client codex --activation-mode mcp`, keep cadence state in
 `PLUGIN_DATA`, and carry a `commandWindows` line that calls `py -3`. OpenAI's directory refuses
 lifecycle hooks, so the `openai` edition stays without them.
+At `balanced` and `maximal`, the Codex `Stop` hook also checks local rollouts
+for files that finished helpers named and no recorded save covers. The hook
+keeps its private file list beside the root rollout.
 The README and the assistant guide name this edition only after its real-client proof has passed; until
 then its setup steps live here and in its own readme.
 Codex installs from the repository, not from a release asset. `.agents/plugins/marketplace.json`

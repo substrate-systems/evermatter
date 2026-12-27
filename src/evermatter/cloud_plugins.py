@@ -1016,6 +1016,8 @@ def build_packages(
                         + _HOOK_LEVEL
                         + _HOOK_LEVEL_UNKNOWN
                         + _HOOK_CADENCE
+                        + " At `balanced` and `maximal`, the Stop hook also checks local rollouts "
+                        "for files named by finished helpers that have no recorded save."
                         + "\n\n## Updating\n\n"
                         + _numbered(identity_override["update_steps"], identity["version"])
                     )
