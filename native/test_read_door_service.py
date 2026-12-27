@@ -746,6 +746,22 @@ def test_a_page_of_a_collection_gets_the_workers_reply(service, beside_a_collect
     assert len(said) == 1 and '"ref"' in str(said), f"the receipts of the two processes differ: {said}"
 
 
+def test_the_header_of_a_collections_page_leaves_the_workers_receipt(service, beside_a_collection):
+    """Catches a door that serves the header alone of a page of the record store and says less of it, or nothing, in its
+    receipt: the read of the whole page left one, and the worker leaves one for both."""
+    ask = {"page": beside_a_collection["asked for"], "options": {"frontmatter_only": True}}
+    header = lambda: service.post_mcp("read_page", ask, service.owner)  # noqa: E731
+    receipts = receipt_count(service)
+    same_from_both(service, {"header": ("served", header)})
+    outcomes = released(service)[receipts:]
+    said = {json.dumps(outcome, sort_keys=True) for outcome in outcomes}
+    # One read by the worker alone and one through the door.
+    assert len(outcomes) >= 2 and len(said) == 1 and '"ref"' in str(said), f"the receipts of the two processes differ: {outcomes}"
+    service.running(**SHADOW)
+    found = compared(service, "read_memory", header, "same", "differs")
+    assert "differs" not in found or not found["differs"].get("count"), found
+
+
 def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_a_collection):
     """Catches a door that lets go what its owner may not see: a collection, the collection's page alone, or a page whose
     deletion has begun. Each is withheld between the engine's answer and the door's decision, and then before the read."""
