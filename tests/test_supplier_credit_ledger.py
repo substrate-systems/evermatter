@@ -7,6 +7,7 @@ from threading import Barrier
 
 import pytest
 
+from evermatter import supplier_credit_ledger
 from evermatter.supplier_credit_ledger import CreditLedgerUnavailable, SupplierCreditLedger
 
 DAY = 86_400
@@ -39,6 +40,24 @@ def test_two_connections_cannot_both_hold_the_last_credit(tmp_path: Path, accoun
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert set(pool.map(request, accounts)) == {None, stop}
+
+
+def test_many_reads_at_once_queue_for_the_ledger_and_none_is_refused(tmp_path: Path, monkeypatch):
+    """Defect: on a slow disk the reads of many accounts outlast SQLite's own wait, and each loser hears "paused"."""
+    connect = sqlite3.connect
+    # No wait at all in SQLite stands for a wait that ran out.
+    monkeypatch.setattr(supplier_credit_ledger.sqlite3, "connect", lambda *args, **options: connect(*args, **{**options, "timeout": 0}))
+    ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")
+    start = Barrier(16, timeout=20)
+
+    def person(number: int) -> int:
+        start.wait()
+        for _ in range(5):
+            ledger.settle(reserve(ledger, f"account-{number}"), READ, 1, now=DECEMBER)
+        return ledger.usage(f"account-{number}", now=DECEMBER)
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        assert list(pool.map(person, range(16))) == [5] * 16
 
 
 def test_a_read_settles_in_the_month_and_the_day_of_its_reservation(tmp_path: Path):

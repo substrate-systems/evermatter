@@ -8,6 +8,7 @@ what an account read: a reservation holds the account, its day and its price, an
 from __future__ import annotations
 
 import sqlite3
+import threading
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -32,6 +33,8 @@ _SCHEMA = (
 #: account and the day keep the count; only the balance stops subtracting it a second time.
 _REFLECTED_SECONDS = 86_400
 _RETIRE_BATCH = 64
+#: How long a transaction waits for another process that has the file, such as the operator's command.
+_WAIT_SECONDS = 30.0
 
 
 class CreditLedgerUnavailable(RuntimeError):
@@ -90,12 +93,14 @@ class SupplierCreditLedger:
 
     def __init__(self, path: Path) -> None:
         self._path = path
+        # The threads of this process queue here. SQLite's own wait is a poll, in which one of many can lose each time.
+        self._turn = threading.Lock()
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self._path, isolation_level=None)) as conn:
+            with self._turn, closing(sqlite3.connect(self._path, isolation_level=None, timeout=_WAIT_SECONDS)) as conn:
                 conn.execute("PRAGMA synchronous=FULL")
                 conn.execute("BEGIN IMMEDIATE")
                 for statement in _SCHEMA:
@@ -160,7 +165,7 @@ class SupplierCreditLedger:
         try:
             if not self._path.exists():
                 return 0
-            with closing(sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            with self._turn, closing(sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True, timeout=_WAIT_SECONDS)) as conn:
                 return _used(conn, account, _day(now).isoformat())
         except (OSError, sqlite3.Error):
             raise CreditLedgerUnavailable("the usage of paid reads is unavailable") from None
