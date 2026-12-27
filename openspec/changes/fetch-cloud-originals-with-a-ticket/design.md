@@ -123,7 +123,7 @@ On 401 the block says to call `download_files` again. On 429 and 503 it says to 
 ### D1. K comes from the gateway's artifact signing key
 
 - **Not from the cell bearer.** The Cloud controller holds the fleet key from which every cell's bearer derives, and the controller has no part in downloads.
-- **Not from the control-plane key.** The web app holds that key too, and only the gateway should make agent tickets. The browser ticket, which the web app signs, gets a stored row in Substrate's `lock-cloud-identity-rows-and-record-issuance`.
+- **Not from the control-plane key.** The web app holds that key too, and only the gateway and the cell should hold a key that makes agent tickets. The browser ticket, which the web app signs, gets a stored row in Substrate's `lock-cloud-identity-rows-and-record-issuance`.
 - **The artifact signing key is on the gateway only.** An Ed25519 signature is deterministic, so the gateway can recompute K. Without the private key nobody can compute K, also not from the payload and the public key.
 - **The label separates uses.** The key also signs JWTs, whose signing input begins with a base64url header. No such input begins with this label.
 - K is secret in this use. The gateway and the cell never log it, it never leaves the cell, and the cell's object that holds it leaves it out of its printed form.

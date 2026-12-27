@@ -269,7 +269,7 @@ downloads only what the provider rows allow, and you download nothing here.
 3. A personal server: give the person the reply's link, which opens in any browser. Compare the file's size and
    SHA-256 with the reply before you say it is back.
 4. On Evermatter Cloud, fetch the file yourself only if you need its contents for the task or the person asks for
-   it on this computer. If they only want the file, give just the link.
+   it on this computer. If they only want the file, give just the link. With no link, say so as step 2 does.
    When the file holds `fetch` and your shell has network and `curl`, follow "Fetch a saved file" in
    [the upload block](upload-block.md). Never show the person a `fetch` value.
 5. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
