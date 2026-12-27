@@ -351,21 +351,27 @@ def _graph_sidecar_drift(vault_root: Path, expected: Path, staged: Staged) -> Si
 
     Staging takes no graph row from that sidecar, so one that is absent, at another schema version or unreadable is
     reported as not compared and never refuses. A vault that moves inside an update always has the last release's.
+    One that was not compared gives staging no stamp either, so this reads the stamps as well.
     """
     if (state := _graph_sidecar_state(vault_root)) is not None:
         return SidecarDrift(
             not_checked=f"the graph index is {state}, not at version {epistemic_graph.SCHEMA_VERSION}"
         )
     path = epistemic_graph.sidecar_path(vault_root)
-    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
-        tables = _graph_row_tables(staged)
-        # An older file-mode sidecar has no unit-link or unit-category projection. Stage those tables
-        # from the fresh derivation and compare the graph rows the old sidecar holds.
-        present = schema_objects(sidecar)
-        for optional in ("graph_unit_links", epistemic_graph.UNIT_CATEGORIES):
-            if optional not in present and optional in tables:
-                tables.remove(optional)
-        return SidecarDrift(verify.compare_tables(sidecar, expected, only=tables).differences)
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
+            tables = _graph_row_tables(staged)
+            # An older file-mode sidecar has no unit-link or unit-category projection. Stage those tables
+            # from the fresh derivation and compare the graph rows the old sidecar holds.
+            present = schema_objects(sidecar)
+            for optional in ("graph_unit_links", epistemic_graph.UNIT_CATEGORIES):
+                if optional not in present and optional in tables:
+                    tables.remove(optional)
+            for stamps in epistemic_graph.BUILD_STAMP_TABLES:
+                sidecar.execute(f"SELECT key, value FROM {stamps}").fetchall()
+            return SidecarDrift(verify.compare_tables(sidecar, expected, only=tables).differences)
+    except sqlite3.Error as error:
+        return SidecarDrift(not_checked=f"the graph index could not be read: {type(error).__name__}: {error}")
 
 
 def _reference_sidecar_drift(vault_root: Path, expected: Path, staged: Staged) -> SidecarDrift:
@@ -403,7 +409,7 @@ def _copy_sidecars(
     needs no reference sidecar.
     """
     lexical_sidecar = lexstore.lexical_path(vault_root)
-    graph_stamped = _graph_sidecar_state(vault_root) is None
+    graph_stamped = staged.graph_sidecar.not_checked is None
     sources = [
         (
             lexical_sidecar if lexical_sidecar.is_file() else expected,

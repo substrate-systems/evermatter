@@ -423,7 +423,8 @@ def test_a_stale_reference_sidecar_is_replaced_by_the_files_rows_and_reported(
 ])
 @pytest.mark.parametrize(
     ("state", "reason"),
-    [("absent", "is missing"), ("older-version", "is at version"), ("corrupt", "is unreadable")],
+    [("absent", "is missing"), ("older-version", "is at version"), ("corrupt", "is unreadable"),
+     ("without-a-table", "could not be read"), ("corrupt-rows", "could not be read")],
 )
 def test_an_absent_or_outdated_reference_or_graph_sidecar_neither_refuses_nor_fails_the_migration_and_is_reported(
     vault, capsys, tmp_path, index, owner, stamps, state, reason
@@ -435,6 +436,19 @@ def test_an_absent_or_outdated_reference_or_graph_sidecar_neither_refuses_nor_fa
             leftover.unlink()
         if state == "corrupt":
             path.write_bytes(b"not a database")
+    elif state in ("without-a-table", "corrupt-rows"):
+        # Defect: the version stamp reads, so the move trusted the index and failed on its rows.
+        rows = {"graph_meta": "graph_edges", "ref_meta": "identities"}[stamps]
+        with closing(sqlite3.connect(path, isolation_level=None)) as sidecar:
+            sidecar.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            (page,) = sidecar.execute("SELECT rootpage FROM sqlite_master WHERE name = ?", (rows,)).fetchone()
+            (size,) = sidecar.execute("PRAGMA page_size").fetchone()
+            if state == "without-a-table":
+                sidecar.execute(f"DROP TABLE {rows}")
+        if state == "corrupt-rows":
+            with path.open("r+b") as damaged:
+                damaged.seek((page - 1) * size)
+                damaged.write(b"\xff" * size)
     else:
         with closing(sqlite3.connect(path)) as sidecar, sidecar:
             sidecar.execute(

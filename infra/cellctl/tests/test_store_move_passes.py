@@ -186,6 +186,16 @@ async def test_the_next_cell_waits_until_the_operator_takes_a_failed_one_off_the
     assert fleet.moving() == moving
 
 
+async def test_a_cell_named_together_with_a_failed_one_waits_from_the_first_pass(cell_db, connection):
+    """Defect: the first pass had no record of the failed cell yet, so the other named cell started."""
+    fleet = await Fleet(cell_db, connection, (), cell=FAILED).settle()
+    fleet.config = store_config(store_migration_cell_ids=(CELL, OTHER))
+    for _ in range(3):
+        await fleet.run(NIGHT)
+        assert fleet.moving() == []
+    assert (await fleet.record(CELL))["state"] == "failed"
+
+
 @pytest.mark.parametrize("record", ['[]', '{"store_move": "moved"}', '{"store_move": {"action": "migrate"}}'])
 @pytest.mark.parametrize(("named", "moving"), [((CELL, OTHER), []), ((OTHER,), [OTHER])])
 async def test_a_malformed_record_holds_the_named_cells_and_not_the_pass(cell_db, connection, record, named, moving):

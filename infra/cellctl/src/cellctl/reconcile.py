@@ -2799,9 +2799,11 @@ async def reconcile_once(
                 upgrading_per_node[node] = upgrading_per_node.get(node, 0) + 1
         # hosted-tenant-cell: a store move runs alone. It goes before an upgrade that is due in the same pass, and no
         # upgrade starts while a hold with a store action runs. No cell starts its action while another named cell's
-        # attempt runs, failed or cannot be read, so one fault cannot take the named cells away one after another.
+        # attempt runs, failed or cannot be read, so one fault cannot take the named cells away one after another. A
+        # cell named since the last pass has no record yet, so its state is not known either.
         unsettled = {row.cell_id for row in non_deleted_rows if row.cell_id in named_moves
-                     and (_recorded_move(row) or {}).get("state") in cell_readiness.MOVE_UNSETTLED}
+                     and (_recorded_move(row) or {"state": cell_readiness.MOVE_UNCLEAR})["state"]
+                     in cell_readiness.MOVE_UNSETTLED}
         holds = {_active_hold(row, observations[row.cell_id]) for row in non_deleted_rows}
         beside_another = bool(holds & _EXCLUSIVE_HOLDS or relocation_candidates)
         movable = select_store_moves(
