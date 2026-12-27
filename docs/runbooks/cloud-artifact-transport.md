@@ -235,3 +235,66 @@ restart once and answer `refused` with "the operator of this service turned this
 before anything is fetched. To take the
 feature out of service, deploy the gateway image that signs no `acquire` grants; cells then answer
 "this service cannot fetch links yet" and keep every saved Source.
+
+## Page reads
+
+The broker also reads public pages for a Cloud cell (`read-public-pages-through-one-door`, D6 and D7).
+The broker holds the supplier key and the ledger of what each tenant used. A cell has neither. Each read needs a
+gateway-signed, single-use `read_page` grant, which names the tenant by a digest. The operation is off while
+`artifactBroker.pageReads` lists no cell.
+
+1. Deploy the gateway image that signs `read_page` grants. Until it signs them, a listed cell answers "Reading public
+   pages is not available here."
+2. Switch off the supplier's storage of requests in the account of the key. Expect its settings page to show it as off.
+3. Write the key into a file outside any repository, create the Secret from it, and delete the file:
+   `kubectl -n exomem-cloud create secret generic exomem-page-reads-key --from-file=api-key=<file>`
+   Expect `secret/exomem-page-reads-key created`. The broker starts without this Secret, but its page reads then stay paused.
+4. Set `artifactBroker.pageReads.cellIds=["<cell id>"]` and `artifactBroker.pageReads.state.storageClassName`, and deploy.
+   Usually use `exomem-cloud-encrypted`. Each listed cell must also have the broker, or the chart does not render.
+   Expect the claim `exomem-artifact-broker-page-reads` to be Bound and the broker to restart once.
+5. Read the broker's figures:
+   `kubectl -n exomem-cloud exec deploy/exomem-artifact-broker -- python -c "import urllib.request as r; print(r.urlopen('http://127.0.0.1:8771/metrics').read().decode())"`
+   Expect `evermatter_artifact_broker_page_reads_working 1` and the balance of the key.
+6. Wait until cellctl renders the cell in its upgrade window. Expect the cell to restart once with
+   `EVERMATTER_CLOUD_PAGE_READS` and its tools to include `read_public_page`.
+7. Read one public page from that cell. Expect "You have used 1 of 500 reads this month."
+8. To open the fleet, set `artifactBroker.pageReads.allCells=true` and `artifactBroker.pageReads.limits.accounts` to the
+   number of accounts that have the tool. `artifactBroker.allCells` must be true. Without `accounts`, the ceiling of a
+   day for all accounts stays at 2,000 reads.
+
+`artifactBroker.pageReads.limits` replaces a limit of D6 by its name in `page_read_spending.Limits`. The broker reads
+its settings file again each minute, so a changed limit or a removed cell takes effect without a restart, soon after
+Kubernetes brings the changed file to the pod.
+
+### When page reads are paused
+
+People see "Reading public pages is paused." The broker logs the cause, and its figures show it:
+
+| Figure `evermatter_artifact_broker_page_reads_…` | Cause | Repair |
+| --- | --- | --- |
+| `working 0` | The settings, the key or the ledger cannot be used. | Read the log line `public page reads are paused` and repair what it names. |
+| `refused_status 401` | The supplier refuses the key. | Replace the Secret, then restart the broker. |
+| `refused_status 402`, or `alert{kind="floor"}` | The credits are used up, or at the floor. | Buy credits; `credits_to_buy` is the need of the next 60 days. Reads go on after the next hourly balance. |
+| `alert{kind="unknown"}` | No balance is known. | Check that the broker reaches the supplier. It asks again each minute. |
+
+`alert{kind="low"}` pauses nothing: the balance covers less than 14 days.
+
+The broker takes the key at start. After you replace the Secret, run
+`kubectl -n exomem-cloud rollout restart deployment/exomem-artifact-broker`. For some seconds cells answer "Try again in a
+moment", for page reads and for file transfers.
+
+A read that cost more than its price closes, for every account, and `closed{read="…"}` shows it with that cost. Correct its
+entry in `public-page-reads.yaml` and release that first. Then open it again, which needs no restart:
+
+1. List the closed reads: `kubectl -n exomem-cloud exec deploy/exomem-artifact-broker -- python -m evermatter.page_read_broker`
+   Expect one line for each closed read, with its cost.
+2. Run the same command with the name of the read at its end. Expect `<read> is open again.`
+
+### Roll back page reads
+
+1. Set `artifactBroker.pageReads.cellIds=[]` and `allCells=false`, and deploy. Expect the broker to restart once without the
+   operation. From then on nothing is spent.
+2. Wait until cellctl renders the cells. Expect `read_public_page` to leave their tools.
+
+The claim stays with the counts, so an account does not get a second allowance when you turn the reads on again in the
+same month. A deleted claim starts all counts anew.
