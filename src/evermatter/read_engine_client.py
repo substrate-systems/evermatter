@@ -754,6 +754,7 @@ def read_frame_state(
         extraction_parts,
         find_parts,
         kbdir,
+        link_providers,
         media_readings,
         memory_refs,
         note_types,
@@ -848,6 +849,7 @@ def read_frame_state(
                 "note": media_readings.LEFT_OUT,
             },
             "ocr_text": ocr_facts._OCR_TEXT_PREFIX,  # noqa: SLF001
+            "video_hosts": sorted({host for row in link_providers.rows() if row.route == "media-text" for host in row.hosts}),
         },
         "skills": {
             "follow": skill_block.FOLLOW,
@@ -1077,7 +1079,7 @@ def records_frame_state(
         } if args.get("aggregate") else None,
         "ref_prefix": memory_refs.REF_PREFIX,
         "managed_prefix": kbdir.managed_join(""),
-        "units": {key: unit.symbol for key, unit in measurement_units.units(root).items()},
+        "units": measurement_units.symbols(root),
         "limits": {
             "default_rows": query_data.DEFAULT_LIMIT,
             "max_rows": query_data.HARD_ROW_CAP,

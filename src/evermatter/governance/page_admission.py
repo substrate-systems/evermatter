@@ -12,6 +12,7 @@ import json
 import sqlite3
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import asdict, fields
 from pathlib import Path
 
@@ -341,8 +342,13 @@ def subject_scopes(
     return found
 
 
-def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, frozenset[str]]:
+def scopes_many(
+    root: Path, paths: list[str], policy: Policy, *, described: bool = False,
+) -> dict[str, frozenset[str]]:
     """Resolve proven ordinary pages; every omitted path still needs the scalar chain.
+
+    A captured file with a page beside it is omitted, because a restricted caller gets it only with that page.
+    `described` keeps it, for a caller that asks `pages_beside` too or that nothing is withheld from.
 
     Facts and the per-page results live in the request's pinned snapshot. The keyed join proves the
     facts describe that snapshot's exact bytes, including when a concurrent commit is newer. A scope
@@ -363,23 +369,47 @@ def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, froze
     }
     if pending:
         _resolve(root, policy, memo, facts, scopes, pending)
-    return {
+    resolved = {
         path: found for path in unique_paths
         if (fact := facts.get(path)) is not None
         and (found := scopes.get((path, fact[0]))) is not None
     }
+    if not described:
+        for path in pages_beside(root, resolved):
+            del resolved[path]
+    return resolved
 
 
-def proven_simple(root: Path, paths: list[str]) -> dict[str, str]:
+def pages_beside(root: Path, paths: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """The captured Markdown files of `paths` with the stored pages at the names of a page that describes them.
+
+    A file with none is absent. Read in the request's pinned snapshot.
+    """
+    from ..vault_store import read
+
+    places = {path: membership.page_places(path) for path in paths if membership.is_captured_text(path)}
+    if not places:
+        return {}
+    with read.snapshot(root) as snapshot:
+        held = snapshot.page_hashes(dict.fromkeys(place for named in places.values() for place in named))
+    return {path: found for path, named in places.items() if (found := tuple(place for place in named if place in held))}
+
+
+def proven_simple(root: Path, paths: list[str], *, described: bool = False) -> dict[str, str]:
     """The paths whose current facts prove a simple page (`simple_page`), with the hash of the bytes
-    that the facts describe, in the request's pinned snapshot. Empty outside a store request."""
+    that the facts describe, in the request's pinned snapshot. Empty outside a store request.
+    `described` is as in `scopes_many`."""
     from ..vault_store import read
 
     memo = read.request_memo(root)
     if memo is None:
         return {}
     facts = _facts(root, memo, dict.fromkeys(paths))
-    return {path: fact[0] for path in paths if (fact := facts.get(path)) is not None}
+    found = {path: fact[0] for path in paths if (fact := facts.get(path)) is not None}
+    if not described:
+        for path in pages_beside(root, found):
+            del found[path]
+    return found
 
 
 def _facts(root: Path, memo: dict, unique_paths: dict[str, None]) -> dict:

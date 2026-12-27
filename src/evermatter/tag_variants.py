@@ -41,7 +41,7 @@ from typing import Any
 
 import yaml
 
-from . import vault
+from . import access, vault
 from .kbdir import managed_join
 from .vocabulary_fold import fold_term
 
@@ -299,7 +299,7 @@ def _index_for(vault_root: Path) -> Usage | None:
     if keep is not None:
         # A restricted reader's counts are its own and never shared.
         return _usage(root, keep)
-    key = str(root.resolve())
+    key = f"{root.resolve()}\0{access.policy_fingerprint(root)}"
     now = time.monotonic()
     with _INDEX_LOCK:
         cached = _INDEX_CACHE.get(key)

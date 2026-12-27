@@ -183,6 +183,7 @@ mod tests {
         let sources = serde_json::from_value(serde_json::json!({
             "corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
             "extracted": "## Extracted text", "window": 5, "passage": 3, "ends": [], "withheld": "", "ocr_text": "",
+            "video_hosts": [],
             "readings": {"open": "", "close": "", "note": ""},
         }));
         Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources.unwrap())
