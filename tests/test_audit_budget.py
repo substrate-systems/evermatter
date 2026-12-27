@@ -57,7 +57,7 @@ def test_a_slow_role_check_leaves_time_for_later_checks(vault, monkeypatch):
     report = audit.audit(vault, categories=["artifact_role_promotion", "tag_inconsistency"], budget=budget)
 
     assert report.findings == [finding]
-    assert report.metadata["coverage"]["artifact_role_promotion"] == "unknown"
+    assert report.metadata["coverage"]["artifact_role_promotion"] == "interrupted"
     assert report.metadata["coverage"]["completed_categories"] == ["tag_inconsistency"]
     assert "audit.artifact_role_promotion" in budget.truncated
 
@@ -940,6 +940,41 @@ def test_no_check_is_complete_while_an_input_cannot_be_read(vault, check, monkey
     assert "could not read 1" in result["outcome"]
 
 
+def test_unreadable_page_agrees_across_coverage_fields(duplicate_index):
+    vault = duplicate_index
+    page = vault / "Knowledge Base" / "Notes" / "Insights" / "closed.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_bytes(b"---\ntype: insight\n---\n\xff\n")
+
+    categories = ["row_link_reach", "duplicate_content"]
+    coverage = commands.op_audit(vault, categories=categories)["meta"]["coverage"]
+
+    assert coverage["unreadable_inputs"]["paths"] == [page.relative_to(vault).as_posix()]
+    assert coverage["checks"] == {name: {"status": "readable_only", "count": 0} for name in categories}
+    assert {name: coverage[name] for name in categories} == dict.fromkeys(categories, "readable_only")
+    assert coverage["completed_categories"] == []
+
+
+def test_budget_stop_agrees_across_coverage_fields(vault, monkeypatch):
+    now = 0
+    monkeypatch.setattr(request_budget.time, "monotonic", lambda: now)
+    budget = request_budget.RequestBudget(seconds=50)
+
+    def expire(_pages):
+        nonlocal now
+        now = 50
+        request_budget.checkpoint()
+
+    monkeypatch.setattr(audit, "_check_tag_inconsistency", expire)
+    report = audit.audit(vault, categories=["tag_inconsistency", "frontmatter_compliance"], budget=budget)
+    coverage = report.metadata["coverage"]
+
+    statuses = {"tag_inconsistency": "interrupted", "frontmatter_compliance": "skipped"}
+    assert coverage["checks"] == {name: {"status": status, "count": None} for name, status in statuses.items()}
+    assert {name: coverage[name] for name in statuses} == dict.fromkeys(statuses, "unknown")
+    assert coverage["completed_categories"] == []
+
+
 def test_a_page_that_goes_away_during_the_walk_is_no_unreadable_input(vault, monkeypatch):
     folder = vault / "Knowledge Base" / "Notes" / "Insights" / "Gauges"
     folder.mkdir(parents=True)
@@ -1023,13 +1058,24 @@ def test_a_closed_folder_is_no_unreadable_input_but_unreadable_access_rules_are(
     assert coverage["checks"]["frontmatter_compliance"]["status"] != "complete"
 
 
-def test_a_sampled_review_and_a_check_that_is_off_hold_no_total_back(vault, monkeypatch):
-    """The generic-share review samples a cohort by design, and a check that is off holds no total back."""
+@pytest.mark.parametrize("files_unreadable", [0, 1])
+def test_sampled_and_disabled_checks_agree_across_coverage_fields(vault, monkeypatch, files_unreadable):
     from evermatter import relation_census
 
     monkeypatch.setattr(relation_census, "generic_share_review",
-                        lambda _root: ([], {"status": "partial", "files_unreadable": 0}))
-    checks = ["relation_generic_share", "relevance_pairs_pending", "broken_wikilink"]
+                        lambda _root: ([], {"status": "partial", "files_unreadable": files_unreadable}))
     monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
-    coverage = commands.op_audit(vault, categories=checks)["meta"]["coverage"]
-    assert coverage["complete"] is True
+    categories = ["relation_generic_share", "relevance_pairs_pending", "broken_wikilink"]
+    coverage = commands.op_audit(vault, categories=categories)["meta"]["coverage"]
+
+    status = "partial" if files_unreadable else "complete"
+    assert coverage["checks"]["relation_generic_share"] == {"status": status, "count": None if files_unreadable else 0}
+    assert coverage["relation_generic_share"]["status"] == status
+    assert coverage["relation_generic_share"]["files_unreadable"] == files_unreadable
+    assert coverage["checks"]["relevance_pairs_pending"] == {"status": "disabled", "count": None}
+    assert coverage["relevance_pairs_pending"] == "disabled"
+    assert "broken_wikilink" not in coverage
+    assert set(coverage["completed_categories"]) == (
+        {"broken_wikilink"} if files_unreadable else {"broken_wikilink", "relation_generic_share"}
+    )
+    assert coverage["complete"] is (files_unreadable == 0)

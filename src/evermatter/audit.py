@@ -716,7 +716,6 @@ def audit(
     metadata: dict = {}
     role_state = None
     backfill_cursors: dict[str, str] = {}
-    completed: list[str] = []
     check_statuses: dict[str, str] = {}
     exact_counts: dict[str, int] = {}
     measured_coverage: dict[str, str] | None = {} if collect_counts else None
@@ -741,7 +740,8 @@ def audit(
             for name in names:
                 if budget is not None:
                     budget.note_skipped(f"audit.{name}")
-                metadata.setdefault("coverage", {})[name] = "unknown"
+                if not collect_counts:
+                    metadata.setdefault("coverage", {})[name] = "unknown"
                 check_statuses[name] = "skipped"
             yield False
             return
@@ -767,20 +767,17 @@ def audit(
             for name in names:
                 if budget is not None:
                     budget.note_truncated(f"audit.{name}")
-                metadata.setdefault("coverage", {})[name] = "unknown"
+                if not collect_counts:
+                    metadata.setdefault("coverage", {})[name] = "unknown"
                 check_statuses[name] = "interrupted"
         else:
             for name in names:
                 producer_status = (measured_coverage or {}).get(name, "complete")
-                if producer_status != "complete":
-                    metadata.setdefault("coverage", {}).setdefault(name, producer_status)
                 coverage = metadata.get("coverage", {}).get(name, producer_status)
                 if isinstance(coverage, Mapping):
                     coverage = coverage.get("count_status", coverage.get("status"))
                 # The producer coverage protocol proves a full check only with "complete".
                 check_statuses[name] = coverage or "unknown"
-                if coverage == "complete":
-                    completed.append(name)
 
     if ROW_LINK_REACH in selected:
         from . import row_link_audit
@@ -1129,23 +1126,6 @@ def audit(
                 elif summary is not None:
                     exact_counts.update({name: summary.get(name, 0) for name in semantic_categories})
 
-    if collect_counts:
-        coverage = metadata.setdefault("coverage", {})
-        coverage["corpus_complete"] = corpus_complete and semantic_categories <= set(completed)
-        coverage["completed_categories"] = completed
-        coverage["requested_categories"] = sorted(selected)
-        # A check that this deployment turned off is no part of the audit, so it holds no total back.
-        coverage["complete"] = coverage["corpus_complete"] and not unreadable and all(
-            check_statuses.get(name) in ("complete", "disabled") for name in selected
-        )
-        if unreadable:
-            coverage["unreadable_inputs"] = {"count": len(unreadable), "paths": unreadable[:5]}
-        if semantic_categories and "semantic_contract_drift" not in metadata:
-            metadata["semantic_contract_drift"] = {
-                "interrupted": True,
-                "truncation": {"findings_complete": False, "observation_complete": False},
-            }
-
     findings = _without_replaced_sources(findings, source_corrections.silence(vault_root))
     summary: dict[str, int] = {}
     measured_counts: dict[str, int] = {}
@@ -1156,6 +1136,12 @@ def audit(
                 1 if f.omitted_count is None else f.omitted_count
             )
     if collect_counts:
+        if semantic_categories and "semantic_contract_drift" not in metadata:
+            metadata["semantic_contract_drift"] = {
+                "interrupted": True,
+                "truncation": {"findings_complete": False, "observation_complete": False},
+            }
+        coverage = metadata.setdefault("coverage", {})
         checks = coverage["checks"] = {}
         for name in sorted(selected):
             status = check_statuses.get(name, "unknown")
@@ -1166,6 +1152,29 @@ def audit(
                 "status": status,
                 "count": exact_counts.get(name, measured_counts.get(name, 0)) if counted else None,
             }
+            # `checks` names every check. Beside it, a check has an entry of its own only when its producer gave one or
+            # its count is not proven, so a review that was not cut short says nothing more.
+            stated = "unknown" if status in ("skipped", "interrupted") else status
+            details = coverage.get(name)
+            if isinstance(details, Mapping):
+                details = {**details, "status": stated}
+                if "count_status" in details:
+                    details["count_status"] = stated
+                coverage[name] = details
+            elif name in coverage or status != "complete":
+                coverage[name] = stated
+
+        coverage["completed_categories"] = [name for name in check_statuses if checks[name]["status"] == "complete"]
+        coverage["requested_categories"] = list(checks)
+        coverage["corpus_complete"] = corpus_complete and all(
+            check_statuses.get(name) == "complete" for name in semantic_categories
+        )
+        # A disabled check has no count and does not hold the total back.
+        coverage["complete"] = coverage["corpus_complete"] and not unreadable and all(
+            check["status"] in ("complete", "disabled") for check in checks.values()
+        )
+        if unreadable:
+            coverage["unreadable_inputs"] = {"count": len(unreadable), "paths": unreadable[:5]}
 
     log.info(
         "audit complete: categories=%s findings=%d summary=%s",
