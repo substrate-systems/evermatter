@@ -4,7 +4,7 @@
 
 A person states how the assistant shall work for them: never use exclamation marks, always give prices with tax. The lines stand on the profile that every chat gets, and a chat still breaks them.
 
-The default connector reply has a fixed size. When it is too long, the fit drops the standing preferences early, before the saving policy shortens and before the tenth lead goes. A fourth or tenth lead is one page more to open. A standing line is how every text of this chat must read, and nothing in the reply says that it is missing. The hook has the same gap from the other side: it can cut the stance to fit the client and still tell the service that the caller holds it, so the missing lines never come.
+The default connector reply has a fixed size. When it is too long, the fit drops the standing preferences early, before the saving policy shortens and before the tenth lead goes. A fourth or tenth lead is one page more to open. A standing line is how every text of this chat must read, and nothing in the reply says that it is missing. The hook has a gap of its own: it gives up the stance early to fit the client, and after such a cut it asks for every block again, the map and the skills too.
 
 ## What Changes
 
@@ -17,7 +17,7 @@ The default connector reply has a fixed size. When it is too long, the fit drops
 - **The definitions of the profiles' categories go before a standing line does.** Each line still names its category.
 - **A cut reply words owed lines shortly.** The stance and each profile name a page once for all its lines, and the profiles block opens with one short framing that says the same rules. No line is lost by this. A stance line that is due for review says so in a reply that fits too.
 - **What is missing is counted.** `limits` says how many standing lines the reply lacks, and tells the assistant to call again with more room before it writes or decides for the person. The sentence also names the subjects, except in its short form, which a reply with little room gets. It counts the lines that the stance's own bound left out too, and says of these that the list for every chat is full, because a larger recall does not bring them back.
-- **The hook keeps the standing lines longer, and stops claiming what it cut.** The stance goes only after the skills' descriptions, the agenda, the map's cut part and the upkeep line. The skills' names, the registers and the profiles outlive it. The token that the hook keeps names no standing block that it showed only in part. A profile that the hook's other entry printed at the same start counts as shown only when every line that the packet holds of it was printed.
+- **The hook keeps the standing lines longer, and asks again only for what it cut.** The stance goes only after the skills' descriptions, the agenda, the map's cut part and the upkeep line. The skills' names, the registers and the profiles outlive it. The token that the hook keeps names no standing block that it showed only in part. A profile that the hook's other entry printed at the same start counts as shown only when every line that the packet holds of it was printed.
 
 The packet of either engine does not change, so REST, the CLI and `response_detail="full"` stay as they are. A default reply that already fits keeps its form, and gains the number of lines that this bound left out.
 
