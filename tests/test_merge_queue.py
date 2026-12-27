@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -532,6 +533,37 @@ def test_a_hold_releases_only_on_a_green_main_that_ran_the_core_shards(monkeypat
     assert queue.released("m" * 40)
 
 
+@pytest.mark.parametrize(("others", "released"), [
+    ({}, True),
+    ({"lint + targeted types": "failure"}, False),
+    ({"core tests (py3.11, shard 2/24)": "cancelled"}, False),
+])
+def test_a_red_read_engine_on_main_holds_no_other_pull_request(monkeypatch, others, released):
+    """Catches a hold that lasts until someone repairs the engine, which no queue run builds, and one let go too early."""
+    monkeypatch.setattr(
+        queue,
+        "api",
+        lambda path, *fields, method="GET": {
+            "git/commits/" + "m" * 40: {"tree": {"sha": "t" * 40}},
+            "commits/" + "m" * 40 + "/pulls": [],
+        }[path],
+    )
+    names = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    ran = {
+        "core tests (py3.11, shard 1/24)": "success",
+        names["read-engine-build"]["name"]: "failure",
+        names["read-engine-tests"]["name"].replace("${{ matrix.part }}", "doors"): "failure",
+        queue.PR_GATE: "failure",
+        **others,
+    }
+    jobs = [{"name": name, "conclusion": conclusion} for name, conclusion in ran.items()]
+    monkeypatch.setattr(
+        queue, "api_items", lambda path, key: {"workflow_runs": [{"id": 7, "conclusion": "failure"}], "jobs": jobs}[key]
+    )
+
+    assert queue.released("m" * 40) is released
+
+
 def test_a_hold_releases_on_a_queue_passed_tree(monkeypatch):
     """Catches the holds outliving a queue run that already passed this exact tree."""
     tree = "t" * 40
@@ -549,8 +581,6 @@ def test_a_hold_releases_on_a_queue_passed_tree(monkeypatch):
 
 def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     """Catches a renamed required check or workflow, which would leave every pull request unqueued."""
-    import yaml
-
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     title = yaml.safe_load((ROOT / ".github/workflows/pr-title.yml").read_text())
     controller = yaml.safe_load((ROOT / ".github/workflows/merge-queue.yml").read_text())
@@ -581,8 +611,6 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
 
 def test_frozen_verifier_excludes_pushes_to_merge_queue_branches():
     """Catches a candidate push rerunning the verifier that already checked its PR."""
-    import yaml
-
     verifier = yaml.safe_load((ROOT / ".github/workflows/frozen-verifier.yml").read_text())
     assert f"{queue.BRANCH_PREFIX}**" in verifier[True]["push"]["branches-ignore"]
 
