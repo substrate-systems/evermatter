@@ -2,7 +2,7 @@
 
 ### Requirement: No key destroys a stored original within the margin
 
-The media bucket SHALL apply a compliance-mode retention to every upload, and a scheduled job SHALL keep the lock of every current version at least the margin ahead. The retention SHALL NOT exceed the backup bucket's retention.
+The media bucket SHALL apply a compliance-mode retention to every upload, and a scheduled job SHALL keep the lock of every current version at least the margin ahead. The retention SHALL equal the backup bucket's retention.
 
 #### Scenario: The account owner's key deletes a version
 
@@ -28,29 +28,48 @@ The key watcher SHALL report a current media version whose lock is missing, shor
 - **WHEN** the extender has not run and a current version's lock falls below the margin
 - **THEN** the watcher raises the alert for a short lock
 
+#### Scenario: The watcher's key cannot read retentions
+
+- **WHEN** the provider withholds the retention of a current version
+- **THEN** the watcher reports the locks as unknown, and never as in order
+
 #### Scenario: Someone weakens the bucket's default retention
 
 - **WHEN** the bucket's settings differ from the pinned ones
 - **THEN** the watcher raises its settings alert
 
-### Requirement: A cell brings back an original that the store hid
+### Requirement: Each backup checks its references against a listing that the edge does not touch
 
-A cell SHALL ask for the recorded version of each evicted original at least every seven days. It SHALL restore a hidden or replaced one from its version and store it again. It SHALL report a version that is gone, and SHALL keep the page and the reference.
+`cellctl` SHALL give each media cell's backup Job the set of current versions from its own listing of the bucket. The Job SHALL count the references that both its own manifest and the previous snapshot's manifest hold and that the set does not contain. `cellctl` SHALL raise an alert when that count is above zero.
 
-#### Scenario: A foreign hide
+#### Scenario: A compromised edge hides a referenced name
 
-- **WHEN** the name of a referenced evicted original is hidden
-- **THEN** the cell reads the recorded version, verifies its digest and stores it again as a current version
+- **WHEN** the name of a referenced original is hidden, and the edge reports it as stored
+- **THEN** the alert is raised at the second backup after the hide, at the latest
 
-#### Scenario: The version is gone
+#### Scenario: An original was never stored
 
-- **WHEN** the recorded version no longer exists
-- **THEN** the cell reports one lost original, and the page and its reference stay
+- **WHEN** the edge confirmed an upload that the bucket does not hold
+- **THEN** the check counts that reference
 
-#### Scenario: The edge does not answer
+#### Scenario: An original was stored after the listing
 
-- **WHEN** the edge or the provider cannot be reached
-- **THEN** the cell reports no loss and asks again later
+- **WHEN** the newest manifest references a version that the previous manifest does not
+- **THEN** the check leaves it to the next backup
+
+#### Scenario: A stopped cell
+
+- **WHEN** a cell makes no backups, and a hide or a second upload under its prefix is newer than its last backup
+- **THEN** `cellctl` raises the same alert
+
+### Requirement: An incomplete check is unknown, never zero
+
+A missing listing, manifest or result SHALL make the check unknown. Three unknown results in a row SHALL raise their own alert. The check SHALL NOT fail a backup and SHALL report no name.
+
+#### Scenario: A manifest is unreadable
+
+- **WHEN** the newest or the previous manifest is missing or unknown
+- **THEN** the Job reports the check as unknown, and the backup succeeds
 
 ### Requirement: Deletion still completes
 
@@ -61,11 +80,26 @@ A released original and a deleted cell's originals SHALL be hidden as before, an
 - **WHEN** the edge has hidden a deleted cell's names
 - **THEN** no job extends their locks, and the last version is gone no later than the cell's last backup
 
+### Requirement: One cell's daily uploads are bounded
+
+The media edge SHALL refuse an upload that takes a cell above its configured bytes for the day. The cell SHALL keep such an original on its volume and try again later.
+
+#### Scenario: A cell passes its ceiling
+
+- **WHEN** a cell has uploaded its configured bytes for the day and offloads another original
+- **THEN** the edge refuses with a code that names the ceiling
+- **AND** the original stays on the volume and is stored on a later day
+
 ### Requirement: Eviction waits for the protection
 
-Eviction SHALL stay off for Cloud cells until the lock, one complete extender run, the watch without a missing or short lock, and the cell's check are in place.
+Eviction SHALL stay off for Cloud cells until all of these are in place: the lock, one complete extender run, a complete watch without an unknown, missing or short lock, the daily ceiling, and one check with a result of zero for each media cell. The minimum idle age SHALL be longer than the time in which the check finds a missing version. Storing originals SHALL NOT wait for these.
 
 #### Scenario: The extender has not completed a run
 
 - **WHEN** the extender has no complete run for the media bucket
 - **THEN** the release procedure keeps eviction off
+
+#### Scenario: A cell runs an older release
+
+- **WHEN** a media cell's backups give no result for the check
+- **THEN** eviction stays off

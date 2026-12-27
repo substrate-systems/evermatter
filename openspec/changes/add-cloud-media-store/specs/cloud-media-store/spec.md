@@ -401,7 +401,7 @@ A cell selected for the media store SHALL gain one egress edge, to the media edg
 
 ### Requirement: No stored version that a retained backup references is destroyed
 
-Media SHALL be stored in a dedicated bucket, separate from backup prefixes, that keeps versions and uses no object lock. Only `collect-released-media` SHALL hide a name. A bucket lifecycle rule MAY cancel unfinished multipart uploads. It SHALL NOT delete a version, except the hidden and superseded versions that the grace rule of `collect-released-media` deletes. The bucket SHALL stay in the founder account.
+Media SHALL be stored in a dedicated bucket, separate from backup prefixes, that keeps versions. This change SHALL set no object lock; `lock-cloud-originals-against-deletion` adds a compliance-mode lock, and the bucket then keeps a hidden version until its lock ends as well. Only `collect-released-media` SHALL hide a name. A bucket lifecycle rule MAY cancel unfinished multipart uploads. It SHALL NOT delete a version, except the hidden and superseded versions that the grace rule of `collect-released-media` deletes. The bucket SHALL stay in the founder account.
 
 This change SHALL destroy no stored version of a live cell. No service SHALL hold `deleteFiles` on the media bucket. cellctl SHALL hold a key that lists the media bucket and nothing else, and the edge SHALL hold the only key that reads and writes it. The change `collect-released-media` SHALL add the reference manifest and the destruction of versions that no retained backup references, because cellctl cannot read or delete backup manifests under `contain-cloud-controller-compromise`.
 
@@ -580,7 +580,7 @@ cellctl SHALL hold no `deleteFiles` on the media bucket and SHALL NOT delete med
 An unreadable, older or different edge set MUST NOT count as observed.
 
 After the cell's deletion grant reaches its `purge_after`, the media edge SHALL hide every current name under `cells/<cell>/`.
-The bucket's lifecycle rule SHALL delete each hidden version when the media grace ends, and SHALL cancel each unfinished large file.
+The bucket's lifecycle rule SHALL delete each hidden version when the media grace and the version's lock have ended, and SHALL cancel each unfinished large file.
 The operator's cleanup script SHALL have no mode that hides or deletes a version in the media bucket.
 Its media mode SHALL count versions, hide markers and unfinished files under `cells/<cell>/`, and its `--rescue` SHALL delete only hide markers there.
 A listing that shows no `upload` and no `start` entry under the prefix SHALL be the proof of absence.
