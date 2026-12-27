@@ -66,7 +66,7 @@
 
 ### Requirement: `add_record` creates a minimal collection for its first row
 
-`add_record` SHALL accept `new_collection`, an object with `natural_key`, a non-empty list of field names that the row's `item` carries, and optional `references`, a mapping from a field of the row to the title or ref of an existing collection. When `collection` is a title that names no collection, the server SHALL draft a minimal Records manifest from the row, create it through the automatic create so that every bound of `records.create` with `automatic: true` holds, and append the row, as one governed call with one receipt. The server SHALL resolve each reference target as `query_records` resolves a collection and SHALL declare the reference by the target's id. A target that the caller cannot read SHALL be refused exactly as a missing one, saying how to make a collection readable; a target whose store this process does not serve SHALL get the resolver's unserved reply. Neither SHALL name the target.
+`add_record` SHALL accept `new_collection`, an object with `natural_key`, a non-empty list of field names that the row's `item` carries, and optional `references`, a mapping from a field of the row to a target: the title or ref of an existing collection, or `{collection, key}` for a collection whose natural key has several fields, where `key` maps each of those fields to the field of the row that holds it. When `collection` is a title that names no collection, the server SHALL draft a minimal Records manifest from the row, create it through the automatic create so that every bound of `records.create` with `automatic: true` holds, and append the row, as one governed call with one receipt. The server SHALL resolve each reference target as `query_records` resolves a collection and SHALL declare the reference by the target's id. A target that the caller cannot read SHALL be refused exactly as a missing one, saying how to make a collection readable; a target whose store this process does not serve SHALL get the resolver's unserved reply. Neither SHALL name the target.
 
 #### Scenario: The manifest is drafted from the row
 - **WHEN** the server drafts the collection from the row
@@ -120,6 +120,24 @@
 - **WHEN** an agent appends a row to a new title with `new_collection: {natural_key: [batch], references: {batch: "Drying runs"}}`, and "Drying runs" is a readable store collection keyed on one string field
 - **THEN** the collection is created with `batch` referencing "Drying runs", the row commits, and a query that names `batch` reads it as resolved
 
+#### Scenario: A child links to a parent that several fields identify
+- **WHEN** an agent appends a row to a new title with `references: {batch: {collection: "Batches", key: {fruit: fruit, batch: batch}}}`, and "Batches" is a readable store collection keyed on `fruit` and `batch`
+- **THEN** the collection is created with that reference, the row commits, and a query that names `batch` reads the parent row that both values name
+
+#### Scenario: A target named without its whole key is refused with a proposed key
+- **WHEN** a readable target's natural key has several fields and the call gives its title alone, or a `key` that leaves one of them out
+- **THEN** the call is refused with `UNSUPPORTED_REFERENCE_TARGET`, nothing is created, and the message names the target's key fields and proposes a `key` that maps each of them to the field of the collection that has its name and type, and leaves any other place open
+- **AND** the message says which places were filled by name alone and must be checked, and the reply offers no finished call
+- **AND** when the collection's natural key holds some of the mapped fields but not all, the message says that rows of two parents can share one identity
+
+#### Scenario: A target that no reference can match is refused as such
+- **WHEN** a readable target's natural key has several fields and one of them is a number
+- **THEN** the refusal says that a key field must be a string, date or datetime, and proposes no `key`
+
+#### Scenario: A link that would be refused is refused before the person is asked
+- **WHEN** `proactive_capture` is `advisory` and `new_collection.references`, or `options.references` with `new_fields`, names such a target without its whole key
+- **THEN** the call is refused for the link, and not with `AUTOMATIC_CREATION_REFUSED` or `AUTOMATIC_FIELDS_REFUSED` and a change that would fail once it is confirmed
+
 #### Scenario: A withheld target is refused as a missing one
 - **WHEN** one call names a reference target that the agent cannot read and its twin names a title that does not exist
 - **THEN** both are refused with the same error, which names neither target, and no collection is created
@@ -130,7 +148,7 @@
 
 ### Requirement: `new_fields` adds the fields of a row to its collection
 
-`add_record` and `edit_record` SHALL accept `new_fields`, a list of distinct field names that the call's `item` (append) or `changes` (update) carries and that the collection may not declare yet, and optional `options.references`, a mapping from some of the named fields to the title or ref of an existing collection. Under silent `proactive_capture` the server SHALL add each undeclared field to a Records collection's manifest through the manifest revision and its audit event, typed from the value's JSON shape (every JSON number is `number`) or from a measured value `{value, unit}`, and declaring the reference where `options.references` names one, then write the row in one call that names them in `added_fields`.
+`add_record` and `edit_record` SHALL accept `new_fields`, a list of distinct field names that the call's `item` (append) or `changes` (update) carries and that the collection may not declare yet, and optional `options.references`, a mapping from some of the named fields to a target, in the two forms that `new_collection.references` takes. Under silent `proactive_capture` the server SHALL add each undeclared field to a Records collection's manifest through the manifest revision and its audit event, typed from the value's JSON shape (every JSON number is `number`) or from a measured value `{value, unit}`, and declaring the reference where `options.references` names one, then write the row in one call that names them in `added_fields`.
 
 #### Scenario: The reply records the addition and leaves earlier data untouched
 - **WHEN** fields are added
@@ -247,6 +265,10 @@
 #### Scenario: A new field links to an existing collection
 - **WHEN** `new_fields` names `batch` and `options.references` maps `batch` to a readable store collection
 - **THEN** the field is added with that reference and the row commits
+
+#### Scenario: A new field links to a parent that several fields identify
+- **WHEN** `new_fields` names `batch` and `options.references` maps it to `{collection, key}` for a readable store collection whose natural key has several fields
+- **THEN** the field is added with that reference and the row commits; with the title alone the call is refused with a proposed `key`, and the collection and its fields are unchanged
 
 #### Scenario: A reference field does not count toward the field bound of a new field
 - **WHEN** an automatic collection declares 24 content fields and `new_fields` adds one field that `options.references` maps to a readable store collection

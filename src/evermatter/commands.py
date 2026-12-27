@@ -285,6 +285,10 @@ _QueryFilters = _public_filter_annotation()
 
 _CONNECT_MEMORY_DEFAULT_OPERATION = "suggest-links"
 _ADOPT_VAULT_DEFAULT_MODE = "scan-only"
+_AuditCategories = Annotated[
+    list[str] | None,
+    Field(description=f"Audit category filter. Use {audit_module.ROW_LINK_REACH} to find stored row links that lead nowhere."),
+]
 _AuditSampleLimit = Annotated[
     StrictInt,
     Field(
@@ -2081,7 +2085,7 @@ def op_bootstrap(
                     else "advisory in the default committed response. kind='rename': a write changed the page's title so that its file name no longer follows it; it carries the outcome, the current and planned names and the spelled-out relocate call for that page, and the user's edit is the approval. kind='ownership': the written page is asked whether it belongs in its current project and home folder while its review item is open; it carries the item's ref and fingerprint and one question, and the runtime never says the page is misfiled. kind='note_cohesion': the written compiled page reached a size step while its review item is open; it carries units, step_units, next_step_units, the item's ref and fingerprint, and one question. The runtime measures size and never says the page is overloaded. kind='source_classification_debt': carries strength (strong|moderate) and ordered reasons; the vault holds sources with no chosen kind, counted with their Sources/ folders"
                 ),
                 "structure_suggestion_handling": (
-                    "rename: preview the call, tell the user the new name in one line and apply it; the user's retitle is the approval. ownership: answer its question about the page in hand and never change the page to answer it. Serves the project's goal: "
+                    "rename: preview the call, tell the user the new name in one line (say only that it changes when the reply marks the name) and apply it; the user's retitle is the approval. ownership: answer its question about the page in hand and never change the page to answer it. Serves the project's goal: "
                     + call_text("triage_memory", {"item_id": "<id>", "action": "dismiss", "why": "intentional: <the project goal>"})
                     + ". Unsure: dismiss with a `deferred:` reason or make no call. Elsewhere or several: tell the user, and on their yes propose it with "
                     + call_text("maintain_memory", {"mode": "curation", "curation_action": "propose"})
@@ -4533,7 +4537,7 @@ def op_add(
 
 def op_audit(
     vault_root: Path,
-    categories: list[str] | None = None,
+    categories: _AuditCategories = None,
     detail: Literal["actionable", "full"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
 ) -> dict:
@@ -4547,6 +4551,7 @@ def op_audit(
       Skips wikilinks inside fenced code blocks and inline code spans.
       Bare names resolve against filename stems AND frontmatter `title:`
       (so date-prefixed sources with a title match are not flagged).
+    - `row_link_reach` (opt-in): declared links in stored rows, with confirmed failures and coverage gaps.
     - `orphan_entity`: `Entities/...` file with no inbound wikilinks
     - `unprocessed_source`: source without a live citing derivative (no page
       in its `ingested_into:` is live and cites it in its own `sources:`)
@@ -4616,6 +4621,10 @@ def op_audit(
         detail=detail,
         legacy_sample_limit=legacy_sample_limit,
     )
+    if row_links := (report.metadata or {}).get(audit_module.ROW_LINK_REACH):
+        from . import row_link_audit
+
+        result = {"user_summary": row_link_audit.summary(row_links), **result}
     budget = request_budget_module.current()
     block = budget.as_response_block() if budget is not None else None
     if block is not None:
@@ -5827,18 +5836,20 @@ def op_replace(
 
 def _replacement_predecessor_hash(vault_root: Path, old_path: str) -> str:
     unavailable = f"OLD_NOT_FOUND: replacement predecessor is unavailable: {old_path}"
+    # One path for each question, so a short spelling is not judged as another file than the one that is read.
+    target, rel = kb_page_target(vault_root, old_path)
     try:
         # A restricted writer's predecessor is decided before it is read.
-        admit_write_target(vault_root, kb_page_target(vault_root, old_path)[1])
+        admit_write_target(vault_root, rel)
     except VaultPathError as refusal:
         raise ValueError(f"{refusal.code}: {refusal.reason}") from None
     # A predecessor the caller may not see is unavailable exactly as a missing
     # one is, and is never read.
-    if excluded_path(vault_root, old_path) or egress_module.write_target_withheld(vault_root, old_path):
+    if excluded_path(vault_root, rel) or egress_module.write_target_withheld(vault_root, rel):
         raise ValueError(unavailable)
     try:
         return hashlib.sha256(read_bytes_without_pinning(
-            Path(vault_root) / old_path, vault_root=vault_root,
+            target, vault_root=vault_root,
         )).hexdigest()
     except OSError as error:
         raise ValueError(unavailable) from error
@@ -7808,9 +7819,10 @@ def op_ask_memory(
 
         # Inside the measured call, so the whole-call timing covers the shaping too.
         if isinstance(result, (list, dict)):
-            result = _agent_search_reply(result, internals=bool(include_timings or explain))
-            # The citations are decided under the purpose the search declared, as its hits were.
+            # The count and the citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
+                result = _agent_search_reply(
+                    result, internals=bool(include_timings or explain), vault_root=vault_root)
                 _cite_search_hits(vault_root, result["hits"])
             # A listing without a query asks for the project's pages, not for matches a filter could hide.
             if projects and query.strip() and continuation is None and not deep:
@@ -7987,13 +7999,17 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
         hit.update(found.get(hit.get("ref"), {}))
 
 
-def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
+def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Path) -> dict:
     """Shape a search result for the agent: a summary, the hits, and one notice when partial.
 
     Index, warming, budget, dimension-check and partial-coverage state become a `notice` sentence; a
     dimension check that dropped hits after the limit also leads the summary with its count. A caller that asked
     for timings or an explanation asked to see retrieval internals, so those raw blocks stay
     beside them.
+
+    The release check of the whole answer comes later and can still drop a hit. A restricted caller's count and
+    dimension groups leave such a hit out, because a count above the hits would tell them that something is
+    withheld. So call this under the purpose that the search declared, as the hits were decided.
     """
     from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
 
@@ -8004,6 +8020,12 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         else hit
         for hit in envelope.pop("hits", ())
     ]
+    shown = len(hits)
+    if hits and egress_module.caller_restricted(vault_root):
+        released = egress_module.filter_assembled(vault_root, {"hits": hits})["hits"]
+        shown = len(released)
+        if groups := envelope.get("dimension_groups"):
+            envelope["dimension_groups"] = [dimension_display_module.recounted(group, released) for group in groups]
     partial = _search_notice(envelope)
     if partial:
         read_door_module.left_to_record(read_door_module.CUT_SEARCH)
@@ -8019,20 +8041,20 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     if dimension_check:
         # The limit applied before the dimension check. `checked` is the pool the server fetched,
         # which can exceed the caller's limit, so the sentence names only what the check kept.
-        kept = dimension_check["kept"]
+        kept = dimension_check["kept"] - (len(hits) - shown)
         summary = (
             "The dimension filter ran only on the best matches and kept "
             f"{kept} {'match' if kept == 1 else 'matches'}; more may exist."
         )
-    elif hits:
-        summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
+    elif shown:
+        summary = f"Found {shown} {'match' if shown == 1 else 'matches'}."
     elif during_parser_pass:
         # An empty list is no proof that nothing matches while pages are still being re-read.
         summary = "Found no matches so far."
     else:
         summary = "Found no matches."
     groups = envelope.get("dimension_groups")
-    if groups and hits:
+    if groups and shown:
         # Each requested group leads with its label and counts, which the hit count repeats.
         grouped = dimension_display_module.outcome(groups)
         summary = f"{summary} {grouped}" if dimension_check else grouped
@@ -8066,7 +8088,8 @@ def deep_engine_reply(
     envelope |= {name: reply[name] for name in ("referents", "notice") if name in reply}
     if block := None if active_budget is None else active_budget.as_response_block():
         envelope["budget"] = block
-    shaped = _agent_search_reply(envelope, internals=False)
+    with principal_module.declared_purpose_scope(purpose):
+        shaped = _agent_search_reply(envelope, internals=False, vault_root=vault_root)
     return {**shaped, **({"next_action": reply["next_action"]} if "next_action" in reply else {})}
 
 
@@ -10607,7 +10630,7 @@ def op_observe_memory(
         reason: Rationale kept with the prior interpretation.
         target_fingerprints: Exact corrective refs/current fingerprints.
             Omit for page/heading links; echo for episode unit leaves.
-        validate_only: Preview a supersede, assess, embed or move without writing; echo its transition_token.
+        validate_only: Preview a supersede, assess, remove, embed or move without writing; echo its transition_token.
 
     Returns:
         The unit, its stable reference, parent hashes and feedback. Echo
@@ -15410,7 +15433,7 @@ def op_maintain_memory(
         "held-resolve",
         "unit-reference-resolve",
     ] = "audit",
-    categories: list[str] | None = None,
+    categories: _AuditCategories = None,
     dry_run: bool | None = None,
     rebuild_embeddings: bool = False,
     rebuild_graph: bool = False,
@@ -17933,7 +17956,7 @@ def op_record_memory(
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
     new_fields: _NewFieldNames = None,
-    references: dict[str, str] | None = None,
+    references: dict[str, Any] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
@@ -17974,9 +17997,9 @@ def op_record_memory(
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
         automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
-        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
+        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref, or {"collection", "key": {its key field: field of the row}} for a several-field key}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
         new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
-        references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.
+        references: With new_fields: {added field: target}, a target as in new_collection; the added field refers to that existing collection.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.

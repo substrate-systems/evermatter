@@ -187,7 +187,7 @@ def _patch_lease(module) -> None:
     real = module.invoke_command
     writer = module.IdempotencyStore
     run_claim = writer.run
-    delete_executing = writer._delete_executing
+    take_back_claim = writer._take_back_claim
 
     @functools.wraps(run_claim)
     def run(self, *args, **kwargs):
@@ -197,15 +197,15 @@ def _patch_lease(module) -> None:
         finally:
             _RETAIN_UNKNOWN.reset(token)
 
-    def retain_unknown(self, key, digest, attempt):
+    def retain_unknown(self, key, digest, attempt, receipted):
         if _RETAIN_UNKNOWN.get():
             # A raised leaf error would discard the claim. A lost outcome leaves its real terminal for retry.
             self._persist_completed(key, digest, module._OUTCOME_UNKNOWN_TERMINAL)
         else:
-            delete_executing(self, key, digest, attempt)
+            take_back_claim(self, key, digest, attempt, receipted)
 
     writer.run = run
-    writer._delete_executing = retain_unknown
+    writer._take_back_claim = retain_unknown
     # The dispatcher's own named parameters; everything else is the command's arguments, which the arm classifies.
     own = {name for name, p in inspect.signature(real).parameters.items() if p.kind is p.KEYWORD_ONLY}
 
