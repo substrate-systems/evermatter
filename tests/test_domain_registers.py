@@ -8,7 +8,6 @@ register that spends the turn's allowance, and a hook that cuts a register under
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from typing import Any
 
@@ -247,7 +246,8 @@ def test_a_register_is_compiled_in_the_last_second_when_no_other_stage_may_start
 
     def late(stage, **kwargs):
         if stage == "working_set.registers":
-            budget.deadline = time.monotonic() + 0.9
+            # The time left stands still from here, so that a slow machine changes nothing.
+            monkeypatch.setattr(request_budget.RequestBudget, "remaining", lambda _self: 0.9)
         return skipped(stage, **kwargs)
 
     monkeypatch.setattr(request_budget, "skipped_at_deadline", late)
