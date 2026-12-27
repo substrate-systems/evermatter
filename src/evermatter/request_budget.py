@@ -111,10 +111,10 @@ def registers_reserve() -> float:
     """Seconds that must be left for the vocabulary registers of the served profiles to start.
 
     They cost a small part of the second that every other stage asks for, and they come last: held to that second, a
-    recall that served a profile late never served its register.
+    recall that served a profile late never served its register. The rest stays for the terminal filter after them.
     """
     budget = current()
-    return 0.0 if budget is None else min(0.25, budget.seconds / 20)
+    return 0.0 if budget is None else min(0.5, budget.seconds / 12)
 
 
 #: The share of a request's own budget, and its ceiling in seconds, that the standing-rules block may spend inside the

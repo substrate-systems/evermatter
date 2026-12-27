@@ -240,23 +240,33 @@ def test_an_unreadable_entry_elsewhere_in_a_tied_registry_keeps_the_register(reg
 
 def test_a_register_is_compiled_in_the_last_second_when_no_other_stage_may_start(registers_vault, monkeypatch) -> None:
     from evermatter import request_budget
-    from evermatter.governance import egress
 
     _save_ties(registers_vault, HEALTH_TIES)
-    guard = egress.guard_working_set
+    skipped = request_budget.skipped_at_deadline
     budget = request_budget.RequestBudget(seconds=50)
 
-    def slow_guard(*args, **kwargs):
-        packet = guard(*args, **kwargs)
-        budget.deadline = time.monotonic() + 0.9
-        return packet
+    def late(stage, **kwargs):
+        if stage == "working_set.registers":
+            budget.deadline = time.monotonic() + 0.9
+        return skipped(stage, **kwargs)
 
-    monkeypatch.setattr(egress, "guard_working_set", slow_guard)
+    monkeypatch.setattr(request_budget, "skipped_at_deadline", late)
     token = request_budget.set_current(budget)
     try:
         packet = _activate(registers_vault, DENTAL_TURN)
     finally:
         request_budget.reset_current(token)
 
-    print("DBG", packet.get("domain_registers"), packet.get("domain_profiles"), budget.skipped, budget.truncated, budget.remaining())
     assert _registers(packet)["dentistry"]["keys"] == HEALTH_KEYS
+
+
+@pytest.mark.parametrize(("seconds", "reserve"), ((60, 0.5), (6, 0.5), (3, 0.25)))
+def test_the_registers_ask_for_half_a_second_or_a_twelfth_of_a_smaller_budget(seconds, reserve) -> None:
+    from evermatter import request_budget
+
+    assert request_budget.registers_reserve() == 0.0
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=seconds))
+    try:
+        assert request_budget.registers_reserve() == pytest.approx(reserve)
+    finally:
+        request_budget.reset_current(token)

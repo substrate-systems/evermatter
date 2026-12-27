@@ -9307,7 +9307,7 @@ def _op_activate_context_body(
                         native_skills=native_skills, known_skills=(held_map or {}).get("skills_generation"),
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
-                        turn=turn, snapshot=snapshot,
+                        turn=turn, focus=task_conversation.focus, snapshot=snapshot,
                         repository=repository, repositories=repositories, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
@@ -9339,7 +9339,8 @@ def _op_activate_context_body(
             # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
             # own bound neither reduces `max_chars` nor counts in `used_chars`.
             with find_types.timing_span(timings, "working_set.registers"):
-                if working_set_module.budget_exhausted(
+                # Not `budget_exhausted`: that never lets a stage start in the last second.
+                if request_budget_module.skipped_at_deadline(
                     "working_set.registers", reserve=request_budget_module.registers_reserve(),
                 ):
                     # The request cannot afford the registry reads: the registers are unknown, not absent.

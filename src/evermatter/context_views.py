@@ -1999,7 +1999,7 @@ def activation_packet(
     task_context: Callable[..., dict[str, Any]] | None = None,
     spent_after: int = 0,
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
-    known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
+    known_profiles: Mapping[str, str] | None = None, turn: str = "", focus: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
@@ -2031,6 +2031,7 @@ def activation_packet(
     slice already encoded and from one keyword query, and repeats no held profile. The block has its own bound
     that takes nothing from `max_chars`. `snapshot` is the request's freshness snapshot: the keyword query reads the
     lexical catalogue at its pinned checkpoint, as the turn slice does, and walks no vault. Without one it does not run.
+    With neither a turn nor a `focus` of the conversation, the profiles come before the skills listing.
 
     `repository` is the request's repository key and `workspace` its project name; `repositories` are the remotes or keys of
     the repositories the task touched, most recent first. The domain profiles block touches the domains of the projects
@@ -2052,7 +2053,7 @@ def activation_packet(
                     vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
-                    known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
+                    known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
                     standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
                     repositories=repositories,
                 )
@@ -2060,7 +2061,7 @@ def activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
-            known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
+            known_profiles=known_profiles, turn=turn, focus=focus, snapshot=snapshot, positions=positions,
             standing_rules=standing_rules, reached=reached, repository=repository, workspace=workspace,
             repositories=repositories,
         )
@@ -2090,7 +2091,7 @@ def _activation_packet(
     task_context: Callable[..., dict[str, Any]] | None = None,
     spent_after: int = 0,
     native_skills: Collection[str] = (), known_skills: str | None = None, known_stance: str | None = None,
-    known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
+    known_profiles: Mapping[str, str] | None = None, turn: str = "", focus: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     standing_rules: Callable[[CallerView, Mapping[str, Any]], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
@@ -2253,7 +2254,8 @@ def _activation_packet(
                         except Exception:  # noqa: BLE001 - optional profiles cannot discard the rest of the packet
                             log.warning("domain profiles unavailable", exc_info=True)
 
-        if not turn.strip():
+        says_nothing = not turn.strip() and not focus.strip()
+        if says_nothing:
             # An empty turn selects nothing: it reads only the pages of the subjects that the caller named, and nothing
             # later in this packet depends on the turn. The listing can cost much more, so it comes second.
             serve_profiles()
@@ -2353,7 +2355,7 @@ def _activation_packet(
             packet["standing_rules"] = standing_block if standing_block is not None else standing_rules_block.unavailable(
                 root, prepared.caller, "slice_off", turn=turn,
             )
-        if turn.strip():
+        if not says_nothing:
             serve_profiles()
         # Recurrence pointers use only the space remaining after the map and leads.
         with request_budget.optional_read("working_set.recurrence") as run:

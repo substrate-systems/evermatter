@@ -76,8 +76,11 @@ def _hold(task: asyncio.Future[Any]) -> None:
 
 
 def reply(arguments: Mapping[str, Any], budget: request_budget.RequestBudget) -> dict[str, Any]:
-    """The recall that says memory was not checked in time. It reads nothing of the vault."""
-    from . import activation_result, read_next_action, recall_summary, working_set
+    """The recall that says memory was not checked in time. It reads nothing of the vault.
+
+    The words are its own: the usual ones for a cut recall say that a part was not searched, so that the rest was.
+    """
+    from . import activation_result, read_next_action, working_set
 
     budget.note_truncated(STAGE)
     max_chars = arguments.get("max_chars")
@@ -89,8 +92,15 @@ def reply(arguments: Mapping[str, Any], budget: request_budget.RequestBudget) ->
     if isinstance(continuity, str) and continuity:
         packet["continuity"] = continuity
     packet["request_budget"] = budget.as_response_block()
-    read_next_action.attach_unfinished(packet)
-    recall_summary.attach(packet)
+    packet["limits"] = ["Nothing in memory was checked: the time ran out first."]
+    if not str(arguments.get("turn") or "").strip():
+        packet["user_summary"] = "Memory was not checked in time, so it is not known what it holds."
+        return packet
+    packet["user_summary"] = "Memory was not checked in time, so it is not known what it holds on this."
+    move = read_next_action.search_instead()
+    if move is not None:
+        packet["next_action"] = move
+        packet["user_summary"] += f" {move['say']}"
     return packet
 
 

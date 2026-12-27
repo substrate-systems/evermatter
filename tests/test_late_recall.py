@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 
+import anyio
 import pytest
 from _public_call import public_call
 from fastmcp import Client
@@ -115,9 +116,11 @@ def test_a_recall_whose_stage_never_looks_at_the_clock_answers_at_its_deadline(
     assert held.reached.is_set()
     assert took < short_deadline + 3
     assert packet["abstained"] is True
-    assert "ran out of time" in packet["user_summary"]
+    assert packet["user_summary"].startswith("Memory was not checked in time, so it is not known what it holds on this.")
+    assert packet["limits"] == ["Nothing in memory was checked: the time ran out first."]
     assert packet["next_action"]["state"] == "unfinished"
     assert "search_memory" in packet["next_action"]["say"]
+    assert packet["next_action"]["say"] in packet["user_summary"]
     assert packet["continuity"] == "held-token"
     assert packet["request_budget"]["truncated"] == [late_recall.STAGE]
     # The caller was answered before the stage ended, so the row is there and nothing counts as served.
@@ -125,6 +128,56 @@ def test_a_recall_whose_stage_never_looks_at_the_clock_answers_at_its_deadline(
     assert row["outcome"] == "abstained" and row["activation_result"]["budget_limited"] is True
     assert served == []
     assert len((logs / "ledger.jsonl").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("detail", ["compact", "full"])
+def test_a_late_reply_to_an_empty_turn_names_no_search(
+    mcp, monkeypatch: pytest.MonkeyPatch, short_deadline: float, detail: str,
+) -> None:
+    held = _Held(monkeypatch)
+
+    async def invoke():
+        async with Client(mcp) as client:
+            try:
+                return await _recall(client, turn="", continuity="held-token", response_detail=detail)
+            finally:
+                held.free.set()
+                await _until_left_work_ends()
+
+    packet = asyncio.run(invoke())
+    assert held.reached.is_set()
+    assert packet["user_summary"] == "Memory was not checked in time, so it is not known what it holds."
+    assert "next_action" not in packet
+    assert packet["continuity"] == "held-token"
+
+
+def test_a_late_reply_waits_for_no_shared_worker_thread(
+    mcp, monkeypatch: pytest.MonkeyPatch, short_deadline: float,
+) -> None:
+    held = _Held(monkeypatch)
+
+    async def invoke():
+        async with Client(mcp) as client:
+            # The client reads the reply's schema from this list, which a server sends from a shared thread.
+            await client.list_tools()
+            recall = asyncio.create_task(_recall(client))
+            async with anyio.create_task_group() as others:
+                try:
+                    while not held.reached.is_set():
+                        await asyncio.sleep(0.01)
+                    shared = anyio.to_thread.current_default_thread_limiter()
+                    for _ in range(int(shared.available_tokens)):
+                        others.start_soon(anyio.to_thread.run_sync, held.free.wait, 30)
+                    while shared.available_tokens:
+                        await asyncio.sleep(0.01)
+                    done, _ = await asyncio.wait({recall}, timeout=short_deadline + 5)
+                    assert done
+                    return recall.result()
+                finally:
+                    held.free.set()
+
+    packet = asyncio.run(invoke())
+    assert packet["user_summary"].startswith("Memory was not checked in time")
 
 
 def test_a_recall_that_ends_in_time_is_not_changed(mcp) -> None:

@@ -859,8 +859,15 @@ def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_un
     assert ("working_set.profiles" in skipped) is bool(turn)
 
 
-@pytest.mark.parametrize(("turn", "order"), [("", ["profiles", "listing"]), (UNRELATED_TURN, ["listing", "profiles"])])
-def test_the_start_of_a_session_reads_its_profiles_before_the_listing(profiles_vault, monkeypatch, turn, order) -> None:
+@pytest.mark.parametrize(("turn", "focus", "order"), [
+    ("", None, ["profiles", "listing"]),
+    # A focus reaches task pages, so the positions behind it must not wait for the profiles.
+    ("", "The flaky test", ["listing", "profiles"]),
+    (UNRELATED_TURN, None, ["listing", "profiles"]),
+])
+def test_the_start_of_a_session_reads_its_profiles_before_the_listing(
+    profiles_vault, monkeypatch, turn, focus, order,
+) -> None:
     """A hook's first recall has no words, so nothing in it depends on the turn, and the listing can cost far more."""
     from evermatter import domain_profiles, skills_context
 
@@ -872,7 +879,7 @@ def test_the_start_of_a_session_reads_its_profiles_before_the_listing(profiles_v
     )
     _registry(profiles_vault, ATLAS)
 
-    packet = _activate(profiles_vault, turn, workspace="ATLAS")
+    packet = _activate(profiles_vault, turn, workspace="ATLAS", conversation={"focus": focus} if focus else None)
 
     assert ran == order
     assert list(_served(packet)) == ["cooking"] and packet["skills"]["state"] in ("ready", "empty")
