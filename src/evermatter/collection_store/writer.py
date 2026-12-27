@@ -32,6 +32,7 @@ from .. import (
     record_formats,
     records,
     request_budget,
+    save_settle,
     sensitivity_classes,
     state_paths,
     sync_providers,
@@ -525,7 +526,7 @@ class CollectionWriter:
             raise types.CollectionTypeError(
                 "COLLECTION_TYPE_VERSION_MISMATCH", "collection type differs from release"
             )
-        cache._remember(cache.contracts, key, (manifest, declared), 64)
+        cache.remember(cache.contracts, key, (manifest, declared), 64)
         return replace(manifest, audit_head=row["audit_head"], item_key_scheme=row["item_key_scheme"]), declared
 
     def _item(self, cid: str, key: str) -> dict[str, Any] | None:
@@ -1241,7 +1242,8 @@ class CollectionWriter:
     ):
         """One chained txn; a ``control`` txn keeps the collection's generation and manifest.
 
-        A ``requested`` view move is filename maintenance its caller asked for, so the caller is its actor.
+        A ``requested`` view move is filename maintenance its caller asked for, so the caller is its actor. A
+        ``requested`` transaction in a `writer_lease.mutation_step` is the command's own save.
         """
         self._publication.business_started = True
         if manifest.semantic_profile == "planning":
@@ -1257,6 +1259,8 @@ class CollectionWriter:
         committed_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         view_edit = (self._view_edit is not None or operation == "view_frame_edit"
                      or (operation == "view_move" and not requested)) and not control
+        if not view_edit and not control:
+            save_settle.turn(self.connection, requested=requested)
         recorded = edit_back.OPERATION if self._view_edit is not None and not control else operation
         event = {
             "transition_id": transition,
@@ -3647,6 +3651,7 @@ class CollectionWriter:
                     identity,
                     digest,
                     effects={"key": key, "payload_hash": payload, "sources": verified},
+                    requested=first,
                     _source_inputs=[version_sources.effect_input(key, payload, body, revived,
                         explicit=resolved_sources, prepared=origin_inputs)],
                     _timeline=[write.member(key)] if write.records_facts else None,

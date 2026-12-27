@@ -521,6 +521,16 @@ def _admitted_entry(
     return entry
 
 
+def shown_admitted(root: Path, revision: dict[str, Any], *, path: str, parent_ref: str) -> bool:
+    """Whether `read` shows the owner this revision of the page at `path`, which the read engine laid out.
+
+    The engine reads the kept entry and nothing that decides whether it may leave, so the entry is decided here again.
+    """
+    entry = {field: value for field, value in revision.items() if field != "status"} | {"version": ENTRY_VERSION}
+    text = json.dumps(entry, ensure_ascii=False)
+    return _admitted_entry(root, text, path=path, parent_ref=parent_ref) is not None
+
+
 def _scan_cap(size: int) -> int:
     # A unit read opens entries that may not touch its unit; twice a page's lookahead
     # keeps one call near the cost of a page read, and the caller pages on.
