@@ -363,7 +363,7 @@ def _staged(view: View, entry: Entry) -> Place | None:
         reason = "it still holds a staged copy" if other is None else f"another Source, {other}, uses the same original"
         return Place(label, REMAINING, reason, "delete the staged copy there", kept=True)
     if registered:
-        return Place(label, REMAINING, "it holds a copy of the Source in an import that is still open",
+        return Place(label, REMAINING, "it holds a copy of the Source in an open import, and the copy stays when that import ends",
                      "delete the staged copy there", kept=True)
     return Place(label, REMAINING, "it holds a copy in a folder that belongs to you",
                  "delete the staged copy there", kept=True)
