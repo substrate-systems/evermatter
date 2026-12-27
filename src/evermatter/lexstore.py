@@ -16729,7 +16729,8 @@ class LexicalStore:
         """The pages whose rows do not decide their units, so a count reads them as the search does, and the
         headings that form a statement on every other page. None when a count reads every page.
 
-        Those are the pages with a heading that only some pages recognize, or with two units at one address. A
+        Those are the pages with a heading that only some pages recognize or that can also be a category of its
+        own, or with two units at one address. A
         category that holds for some pages only, an alias that is also another category's name, and a private
         vocabulary leave no page decided.
         """
@@ -16752,6 +16753,12 @@ class LexicalStore:
         unsure = semantic_language_registry.heading_labels(
             [language, semantic_language_registry.core_registry()]
         ).difference(headings)
+        # A block under `Claims` that also writes `category: claims` has the row of one that writes none, but the
+        # written word is a category of its own.
+        unsure |= {
+            label for label, pairs in headings.items()
+            if language.resolve_category(label).resolved not in {category for category, _kind in pairs}
+        }
         return [str(path) for (path,) in conn.execute(
             f"SELECT u.parent_path FROM {units} u LEFT JOIN {pages} p ON p.path = u.parent_path "
             f"WHERE u.{col} = 1 AND (p.path IS NULL OR (u.form = 'rich' AND u.kind IN (SELECT value FROM json_each(?))) "

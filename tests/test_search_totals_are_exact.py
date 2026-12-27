@@ -173,6 +173,17 @@ def test_a_filter_on_a_value_that_no_statement_has_counts_nothing(tmp_path: Path
 
 
 @needs_fts5
+def test_a_category_written_as_the_heading_counts_under_the_written_word(tmp_path: Path) -> None:
+    """Catches a count that takes a written plural for a heading without a category."""
+    made = _vault(
+        tmp_path, "## Claims\n- id: one\n- category: claims\n\nIt holds.", "## Claims\n- id: two\n\nIt holds too.",
+        "## Outcomes\n- id: three\n- category: outcomes\n\nIt worked.",
+    )
+
+    assert _agrees(made, "claim", "claims", "result", "outcomes") == {"claim": 1, "claims": 1, "outcomes": 1}
+
+
+@needs_fts5
 def test_two_statements_with_one_anchor_count_as_the_search_returns_them(tmp_path: Path) -> None:
     """Catches a count of rows whose shared anchor leaves them without an address of their own."""
     made = _vault(tmp_path, "- [goal] Light one. ^aa\n- [goal] Light two. ^aa", "- [goal] Light three. ^bb")
