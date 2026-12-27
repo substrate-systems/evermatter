@@ -284,6 +284,28 @@ def test_a_restored_store_is_read_again(world, tmp_path):
         agrees(world, "kelvo halvo zordan")
 
 
+def test_a_change_during_a_pass_hides_no_old_word_from_a_reader_that_stands_before_it(world, monkeypatch):
+    """The pass reads the state first and the rows later. Its index must not pass for the state with other rows."""
+    gear = declare(world, "gear")
+    fill(world, gear, GEAR)
+    first, batches = key_of(world, "Kelvo lamp", gear), index._batches
+
+    def late(*args):
+        monkeypatch.setattr(index, "_batches", batches)
+        change(world, gear, first, note="miresk stand")
+        return batches(*args)
+
+    with closing(connection.open_reader(world.path)) as earlier:
+        earlier.execute("BEGIN")
+        assert earlier.execute("SELECT count(*) FROM items").fetchone()[0]
+        monkeypatch.setattr(index, "_batches", late)
+        assert index.run_pass(world.root)
+        assert index.offered(world.root, words("zordan"), store=earlier).behind == (gear,)
+    assert world.reads == [(gear, None), (gear, 1)], "the changed row alone is read again, in the same pass"
+    assert hits(world, "miresk") and not hits(world, "zordan")
+    agrees(world, "kelvo miresk")
+
+
 def test_damage_inside_the_file_is_repaired_without_a_new_row(world, monkeypatch):
     """A pass reads the list of collections and finds nothing to do. Only a lookup meets the damaged part."""
     gear = declare(world, "gear")

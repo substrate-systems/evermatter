@@ -53,7 +53,8 @@ class Found:
     #: The collections that the index may hold otherwise than the store. The lookup is then incomplete.
     behind: frozenset[str] = frozenset()
     names: Mapping[str, Sequence[row_names.Group]] = field(default_factory=dict)
-    stops: frozenset[str] = frozenset()
+    #: The distinct rows that hold one of `names`, by collection.
+    totals: Mapping[str, int] = field(default_factory=dict)
 
 
 def enabled() -> bool:

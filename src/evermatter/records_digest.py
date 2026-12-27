@@ -309,7 +309,7 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
                     _machinery(packet)["weak_row_name"] = names.weak
                 if names.groups:
                     reached = _by_name(reached, names)
-                    found = replace(found, matches=found.matches | names.found.matches, names=names.groups, stops=names.stops)
+                    found = replace(found, matches=found.matches | names.found.matches, names=names.groups, totals=names.totals)
             items = _items(root, reached, reads, settings, skipped=skipped, window=window,
                            served=_served_ids(packet), found=found, held=held, titles=titles)
         if check_names and (skipped or any(item.state == records_rows.UNAVAILABLE for item in items)):
@@ -870,7 +870,7 @@ def _read_held(session, collection_id: str, job: Reach, settings: _Settings,
     if collection_id in found.matches:
         names = found.names.get(collection_id)
         matching = records_rows.read_matching(session, collection_id, found.matches[collection_id], found.words,
-                                              rows=settings.rows, **({"names": names, "stops": found.stops} if names else {}))
+                                              rows=settings.rows, **({"names": names, "total": found.totals[collection_id]} if names else {}))
         if names and matching is not None and matching.state == records_rows.HEADER:
             return matching
         if matching is None or matching.matched is not None and len(found.matches[collection_id]) <= records_rows.MATCHES_READ:

@@ -18,13 +18,17 @@ A real word is one that is no stopword. In text without spaces, each three chara
 
 When one found stretch lies inside another, only the longer counts.
 
+Names that differ only in their signs share a key, as "V", "V++" and "V#" do, because the key leaves signs out. The key alone cannot say which of them the turn means. So the stored spellings of the key are compared with the text around the stretch. Those that stand in the turn with their signs are meant, and at one place the longest of them. Only without such a spelling does a strong name mean all of them. The comparison of a strong name leaves out case, accents and apostrophes, and also a leading stopword that the turn leaves out, because they make no other name. A weak name still needs its exact spelling. The text decides this, and code holds no list of signs. A shared table of cases tests that both engines read the same spelling.
+
 The rule was counted without a model on real rows before this text was written, in both directions: how many ordinary messages get a row, and how many stored names are found in plain questions. Six forms were compared. This one gave no ordinary message a row and found most names. A form without the condition on two-word names found more and crossed into ordinary messages. Tasks 3.1 and 3.2 repeat both counts with the finished code, with pass marks.
 
 ## 3. The index
 
 The file `.row-names.sqlite` has its own version and its own state for each collection, as the word index has. It shares that module's way to read the changes of a collection, and nothing else. Two features with two switches in one file would need two states for each collection, and a switch that was off for a while would leave stale entries that count as current.
 
-`names(key, collection, row_id, field, flags)` has an index on the key and one on the collection and row, so that a changed row costs one seek. A count for each value of a collection keeps the bound of five without a scan. Only the holder of the writer lease writes. 
+`names(key, collection, row_id, field, flags)` has an index on the key and one on the collection and row, so that a changed row costs one seek. A count for each value of a collection keeps the bound of five without a scan. Only the holder of the writer lease builds the file. Any process that meets damage may write one thing, the mark described below.
+
+A pass holds no snapshot of the store while it reads the rows, because it can be long. Before it commits a collection, it reads the collection's state in the store again. When the state has moved on, the pass reads the rows that changed since, in the same commit, until both states are equal. So the index never vouches for a state whose names it does not hold. The word index does the same.
 
 The pass runs after a commit and at the start. A collection stands in one of three states:
 
@@ -32,7 +36,7 @@ The pass runs after a commit and at the start. A collection stands in one of thr
 - behind: a commit is not read yet. Recall says that names were not checked in full. The title lookup reads the declared index of the collection when it has one, as today. It counts the collection as not checked in full in both cases, because a declared index knows only the exact spelling. It advises to try again;
 - never covered: it has more than 200,000 rows, is kept in files, is derived from other data, or the pass could not read it. It leaves this state when the collection changes. Recall speaks of it only when it found nothing, as the word lookup does. The title lookup reads its declared index when it has one, and counts it as not checked in full.
 
-A damaged page can show only when a lookup reads it. That lookup then marks the file and asks for a pass, which builds a new file. Until then no lookup reads the marked file, and every collection counts as behind. A title lookup that meets the damage answers from the declared indexes in the same request.
+A damaged page can show only when a lookup reads it. That lookup then marks the file, in place of its version, and asks for a pass, which builds a new file. Until then no lookup reads the marked file, and every collection counts as behind. The Rust engine sees the mark too. When the file takes no mark, because it is locked or cannot be written, only the process that met the damage leaves the file. A slow lookup that opened the old file can mark the new one. That costs one more pass. A file that lacks a table, an index or a trigger needs no mark: every lookup and every pass sees the gap, and treats the file as one of another version. A title lookup that meets the damage answers from the declared indexes in the same request.
 
 The file is registered with the other derived files, so that backup, reset and the guard on reserved paths know it.
 
@@ -40,11 +44,11 @@ The file is registered with the other derived files, so that backup, reset and t
 
 The finds take the path of the word lookup: a read by row id under the caller's admission, a check that the current value still gives the key, and the reply form with `matched`.
 
-A row found by a strong name comes first, then one found by a weak name. Both come before rows that are only new, also inside one collection, and after the rows of another collection that the turn named. The block gives rows of a few collections only. Those found by name take their places right after those that the turn named, before any that was reached in another way. At most five rows for each name and three collections are served. The entry gives the count of the others and the `query_records` call that lists them.
+A row found by a strong name comes first, then one found by a weak name. Both come before rows that are only new, also inside one collection, and after the rows of another collection that the turn named. The block gives rows of a few collections only. Those found by name take their places right after those that the turn named, before any that was reached in another way. At most five rows for each name and three collections are served. The entry gives the count of the others and the `query_records` call that lists them. When several fields hold the name, their rows are joined first, and only then bounded and counted, so a row counts once.
 
 When the reply is too small for the rows, the collection's title and that call stay before any lead that only shares words with the turn. The next step of the reply is that call, unless one of the moves applies that the present requirements put before a read of Records.
 
-The lookup runs before the optional blocks and has its own share of the time. The word lookup after it keeps the time that it had before. When the share ends, recall serves what was found so far. When it was cut, or the index is behind for a collection, `limits` says that names in Records were not checked in full. A recall that ran out of time says that in its first sentence, before any sentence about names.
+The lookup runs before the optional blocks and has its own share of the time. The word lookup after it keeps the time that it had before. When the share ends, recall serves each name that was finished. The longest name goes first, so a cut never serves a name inside a longer one that it did not reach. When it was cut, or the index is behind for a collection, `limits` says that names in Records were not checked in full. A policy, a tombstone or an excluded folder can make a collection decide its rows one by one. The lookup serves no row of such a collection, so it counts as one that the index never covers. Recall asks this of every collection that the caller sees, not only of those with a hit. So the reply is the same for a withheld row, for a readable one and for a name that no row has. A collection that is withheld whole stays unmentioned, as everywhere. A recall that ran out of time says that in its first sentence, before any sentence about names and before the rows that it found.
 
 ## 5. Title lookup
 
@@ -60,7 +64,7 @@ Restricted callers keep today's lookup. A count over rows that they may not read
 
 ## 6. The engines
 
-In recall, the Rust engine forms the same keys and reads the index. It hands the recall to Python when a key is equal and the name has two real words, or one that passes the test of a weak name. It does not count pages, so a few recalls go to Python and find nothing there. It also hands over when the index is absent, of another version or behind. A collection that is never covered is no reason to hand over: the engine says so itself, by the rule of design 3. When a weak name is the only find and fails its test, the engine gives the first sentence of design 2 itself. It also answers a turn of more than 512 words, and says as Python does that it was not checked in full. A shared table of cases tests that both sides form the same keys.
+In recall, the Rust engine forms the same keys and reads the index. It hands the recall to Python when a key is equal and the name has two real words, or one that passes the test of a weak name. It does not count pages, so a few recalls go to Python and find nothing there. It also hands over when the index is absent, of another version or behind. A collection that is never covered is no reason to hand over: the engine says so itself, by the rule of design 3. A collection that decides its rows one by one needs no rule here, because the engine serves no recall of a vault with a policy, a tombstone or an excluded folder. When a weak name is the only find and fails its test, the engine gives the first sentence of design 2 itself. It also answers a turn of more than 512 words, and says as Python does that it was not checked in full. A shared table of cases tests that both sides form the same keys.
 
 While the setting is on, the Rust engine hands every title lookup of the unrestricted owner to Python.
 
