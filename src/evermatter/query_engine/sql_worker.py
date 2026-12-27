@@ -228,7 +228,8 @@ def _decode(line: str, method: str) -> dict | None:
             if not selects or width != policy.PROGRAM_COLUMNS:
                 return reply
             match reply:
-                case {"shape": _, "reads": list(), "compound": bool()}:
+                case {"shape": _, "reads": list(), "compound": bool(),
+                      "unclear": None | {"kind": "sql", "code": str(), "expected": str(), "repair": str()}}:
                     return reply
         case "execute", {"outcome": "refused", "refusal": refusal}:
             match refusal:
@@ -322,6 +323,12 @@ def _invalid(code: str, expected: str, repair: str) -> dict:
     return {"kind": "sql", "code": code, "expected": expected, "repair": repair}
 
 
+def _unclear(found: str) -> dict:
+    """The refusal of a name, called ``found``, that may mean the result column of a total or another column."""
+    return _invalid("QUERY_SQL_INVALID", f"{found} can mean a total beside it or another column",
+                    "Give that total another name with AS, and use that name.")
+
+
 class _Refused(Exception):
     def __init__(self, payload: dict) -> None:
         super().__init__(payload["kind"])
@@ -384,6 +391,9 @@ class _Worker:
         reply["reads"] = reads
         reply["shape"] = _shape(conn, statement)
         reply["compound"] = _compound(conn, statement)
+        # The run refuses such a name, so a save and a dry run, which only compile, must know of it too.
+        unclear = sql_totals.Guard([statement]).unclear
+        reply["unclear"] = None if unclear is None else _unclear(_short(unclear[1]))
         return reply
 
     def execute(self, *, job: dict, cpu_ms: float, wall_ms: float, **_clock) -> dict:
@@ -464,7 +474,8 @@ class _Run:
         written = [job["statement"], *(body for _name, body in views)]
         self.guard = guard = sql_totals.Guard(written)
         if guard.unclear is not None:
-            raise _Refused(self._unclear(*guard.unclear))
+            which, name = guard.unclear
+            raise _Refused(_unclear(f"a name in {self._view(which)}" if which else _short(name)))
         self.statement, *bodies = guard.sent
         self.views = [(name, body) for (name, _), body in zip(views, bodies, strict=True)]
         # The check's own text, nesting and program come on top of the caller's bounds. It writes an argument four more
@@ -500,12 +511,6 @@ class _Run:
 
     def _view(self, which: int) -> str:
         return f"the saved view {policy.quote(self.views[which - 1][0])}"
-
-    def _unclear(self, which: int, name: str) -> dict:
-        """The refusal of a name that may mean the result column of a total or another column."""
-        found = f"a name in {self._view(which)}" if which else _short(name)
-        return _invalid("QUERY_SQL_INVALID", f"{found} can mean a total beside it or another column",
-                        "Give that total another name with AS, and use that name.")
 
     def answer(self) -> dict:
         conn, statement = self.conn, self.statement

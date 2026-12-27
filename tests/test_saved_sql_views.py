@@ -163,6 +163,19 @@ def test_a_total_inside_a_view_is_checked_and_keeps_its_name(bakery):
         assert "sum(" not in json.dumps(error) and "site)" not in json.dumps(error)
 
 
+def test_a_save_and_a_dry_run_refuse_a_name_that_each_run_would_refuse(bakery):
+    """Defect: a statement that orders a compound by a later SELECT's `"sum(flour)"` was saved, and no read ran it."""
+    doubtful = (f'SELECT code, sum(flour) FROM "ref:{BATCHES}" GROUP BY code '
+                f'UNION SELECT salt AS "sum(flour)", 9 FROM "ref:{BATCHES}" ORDER BY "sum(flour)"')
+    ask = {"action": "query", "query": {"version": 1, "sql": doubtful}}
+    found = [refused(save, bakery, "doubtful", doubtful), refused(select, bakery, doubtful),
+             refused(call, bakery, **ask | {"query": ask["query"] | {"mode": "dry_run"}})]
+    assert {(error["code"], error["expected"], error["repair"]) for error in found} == {
+        ("QUERY_SQL_INVALID", '"sum(flour)" can mean a total beside it or another column',
+         "Give that total another name with AS, and use that name.")}
+    assert stored_views(bakery) == {}
+
+
 def test_a_view_of_a_collection_whose_title_reads_like_a_total_is_found(store):
     """Defect: a quoted name that read like a total was rewritten, so no statement found this view."""
     create(store, BATCHES, collection_text(BATCHES, "Running total (kg)", "code", FIELDS), "Batches")

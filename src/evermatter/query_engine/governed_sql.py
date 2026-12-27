@@ -638,6 +638,8 @@ def _compiled(found: Catalogue, statement: str, worker: sql_worker.Worker, chain
     # (``QUERY PLAN SELECT ...``) yields the plan's four columns instead and is no statement of its own.
     if reply["width"] != sql_policy.PROGRAM_COLUMNS:
         fail(sql_copy.unsupported("EXPLAIN"))
+    if reply["unclear"] is not None and not nested:  # the run refuses such a name inside a view, by the view's name
+        raise sql_worker.refusal_of(reply["unclear"], "")
     return reply
 
 

@@ -26,7 +26,7 @@
 
 ### Requirement: The refusal of a total names what to repair
 
-The refusal SHALL give the total that failed as the caller wrote it, and its repair SHALL start with reading the distinct values of the column. Where SQLite needs totals of one function to stay alike, in a compound SELECT that orders by a total, the refusal MAY give each of them. A total inside a saved view SHALL be named by the view's name alone, and nothing of the view's statement SHALL show.
+The refusal SHALL give the total that failed as the caller wrote it, with a long one cut. For a total in the caller's own statement, the repair SHALL start with reading the distinct values of the column. Where SQLite needs totals of one function to stay alike, in a compound SELECT that orders by a total, the refusal MAY give each of them. A total inside a saved view SHALL be named by the name of the view that holds it, also when another view reads that one, and nothing else of a view's statement SHALL show.
 
 #### Scenario: Several totals in one statement
 
@@ -40,7 +40,7 @@ The refusal SHALL give the total that failed as the caller wrote it, and its rep
 
 ### Requirement: The check on totals never shows
 
-A statement that runs without the check and whose totals read no text that is not a number SHALL give the same names and values with it, unless its answer hangs on a row order that it leaves open. The check SHALL NOT show in a result, a plan or a message, and no name SHALL cause an exception. Where the check could change what a name means, the call SHALL return `QUERY_SQL_INVALID` with the repair to name the total with `AS`.
+A statement that runs without the check and whose totals read no text that is not a number and that stays within its time limit SHALL give the same names and values with it, unless its answer hangs on a row order that it leaves open. The check SHALL NOT show in a result, a plan or a message, and no name SHALL cause an exception. Where the check could change what a name means, the call SHALL return `QUERY_SQL_INVALID` with the repair to name the total with `AS`, and a save and a dry run of that statement SHALL return the same.
 
 #### Scenario: A collection whose title reads like a total
 

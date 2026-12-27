@@ -227,7 +227,7 @@ def test_a_total_that_did_not_read_every_value_whole_reaches_the_caller_with_its
     cid = create_child(served, {"run": "r1", "kind": "45 min"})["collection_id"]
 
     for function in ("sum", "avg"):
-        found = asked(served, cid, aggregate=f"{function}:kind")["aggregate"]
+        found = once_published(served, action="query", collection=cid, aggregate=f"{function}:kind")["aggregate"]
         assert (found[function], found["n"]) == (45.0, 1)
         assert "0 left out, 1 read only in part" in found["note"]
     assert asked(served, cid, aggregate="max:kind")["aggregate"] == {"max": 45.0, "n": 1}
