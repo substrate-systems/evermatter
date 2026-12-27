@@ -964,6 +964,19 @@ def test_observe_reads_the_row_generation_annotation() -> None:
     assert client.observe(CELL_ID, NAMESPACE).statefulset_row_generation == 4
 
 
+def test_observe_reads_the_marks_of_a_store_action() -> None:
+    """Defect: the live hold loses a mark on the way in. A move that starts by patch then stays stopped, and a cell
+    that already served is restored over its saves."""
+    from cellctl.manifests import STORE_MOVE_ANNOTATION, STORE_SERVED_ANNOTATION
+
+    client = _client(hold_started_at=None, jobs={}, pods=[])
+    for annotation, expected in ((STORE_MOVE_ANNOTATION, (True, False)), (STORE_SERVED_ANNOTATION, (False, True)),
+                                 (HOLD_ANNOTATION, (False, False))):
+        client._apps = _Apps(None, annotations={annotation: "true"})
+        seen = client.observe(CELL_ID, NAMESPACE)
+        assert (seen.statefulset_store_move, seen.statefulset_store_served) == expected
+
+
 def test_observe_reads_the_render_digest_applied_at_annotation() -> None:
     from datetime import UTC, datetime
 
