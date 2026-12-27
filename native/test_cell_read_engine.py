@@ -114,10 +114,14 @@ class Cell:
     def tail(self):
         return "\n".join(p.read_text(errors="replace")[-1800:] for p in (self.log, *self.root.glob("logs/*.log")))
 
-    def engine_state(self):
+    def said(self):
         response = self.http.get(self.health)
         assert response.status_code == 200, response.text
         return response.json()["read_engine"]
+
+    def engine_state(self):
+        said = self.said()
+        return "healthy" if said["attached"] else said["reason"]
 
     def until(self, condition, seconds=120):
         end = time.monotonic() + seconds
@@ -160,9 +164,15 @@ class Cell:
         self.until(lambda: ledger.stat().st_size > offset and ledger.read_bytes().endswith(b"\n"), 10)
         return result["structuredContent"]
 
+    def row(self):
+        return json.loads((self.root / "ledger/ledger.jsonl").read_text().splitlines()[-1])
+
     def implementation(self):
-        path = self.root / "ledger/ledger.jsonl"
-        return json.loads(path.read_text().splitlines()[-1])["implementation"]
+        return self.row()["implementation"]
+
+    def why(self):
+        """How long the engine's part of the last call took, and why Python answered it after all."""
+        return next((span for span in self.row()["spans"] if span["name"].startswith("cell.")), None)
 
     def read(self, **options):
         result = {}
@@ -238,6 +248,7 @@ def test_cell_preserves_login_reads_and_recovers(tmp_path, built_engine):  # noq
                     os.kill(pid, fault)
                 assert pending.result() == expected
             assert cell.implementation() != "core"
+            assert cell.why() is None or cell.why()["name"].startswith("cell.pass."), cell.why()
             cell.until(lambda: cell.engine_state() != "healthy", 10)
             cell.until(lambda: cell.child() and cell.child() != pid and cell.engine_state() == "healthy")
             cell.until(lambda: cell.read() == expected and cell.implementation() == "core")
@@ -255,7 +266,9 @@ def test_python_serves_reads_and_saves_without_a_working_engine(tmp_path, built_
     with cell.serving("on", expect_child=False):
         if crashes:
             cell.until(lambda: len((tmp_path / "host/starts").read_text().splitlines()) >= 2, 20)
-        assert cell.engine_state() != "healthy"
+            assert cell.engine_state() != "healthy"
+        else:
+            assert cell.engine_state() == "no_binary"
         cell.read()
         assert cell.implementation() == "python"
         cell.save("Fallback sample")
@@ -266,6 +279,8 @@ def test_python_serves_reads_and_saves_without_a_working_engine(tmp_path, built_
 def test_cell_can_withdraw_one_command(tmp_path, built_engine):  # noqa: F811
     cell = Cell(tmp_path, built_engine)
     with cell.serving("on", pages="off"):
+        assert cell.said() == {
+            "attached": True, "reason": None, "commands": {"read_memory": "off", "record_memory": "on"}}
         cell.read()
         assert cell.implementation() == "python"
         cell.query()
@@ -274,6 +289,11 @@ def test_cell_can_withdraw_one_command(tmp_path, built_engine):  # noqa: F811
         cell.read()
         assert cell.implementation() == "core"
         cell.query()
+        assert cell.implementation() == "python"
+    # The two settings below do nothing without the first one, and the cell says so.
+    with cell.serving("off"):
+        assert cell.said()["reason"] == "switched_off"
+        cell.read()
         assert cell.implementation() == "python"
 
 
