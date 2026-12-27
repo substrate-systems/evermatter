@@ -1134,12 +1134,14 @@ def _field_revision(
 
 def _field_refusal_details(
     vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, Any],
-    why: str, refusal: CollectionError,
+    why: str, refusal: CollectionError, *, linked: bool = False,
 ) -> dict[str, Any]:
     """The details of a refused automatic addition: the failed bound, the proposal, and the confirmed `revise` for it.
 
-    A revise that cannot be drafted leaves the proposal standing and names why in `retry_unavailable`.
+    A revise that cannot be drafted leaves the proposal standing and names why in `retry_unavailable`. With `linked`, one
+    that refuses a link raises that refusal instead, so the person is not asked about a link that cannot work.
     """
+    from .collection_store import reference_declarations
     from .governance.principal import effective_principal
     from .query_engine import sql_views
 
@@ -1150,10 +1152,11 @@ def _field_refusal_details(
         # revise carries such a view forward as stored.
         revision["manifest_text"] = sql_views.released_text(vault_root, revision["manifest_text"], effective_principal())
         return {**details, "retry_call": {"action": "revise", **revision}}
-    except CollectionError as unavailable:
-        return {**details, "retry_unavailable": unavailable.reason}
-    except OpError as unavailable:
-        return {**details, "retry_unavailable": unavailable.message}
+    except (CollectionError, OpError) as unavailable:
+        if linked and unavailable.code in reference_declarations.REFUSALS:
+            raise
+        reason = unavailable.reason if isinstance(unavailable, CollectionError) else unavailable.message
+        return {**details, "retry_unavailable": reason}
 
 
 def _resumed_carried(
@@ -1243,19 +1246,9 @@ def _with_new_fields(
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
-            if targets is not None:
-                # As in `_append_creating`: a link that the revise would refuse is refused before the person is asked.
-                # Any other failure of the revise leaves the proposal standing (`_field_refusal_details`).
-                from .collection_store import reference_declarations
-
-                try:
-                    _field_revision(vault_root, manifest, text, added, values["why"])
-                except (OpError, CollectionError) as link:
-                    if link.code in reference_declarations.REFUSALS:
-                        raise
             raise CollectionError(
                 refusal.code, refusal.reason,
-                _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
+                _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal, linked=targets is not None),
             ) from refusal
         revision = _field_revision(vault_root, manifest, text, added, values["why"])
         with writer_lease.mutation_step("fields", preparatory=True):

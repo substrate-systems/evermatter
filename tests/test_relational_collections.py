@@ -70,6 +70,21 @@ def create_child(root, item, references=None, collection=CHILD):
                        new_collection=declared)
 
 
+def after_setup(call) -> dict:
+    """What `call` answers once the create before it has set up its collection, which refuses writes as busy until then."""
+    for _ in range(200):
+        try:
+            answer = call()
+        except OpError as busy:
+            if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
+                raise
+        else:
+            if answer.get("code") != "COLLECTION_STORE_BUSY":
+                return answer
+        time.sleep(0.1)
+    raise AssertionError("the collection stayed busy")
+
+
 @pytest.fixture
 def served(service, tmp_path, monkeypatch):
     # The vault's file collection shares the store collection's title until it is retitled, and a title must name one.
@@ -976,16 +991,10 @@ def titles(root) -> set[str]:
 def batches(served):
     """A parent whose natural key has two fields, so that naming it alone does not say which row a child means."""
     for batch, out in (("A", 600), ("B", 250)):
-        for _ in range(200):  # the write after a create retries as `weighed` does
-            try:
-                served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
-                            item={"fruit": "pear", "batch": batch, "dried": out},
-                            new_collection={"natural_key": ["fruit", "batch"]})
-                break
-            except OpError as busy:
-                if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
-                    raise
-                time.sleep(0.1)
+        item = {"fruit": "pear", "batch": batch, "dried": out}
+        after_setup(lambda item=item: served_call(
+            served, "record_memory", action="append", collection=BATCHES, why=WHY, item=item,
+            new_collection={"natural_key": ["fruit", "batch"]}))
     return served
 
 
@@ -1097,8 +1106,8 @@ def test_a_key_field_that_no_field_of_the_row_is_named_after_is_left_for_the_cal
 def test_a_new_field_links_by_every_part_of_its_parents_key(batches):
     created = create_child(batches, {"run": "r1", "fruit": "pear"})
     row = {"run": "r2", "fruit": "pear", "batch": "B"}
-    refused = refusal(batches, action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
-                      references={"batch": BATCHES})
+    refused = after_setup(lambda: refusal(batches, action="append", collection=CHILD, item=row, why=WHY,
+                                          new_fields=["batch"], references={"batch": BATCHES}))
     assert json.dumps(MAPPED["batch"]["key"]) in refused["message"]
 
     served_call(batches, "record_memory", action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
@@ -1114,7 +1123,8 @@ def test_a_new_field_whose_link_cannot_work_is_refused_before_the_person_is_aske
     call = {"action": "append", "collection": CHILD, "item": {"run": "r2", "fruit": "pear", "batch": "B"}, "why": WHY,
             "new_fields": ["batch"]}
 
-    assert refusal(batches, **call, references={"batch": BATCHES})["code"] == "UNSUPPORTED_REFERENCE_TARGET"
+    refused = after_setup(lambda: refusal(batches, **call, references={"batch": BATCHES}))
+    assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET"
     asked = refusal(batches, **call, references=MAPPED)
     assert asked["code"] == "AUTOMATIC_FIELDS_REFUSED" and asked["retry_call"]["action"] == "revise"
 
