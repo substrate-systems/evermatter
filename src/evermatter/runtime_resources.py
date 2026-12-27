@@ -510,12 +510,19 @@ def _source_line_bound(source: str) -> int:
 #: reached. `tests/test_long_pages_get_vectors.py` measures the peaks again.
 #: A change here also raises `embedding_index.PARKED_ATTEMPTS` and the version in
 #: `semantic_drain`, or a page that was refused under the older charge is never tried again.
-_PAGE_SOURCE_COPIES = 19
-_PAGE_TEXT_COPIES = 2
+_PAGE_SOURCE_COPIES = 13
+_PAGE_TEXT_COPIES = 8
 _PAGE_LINE_BYTES = 1024
 _PAGE_LINK_BYTES = 512
 _PAGE_ENTRY_BYTES = 8192
 _PAGE_ENTRY_RE = re.compile(rf"(?:\A|(?<=[{_LINE_ENDS}]))[^\S{_LINE_ENDS}]*(?:[-*+]|\d+[.)]|#{{1,6}})\s")
+#: The first heading of each level. A heading keeps its whole section twice, subheadings included.
+_PAGE_HEADING_RES = tuple(re.compile(rf"(?:\A|(?<=[{_LINE_ENDS}]))#{{{level}}}\s") for level in range(1, 7))
+_PAGE_SECTION_COPIES = 2
+#: The chunker lists the words of a piece. The source copies cover one word in six characters, the density of
+#: English; each word beyond that is charged here.
+_PAGE_WORD_RE = re.compile(r"\S+")
+_PAGE_WORD_BYTES = 96
 #: What one vector's text row takes beside the vector.
 _VECTOR_ROW_BYTES = 1024
 
@@ -529,9 +536,15 @@ def text_in_memory(text: str) -> int:
 def _vector_page_bytes(source: str) -> int:
     """The bound on parsing `source`, cutting it into chunks and reading its statements."""
     entries = sum(1 for _ in _PAGE_ENTRY_RE.finditer(source))
+    # Sections of one level never overlap, so each level holds at most the text from its first heading on.
+    first = [heading.start() for level in _PAGE_HEADING_RES if (heading := level.search(source))]
+    width = text_in_memory(source) // max(1, len(source))
+    short_words = max(0, sum(1 for _ in _PAGE_WORD_RE.finditer(source)) - len(source) // 6)
     return (
         _PAGE_SOURCE_COPIES * len(source.encode("utf-8"))
-        + _PAGE_TEXT_COPIES * text_in_memory(source)
+        + _PAGE_TEXT_COPIES * width * len(source)
+        + _PAGE_SECTION_COPIES * width * sum(len(source) - start for start in first)
+        + _PAGE_WORD_BYTES * short_words
         + _PAGE_LINK_BYTES * source.count("[[")
         + _PAGE_LINE_BYTES * _source_line_bound(source)
         + _PAGE_ENTRY_BYTES * entries

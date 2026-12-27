@@ -49,6 +49,12 @@ KINDS = {
     "Russian lines in code": "```\nслово слово\n```\n[[a]]\n",
     "timed lines with code": "[00:01] Ann: we `meet` on\tMonday ~5\n",
     "quoted paragraphs": "> > a\n\n",
+    "nested headings": "".join("#" * n + " Part\n\n" + "😀 " + "word " * 80 + "\n\n" for n in range(1, 5)),
+    "nested headings with curly quotes": "".join("#" * n + " Part\n\n" + "it’s " * 80 + "\n\n" for n in range(1, 7)),
+    "one line with an emoji here and there": "word " * 400 + "😀 ",
+    "long statements with an emoji": "- [decision] " + "word " * 400 + "😀\n",
+    "one line of single letters": "я " * 60,
+    "one line of number signs": "## " * 60,
     "a Russian list with links": "- [decision] " + "слово " * 60 + "[[a]]\n",
     **{f"statements ended by {end!a}": "- [decision] a" + end for end in ("\r", "\r\n", "\v", "\x85", "\u2028")},
 }
@@ -74,7 +80,7 @@ def charge(root: Path, source: str, *, width: int) -> int:
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_charge_covers_the_measured_peak_of_every_kind_of_line(tmp_path: Path, kind: str) -> None:
     cut(tmp_path, HEAD + "warm\n")
-    source = HEAD + KINDS[kind] * 1500
+    source = HEAD + KINDS[kind] * min(1_500, 600_000 // len(KINDS[kind].encode()))
     gc.collect()
     tracemalloc.start()
     try:
