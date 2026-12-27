@@ -1277,8 +1277,8 @@ def test_a_title_search_shows_no_cells_that_are_not_the_row_s_own(ask, vault_roo
         change_unindexed(vault_root, "Fulmar", "Gannet")
         await refused("Fulmar")
         with contextlib.closing(sqlite3.connect(connection.store_path(vault_root), timeout=20)) as store, store:
-            for table in cells(store):
-                assert store.execute(f'UPDATE "{table}" SET row_version=row_version+1').rowcount
+            changed = [store.execute(f'UPDATE "{table}" SET row_version=row_version+1').rowcount for table in cells(store)]
+        assert sum(changed) == 4, changed
         for title in ("Wren", "Quay"):
             await refused(title)
 

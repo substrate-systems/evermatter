@@ -86,10 +86,10 @@ def test_a_damaged_index_leaves_the_declared_titles_and_one_pass_builds_it_again
     for marked in (True, False):
         if not marked:
             row_name_index._DAMAGED.clear()
-        assert row_name_index.damaged(books.root) == marked
-        for title in ("lanterns hour", "gannet"):
+        for title in ("gannet", "lanterns hour"):
             missed = lookup(books, title=title)
             assert not missed["matches"] and "may still be stored" in missed["summary"], (marked, title)
+        assert row_name_index.damaged(books.root) == marked, "a marked file was read again"
     assert row_name_index.run_pass(books.root)
     with closing(sqlite3.connect(row_name_index.sidecar_path(books.root))) as index:
         assert index.execute("PRAGMA integrity_check").fetchone() == ("ok",)
