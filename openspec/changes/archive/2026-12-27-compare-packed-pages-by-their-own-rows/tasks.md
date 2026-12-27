@@ -1,0 +1,3 @@
+- [x] 1.1 Read the packed pages' rows by key in every runtime, in blocks of bounded size, with every piece of a long page.
+- [x] 1.2 Remove the pack's dependence on the corpus matrix and its loading notice.
+- [x] 1.3 Cover the refused matrix load, the equal reply and pages of many pieces in `tests/test_deep_pack_reads_its_pages.py`.

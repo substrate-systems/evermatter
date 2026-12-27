@@ -44,7 +44,6 @@ from . import (
     find_results,
     provenance,
     recall_policy,
-    recall_space,
     semantic_index,
     semantic_units,
     source_corrections,
@@ -873,7 +872,6 @@ class _Tension(NamedTuple):
     dropped: int
     embeddings_available: bool
     uncovered: int
-    matrix_loading: bool
 
 
 def _tension_pairs(
@@ -894,26 +892,22 @@ def _tension_pairs(
     embedding not yet landed, or the page moved since): they contributed no proximity
     pair this time, and the caller reports that rather than leaving it silent.
 
-    `matrix_loading` is True when a managed service's corpus matrix was still loading,
-    so no proximity pair could be read; the caller reports that too.
-
     A pair that is both authored and in band appears once, as asserted."""
     if deadline_reached():
-        return _Tension([], 0, False, 0, False)
+        return _Tension([], 0, False, 0)
     floor = corpus_aware._contradiction_floor()
     ceiling = corpus_aware._dup_threshold()
     by_canon = {corpus_aware._canon(p.rel_path): p.rel_path for p in packed_pages}
     declared = _asserted_tension(vault_root, by_canon, deadline_reached)
     if declared is None:
-        return _Tension([], 0, False, 0, False)
+        return _Tension([], 0, False, 0)
     asserted, asserted_keys = declared
     shown_asserted = asserted[:max_tension] if max_tension > 0 else asserted
-    asserted_only = _Tension(shown_asserted, len(asserted) - len(shown_asserted), False, 0, False)
+    asserted_only = _Tension(shown_asserted, len(asserted) - len(shown_asserted), False, 0)
     pair_best: dict[frozenset[str], float] = {}
     embeddings_available = False
 
     uncovered = 0
-    matrix_loading = False
     if floor < ceiling:
         # Proximity among the packed pages comes from the vectors the embedding
         # pass already published for them, never from re-encoding their bodies:
@@ -935,10 +929,7 @@ def _tension_pairs(
             chunked.append((page.rel_path, chunks))
         if deadline_reached():
             return asserted_only
-        try:
-            scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(vault_root, chunked)
-        except recall_space.CorpusMatrixCold:
-            scores, covered, matrix_loading = {}, set(), True
+        scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(vault_root, chunked, deadline_reached)
         if deadline_reached():
             return asserted_only
         embeddings_available = bool(covered)
@@ -980,7 +971,7 @@ def _tension_pairs(
     pairs = asserted + proximity
     shown = pairs[:max_tension] if max_tension > 0 else pairs
     dropped = len(pairs) - len(shown)
-    return _Tension(shown, dropped, embeddings_available, uncovered, matrix_loading)
+    return _Tension(shown, dropped, embeddings_available, uncovered)
 
 
 # ----------------------------- assembly -----------------------------
@@ -1361,7 +1352,7 @@ def assemble_pack(
             )
 
     superseded: list[dict] = []
-    measured = _Tension([], 0, False, 0, False)
+    measured = _Tension([], 0, False, 0)
     if not deadline_reached():
         with find_module._span(timings, "pack.tension"):
             superseded = _supersession_edges(
@@ -1370,10 +1361,6 @@ def assemble_pack(
             measured = _tension_pairs(vault_root, packed_pages, max_tension, deadline_reached)
     tension, t_dropped = measured.pairs, measured.dropped
     embeddings_available, uncovered = measured.embeddings_available, measured.uncovered
-    if measured.matrix_loading:
-        truncation.append(
-            "the embedding matrix is still loading; no proximity pair computed"
-        )
     if uncovered > 0:
         truncation.append(
             f"{uncovered} packed page(s) had no current embedding rows; "
