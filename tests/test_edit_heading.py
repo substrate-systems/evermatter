@@ -342,6 +342,15 @@ def test_an_unclosed_block_cannot_take_in_the_text_below_the_last_section(vault,
     assert "Close the block" in refused.value.reason
 
 
+@pytest.mark.parametrize("position", ["append", "prepend", "replace"])
+def test_a_closed_block_of_html_is_taken_beside_the_next_section(vault, position) -> None:
+    body = "## First\n\nHandwritten.\n\n## Last\n\nKept below.\n"
+    block = "<details>\nMore.\n</details>"
+    changed, _ = edit_module.apply_section_edit(body, "First", position, block, vault)
+    again, _ = edit_module.apply_section_edit(changed, "First", "append", "A plain line.", vault)
+    assert block in again and again.endswith("\n\n## Last\n\nKept below.\n")
+
+
 def test_a_heading_given_with_its_level_names_one_of_two_equal_titles(vault) -> None:
     body = "## Status\n\nOverall.\n\n### Status\n\nIn detail.\n"
     changed, _ = edit_module.apply_section_edit(body, "### Status", "replace", "Revised.", vault)

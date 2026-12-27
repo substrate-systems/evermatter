@@ -1389,12 +1389,13 @@ def apply_section_edit(
             inserted += newline
     if inserted and after.strip():
         # A heading in the place of what follows is found only when no block of the text above it is still open.
-        lead = before + inserted
+        # The blank lines that follow count: they end a block of HTML.
+        lead = before + inserted + after[:len(after) - len(after.lstrip("\r\n"))]
         if not any(starts_at == len(lead) for starts_at in _heading_offsets(f"{lead}# x")):
             raise EditError(
                 code="INVALID_EDIT", missing=[],
                 reason="The new text leaves a Markdown block open that would take in the text below it. "
-                "Close the block and retry.",
+                "Close the block, or end the new text with a blank line, and retry.",
             )
     return before + inserted + after, warnings
 

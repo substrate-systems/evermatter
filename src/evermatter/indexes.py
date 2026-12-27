@@ -703,16 +703,31 @@ def _prepend_recent_activity(
     return _patch_top_index(text, entries=((date_iso, summary),))
 
 
-# The fixed start and end of each writer's row; what stands between is free text, such as a title with quotes.
-# A row with words after that end was extended by hand. It stays, and the cap does not count it.
-_ACTIVITY_ROW = re.compile(
-    r'- [0-9]{4}-[0-9]{2}-[0-9]{2} — (?:'
-    r'`.+` \(evidence, .+ via (?:evermatter|exomem)\)'
-    r'|`.+` \((?!evidence, ).+ via (?:evermatter|exomem)\) — ".*"(?:; tags: \[.*\])?'
-    r'|`.+` \(Tier 2 create\)'
-    r'|`.+` \(adoption manifest\) — saved scan-first existing-vault report'
-    r'|`Sources/.+/` \(imported sources\) - copied [0-9]+ selected file\(s\) with original path/hash provenance)'
+_ROW_START = re.compile(r"- [0-9]{4}-[0-9]{2}-[0-9]{2} — `")
+_ROW_TITLE = re.compile(r'` \((?!evidence, )[^`]+ via (?:evermatter|exomem)\) — "')
+_TAG_TEXT = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+_ROW_TAGS = re.compile(rf"; tags: \[{_TAG_TEXT}(?:, {_TAG_TEXT})*\]\Z")
+_ROW_WITHOUT_TITLE = re.compile(
+    r"` \((?:evidence, [^`]+ via (?:evermatter|exomem)|Tier 2 create|adoption manifest)\)"
+    r"(?:(?<=manifest\)) — saved scan-first existing-vault report)?\Z"
+    r"|/` \(imported sources\) - copied [0-9]+ selected file\(s\) with original path/hash provenance\Z"
 )
+
+
+def _is_written_row(row: str) -> bool:
+    """Whether `row` is an activity row as a writer left it, with nothing added after its end.
+
+    A title may hold any mark, so only the text before it and the end of the row are read.
+    A row with words after its end was extended by hand: it stays, and the cap does not count it.
+    """
+    if not _ROW_START.match(row):
+        return False
+    title = _ROW_TITLE.search(row)
+    if title is None:
+        return _ROW_WITHOUT_TITLE.search(row) is not None
+    return _ROW_TAGS.sub("", row[title.end():]).endswith('"')
+
+
 _SOURCES_TOTAL_LINE = re.compile(r"- Sources: [0-9]+(?: \(.*: [0-9]+\))?[ \t]*")
 _OTHER_TOTAL_LINE = re.compile(r"- (Notes|Entities): [0-9]+[ \t]*")
 _TYPE_COUNT_LINE = re.compile(r"(- (Notes|Entities) \(([^)]+)\): )[0-9]+[ \t]*")
@@ -734,13 +749,15 @@ class _TopIndex:
         return self.text[self.starts[line]:self.ends[line]]
 
     def section(self, header: str) -> tuple[int, int] | None:
-        """The lines below `header`, whose title may carry a remark in parentheses."""
+        """The lines below `header`, or below the first such heading that adds a remark in parentheses."""
         title = header.removeprefix("## ")
-        for i, heading in enumerate(self.headings):
-            if heading.level == 2 and (heading.title == title or heading.title.startswith(f"{title} (")):
-                end = next((h.start for h in self.headings[i + 1:] if h.level <= 2), len(self.starts))
-                return heading.end, end
-        return None
+        second = [(i, heading) for i, heading in enumerate(self.headings) if heading.level == 2]
+        found = next((pair for pair in second if pair[1].title == title), None) or next(
+            (pair for pair in second if pair[1].title.startswith(f"{title} (")), None)
+        if found is None:
+            return None
+        end = next((h.start for h in self.headings[found[0] + 1:] if h.level <= 2), len(self.starts))
+        return found[1].end, end
 
     def items(self, section: tuple[int, int]) -> Iterable[tuple[int, int, str]]:
         start, end = section
@@ -789,7 +806,7 @@ def _recent_activity_edits(
     seen = Counter(content for _, _, content in items)
     generated = deque(
         (line, content) for line, stop, content in items
-        if _ACTIVITY_ROW.fullmatch(index.line(line)) and index.unextended(line, stop)
+        if _is_written_row(index.line(line)) and index.unextended(line, stop)
     )
     added: dict[str, None] = {}
     trim_note = None
@@ -801,7 +818,7 @@ def _recent_activity_edits(
             continue
         added[content] = None
         seen[content] += 1
-        if not _ACTIVITY_ROW.fullmatch(f"- {content}"):
+        if not _is_written_row(f"- {content}"):
             continue
         generated.appendleft((None, content))
         dropped = 0

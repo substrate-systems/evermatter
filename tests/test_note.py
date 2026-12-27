@@ -399,13 +399,16 @@ def test_the_activity_list_stays_within_its_cap_whatever_a_title_holds(
     from evermatter import indexes
 
     monkeypatch.setattr(indexes, "RECENT_ACTIVITY_CAP", 2)
-    manual = f'- 2026-05-17 — {_summaries(9)["note"]} (reviewed by hand)\n'
-    text = f"# Index\n\n## Recent activity (newest first)\n\n{manual}"
+    manual = (
+        f'- 2026-05-17 — {_summaries(8)["source"]} → see [[Notes/Plan]]\n'
+        f'- 2026-05-17 — {_summaries(9)["note"]} (reviewed by hand)\n')
+    text = f"# Index\n\n## Recent activity (2025 archive)\n\nOld.\n\n## Recent activity\n\n{manual}"
     for number in range(4):
         summary = _summaries(number)[writer].replace("via evermatter", f"via {package}")
         text, _ = indexes._prepend_recent_activity(text, date_iso="2026-05-17", summary=summary)
-    assert text.count("- 2026-05-17 — ") == 3
-    assert manual in text
+    assert text.count("- 2026-05-17 — ") == 4
+    assert text.endswith(manual)
+    assert "Old.\n\n## Recent activity\n" in text
 
 
 @pytest.mark.parametrize("folder", ["Papers (old)", "Talks: 2024"])
