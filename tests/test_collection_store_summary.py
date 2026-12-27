@@ -639,6 +639,7 @@ def test_the_review_of_refused_writes_never_reads_the_rows_of_a_collection(store
 
     def cost():
         visited.clear()
+        store.handle.release_cache.clear()  # a served request starts without the last one's decisions
         with preview_store(store.root, store.handle):
             findings, coverage = edit_back.attention_findings(store.root, refused=True)
         assert len(findings) == 1 and coverage is None
