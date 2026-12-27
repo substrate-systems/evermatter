@@ -655,6 +655,7 @@ Every other command takes its vault from the environment. See
 | `EVERMATTER_DISABLE_TIER2` | `1` hides Tier-2 filesystem tools. |
 | `EVERMATTER_REST_API_KEY` | Enables authenticated REST routes. |
 | `EVERMATTER_SCRAPECREATORS_API_KEY` | Your key for ScrapeCreators. It adds the tool that reads public posts, comments, videos and profiles. See [Reading public pages](docs/deployment.md#reading-public-pages). |
+| `EVERMATTER_PUBLIC_PAGE_READS_A_MONTH` | How many of those reads the server makes in a calendar month. The default is 500. |
 | `EVERMATTER_DISABLE_MEDIA_EXTRACTION` | `1` skips server-side OCR/ASR/PDF/Office extraction. |
 | `EVERMATTER_DISABLE_CLIP` | `1` disables CLIP image search. |
 | `EVERMATTER_MODE` | Hard-pin resource mode: `quiet`, `normal`, or `performance`. Env wins over config. |

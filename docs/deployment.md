@@ -2064,7 +2064,8 @@ Without a key the tool `read_public_page` is not listed.
 - The service gets the address or the words of each read. It gets nothing from your vault.
 - One read costs one credit of your key. Finding a read, a later part of a reply and the same read again within six
   hours cost nothing.
-- A personal server makes at most 500 reads in a calendar month.
+- A personal server makes at most 500 reads in a calendar month (UTC). To change that, set
+  `EVERMATTER_PUBLIC_PAGE_READS_A_MONTH` to a whole number above 0 and restart the server.
 - To turn a site off, set its host to `off` in `EVERMATTER_LINK_ACQUISITION`, for example `{"hosts": {"reddit.com": "off"}}`.
 - Agents see neither the key nor the balance. When the service refuses the key or its credits are used up, the tool
   says so, and names the setting.

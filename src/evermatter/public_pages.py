@@ -26,6 +26,8 @@ from .page_read_spending import Limits, PageReader, PageReadRefused, Supplier
 from .public_page_reads import Read
 
 KEY_ENV = "EVERMATTER_SCRAPECREATORS_API_KEY"
+#: How many reads a personal server makes in a calendar month (UTC).
+ALLOWANCE_ENV = "EVERMATTER_PUBLIC_PAGE_READS_A_MONTH"
 REPLIES = "public-page-replies"
 SPENDING = "public-page-spending"
 KEPT_SECONDS = 6 * 3600
@@ -68,6 +70,16 @@ def _key() -> str:
     return os.environ.get(KEY_ENV, "").strip()
 
 
+def _allowance() -> int:
+    given = os.environ.get(ALLOWANCE_ENV, "").strip()
+    if not given:
+        return Limits.month_credits
+    if not re.fullmatch(r"0*[1-9][0-9]{0,8}", given):
+        raise ValueError(f"READS_SETTING: no read was made or counted, because the setting {ALLOWANCE_ENV} is not a whole number above 0 "
+                         "with at most nine digits. The owner of this server has to correct it.")
+    return int(given)
+
+
 def _offered(read: Read) -> bool:
     """Whether the owner of this server turned the read's site down nowhere."""
     from . import acquisition_policy
@@ -98,7 +110,7 @@ def read_public_page(
         raise ValueError(f"REPLY_NOT_KEPT: this reply is no longer kept. {_AGAIN}")
     else:
         try:
-            reply = _reader(private_state.store(vault_root, SPENDING) / "credits.sqlite", _key()).read(
+            reply = _reader(private_state.store(vault_root, SPENDING) / "credits.sqlite", _key(), _allowance()).read(
                 _ACCOUNT, chosen.name, {**given, **chosen.always}, chosen.price, tuple(chosen.options))
         except PageReadRefused as refused:
             return _not_read(chosen, refused)
@@ -214,10 +226,10 @@ def _taken(facts: Mapping[str, Any]) -> str:
 
 
 @lru_cache(maxsize=4)
-def _reader(ledger: Path, key: str) -> PageReader:
+def _reader(ledger: Path, key: str, allowance: int) -> PageReader:
     """One reader for each ledger, because it holds the brake. On Cloud the broker's reader takes this place."""
     supplier = Supplier(**public_page_reads.request(), says_no_page=public_page_reads.says_no_page)
-    return PageReader(supplier, key, ledger, Limits.personal())
+    return PageReader(supplier, key, ledger, Limits.personal(month_credits=allowance))
 
 
 def _not_read(read: Read, refused: PageReadRefused) -> dict[str, Any]:
