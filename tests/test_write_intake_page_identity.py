@@ -557,6 +557,7 @@ def test_queued_edit_with_no_binding_uses_the_previous_replay(
 def test_an_additional_declared_page_field_has_its_own_binding(vault, corpus_cache_on, monkeypatch):
     _initial_page(vault)
     (vault / _MOVED).write_text(_note("Fern watering", _SECOND_ID), encoding="utf-8")
+    _publish_file_changes(vault)
     command = _command("replace_memory")
     arguments = {"old_path": _PAGE, "by": _MOVED}
     original = commands.save_custody(command, arguments)
