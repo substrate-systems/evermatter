@@ -843,6 +843,21 @@ def test_a_query_waits_for_the_saves_of_its_login_and_python_answers_when_they_t
     assert ask("record_memory", QUERY, reply)[0] == "saves_unknown"
 
 
+@pytest.mark.parametrize(("arguments", "way"), [
+    ({"action": "inspect"}, "full_list"), ({"action": "inspect", "collection": CID}, "args_unported"),
+    ({"action": "query", "query": {"version": 1, "sql": "SELECT 1"}}, "args_unported_query"),
+    ({**QUERY, "limit": 0, "expand_children": False}, "it took a place"),
+])
+def test_a_query_that_the_engine_never_answers_does_not_wait(ask, monkeypatch, arguments, way):
+    """Catches a caller who waits for a save, a place and the engine, only to be sent to the worker."""
+    def slot(*_args, **_how):
+        raise read_door_serve.Pass("it took a place")
+
+    monkeypatch.setattr(read_door_serve, "_slot", slot)
+    # The server hands over each published default too.
+    assert ask("record_memory", {**read_door_serve._defaults("record_memory"), **arguments}, {})[0] == way
+
+
 def test_a_read_during_which_the_lease_coordinator_fails_is_counted_under_its_name(ask):
     """Catches a coordinator that goes away after the door's start and shows only as an error without a name."""
     away = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig(
