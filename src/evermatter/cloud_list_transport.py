@@ -140,7 +140,7 @@ def send(provider: str, connection: Mapping[str, Any], title: str, rows: list[An
 def _exchange(endpoint: tuple[str, int], grant: str, body: bytes) -> tuple[int, bytes]:
     deadline = artifacts._monotonic() + _BROKER_SECONDS  # noqa: SLF001 - the fetcher's own clock
     connection = transport._PrivateConnection(  # noqa: SLF001 - the shared connection to the literal broker address
-        *endpoint, timeout=artifacts.remaining_retrieval_timeout(deadline))
+        *endpoint, timeout=_BROKER_SECONDS)  # not the fetcher's shorter limit; `bounded` holds the deadline
     cancel = partial(artifacts._cancel_connection, connection)  # noqa: SLF001 - the fetcher's own interrupt
 
     def bounded(operation: Any) -> Any:

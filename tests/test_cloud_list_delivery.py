@@ -659,7 +659,7 @@ def test_a_broker_that_cannot_be_reached_says_that_nothing_went_out(cloud, origi
 def stub():
     """A broker that reads one request and then answers with `stub.reply`, or breaks the connection for b""."""
     listener = socket.create_server(("127.0.0.1", 0))
-    state = SimpleNamespace(port=listener.getsockname()[1], reply=b"", requests=0)
+    state = SimpleNamespace(port=listener.getsockname()[1], reply=b"", requests=0, delay=0.0)
 
     def serve():
         while True:
@@ -672,6 +672,7 @@ def stub():
                 while b"\r\n\r\n" not in received or not received.endswith(b"}"):
                     received += connection.recv(65536)
                 state.requests += 1
+                time.sleep(state.delay)
                 connection.sendall(state.reply)
 
     threading.Thread(target=serve, daemon=True).start()
@@ -772,13 +773,10 @@ def test_an_address_lookup_for_a_provider_shares_no_worker_with_files(busy_fetch
     assert found == ("8.8.8.8",)
 
 
-def test_a_cell_waits_longer_than_the_broker_does(monkeypatch):
-    waited = []
-    monkeypatch.setattr(client_artifacts.request_budget, "bounded_blocking_call",
-                        lambda operation, *, remaining, slots: waited.append((remaining(), slots)) or operation())
+def test_a_cell_waits_longer_for_the_broker_than_a_fetch_waits_for_an_origin(cloud, stub, monkeypatch):
+    monkeypatch.setattr(client_artifacts, "_TIMEOUT_SECONDS", 0.2)
+    cloud.at(stub.port)
+    stub.delay, stub.reply = 1.0, b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
 
-    client_artifacts._bounded_retrieval_call(
-        lambda: None, deadline=client_artifacts._monotonic() + 35, slots=provider_request.WORKERS, longest=35)
-
-    ((seconds, slots),) = waited
-    assert seconds > provider_request.TIMEOUT_SECONDS + 10 and slots is provider_request.WORKERS
+    # Only the broker's own answer says that nothing went out; a cell that gave up would say that it may have.
+    assert "nothing was delivered" in cloud.deliver()["message"]
