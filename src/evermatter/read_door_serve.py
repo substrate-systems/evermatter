@@ -195,7 +195,7 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
     modes = ("on", "shadow") if attempt.shadow or attempt.rehearsal else ("on",)
     if name not in read_door.commands_in(*modes) or not commands.invocation_is_read_only(command, arguments):
         raise Pass(read_door.NOT_A_READ)
-    if rest and name != read_door.RECALL_REST:
+    if rest and name not in read_door.REST_COMMANDS:
         raise Pass("surface")
     if not raw_protection.is_owner(effective_principal()):
         raise Pass("not_owner")
@@ -497,16 +497,22 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         raise Pass("engine_off")
     more: list[str] = []
     operation, _ = _OPERATIONS[command.name]
-    defaults = _defaults(command.name)
+    search_rest = attempt.command == read_door.SEARCH_REST
+    defaults = {} if search_rest else _defaults(command.name)
     given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
     release_ms, late_ms = _PARTS_MS.get(attempt.command or "", (RELEASE_MS, engine.hard_bound_ms))
     reserved_ms = release_ms + late_ms
     digests = {"connector_boundary": held.boundary, "governance": held.governance}
     answers = None
     if command.name != "record_memory":
-        if command.name == read_door_search.COMMAND:
-            given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
-        args, state = _page_frame(command, root, given)
+        if search_rest:
+            # REST has already coerced the grouped arguments. MCP spelling can drop an explicit mode.
+            args = given
+            state = {"read": read_engine_client.read_frame_state(root, surface_kind="rest")}
+        else:
+            if command.name == read_door_search.COMMAND:
+                given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
+            args, state = _page_frame(command, root, given)
         if _asks(command.name) is not None:
             # A recall searches too.
             state["search"], more = read_door_search.frame_state(root)
@@ -745,7 +751,7 @@ def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, 
     from .governance import principal
 
     command = next(command for command in commands.product_commands_for("mcp") if command.name == read_door.command_of(name))
-    rest = name == read_door.RECALL_REST
+    rest = name in read_door.REST_COMMANDS
     attempt = read_door.Attempt(rehearsal=True)
     token = read_door.ATTEMPT.set(attempt)
     try:
@@ -778,29 +784,29 @@ def _list_folders(read: Callable[[], str], *, reads: int = LISTING_READS) -> str
 
 
 def routes(held_over: Collection[str] = ()) -> read_door.Routes:
-    """The public tools whose calls the engine serves, and the two paths of a recall over REST. No other REST path is
-    among them: what the engine answers there is what the MCP surface does. The commands ``held_over`` from an earlier
-    release run in the shadow."""
+    """The public tools and REST paths that the engine serves. Commands held over from a release run in shadow."""
     commands = [command for command in read_door.commands_in("on") if command not in held_over]
     return read_door.Routes(
-        {_tool(command): command for command in commands if command != read_door.RECALL_REST},
-        _recall_paths() if read_door.RECALL_REST in commands else {})
+        {_tool(command): command for command in commands if command not in read_door.REST_COMMANDS},
+        _rest_paths(commands))
 
 
-def _recall_paths() -> dict[str, str]:
-    return {f"/api/{name}": read_door.RECALL_REST for name in (read_door.RECALL, _tool(read_door.RECALL))}
+def _rest_paths(names: Collection[str]) -> dict[str, str]:
+    paths = {}
+    if read_door.RECALL_REST in names:
+        paths.update({f"/api/{name}": read_door.RECALL_REST for name in (read_door.RECALL, _tool(read_door.RECALL))})
+    if read_door.SEARCH_REST in names:
+        paths[f"/api/{_tool(read_door.SEARCH)}"] = read_door.SEARCH_REST
+    return paths
 
 
 def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
-    """The requests this door wants copies of. The REST paths of every command are among them, so that the shadow counts
-    the reads that the engine does not answer there. Those of a recall have a name of their own."""
+    """The requests this door wants copies of, including REST paths counted as surface hand-backs."""
     names = [*read_door.commands_in("shadow"), *held_over]
-    commands = [command for command in names if command != read_door.RECALL_REST]
+    commands = [command for command in names if command not in read_door.REST_COMMANDS]
     paths = {f"/api/{name}": command for command in commands if command != read_door.RECALL
-             for name in (command, _tool(command))}
-    return read_door.Routes(
-        {_tool(command): command for command in commands},
-        paths | (_recall_paths() if read_door.RECALL_REST in names else {}))
+             for name in ((command,) if command == read_door.SEARCH else (command, _tool(command)))}
+    return read_door.Routes({_tool(command): command for command in commands}, paths | _rest_paths(names))
 
 
 def unserved_surface(name: str, arguments: dict[str, Any]) -> str:

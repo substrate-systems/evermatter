@@ -41,6 +41,10 @@ pub enum Reason {
     Surface,
     /// An argument or option the port does not serve.
     ArgsUnported,
+    /// The grouped REST arguments ask for a search outside the hook's form.
+    SearchRestArgsUnported,
+    /// A REST search names pages in links that the port cannot release by record.
+    SearchRestLinksUnported,
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -150,6 +154,8 @@ impl Reason {
             Reason::ConnectorBoundary => "connector_boundary",
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
+            Reason::SearchRestArgsUnported => "search_rest_args_unported",
+            Reason::SearchRestLinksUnported => "search_rest_links_unported",
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",

@@ -14,12 +14,17 @@ import dataclasses
 import io
 import json
 import os
+import random
 import re
+import statistics
 import sqlite3
 import sys
+import time
 from contextlib import asynccontextmanager, closing
 from difflib import unified_diff
 from pathlib import Path
+
+from httpx import ASGITransport, AsyncClient
 
 import pytest
 from _public_call import public_call
@@ -142,9 +147,11 @@ async def python_search(client, args: dict) -> dict:
     return {key: value for key, value in reply.items() if key not in NORMALISED}
 
 
-def engine_search(engine_client, root: Path, args: dict, **search) -> read_engine_client.EngineReply:
+def engine_search(engine_client, root: Path, args: dict, *, rest: bool = False, **search) -> read_engine_client.EngineReply:
     """Ask the engine as the door will. ``search`` replaces members of the frame's ``state.search``."""
     frame = owner_frame(root)
+    if rest:
+        frame["state"]["read"] = read_engine_client.read_frame_state(root, surface_kind="rest")
     state = frame["state"]["search"] = {**read_engine_search_state.search_frame_state(root), **search}
     # The derived files that the state names are granted with the store's own.
     folder = Path(frame["store"]["root"])
@@ -1007,3 +1014,93 @@ def test_the_engines_word_vectors_are_the_workers_own_words():
         text, indexed, asked = line.split("\t")
         assert " ".join(bm25.tokenize(text)) == indexed, text
         assert " ".join(bm25.tokenize(text, query=True)) == asked, text
+
+
+@pytest.mark.parametrize("seed", [4127, 5303])
+def test_drawn_rest_searches_match_python(vault_root, engine, monkeypatch, seed):  # noqa: F811
+    """Compare ordered JSON from the real REST facade and the engine, and prove the hit records match."""
+    verify_rest_searches(vault_root, engine, monkeypatch, seed, page_count=24, requests=120)
+
+
+@pytest.mark.skipif(os.environ.get("EVERMATTER_TIME_REST_SEARCH") != "1", reason="opt-in 10,000-page timing")
+@pytest.mark.timeout(1800)
+def test_time_rest_search_on_ten_thousand_pages(vault_root, engine, monkeypatch):  # noqa: F811
+    verify_rest_searches(vault_root, engine, monkeypatch, 4127, page_count=10_000, requests=60)
+
+
+def verify_rest_searches(root, engine, monkeypatch, seed, *, page_count, requests):
+    from math import ceil
+
+    from test_recall_parity import seed as write_pages
+
+    from evermatter import cli_ops, server_rest
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    print(f"REST search seed={seed}, invented pages={page_count}, requests={requests}", flush=True)
+    rng = random.Random(seed)
+    folder = kbdir.managed_root(root).relative_to(root) / "Notes" / "Insights"
+    pages = {
+        str(folder / f"Veldrin {n:05d}.md"): file_page(
+            n + 1, f"Veldrin {n:05d}", f"Pevran{n:05d} {rng.choice(('ulvren', 'selvarn', 'dolvrin'))}.",
+            type="insight", updated=f"2025-02-{n % 28 + 1:02}",
+        )
+        for n in range(page_count)
+    }
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "fixture-veldrin-key")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    app = server_module.build_server(require_auth=False)
+    command = next(command for command in commands.product_commands_for("rest") if command.name == "ask_memory")
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client.reopen_store(1)
+
+    auth = {"Authorization": "Bearer fixture-veldrin-key"}
+
+    async def compare(client, body):
+        started = time.perf_counter()
+        response = await client.post("/api/search_memory", json=body, headers=auth)
+        python_ms = 1000 * (time.perf_counter() - started)
+        assert response.status_code == 200, (body, response.text)
+        with capabilities.active_surface(server_rest.surface()), request_scope(owner_principal(surface="rest")):
+            served = engine_search(engine_client, root, cli_ops.coerce(command.params, body), rest=True)
+        assert served.served, (body, served.reason, response.text)
+        expected = response.json()["data"]
+        assert json.dumps(served.reply, ensure_ascii=False) == json.dumps(expected, ensure_ascii=False), body
+        for hit in expected["hits"]:
+            assert any(row["path"] == hit["path"] and json.loads(row["fragment"]) == hit
+                       for row in served.records), hit
+        return python_ms, served.timings["wall_ms"], len(expected["hits"])
+
+    async def run():
+        async with Client(app) as setup:
+            primer = await call(setup, "create_note", {
+                "title": "Yelvarn marker", "type": "insight", "unlinked_reason": "standalone",
+                "content": "## Observations\n- [operating constraint] Keep the marker green.",
+            })
+            await asyncio.to_thread(write_pages, root, pages)
+            await settled(root, [*pages, primer["path"]], files=False)
+            transport = ASGITransport(app=app.http_app(middleware=server_module.http_middleware(app)))
+            async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+                return await draw(client)
+
+    async def draw(client):
+        await compare(client, {"query": "Pevran00000", "detail": "compact", "limit": 1, "mode": "hybrid"})
+        timers, hits, misses = [], 0, 0
+        for _ in range(requests):
+            tag = f"pevran{rng.randrange(page_count):05d}"
+            query = rng.choice((tag, tag.upper(), f'"{tag}"', "zornav", tag + " " + "veldrin"))
+            # REST coerces a string limit and treats null as a missing field before the engine sees it.
+            limit = rng.choice((1, 2, "03", None, 5))
+            body = {"query": query, "limit": limit, "detail": rng.choice(("compact", None)),
+                    "mode": rng.choice(("hybrid", None))}
+            python_ms, engine_ms, count = await compare(client, body)
+            hits += bool(count)
+            misses += not count
+            timers.append((python_ms, engine_ms))
+        assert hits and misses
+        return timers
+
+    timers = asyncio.run(run())
+    for reader, times in zip(("Python REST", "engine"), zip(*timers, strict=True), strict=True):
+        print(f"{reader}: median={statistics.median(times):.3f} ms, "
+              f"p95={sorted(times)[ceil(0.95 * len(times)) - 1]:.3f} ms", flush=True)

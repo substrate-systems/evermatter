@@ -242,3 +242,96 @@ def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, eng
     # take ends before that: at its arguments, at the reranker, or at the vectors that this vault has none of.
     reasons = ("store_closed",) if known is None else ("args_unported", "reranker", "vector_lane")
     assert (found.status, found.reason in reasons) == ("not_served", True), (args, found.reason)
+
+
+OVER_REST = "ask_memory_rest"
+REST_SETTING = "EVERMATTER_READ_DOOR_ASK_MEMORY_REST"
+
+
+@pytest.fixture(scope="module")
+def rest_service(tmp_path_factory, built_engine):  # noqa: F811
+    with store_mode_service(tmp_path_factory.mktemp("door-rest-search"), built_engine) as service:
+        service.running()
+        service.owner = service.token()
+        service.page = pages.created(service, "Veldrin chart", "Veldrin shows the channel.")
+        yield service
+
+
+def hook(service, query, **more):
+    arguments = {"query": query, "detail": "compact", "limit": 3, "mode": "hybrid", **more}
+    return lambda: service.post_rest("search_memory", arguments)
+
+
+def test_the_rest_switch_serves_and_counts_only_the_hook_path(rest_service):
+    service = rest_service
+    ask = hook(service, "veldrin")
+    service.running()
+    alone = ask()
+    assert alone.status_code == 200
+    assert alone.json()["data"]["hits"][0]["path"] == service.page["path"]
+
+    service.running(**{REST_SETTING: "shadow", **SHADOW})
+    assert service.through(ask)[1] == ""
+    found = compared(service, OVER_REST, ask, "same", "differs")["this_release"]
+    assert found["differs"]["count"] == 0
+    handed_back(service, "search_rest_args_unported", hook(service, "veldrin", mode="keyword"), OVER_REST)
+
+    service.running(**{REST_SETTING: "on"})
+    served, way = pages.in_time(service, ask)
+    assert way == "served" and served.content == alone.content
+    def local_hook():
+        return service.ask(
+            "POST", f"http://127.0.0.1:{service.local_port}/api/search_memory",
+            json={"query": "veldrin", "detail": "compact", "limit": 3, "mode": "hybrid"},
+            headers={"Authorization": f"Bearer {service.owner}"},
+        )
+
+    local, way = pages.in_time(service, local_hook)
+    assert way == "served" and local.content == alone.content
+    assert service.through(search(service, "veldrin"))[1] == ""
+    assert service.through(lambda: service.post_rest("ask_memory", {"query": "veldrin"}))[1] == ""
+
+
+def test_a_rest_search_refuses_a_stored_link_without_a_release_record(rest_service):
+    service = rest_service
+    service.running(**{REST_SETTING: "on"})
+    page = pages.created(service, "Quavren pennant", "Quavren points to [[Veldrin chart]].")
+    ask = hook(service, "quavren", limit=1)
+    service.until(lambda: page["path"] in ask().text, 120)
+    reply, way = pages.in_time(service, ask)
+    assert way == "search_rest_links_unported" and page["path"] in reply.text
+
+
+def test_a_withheld_or_deleted_page_cannot_leave_in_a_rest_search(rest_service):
+    service = rest_service
+    service.running(**{REST_SETTING: "on"})
+    title = "Ostraven sounding"
+    path = pages.created(service, title, "Ostraven keeps a depth log.")["path"]
+    ask = hook(service, "ostraven", limit=1)
+    service.until(lambda: path in ask().text, 120)
+    assert pages.in_time(service, ask)[1] == "served"
+
+    service.closed([path])
+    try:
+        # Only the door sees this decision. Its fallback proves it checked the hit's release record.
+        assert pages.in_time(service, ask)[1] == "withheld"
+    finally:
+        service.closed(None)
+
+    managed = kbdir.managed_root(service.root / "vault")
+    rules = managed / access.ACCESS_FILENAME
+    relative = str((service.root / "vault" / path).relative_to(managed))
+    rules.write_text(f"excluded: [{relative!r}]\n", encoding="utf-8")
+    try:
+        withheld, way = pages.in_time(service, ask)
+        assert way == "governance" and path not in withheld.text and title not in withheld.text
+    finally:
+        rules.unlink()
+    pages.followed(service, rules)
+    assert pages.in_time(service, ask)[1] == "served"
+
+    deleted = service.post_rest("manage_memory_file", {"operation": "delete", "path": path, "confirm": True})
+    assert deleted.status_code == 200 and deleted.json()["success"], deleted.text
+    service.until(lambda: path not in ask().text, 120)
+    gone, way = pages.in_time(service, ask)
+    assert way == "served" and gone.json()["data"]["hits"] == []

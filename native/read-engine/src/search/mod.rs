@@ -24,6 +24,7 @@ mod pointers;
 pub mod query;
 pub mod rank;
 mod referents;
+mod rest;
 pub mod semantic;
 mod stem;
 pub mod ties;
@@ -273,12 +274,16 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
 
 /// The decisions that read no store. They run before the window opens.
 pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
-    let (read, search) = open(request, &["mcp"])?;
+    let (read, search) = open(request, &["mcp", "rest"])?;
     // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
     if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
         return Err(Reason::VectorLane);
     }
-    let asked = arguments(&request.args, search.default_limit)?;
+    let asked = if read.surface.kind == "rest" {
+        rest::arguments(&request.args, search.default_limit)?
+    } else {
+        arguments(&request.args, search.default_limit)?
+    };
     let mut query = Query::parse(&asked.query, asked.limit, search.release_gate.unwrap_or(0))?;
     query.never_rerank = asked.never_rerank;
     query.full = asked.full;
@@ -1239,6 +1244,10 @@ impl Run<'_> {
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
         let citations = if kept { Some(Citations::open(reader.conn, reader.control)?) } else { None };
         let mut links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages).with_files();
+        let rest = reader.state.surface.kind == "rest";
+        if rest {
+            rest::check_links(reader.control, &selected)?;
+        }
         let linking: Vec<_> =
             selected.iter().map(|held| (held.path.as_str(), &*held.page, held.stored.attributed)).collect();
         let pointed = search.pictures.attach(reader, pages, &links, &linking)?;
@@ -1249,6 +1258,7 @@ impl Run<'_> {
         let (mut own, mut linked) = (None, None);
         let mut pointed = pointed.into_iter();
         for (at, place) in order.iter().enumerate() {
+            reader.control.stop_reason().map_or(Ok(()), Err)?;
             let held = match place {
                 Place::Page(page) => &selected[*page],
                 Place::Dataset(found) => {
@@ -1262,17 +1272,21 @@ impl Run<'_> {
             let pointed = pointed.next().ok_or(Reason::StoreError)?;
             let Selected { path, page, stored, shown: Shown { excerpt, passage, said, .. }, seen, scene, lender } = held;
             let id = identity(reader, path)?;
-            let (written, file) = match stored.file.clone().map_or_else(|| projected(reader, path), Ok) {
-                Err(Reason::ProjectionBehind) => pages.file_version(path)?,
-                stored => (id.clone(), stored?),
+            let named = if rest {
+                J::str(path)
+            } else {
+                let (written, file) = match stored.file.clone().map_or_else(|| projected(reader, path), Ok) {
+                    Err(Reason::ProjectionBehind) => pages.file_version(path)?,
+                    stored => (id.clone(), stored?),
+                };
+                J::Str(read::page_id(written.as_deref(), path, &file))
             };
             let memory_ref = id.as_ref().map(|id| format!("{}{id}", reader.state.names.ref_prefix));
             let page_type = pages.listed_type(path, page)?.map_or(J::Null, J::str);
             let facts = pages.facts(path)?;
-            let named = J::Str(read::page_id(written.as_deref(), path, &file));
             let signals = J::Obj(signals(path, ranks, *seen));
             let mut hit = vec![
-                if query.full { ("path".to_owned(), J::str(path)) } else { ("id".to_owned(), named.clone()) },
+                if query.full || rest { ("path".to_owned(), J::str(path)) } else { ("id".to_owned(), named.clone()) },
                 ("type".to_owned(), page_type.clone()),
                 ("title".to_owned(), J::str(&page.title)),
                 ("updated".to_owned(), J::str(&page.updated)),
@@ -1428,6 +1442,7 @@ impl Run<'_> {
         if let Some((block, named)) = self.referents(&order, &selected, ranks)? {
             reply.push(("referents".to_owned(), block));
             for entity in named {
+                reader.control.stop_reason().map_or(Ok(()), Err)?;
                 records.push(Record {
                     revision: pages.revision(&entity.path)?,
                     fragment: serde_json::to_string(&entity.shown).map_err(|_| Reason::StoreError)?,
@@ -1444,6 +1459,7 @@ impl Run<'_> {
         if let Some(step) = step {
             reply.push(("next_action".to_owned(), step));
         }
+        reader.control.stop_reason().map_or(Ok(()), Err)?;
         Ok(Reply {
             id: Some(request.id.clone()),
             status: Status::Served,
