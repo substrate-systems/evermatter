@@ -7631,11 +7631,9 @@ def _annotate_page(
         )
         if ref_decision is not None:
             return ref_decision.level < RELEASE_FLOOR
-        # No file has this spelling. Another spelling of a page, or an erased one, is still decided. A path that names
-        # nothing in the vault withholds nothing: without its entry the owner would read a shorter list, and lose the
-        # entry by writing that list back.
-        named = view.resolve(rel)
-        return named is None or not all(map(view._permits, named))
+        # No file has this spelling. An entry that leads nowhere withholds nothing: without it the owner would read a
+        # shorter list, and lose the entry by writing that list back.
+        return _leads_to_withheld(view, rel, posixpath.dirname(rel_path))
 
     withheld = (
         frozenset() if view.judges_view()
@@ -7765,9 +7763,8 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
     A wikilink is written either vault-relative or Knowledge-Base-relative, so
     both are tried — two lookups per reference, versus the whole-vault walk a
     stem lookup would cost on every page carrying provenance. The store answers
-    for a page that it holds, whether or not its file is written yet. An unresolvable reference is kept verbatim so
-    `_decide_path` fails it closed rather than silently dropping it from the
-    set of things that must be decided.
+    for a page that it holds, whether or not its file is written yet. An unresolvable reference is kept verbatim, so
+    that `_annotate_page` still decides where it leads.
     """
     from ..vault_store import read as store_read
 
@@ -7783,6 +7780,28 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
         prefixed[candidate] if not exists(candidate) and exists(prefixed[candidate]) else candidate
         for candidate in candidates
     }
+
+
+#: A run of an entry that can hold a path: what no space, bracket or quote cuts.
+_ENTRY_RUN = re.compile(r"[^\s\[\]()<>|\"'`]+")
+
+
+def _leads_to_withheld(view: _ArtifactReferenceGate, entry: str, folder: str) -> bool:
+    """Whether an entry of a reference field, which spells no file, leads to a page withheld from the caller of `view`.
+
+    A reader follows it as written, from the `folder` of the page that holds it, or by the end of a path, as a link. A path
+    inside a longer text counts too. A bare name does not: the page is listed under it as an unresolved link.
+    """
+    runs = (run for run in _ENTRY_RUN.findall(entry) if "/" in run or "\\" in run)
+    for part in dict.fromkeys((entry, *runs)):
+        path = unquote(part.split("#", 1)[0]).replace("\\", "/").strip()
+        ending = posixpath.normpath(f"/{path}").lstrip("/")
+        forms = [part, posixpath.normpath(f"{folder}/{path}"), *([f"[[{ending}]]"] if "/" in ending else [])]
+        for named in map(view.resolve, forms):
+            if named is None or not all(map(view._permits, named)):
+                return True
+    # A path with a space in it is no run.
+    return any("/" in entry[start:end] for start, end in view._withheld_spans(entry))
 
 
 def _strip_page_provenance(

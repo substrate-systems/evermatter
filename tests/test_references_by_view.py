@@ -6,6 +6,7 @@ Every test compares twins: the page that a text names is withheld in A, absent i
 from __future__ import annotations
 
 import html
+import itertools
 import json
 import os
 import re
@@ -1325,13 +1326,17 @@ def test_the_owner_reads_every_reference_that_leads_to_no_hidden_page(tmp_path):
     kept = [
         "Notes/lonely.md", "[[Notes/lonely]]", "[[Notes/lonely#part|Lonely]]", f"{NOTES}/lonely.md", "lonely.md",
         "Notes/never.md", "[[Notes/never]]", "docs/setup.md", "../setup.md", "https://example.org/a.md",
+        "Elsewhere/quiet-otter.md", "see docs/setup.md now",
     ]
     hidden = [
         "Notes/Withheld/quiet-otter.md", "[[Notes/Withheld/quiet-otter]]", "[[Notes/Withheld/quiet-otter#part|Plan]]",
         f"{NOTES}/Withheld/quiet-otter.md", "Notes/Withheld/quiet-otter.md#part", r"Notes\Withheld\quiet-otter.md",
         "Notes/Withheld/quiet%2Dotter.md",
+        # What the link rule opens, or a reader from the folder of the page.
+        "Withheld/quiet-otter.md", "[[Withheld/quiet-otter]]", "./Withheld/quiet-otter.md", "../Notes/Withheld/quiet-otter.md",
+        "see Notes/Withheld/quiet-otter.md now", "see Withheld/quiet-otter now", f"see {NOTES}/Withheld/quiet-otter.md now",
     ]
-    listed = [entry for pair in zip(kept, [*hidden, *hidden], strict=False) for entry in pair]
+    listed = [entry for pair in itertools.zip_longest(kept, hidden) for entry in pair if entry is not None]
     pages = {
         PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe", sources=json.dumps(listed), transcripts=json.dumps(kept)),
         f"{NOTES}/one.md": _page("One", "One cites.", type="insight", title="One", superseded_by=json.dumps(kept[0])),
