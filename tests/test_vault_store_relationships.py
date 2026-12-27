@@ -2851,3 +2851,55 @@ def test_page_reads_preserve_a_relation_kind_defined_by_the_vault(served, writer
     with library_scope():
         for path in (SIGNAL, BETA):
             assert not {"stored_links", "stored_links_unchecked"} & commands.op_read_memory(served, path=path).keys()
+
+
+def test_stored_links_follow_moved_pages_and_leave_out_a_closed_folder(served, writer):  # noqa: F811
+    """Catches a link that is lost or doubled when its page moves, and one that shows a folder that the owner closed."""
+    first = b"# Alpha\n\n- [rule] Check the tide. ^tide\n"
+    second = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record.", puts=(write.PagePut(ALPHA, first), write.PagePut(BETA, second)),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide"), relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("link-id", "tide-id", "supports", "lamp-id"),
+                   relationships.Relationship("page-target", "tide-id", "supports", target_page_path=BETA)),
+        ),
+    ))
+    beta2, alpha2 = "Knowledge Base/Notes/Lantern.md", "Knowledge Base/Notes/Moon.md"
+    with library_scope():
+        for source, target, move in ((ALPHA, BETA, None), (ALPHA, beta2, (BETA, beta2)), (alpha2, beta2, (ALPHA, alpha2))):
+            if move:
+                write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Move.", moves=(write.PageMove(*move),)))
+            out = commands.op_read_memory(served, path=source)["stored_links"]["outgoing"]
+            inc = commands.op_read_memory(served, path=target)["stored_links"]["incoming"]
+            for side in (out, inc):
+                assert side["total"] == 2, (move, side)
+                assert {i["source_path"] for i in side["items"]} == {source}
+                assert {i["target_path"] for i in side["items"]} == {target}
+
+    # A closed folder, for the owner: its page links here, and a line here links it.
+    closed = "Knowledge Base/Archive/Chart.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Close.", puts=(write.PagePut(closed, b"# Chart\n\n- [rule] Use it. ^chart\n"),),
+        relationship_change=relationships.Change(
+            actor="owner", identities=(relationships.UnitIdentity("chart-id", closed, "chart"),),
+            added=(relationships.Relationship("from-closed", "chart-id", "supports", "lamp-id"),
+                   relationships.Relationship("to-closed", "tide-id", "supports", target_page_path=closed)),
+        ),
+    ))
+    with library_scope():
+        assert commands.op_read_memory(served, path=beta2)["stored_links"]["incoming"]["total"] == 3
+    (served / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Archive\n")
+    with library_scope():
+        a, b = commands.op_read_memory(served, path=alpha2), commands.op_read_memory(served, path=beta2)
+        assert a["stored_links"]["outgoing"]["total"] == 2
+        assert b["stored_links"]["incoming"]["total"] == 2
+        inbound = commands.op_list_inbound_links(served, target=beta2)
+        assert inbound["stored_links"]["incoming"]["total"] == 2
+        graph = commands.op_graph_context(served, path=beta2)
+        assert "Archive" not in str((a, b, inbound, graph))
+        deleted = commands.op_delete(served, path=beta2, confirm=True, force_orphan=True)
+        assert deleted["stored_links"]["incoming"]["total"] == 2 and "Archive" not in str(deleted)
+        after = commands.op_read_memory(served, path=alpha2)
+        assert "stored_links" not in after and "stored_links_unchecked" not in after

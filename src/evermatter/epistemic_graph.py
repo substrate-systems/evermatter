@@ -18229,6 +18229,15 @@ class GraphView:
             self._full.update((path, path in full) for path in unknown)
         return all(self._full[path] for path in paths)
 
+    @staticmethod
+    def _pages_of_lines(row: Mapping[str, Any]) -> list[str]:
+        """The pages that have a line of this stored link. The page read's rule: each is released in full."""
+        metadata = row.get("metadata") or {}
+        if not metadata.get("stored_relationship"):
+            return []
+        target = [str(metadata["bound_target_path"])] if metadata.get("target_fragment") else []
+        return [str(row["source_path"]), *target]
+
     def _require_current_parser(self) -> None:
         """Only answers can serve through a pass. Exact views check at construction."""
         from .vault_store import read as store_read
@@ -18795,11 +18804,7 @@ class GraphView:
             if parent is None:
                 return None
             if metadata.get("stored_relationship"):
-                # The page read's rule: a page that has the line at either end is released in full.
-                lines = [str(row["source_path"])]
-                if metadata.get("target_fragment"):
-                    lines.append(str(metadata["bound_target_path"]))
-                if not self._released_in_full(lines):
+                if not self._released_in_full(self._pages_of_lines(row)):
                     return None
                 target = self.parent(str(metadata["bound_target_path"]))
                 target_ref = metadata["bound_target_parent"]
@@ -19532,9 +19537,12 @@ class GraphView:
             authors = {str(row["source_path"]) for row in batch}
             paths = {path for key in ends if (path := self._node_paths[key]) is not None}
             self.parents.admit(paths | authors)
+            self._released_in_full({path for row in batch for path in self._pages_of_lines(row)})
             for row in batch:
                 if not self.parents.allowed(str(row["source_path"])):
                     continue
+                if not self._released_in_full(self._pages_of_lines(row)):
+                    continue  # it would leave the reply later, and must not take a place here
                 other = row["dst_key"] if row["src_key"] in frontier else row["src_key"]
                 if other not in frontier:
                     path = self._node_paths[other]

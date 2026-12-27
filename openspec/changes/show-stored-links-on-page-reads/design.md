@@ -41,7 +41,7 @@ One rule holds for every reader. A link shows exactly when both of its ends stan
 | Page read in each form, inbound read, delete reply, link suggestions | `page_links` judges both ends (D1) | No link | The link counts for the page that answers (D11) | No link and no trace |
 | Exact unit read | The unit that was asked for must stand. `_visible_relationships` judges the other end | No link to a removed unit | As in the page read (D11) | No link and no trace |
 | Unit list of a page | Both units must stand on the page (`same_page_supersessions`) | No pair | Does not arise, as both ends are on one page | A restricted caller gets no list |
-| Graph context, brief, search by a relation, recall connections, map | `GraphView.edge` and `_edge_recall_allowed` judge both ends. A page that has a line of the link must be released in full (D7) | No edge | No edge, as for an authored link | No edge and no trace (D7) |
+| Graph context, brief, search by a relation, recall connections, map | `GraphView.edge` and `_edge_recall_allowed` judge both ends. A page that has a line of the link must be released in full (D7), also before the link counts toward a bound on rows | No edge | No edge, as for an authored link | No edge and no trace (D7) |
 | Audit of lost ends (`_check_relationship_orphans`) | It names each end that no longer stands | Named, with the way to repair it | Not named | Its stored part is served to the owner only |
 | Relations block of a page's file on disk | It is the owner's own file and no reply | Kept, as the store keeps the link | Kept | Does not arise |
 | The other readers in the non-goals | They read no stored link | – | – | – |
@@ -76,7 +76,7 @@ A cap on the rows that are read, with a mark that more exist, is not used. With 
 
 For a restricted caller, two rules keep withheld rows out of that budget. They hold for `page_links` and for `relationship_page`:
 
-- **What the caller may see is decided off the clock.** The budget stands still while a batch of rows is read and both releases of each row are decided. It runs while the links that the caller may see are checked. Withheld links alone can therefore never make a reply say "unchecked", however many they are.
+- **What the caller may see is decided off the clock.** The budget stands still while a batch of rows is read and both releases of each row are decided. It runs while the links that the caller may see are checked. Withheld links can therefore not use up the lookup's time. All pauses of one call together end after `PAUSED_SECONDS`, so that no read holds a worker without end. That limit lies far above the cost of any page that a person writes.
 - **The budget is the lookup's own.** An unrestricted lookup gets no more than the call has left. A restricted lookup gets its full budget, because withheld rows that an earlier step of the call read could have spent the rest.
 
 The limit of the whole call still holds. It can end a call that runs that long, as it ends every other call.
@@ -170,7 +170,7 @@ Both ways between the versions are bounded:
 - **From the line to the page that answers.** `speaking_path` follows the corrections. It fails when the caller may not see a page on the way, and the link then does not show.
 - **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one.
 
-A caller who sees a replaced Source but not its successor therefore gets no link to it. A vault without the successor would show that link. This is the one exception of "A withheld stored link leaves no trace". Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
+A caller who sees a replaced Source but not its successor therefore gets no link to it and no link from a line of it. A vault without the successor would show those links. This is the one exception of "A withheld stored link leaves no trace". Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
 
 The promise allows no word, title or path of a replaced Source, so `linked_version` holds its reference. An anchor can be a word that a person wrote in the replaced Source, and the successor may not hold it. The item therefore shows none. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look"), so its links keep their anchors.
 

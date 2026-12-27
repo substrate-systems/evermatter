@@ -4296,6 +4296,50 @@ def test_a_stored_link_shows_in_the_graph_only_between_fully_released_pages(serv
                     commands.op_graph_context(control, path=path, **options)), (path, options)
 
 
+def test_links_from_an_excerpt_take_no_place_in_a_topic_brief(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a brief that says it was cut because of links that its reader may not see."""
+    from test_vault_store_relationships import (
+        SIGNAL,
+        _claim_with_stored_links,
+        reply_bytes,
+        rows,
+        store_without_extra_pages,
+    )
+
+    from evermatter import topic_brief
+    from evermatter.vault_store import relationships
+
+    monkeypatch.setattr(topic_brief, "STEP_ROWS", 40)
+    monkeypatch.setattr(topic_brief, "PAGE_ROWS_FLOOR", 10)
+    restrict_external(served, 'tags: ["secret"]')
+    rule = policy_module.governance_root(served) / "rules" / "secret-external.yaml"
+    rule.write_text(rule.read_text().replace("ceiling: 0", f"ceiling: {egress.LEVEL_EXCERPT}"))
+    _claim_with_stored_links(served, writer, 1)
+    excerpt, count = "Knowledge Base/Notes/Observations/Bounded chart.md", 60
+    lines = "".join(f"- [rule] Sounding {at}. ^m{at}\n" for at in range(count))
+    write.commit(writer, put(excerpt, f"---\ntype: insight\ntags: [secret]\n---\n\n# Chart\n\n{lines}".encode()))
+    control = store_without_extra_pages(served, tmp_path / "without-links")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Link the soundings.", relationship_change=relationships.Change(
+            actor="owner",
+            identities=tuple(relationships.UnitIdentity(f"m-{at:02}", excerpt, f"m{at}") for at in range(count)),
+            added=tuple(
+                relationships.Relationship(f"aa-{at:02}", f"m-{at:02}", "supports", target_page_path=SIGNAL)
+                for at in range(count)
+            ),
+        ),
+    ))
+    assert not rows(served, "SELECT path FROM store_derivation_queue")
+
+    with library_scope():
+        assert commands.op_read_memory(served, path=SIGNAL, brief=True)["missing"]
+    with request_scope(EXTERNAL):
+        reply = commands.op_read_memory(served, path=SIGNAL, brief=True)
+        bare = commands.op_read_memory(control, path=SIGNAL, brief=True)
+    assert reply["missing"] == bare["missing"]
+    assert reply_bytes(reply["items"]) == reply_bytes(bare["items"])
+
+
 def test_an_edited_target_page_takes_its_stored_link_out_of_the_graph_at_once(served, writer, monkeypatch):  # noqa: F811
     """Catches an edge to a line that the target page no longer has, while that page still waits for its derivation."""
     from test_vault_store_relationships import SIGNAL, _claim_with_stored_links, rows, stored_body

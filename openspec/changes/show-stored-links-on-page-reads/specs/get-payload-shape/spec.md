@@ -247,13 +247,18 @@ A Markdown file that is kept as an original has a page beside it, and a stored l
 
 ### Requirement: A withheld stored link leaves no trace
 
-A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with one exception: outside an exact look, a link to a replaced Source does not show when its successor is withheld.
+A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with one exception: outside an exact look, a link to or from a replaced Source does not show when its successor is withheld.
 
 #### Scenario: One of two linking pages is withheld
 
 - **WHEN** a unit on each of two pages links one file, a restricted caller may see one of the two pages, and the caller reads the file's page
 - **THEN** `incoming` holds the one link with a total of one
 - **AND** the reply equals the one from a vault without the withheld page
+
+#### Scenario: Links from a page that the caller reads in part
+
+- **WHEN** a restricted caller may read only an excerpt of a page whose lines link another page more often than a topic brief reads rows
+- **THEN** the brief of the linked page names nothing as left out because of those links
 
 #### Scenario: Every linking page is withheld
 
@@ -270,6 +275,15 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 - **WHEN** a unit links a Source that a correction replaced, and a restricted caller may see that Source but not its successor
 - **THEN** the read of the unit's page neither shows nor counts the link
 - **AND** the read of the replaced Source is refused, with the same words as when no link exists
+
+### Requirement: Withheld links do not use up the time of a lookup
+
+The time that a lookup spends on links that the caller may not see SHALL NOT count toward the time that the lookup has. One limit for the whole call SHALL end this, so that no read holds a worker without end.
+
+#### Scenario: Many withheld links on one page
+
+- **WHEN** a restricted caller reads a page that a great many withheld links end on, and deciding them takes longer than the lookup has
+- **THEN** the reply equals the one from a vault without those links, and it carries no `stored_links_unchecked`
 
 ### Requirement: The work on withheld pages does not show in a reply
 
