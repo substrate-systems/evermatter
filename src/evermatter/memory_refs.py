@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -118,7 +119,12 @@ def new_id() -> str:
     return value
 
 
+_NORMALIZED_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
 def normalize_id(value: object) -> str | None:
+    if type(value) is str and _NORMALIZED_ID.fullmatch(value) is not None:
+        return value  # The text that the parse below gives back.
     try:
         parsed = uuid.UUID(str(value or "").strip())
     except (ValueError, AttributeError, TypeError):
@@ -1632,12 +1638,13 @@ def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
 
 
 def identifier_resolver_read_only(
-    vault_root: Path, values: Iterable[Any]
+    vault_root: Path, values: Iterable[Any], *, keep: Callable[[str], bool] | None = None
 ) -> Callable[[str], str]:
     """`resolve_identifier_read_only` for each of `values`, over one identity census.
 
     The memory refs among `values` resolve together (`paths_for_ids_read_only`), so naming many
     pages by ref costs one census instead of one per ref. Any other value resolves as before.
+    `keep` is a caller's view: a page that it leaves out neither answers for an ID nor counts.
     """
     root = Path(vault_root)
     ids = {
@@ -1650,7 +1657,7 @@ def identifier_resolver_read_only(
     def resolve(value: str) -> str:
         memory_id = parse_memory_ref(str(value or "").strip())
         if memory_id is not None and memory_id in owners:
-            return _one_owner(root, memory_id, list(owners[memory_id]))
+            return _one_owner(root, memory_id, [rel for rel in owners[memory_id] if keep is None or keep(rel)])
         return resolve_identifier_read_only(root, value)
 
     return resolve
