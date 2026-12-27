@@ -10,7 +10,7 @@ import threading
 import unicodedata
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 from . import bm25, foreground_priority, row_names, state_paths, structured_collections
@@ -20,6 +20,8 @@ from .collection_store import connection, runtime, typed_storage
 log = logging.getLogger(__name__)
 SIDECAR_NAME = ".row-names.sqlite"
 SCHEMA_VERSION = 1
+#: Stands in the file in place of `SCHEMA_VERSION` once damage was met: the read engine sees no mark of this process.
+DAMAGED_VERSION = -1
 COLLECTION_ROWS = 200_000
 KEY_PART, WHOLE_KEY, TITLE = 1, 2, 4
 #: The damaged files, each as it was when a reader or a pass met the damage. A later write makes it worth another try.
@@ -82,31 +84,65 @@ def _stamp(root: Path) -> tuple[int, int] | None:
     return found.st_ino, found.st_ctime_ns
 
 
+def _version(root: Path) -> int | None:
+    try:
+        with closing(sqlite3.connect(f"{sidecar_path(root).as_uri()}?mode=ro", uri=True, timeout=0)) as db:
+            return db.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.Error:
+        return None
+
+
 def damaged(root: Path) -> bool:
-    """Whether the file stands as it was when it was marked, so that nobody has to read it before the next pass."""
+    """Whether the file is still the one that was marked, so that nobody has to read it before the next pass."""
     if not _DAMAGED:
         return False
     marked = root.resolve()
-    return marked in _DAMAGED and _DAMAGED[marked] == _stamp(root)
+    return marked in _DAMAGED and (_DAMAGED[marked] == _stamp(root) or _version(root) == DAMAGED_VERSION)
 
 
 def _mark(root: Path, error: Exception) -> bool:
-    """Leave a damaged file to the next pass, which builds a new one. Whether the error is of that kind."""
+    """Leave a damaged file to the next pass, which builds a new one. Whether the error is of that kind.
+
+    The mark in this process counts alone where the file takes none, because it is locked, or damaged in its first page.
+    The read engine cannot open a file with such a page either.
+    """
     if not isinstance(error, sqlite3.Error) or not shared._is_damage(error):
         return False
+    try:
+        with closing(sqlite3.connect(f"{sidecar_path(root).as_uri()}?mode=rw", uri=True, timeout=0)) as db:
+            db.execute(f"PRAGMA user_version={DAMAGED_VERSION}")
+    except sqlite3.Error:
+        log.info("could not mark the damaged index of row names in its file", exc_info=True)
     _DAMAGED[root.resolve()] = _stamp(root)
     return True
+
+
+def _objects(db: sqlite3.Connection) -> frozenset[tuple[str, str]]:
+    return frozenset(db.execute("SELECT type, name FROM sqlite_schema"))
+
+
+@lru_cache(maxsize=1)
+def _schema_objects() -> frozenset[tuple[str, str]]:
+    with closing(sqlite3.connect(":memory:")) as db:
+        for statement in _SCHEMA:
+            db.execute(statement)
+        return _objects(db)
+
+
+def _readable(db: sqlite3.Connection) -> bool:
+    """Whether the file is of this version and holds every table, index and trigger of it."""
+    return db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION and _schema_objects() <= _objects(db)
 
 
 @contextmanager
 def _writer(root):
     state_paths.ensure_vault_state_dir(root)
-    if root in _DAMAGED:
+    if root in _DAMAGED or _version(root) == DAMAGED_VERSION:
         reset(root)
     with closing(sqlite3.connect(sidecar_path(root), isolation_level=None, timeout=shared.BUSY_TIMEOUT_SECONDS)) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
-        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        if not _readable(db):
             with shared._writing(db):
                 db.execute("DROP TABLE IF EXISTS names")
                 db.execute("DROP TABLE IF EXISTS counts")
@@ -117,7 +153,7 @@ def _writer(root):
         yield db
 
 
-def _visit(root, store, db, now, before, stops):
+def _visit(root, store, db, stops, now, before):
     cid = now.collection
     changed = None if before is None or before.uncovered else shared._changed(store, before.state, now)
     if changed == []:
@@ -170,8 +206,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
                     continue
                 shared._go_on(root)
                 try:
-                    with shared._writing(db):
-                        _visit(root, store, db, now, before, stops)
+                    shared.visit_settled(store, db, now, before, partial(_visit, root, store, db, stops))
                 except (structured_collections.CollectionError, typed_storage.TypedStorageError, ValueError):
                     log.warning("could not read a collection for row names", exc_info=True)
                     with shared._writing(db):
@@ -220,7 +255,7 @@ def snapshot(root: Path, store: sqlite3.Connection):
             try:
                 db = sqlite3.connect(f"{sidecar_path(root).as_uri()}?mode=ro", uri=True, timeout=0, isolation_level=None)
                 db.execute("BEGIN")
-                if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
+                if _readable(db):
                     held = shared._held(db)
             except sqlite3.Error as error:
                 _mark(root, error)

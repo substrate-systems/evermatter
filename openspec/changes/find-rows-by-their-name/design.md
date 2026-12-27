@@ -24,7 +24,9 @@ The rule was counted without a model on real rows before this text was written, 
 
 The file `.row-names.sqlite` has its own version and its own state for each collection, as the word index has. It shares that module's way to read the changes of a collection, and nothing else. Two features with two switches in one file would need two states for each collection, and a switch that was off for a while would leave stale entries that count as current.
 
-`names(key, collection, row_id, field, flags)` has an index on the key and one on the collection and row, so that a changed row costs one seek. A count for each value of a collection keeps the bound of five without a scan. Only the holder of the writer lease writes. 
+`names(key, collection, row_id, field, flags)` has an index on the key and one on the collection and row, so that a changed row costs one seek. A count for each value of a collection keeps the bound of five without a scan. Only the holder of the writer lease builds the file. Any process that meets damage may write one thing, the mark described below.
+
+A pass holds no snapshot of the store while it reads the rows, because it can be long. Before it commits a collection, it reads the collection's state in the store again. When the state has moved on, the pass reads the rows that changed since, in the same commit, until both states are equal. So the index never vouches for a state whose names it does not hold. The word index does the same.
 
 The pass runs after a commit and at the start. A collection stands in one of three states:
 
@@ -32,7 +34,7 @@ The pass runs after a commit and at the start. A collection stands in one of thr
 - behind: a commit is not read yet. Recall says that names were not checked in full. The title lookup reads the declared index of the collection when it has one, as today. It counts the collection as not checked in full in both cases, because a declared index knows only the exact spelling. It advises to try again;
 - never covered: it has more than 200,000 rows, is kept in files, is derived from other data, or the pass could not read it. It leaves this state when the collection changes. Recall speaks of it only when it found nothing, as the word lookup does. The title lookup reads its declared index when it has one, and counts it as not checked in full.
 
-A damaged page can show only when a lookup reads it. That lookup then marks the file and asks for a pass, which builds a new file. Until then no lookup reads the marked file, and every collection counts as behind. A title lookup that meets the damage answers from the declared indexes in the same request.
+A damaged page can show only when a lookup reads it. That lookup then marks the file, in place of its version, and asks for a pass, which builds a new file. Until then no lookup reads the marked file, and every collection counts as behind. The Rust engine sees the mark too. When the file takes no mark, because it is locked or cannot be written, only the process that met the damage leaves the file. A slow lookup that opened the old file can mark the new one. That costs one more pass. A file that lacks a table, an index or a trigger needs no mark: every lookup and every pass sees the gap, and treats the file as one of another version. A title lookup that meets the damage answers from the declared indexes in the same request.
 
 The file is registered with the other derived files, so that backup, reset and the guard on reserved paths know it.
 
