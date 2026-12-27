@@ -157,7 +157,7 @@ def test_pages_whose_rows_decide_their_units_are_not_read(tmp_path: Path, monkey
     its counts."""
     made = _vault(
         tmp_path, "## Claim\n\nIt holds.\n\n- [goal] Inside. ^aa",
-        "- [goal] Outside. ^bb\n\n## Sources\n\nA book with \"category\": in its title.",
+        "- [goal] Outside. ^bb\n\n## Sources\n- context: say \"category\": now\n\nA book.",
     )
     listed = _listed(made, categories=["claim", "goal"])
     monkeypatch.setattr(lexstore._SelectedUnits, "served", lambda _view, _rows: iter(()))

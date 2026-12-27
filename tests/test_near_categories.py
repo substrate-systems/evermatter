@@ -310,7 +310,9 @@ def test_a_fresh_process_names_near_categories_on_its_first_search(tmp_path: Pat
     first_search = (
         "import json, sys\n"
         "from pathlib import Path\n"
-        "from evermatter import commands\n"
+        "from evermatter import category_counts, commands\n"
+        # A new process on a busy machine is slow, and the counts' clock is not what this test asks about.
+        "category_counts.COUNT_SECONDS = 60\n"
         "reply = commands.op_ask_memory(Path(sys.argv[1]), query='', categories=['goal'], scope='kb-only',"
         " mode='keyword', graph=False)\n"
         "print(json.dumps([reply['user_summary'], reply.get('near_categories'), reply.get('diagnostics')]))\n"
