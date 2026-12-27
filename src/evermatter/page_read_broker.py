@@ -1,6 +1,6 @@
 """The Cloud broker's reads of public pages (`read-public-pages-through-one-door`, D6 and D7).
 
-A cell asks for one read under a grant that the gateway signed for its tenant. The broker holds the supplier key and
+A cell asks for one read, or for what its account used, under a grant that the gateway signed for its tenant. The broker holds the supplier key and
 the ledger of what each tenant used, so no cell can spend without a grant or for another tenant. `admit` is the one
 place that turns a grant into an account. The broker keeps no reply and no list of what was read, and logs neither.
 
@@ -14,6 +14,7 @@ name of one it opens that one again.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -182,7 +183,8 @@ class PageReadBroker:
         try:
             body = await self.broker._body(scope, receive)
             name, options = body.get("read"), body.get("options")
-            if set(body) != {"read", "options"} or not isinstance(name, str) or not isinstance(options, dict):
+            # An empty body asks what the account used, for a reply that the cell keeps. It reads nothing and costs nothing.
+            if body and (set(body) != {"read", "options"} or not isinstance(name, str) or not isinstance(options, dict)):
                 raise refusal()
             if self._settings is None and self._trouble:
                 await self._send(send, 200, json.dumps({"refused": REFUSALS["paused"]}).encode())
@@ -195,12 +197,20 @@ class PageReadBroker:
         self._active[account] = self._active.get(account, 0) + 1
         try:
             # A cell that hangs up does not stop the read: its charge must still be settled.
-            answer = await asyncio.get_running_loop().run_in_executor(self.executor, self._read, account, name, options)
+            work = functools.partial(self._read, account, name, options) if body else functools.partial(self._used, account)
+            answer = await asyncio.get_running_loop().run_in_executor(self.executor, work)
         finally:
             self._active[account] -= 1
             if not self._active[account]:
                 del self._active[account]
         await self._send(send, 200, answer)
+
+    def _used(self, account: str) -> bytes:
+        try:
+            used, allowance = self._reader.usage(account)
+        except CreditLedgerUnavailable:
+            return json.dumps({"refused": REFUSALS["paused"]}).encode()
+        return json.dumps({"used": used, "allowance": allowance}).encode()
 
     def _read(self, account: str, name: str, options: Mapping[str, object]) -> bytes:
         """Check the read against the broker's own copy of the reviewed file, then do it.

@@ -60,7 +60,7 @@ class Words:
         chosen = sorted((at for at, one in enumerate(held) if one & counting),
                         key=lambda at: [*sorted(holding[word] for word in held[at]), len(held) + 1])
         missing = [word for word in self.asked if word not in there]
-        spelling = "Captions spell names in their own way, so try another spelling."
+        spelling = "Field names and yes or no values are not searched. Captions spell names in their own way, so try another spelling."
         page = " Only this page of the site was searched, and it has a further one." if further else ""
         if not chosen:
             return [], (f"{self.named()}: not in this reply as written, in none of its {_passages(len(held))}. {spelling}"

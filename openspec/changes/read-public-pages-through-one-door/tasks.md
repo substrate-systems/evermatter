@@ -1,9 +1,9 @@
 ## 1. The door
 
-- [ ] 1.1 Write the script that makes `public-page-reads.yaml` from the published description and its example replies, with the weekly job that opens a pull request. Review the first file entry by entry. Test on an invented description that a new read, a new account read, a read above one credit and a changed price come out closed, and that a price in an option closes the option.
-- [ ] 1.2 Add finding (D3). Keep a set of plain questions as a test with their expected reads, with short links among them.
-- [ ] 1.3 Add the renderer (D4) with its three tests, on trimmed, invented replies of several shapes: nested replies, large items, one very long text, a token under another name. Before the merge, run the tests outside the repository on every real reply that we hold.
-- [ ] 1.4 Bring transport and credit ledger over from the unmerged change with their tests. Add the day row, the closing of one read, the brake and the hourly balance.
+- [x] 1.1 Write the script that makes `public-page-reads.yaml` from the published description and its example replies, with the weekly job that opens a pull request. Review the first file entry by entry. Test on an invented description that a new read, a new account read, a read above one credit and a changed price come out closed, and that a price in an option closes the option.
+- [x] 1.2 Add finding (D3). Keep a set of plain questions as a test with their expected reads, with short links among them.
+- [x] 1.3 Add the renderer (D4) with its three tests, on trimmed, invented replies of several shapes: nested replies, large items, one very long text, a token under another name. Before the merge, run the tests outside the repository on every real reply that we hold.
+- [x] 1.4 Bring transport and credit ledger over from the unmerged change with their tests. Add the day row, the closing of one read, the brake and the hourly balance.
 - [x] 1.5 Add `read_public_page` with parts, items, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
 - [x] 1.6 Let the reply of `save_source` for a link without text add this tool to its next step, when the tool is listed and an open read covers the link's host. The opening instructions stay unchanged.
 

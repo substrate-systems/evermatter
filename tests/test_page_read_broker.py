@@ -137,7 +137,7 @@ def broker(start):
 def ask(app, token: str, body: dict | None = None):
     async def call():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker") as client:
-            return await client.post(READ_PAGE_PATH, json=body or BODY, headers={"Authorization": f"Bearer {token}"})
+            return await client.post(READ_PAGE_PATH, json=BODY if body is None else body, headers={"Authorization": f"Bearer {token}"})
 
     return asyncio.run(call())
 
@@ -219,6 +219,16 @@ def test_the_cells_of_one_tenant_share_an_allowance_and_two_tenants_do_not(broke
     assert spent == {"refused": REFUSALS["allowance"].format(used=3, allowance=3)}
     assert ask(broker, grant(tenant=OTHER)).json()["used"] == 1
     assert len(site.asked) == 4
+
+
+def test_an_account_asks_what_it_used_and_nothing_is_read_or_counted(broker, site):
+    ask(broker, grant())
+    token = grant()
+
+    assert ask(broker, token, {}).json() == ask(broker, grant(), {}).json() == {"used": 1, "allowance": 3}
+    assert ask(broker, grant(tenant=OTHER), {}).json() == {"used": 0, "allowance": 3}
+    assert ask(broker, token, {}).status_code == ask(broker, grant(op="acquire"), {}).status_code == 403
+    assert len(site.asked) == 1
 
 
 def test_one_account_cannot_take_every_place(broker, site):
@@ -407,7 +417,10 @@ def test_a_cell_reads_a_page_with_its_handles_and_words_and_never_has_the_key(va
 
     cell.token = None  # what the cell keeps needs no grant and costs nothing
     whole = comments(vault)
-    assert whole["user_summary"].endswith("No read was counted.") and TOKEN not in whole["text"]
+    assert whole["user_summary"].endswith("The reads used this month could not be checked. No read was counted.") and TOKEN not in whole["text"]
+    cell.token = grant()
+    assert comments(vault)["user_summary"].endswith("You have used 1 of 3 reads this month. No read was counted.")
+    assert len(site.asked) == 1
 
     cell.token = grant()
     second = read(vault, **next_call(whole["text"]))

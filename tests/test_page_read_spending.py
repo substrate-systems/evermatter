@@ -214,13 +214,15 @@ def test_a_request_that_never_left_costs_nothing(reader, monkeypatch):
 
 
 def test_a_charge_above_the_price_closes_that_read_alone(reader, requests, site, caplog):
+    cloud = Limits(balance_floor=None)
     site.charge[POST] = 5
-    first = reader().read("account-a", POST, {}, 1)
+    first = reader(cloud).read("account-a", POST, {}, 1)
     assert (first.counted, first.used) == (5, 5)
     assert "cost 5 credits" in caplog.text
 
-    restarted = reader()
+    restarted = reader(cloud, clock=Clock(2031, 9, 1))
     assert refusal(restarted.read, "account-b", POST, {}, 1) == ("read_closed", REFUSALS["read_closed"])
+    restarted = reader(cloud)
     assert restarted.read("account-a", PROFILE, {}, 1).used == 6
     assert restarted.operator_state().closed_reads == {POST: 5}
     assert len(requests) == 2
@@ -228,6 +230,20 @@ def test_a_charge_above_the_price_closes_that_read_alone(reader, requests, site,
     site.charge[POST] = 1
     restarted.reopen(POST)
     assert restarted.read("account-a", POST, {}, 1).used == 7
+
+
+def test_on_a_personal_server_a_closed_read_opens_with_the_next_month(reader, requests, site):
+    """No operator is there to open it, so one wrong charge used to close the read for good."""
+    clock = Clock(2031, 1, 31, 23, 58)
+    site.charge[POST] = 5
+    reader(clock=clock).read("account-a", POST, {}, 1)
+    name, told = refusal(reader(clock=clock).read, "account-a", POST, {}, 1)
+    assert name == "read_closed_for_month" and "until next month" in told
+
+    clock.now += 180
+    assert reader(clock=clock).read("account-a", POST, {}, 1).used == 5
+    assert refusal(reader(clock=clock).read, "account-a", POST, {}, 1)[0] == "read_closed_for_month"
+    assert len(requests) == 2
 
 
 def test_a_price_above_the_limit_is_told_before_the_read(reader, requests):
@@ -253,9 +269,9 @@ def test_the_brake_allows_thirty_reads_at_once_and_then_ten_a_minute():
     assert [brake.take("account-a", limits, 100.0) for _ in range(32)] == [0] * 30 + [6, 6]
     assert brake.take("account-a", limits, 104.5) == 2
     assert [brake.take("account-a", limits, 112.0) for _ in range(3)] == [0, 0, 6]
-    # After three minutes the whole burst is there again, and the account takes no memory.
+    # After three minutes the first account can burst again and the second has its own brake.
     assert brake.take("account-b", limits, 292.0) == 0
-    assert list(brake._rested_at) == ["account-b"]
+    assert [brake.take("account-a", limits, 292.0) for _ in range(31)] == [0] * 30 + [6]
 
 
 def test_a_new_month_gives_a_new_allowance(reader):

@@ -2062,8 +2062,8 @@ profiles that a plain fetch does not get. Put the key in `EVERMATTER_SCRAPECREAT
 Without a key the tool `read_public_page` is not listed.
 
 - The service gets the address or the words of each read. It gets nothing from your vault.
-- One read costs one credit of your key. Finding a read, a later part of a reply and the same read again within six
-  hours cost nothing.
+- One read costs one credit of your key. Finding a read, opening a kept reply and repeating a read while its reply
+  is kept cost nothing. Replies are kept for up to six hours. The oldest go first if the cache fills.
 - A personal server makes at most 500 reads in a calendar month (UTC). To change that, set
   `EVERMATTER_PUBLIC_PAGE_READS_A_MONTH` to a whole number above 0 and restart the server.
 - An agent can ask for only the passages of a long reply that hold some words. That is free while the reply is kept.

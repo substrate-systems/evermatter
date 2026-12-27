@@ -51,6 +51,8 @@ READ_PAGE_PATH = "/internal/artifacts/read-page/v1"
 READ_PAGE_WINDOW_SECONDS = 2 * 60
 #: The cell waits this long for the broker's answer. The broker needs at most 55 s: 10 to send and 45 for the reply.
 _READ_PAGE_SECONDS = 75
+#: A kept page does not wait longer than this to say how many reads were used.
+_PAGE_USAGE_SECONDS = 3
 #: The broker returns each origin header that `client_artifacts.SIGNAL_HEADERS` names, and the origin status, under this prefix.
 ORIGIN_HEADER_PREFIX = "x-exomem-origin-"
 ORIGIN_STATUS_HEADER = ORIGIN_HEADER_PREFIX + "status"
@@ -536,21 +538,31 @@ def reads_pages() -> bool:
 
 def read_page(read: str, options: Mapping[str, str]) -> dict[str, object]:
     """Ask the broker for one read under this call's grant, and return its `public_pages.answer`."""
+    return _page_request({"read": read, "options": options}, _READ_PAGE_SECONDS)
+
+
+def page_usage() -> tuple[int, int] | None:
+    """The reads that this call's account used this month, and its allowance. None when the broker does not say."""
+    answer = _page_request({}, _PAGE_USAGE_SECONDS)
+    return None if "refused" in answer else (answer["used"], answer["allowance"])
+
+
+def _page_request(asked: Mapping[str, object], seconds: float) -> dict[str, object]:
     from .page_read_spending import REFUSALS
 
     grant = _call_grant(READ_PAGE_OPERATION)
     if grant is None:
         return {"refused": "Reading public pages is not available here."}
     connection = _PrivateConnection(
-        *broker_endpoint(os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "")), timeout=artifacts._TIMEOUT_SECONDS)
+        *broker_endpoint(os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "")), timeout=min(seconds, artifacts._TIMEOUT_SECONDS))
     failed = "unreachable"
     try:
         connection.connect()
-        connection.sock.settimeout(_READ_PAGE_SECONDS)
+        connection.sock.settimeout(seconds)
         # From here the broker can have the request, so a broken answer may stand for a read that counts.
         failed = "broken_off"
         connection.request(
-            "POST", READ_PAGE_PATH, body=json.dumps({"read": read, "options": options}).encode("ascii"),
+            "POST", READ_PAGE_PATH, body=json.dumps(asked).encode("ascii"),
             headers={"Authorization": f"Bearer {grant}", "Content-Type": "application/json", "Accept-Encoding": "identity"},
         )
         response = connection.getresponse()

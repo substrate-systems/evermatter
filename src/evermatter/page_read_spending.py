@@ -22,8 +22,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Literal
 
+from . import public_page_reads
 from .supplier_credit_ledger import CreditLedgerUnavailable, Reservation, SupplierCreditLedger
 from .supplier_transport import SupplierResponse, SupplierTransport, SupplierTransportError
 
@@ -38,6 +39,7 @@ REFUSALS: Mapping[str, str] = MappingProxyType({
     "allowance": "You have used {used} of {allowance} reads this month.",
     "day": "Reading public pages is paused until tomorrow.",
     "read_closed": "This read is closed, because it cost more than its price. Other reads still work.",
+    "read_closed_for_month": "This read is closed until next month, because it cost more than its price. Other reads still work.",
     "invalid": "An option holds characters that cannot be sent. Nothing was counted.",
     "unreachable": "The page could not be asked for. Nothing was counted. Try again in a moment.",
     # The balance is at its floor or unknown, the ledger fails, or the supplier refuses the key or the account. The log
@@ -81,13 +83,11 @@ class Supplier:
     #: The path of the free read of the balance, and the top-level field of its reply.
     balance_read: str
     balance_field: str
-    #: Whether the words of an error reply say that the page is private, removed or missing.
-    says_no_page: Callable[[Mapping[str, Any]], bool] = lambda _reply: False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Limits:
-    """The settings of D6, for Cloud. `Limits.personal` leaves out the two that hold on Cloud only."""
+    """The settings of D6, for Cloud. `Limits.personal` changes the three that need an operator."""
 
     #: The allowance of one account for a UTC month.
     month_credits: int = 500
@@ -103,6 +103,8 @@ class Limits:
     #: Reads stop before the supplier's balance falls below this. None is no floor, and no balance is needed.
     balance_floor: int | None = 500
     balance_seconds: int = 3_600
+    #: A read that cost more than its price opens again with the next UTC month. Without it, only an operator opens it.
+    closed_for_month: bool = False
     #: The operator is warned when the balance above the floor covers less than `warn_days` at the rate of the last
     #: `rate_days`, and told what to buy for the next `buy_days`.
     rate_days: int = 7
@@ -116,6 +118,8 @@ class Limits:
     def __post_init__(self) -> None:
         for field in fields(self):
             value = getattr(self, field.name)
+            if field.name == "closed_for_month":
+                continue
             if value is None and field.name in ("day_credits", "balance_floor"):
                 continue
             if type(value) is not int or value < 0:
@@ -126,7 +130,7 @@ class Limits:
 
     @classmethod
     def personal(cls, **changes: int) -> Limits:
-        return cls(day_credits=None, balance_floor=None, **changes)
+        return cls(day_credits=None, balance_floor=None, closed_for_month=True, **changes)
 
     @property
     def day_ceiling(self) -> int | None:
@@ -201,13 +205,6 @@ def _stated(document: dict | None, field: str) -> int | None:
     return value if type(value) is int and 0 <= value < 1 << 53 else None
 
 
-def _mentioned(document: dict | None, options: Collection[str]) -> tuple[str, ...]:
-    """The `options` that a message of the supplier names. The result holds nothing else of the message."""
-    text = str(document or "").replace("\\n", " ")
-    words = set("".join(char if char.isalnum() or char in "_-" else " " for char in text).split())
-    return tuple(option for option in options if option in words)
-
-
 class PageReader:
     """Reads public pages through one supplier account. One instance for each ledger, called from many threads."""
 
@@ -248,14 +245,15 @@ class PageReader:
         try:
             held = self._ledger.reserve(
                 account, read, price, month_cap=limits.month_credits, day_cap=limits.day_ceiling,
-                balance_floor=limits.balance_floor, now=self._clock())
+                balance_floor=limits.balance_floor, now=self._clock(), closed_for_month=limits.closed_for_month)
         except CreditLedgerUnavailable:
             held = None
         if held is None:
             _log.error("public page reads are paused, because the ledger of paid reads is unavailable")
             raise PageReadRefused("paused")
         if held.refused is not None:
-            raise PageReadRefused(held.refused, used=held.used, allowance=limits.month_credits)
+            name = "read_closed_for_month" if held.refused == "read_closed" and limits.closed_for_month else held.refused
+            raise PageReadRefused(name, used=held.used, allowance=limits.month_credits)
         with self._call():
             return self._send(held, read, query, options, limits)
 
@@ -281,20 +279,29 @@ class PageReader:
     def _answered(
         self, held: Reservation, read: str, response: SupplierResponse, options: Collection[str], limits: Limits,
     ) -> PageReply:
-        status, document = response.status, _document(response.body)
-        used, counted = self._settle(held, read, _stated(document, self._supplier.charge_field))
-        if status in (401, 402):
-            _log.error("public page reads are refused with status %d until the operator acts", status)
-            raise PageReadRefused("paused", counted=counted, status=status)
-        if status != 200:
-            _log.warning("a public page read failed with status %d", status)
+        document = _document(response.body)
+        problem = public_page_reads.failure(response.status, document or {}, tuple(options))
+        no_account = problem is not None and problem.status in (401, 402)
+        stated = _stated(document, self._supplier.charge_field)
+        # A refused key or an empty account cannot be charged.
+        used, counted = self._settle(held, read, 0 if stated is None and no_account else stated)
+        if no_account:
+            self.refused = problem.status
+            _log.error("public page reads are refused with status %d until the operator acts", problem.status)
+            raise PageReadRefused("paused", counted=counted, status=problem.status)
+        if problem:
+            _log.warning("a public page read failed with status %d", problem.status)
             raise PageReadRefused(
-                "failed", counted=counted, status=status, options=_mentioned(document, options),
-                no_page=self._supplier.says_no_page(document or {}))
+                "failed", counted=counted, status=problem.status, options=problem.options,
+                no_page=problem.no_page)
         if document is None:
             _log.warning("the reply of a public page read holds no JSON object; its price stays counted")
             raise PageReadRefused("lost", counted=counted)
         return PageReply(response.body, counted, used, limits.month_credits)
+
+    def usage(self, account: str) -> tuple[int, int]:
+        """Current UTC month's usage and allowance, including unresolved reservations."""
+        return self._ledger.usage(account, now=self._clock()), self.limits.month_credits
 
     def _settle(self, held: Reservation, read: str, charged: int | None) -> tuple[int, int]:
         """Record a stated charge. Return what the account used this month, and what this read counts."""
