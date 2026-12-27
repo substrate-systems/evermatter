@@ -67,6 +67,7 @@ def _names(value: Any, at: tuple[str, ...] = (), *, literal: bool = False) -> It
         reference = bool(context_refs.ARTIFACT_REFERENCE_TOKEN.fullmatch(value) and context_refs.parse_ref(value))
         typed = not literal and (reply_judge.names_a_page(key, value) or key in egress._WORKING_SET_STRICT_PATH_FIELDS  # noqa: SLF001
                                  or key in egress._WORKING_SET_PATH_LIST_FIELDS or key == "seed")  # noqa: SLF001
+        # nosemgrep: ep-word-membership -- the reply's own fields that hold a page name, fixed by its schema.
         if typed and (reference or page_ids.is_page_id(value) or key in ("anchor", "path", "ref", "seed")
                       or egress._is_page_shaped(value)):  # noqa: SLF001
             yield place, value
