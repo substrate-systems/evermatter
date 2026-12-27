@@ -1394,10 +1394,10 @@ def test_a_cold_resolver_reports_the_method_it_could_not_resolve_as_a_partial_re
 def test_a_declared_method_builds_no_resolver_on_a_cold_turn_and_is_served_once_it_is_resident(
     vault: Path, monkeypatch: pytest.MonkeyPatch, form: str
 ) -> None:
-    """The broad resolver is a vault-sized build: a turn borrows it, and a cold cache costs that turn the method.
+    """The broad resolver is a vault-sized build: a turn borrows it, and a cold cache costs that turn a titled method.
 
-    A short page id reaches the resolver on its own step (a page that holds no id is found by its path hash),
-    so it is a second route to the same build.
+    A page id needs no resolver, so its method is served on the cold turn too. This page holds no id of its own,
+    so its id is the hash of its path.
     """
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
@@ -1412,7 +1412,7 @@ def test_a_declared_method_builds_no_resolver_on_a_cold_turn_and_is_served_once_
 
     assert _routed_to_depot_stock(cold)
     assert builds == []
-    assert _methods_of(cold, STOCKTAKE_METHOD) == []
+    assert bool(_methods_of(cold, STOCKTAKE_METHOD)) is (form == "page-id")
     _resident_resolver(vault)
     builds.clear()
     resident = _activate(vault, turn=DEPOT_TURN, max_chars=8000, client="fixture-b")

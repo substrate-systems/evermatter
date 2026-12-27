@@ -139,6 +139,9 @@ class LinkValues:
             # follow yet, so a link to one stays as written rather than lose its anchor.
             if vault.split_wikilink_target(raw)[1]:
                 return value, ANCHORED, (), None
+            if not found.path.lower().endswith(".md"):
+                # A file such as a PDF never holds an identity, so its path is its stable name.
+                return value, None, (), None
             identity = memory_refs.read_reference_owner(self._root, self._root / found.path)
             # A stored path would not survive a rename, and the reference index holds canonical refs only.
             if identity is None:
