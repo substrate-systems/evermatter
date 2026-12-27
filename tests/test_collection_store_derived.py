@@ -607,6 +607,20 @@ def test_a_legacy_negation_on_a_derived_collection_keeps_the_rows_that_lack_the_
         assert sorted(row["position"] for row in found["rows"]) == expected
 
 
+def test_a_legacy_order_on_a_derived_collection_leaves_out_empty_text(derived):
+    """Defect: the typed engine sorts empty text before every text, so an ordered filter on a derived collection
+    returned the rows with empty text, which the same filter on a stored collection leaves out."""
+    document = {"days": [{"day": "2026-11-01", "values": ["", "abc", 7, "abd"]}]}
+    writer, job = derived("legacy-order", {"samples/mixed.json": document},
+                          text=_mixed_manifest(location_key=False), mapping=MIXED_MAPPING)
+    finish(writer, job)
+
+    for op, value, expected in (("lt", "abd", [1]), ("lte", "abc", [1]), ("gt", "abc", [3]), ("gte", "", [1, 3]),
+                                ("missing", None, [0, 2])):
+        found = _legacy_read(writer, filters=[{"column": "text", "op": op, "value": value}], columns=["position"])
+        assert sorted(row["position"] for row in found["rows"]) == expected, op
+
+
 def test_a_legacy_continuation_pages_a_derived_collection_to_its_last_row(derived):
     """Defect: a legacy query that names a continuation on a derived collection cannot resume, so a read of more
     rows than one page holds stops at the first page or repeats it. The pages must hold every row once."""

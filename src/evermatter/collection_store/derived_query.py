@@ -23,11 +23,13 @@ _SPELLED = frozenset({"filters", "columns", "sort_by", "descending", "limit", "c
                       "date_from", "date_to", "date_column"})
 
 
-def _leaf(predicate: Mapping[str, Any]) -> dict[str, Any]:
-    """One legacy filter as a typed predicate.
+def _leaves(predicate: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """One legacy filter as typed predicates that must all hold.
 
     The legacy dialect counts a missing cell as unequal to every value, and the typed engine lets
     a missing cell satisfy no comparison, so a negation also takes the rows that lack the field.
+    The legacy dialect gives empty text no order, and the typed engine sorts it before every text,
+    so an ordered filter on a text field also asks for a value.
     """
     from ..query_engine.ir import PRESENCE_OPS
 
@@ -36,8 +38,12 @@ def _leaf(predicate: Mapping[str, Any]) -> dict[str, Any]:
     value = {} if op in PRESENCE_OPS or "value" not in predicate else {"value": predicate["value"]}
     leaf = {"field": predicate["column"], "op": op, **value}
     if op in ("ne", "nin"):
-        return {"any": [leaf, {"field": predicate["column"], "op": "missing"}]}
-    return leaf
+        return [{"any": [leaf, {"field": predicate["column"], "op": "missing"}]}]
+    field = fields.get(predicate["column"])
+    # nosemgrep: ep-word-membership -- the query grammar's ordered operators and the schema's text field types
+    if op in ("gt", "gte", "lt", "lte") and field is not None and field.type in ("string", "enum", "link"):
+        return [leaf, {"field": predicate["column"], "op": "exists"}]
+    return [leaf]
 
 
 def typed_query(manifest, item_key: object, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -68,7 +74,8 @@ def typed_query(manifest, item_key: object, arguments: Mapping[str, Any]) -> dic
     query: dict[str, Any] = {"version": 1, "page": {"limit": shaped.limit}}
     if arguments.get("continuation") is not None:
         query["page"]["after"] = arguments["continuation"]
-    leaves = [_leaf(predicate) for predicate in json.loads(shaped.filters_json)]
+    leaves = [leaf for predicate in json.loads(shaped.filters_json)
+              for leaf in _leaves(predicate, manifest.schema.fields)]
     if leaves:
         query["where"] = {"all": leaves}
     if shaped.columns:
