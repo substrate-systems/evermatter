@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import init as init_module
-from . import layout, state_migration
+from . import cell_store, layout, state_migration
 from .vault import _is_vault
 
 #: Prefix for a staging sibling of the vault path (`/data/.vault-init-<hex>`,
@@ -135,8 +135,19 @@ def _remove_stale_staging(vault_root: Path) -> None:
         shutil.rmtree(stale, ignore_errors=True)
 
 
-def _ensure_vault(vault_root: Path, *, backed_up: bool) -> bool:
-    """Initialize the vault atomically when the volume is empty. Idempotent."""
+def _store_creation(vault_root: Path) -> str | None:
+    try:
+        return cell_store.creation_state(vault_root)
+    except cell_store.CreationRefused as refused:
+        raise CellInitError(refused.code, "vault_init", "the cell's creation record is not this cell's") from None
+
+
+def _ensure_vault(vault_root: Path, *, backed_up: bool, create_in_store: bool = False) -> bool:
+    """Initialize the vault atomically when the volume is empty. Idempotent.
+
+    `create_in_store` says that the new vault starts in the store: `cell_store` keeps the record that makes a
+    start after a kill go on with it.
+    """
 
     if _is_vault(vault_root):
         return False
@@ -151,6 +162,18 @@ def _ensure_vault(vault_root: Path, *, backed_up: bool) -> bool:
             "vault_init",
             "the cell has a recorded backup but its volume holds no vault",
         )
+
+    creation = _store_creation(vault_root)
+    if creation in (cell_store.DONE, cell_store.LEAVING):
+        # The creation record outlives the vault: this volume served a store that is gone, and a new vault would
+        # start a second history. The cell stays down until an operator restores it.
+        raise CellInitError(cell_store.STORE_LOST, "vault_init", "the cell's vault and its store are gone")
+    create_in_store = create_in_store or creation == cell_store.PENDING
+    if create_in_store:
+        try:
+            cell_store.admit_creation(vault_root)
+        except cell_store.CreationRefused as refused:
+            raise CellInitError(refused.code, "vault_init", "this build cannot create a cell in the store") from None
 
     _remove_stale_staging(vault_root)
 
@@ -186,6 +209,10 @@ def _ensure_vault(vault_root: Path, *, backed_up: bool) -> bool:
         # path this run is about to delete.
         # `vault_layout="nested"`: a new Cloud cell stays nested until task 6.1 of adopt-root-vault-layout moves it to `root`.
         init_module.init_vault(staging, initialize_state=False, vault_layout="nested")
+        if create_in_store:
+            # Durable before the vault exists at its final path: a kill after the rename must not leave a vault
+            # that the next start takes for an old cell on files.
+            cell_store.begin_creation(vault_root)
         vault_root.rmdir()
         os.replace(staging, vault_root)
         # `init_vault` bound the process to the staging path; the vault now lives at `vault_root`.
@@ -234,7 +261,7 @@ def report_refusal(code: str) -> None:
 
 
 def run_cell_init(
-    vault_root: Path, *, host_root: Path | None = None, backed_up: bool = False
+    vault_root: Path, *, host_root: Path | None = None, backed_up: bool = False, create_in_store: bool = False
 ) -> CellInitResult:
     """Run the idempotent cell-init sequence against `vault_root`.
 
@@ -245,6 +272,9 @@ def run_cell_init(
 
     `backed_up` says the cell has a recorded backup (design D5): an empty
     volume is then refused instead of initialised.
+
+    `create_in_store` says that this volume has never served, so its new vault starts in the store. A volume that
+    holds a vault keeps the mode that it has. `cell_store.run_in_cell` finishes the move after this returns.
     """
 
     root = Path(vault_root)
@@ -256,7 +286,7 @@ def run_cell_init(
         raise CellInitError(
             "CELL_INIT_DIRECTORY_FAILED", "prepare_directories", str(error)
         ) from error
-    vault_created = _ensure_vault(root, backed_up=backed_up)
+    vault_created = _ensure_vault(root, backed_up=backed_up, create_in_store=create_in_store)
     _ensure_state_migrated(root)
     original_storage = None
     if vault_created:
