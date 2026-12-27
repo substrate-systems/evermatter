@@ -328,9 +328,6 @@ def normalized(name, reply):
 def compare(name, files, store):
     left, right = (normalized(name, reply) for reply in (files, store))
     if name == "history":
-        # A strict focused test below owns the status before the first change.
-        if (left["status"], right["status"]) == ("unverified", "complete"):
-            left["status"] = right["status"]
         # By design the store does not record the surface: see the focused test below.
         for before, after in zip(left["revisions"], right["revisions"]):
             if (before["actor"], after["actor"]) == ({"audience": "owner", "surface": "library"}, {"audience": "owner"}):
@@ -445,11 +442,13 @@ def require_parity(answers, files, store):
     assert answers[0] == answers[1]
 
 
-@pytest.mark.xfail(strict=True, raises=KnownParityGap,
-                   reason="Migration presents an unverified baseline as complete row history")
 def test_migration_preserves_history_status(pair, monkeypatch):
-    answers = minimal_answers(pair, monkeypatch, lambda root, _: history(root)["status"])
-    require_parity(answers, "unverified", "complete")
+    def probe(root, _):
+        before = history(root)["status"]
+        update(root)
+        return before, history(root)["status"]
+
+    assert minimal_answers(pair, monkeypatch, probe) == [("unverified", "complete")] * 2
 
 
 @pytest.mark.xfail(strict=True, raises=KnownParityGap,
