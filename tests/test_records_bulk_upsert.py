@@ -598,8 +598,8 @@ def test_a_folder_without_room_for_the_text_takes_none_and_stays_readable(
                                   expected_container_hash=_hash(vault_root))
         else:
             old = read.records[0]
-            records.update_record(vault_root, LEDGER_COLLECTION_PATH, item_key=old.identity.item_key, body="long " * 200,
-                                  why="say more", expected_container_hash=_hash(vault_root), expected_item_version=old.source.hash)
+            records.update_record(vault_root, LEDGER_COLLECTION_PATH, item_key=old.identity.key, body="long " * 200,
+                                  changes={"word_count": 7}, why="say more", expected_container_hash=_hash(vault_root), expected_item_version=old.source.hash)
     assert info.value.details["maximum_bytes"] == getattr(record_formats, limit)
     assert _state(vault_root) == before
     assert len(record_formats.load_adapter(vault_root, manifest).read().records) == 2
