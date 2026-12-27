@@ -2092,6 +2092,10 @@ def _released_cut(vault_root: Path, purpose: str | None = None) -> PageCut | Non
 _KEPT_QUERY_UNITS = 32_768
 
 
+class _CountStopped(Exception):
+    """The clock of a count ran out between two rows."""
+
+
 class _SelectedUnits:
     """One lexical operation's admitted reading of the stored structural occurrences.
 
@@ -2151,8 +2155,6 @@ class _SelectedUnits:
         self.page_views: dict[str, dict[str, Any]] = {}
         #: Units that a statistics build interpreted and this query reads next, by parent and occurrence.
         self.kept_units: dict[tuple[str, str], Any] = {}
-        # The headings that form a statement, once a count asks for them (`counted_predicate`).
-        self._headings: dict[str, frozenset[tuple[str, str]]] | None = None
         self.interpretations = semantic_index.Interpretations(vault_root)
         self.parents = semantic_index.AdmittedParents(
             self._summaries, allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
@@ -2245,24 +2247,6 @@ class _SelectedUnits:
         return "(" + " OR ".join(sql for sql, _ in parts) + ")", [
             label for _sql, labels in parts for label in labels
         ]
-
-    def counted_predicate(self, plans: list[Any] | None, registry_scope: str | None) -> tuple[str, list[str]]:
-        """SQL over `semantic_units u` for the units that any of `plans` matches, for a count that checks no unit."""
-        from . import semantic_language_registry as language
-
-        if plans is None:
-            return "1", []
-        if self._headings is None:
-            selected = self.interpretations.snapshots(registry_scope)
-            self._headings = language.statement_headings([
-                *([selected["snapshots"]["categories"].typed] if selected is not None else []),
-                *(snapshots["categories"].typed for _name, snapshots in self.interpretations.admitted_instances()),
-            ])
-        extra = _extra_category_arm(self.conn)
-        parts = [language.counted_predicate(plan, self._headings, extra) for plan in plans]
-        if not parts:
-            return "0", []
-        return "(" + " OR ".join(sql for sql, _ in parts) + ")", [label for _sql, labels in parts for label in labels]
 
     def matches(self, plans: list[Any] | None, path: str, unit: Any) -> bool:
         return plans is None or any(plan.matches_unit(unit, self.instance(path)) for plan in plans)
@@ -16720,6 +16704,58 @@ class LexicalStore:
             allow_delta=allow_delta,
         )
 
+    def _doubtful_rows(self, conn: sqlite3.Connection) -> tuple[list[str], list[Any]]:
+        """SQL over `semantic_units u` and its page `p` for each reason why a row alone does not prove its unit."""
+        from . import semantic_index
+
+        reasons = [
+            "p.content_hash IS NOT u.parent_source_hash",
+            "u.parser_version != ?",
+            "json_extract(p.structure_json, '$.structural_complete') IS NOT 1",
+            "json_array_length(p.structure_json, '$.prose_carriers.owned') IS NOT 0",
+            "instr(json_extract(p.structure_json, '$.frontmatter_yaml'), 'registry_scope:') > 0",
+        ]
+        if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
+            reasons.append(
+                "(u.anchor IS NOT NULL AND EXISTS (SELECT 1 FROM store_unit_aliases a "
+                "WHERE u.parent_ref IS NULL OR a.old_ref = u.parent_ref || '#' || u.anchor))"
+            )
+        return reasons, [semantic_index.PARSER_VERSION]
+
+    def _pages_to_interpret(
+        self, conn: sqlite3.Connection, view: _SelectedUnits, col: str, registry_scope: str | None,
+    ) -> list[str] | None:
+        """The pages whose rows do not decide their units, so a count reads them as the search does; None for all.
+
+        A heading that some page can recognize owns everything below it, and only the page tells whether it does.
+        Two units with one address are one hit. A category that holds for some pages only, and a private
+        vocabulary, leave no page decided.
+        """
+        from . import semantic_language_registry
+
+        selected = view.interpretations.snapshots(registry_scope)
+        if selected is None or view.interpretations.configuration() is not None:
+            return None
+        language = selected["snapshots"]["categories"].typed
+        if language._has_error_findings() or any(
+            definition.projects or definition.page_types for definition in language.categories.values()
+        ):
+            return None
+        units, pages = lexical_source(conn, "semantic_units"), lexical_source(conn, "pages")
+        reasons, params = self._doubtful_rows(conn)
+        headings = semantic_language_registry.heading_labels([language, semantic_language_registry.core_registry()])
+        return [str(path) for (path,) in conn.execute(
+            f"SELECT u.parent_path FROM {units} u LEFT JOIN {pages} p ON p.path = u.parent_path "
+            f"WHERE u.{col} = 1 AND (p.path IS NULL OR (u.form = 'rich' AND u.kind IN (SELECT value FROM json_each(?))) "
+            f"OR {' OR '.join(reasons)}) "
+            f"UNION SELECT u.parent_path FROM {units} u WHERE u.{col} = 1 AND u.anchor IS NOT NULL "
+            "GROUP BY u.parent_path, u.anchor HAVING COUNT(*) > 1 "
+            f"UNION SELECT u.parent_path FROM {units} u WHERE u.{col} = 1 AND u.parent_ref IN ("
+            f"SELECT s.parent_ref FROM {units} s WHERE s.parent_ref IS NOT NULL "
+            "GROUP BY s.parent_ref HAVING COUNT(DISTINCT s.parent_path) > 1)",
+            [json.dumps(sorted(headings), ensure_ascii=False), *params],
+        )]
+
     def _unit_counts(
         self,
         conn: sqlite3.Connection,
@@ -16733,49 +16769,88 @@ class LexicalStore:
         keep_counting: Callable[[], bool] | None,
         counts_out: dict[str, int] | None,
     ) -> None:
-        """The `count_out` count of each key's own clauses and filter: the units of the scope that its
-        category and kind clauses propose and its filter's columns admit, within the parents and the
-        released parents. It reads ids, categories and page columns only."""
+        """How many units a search of each key's own clauses and filter returns, within the parents and the
+        released parents.
+
+        SQL counts the pages whose rows decide their units. Every other page is read as the search reads it
+        (`_pages_to_interpret`), once for all keys. A key that the clock stops, or whose filter needs a check of
+        each hit, gets no count.
+        """
         from . import structured_filters
 
-        bounds: list[str] = []
-        bound_params: list[Any] = []
+        def going() -> bool:
+            return keep_counting is None or keep_counting()
+
+        bounds, bound_params = [f"u.{col} = 1"], []
         if parents is not None:
             bounds.append("u.parent_path IN (SELECT value FROM json_each(?))")
             bound_params.append(json.dumps(sorted(parents), ensure_ascii=False))
         released_bound, released_params = self._countable_units(conn, parents, released)
         bounds.extend(released_bound)
         bound_params.extend(released_params)
+        if not going():
+            return
+        doubtful = self._pages_to_interpret(conn, view, col, registry_scope)
+        held = json.dumps(doubtful, ensure_ascii=False)
+        units = lexical_source(conn, "semantic_units")
+
+        def readable(rows: Iterable[tuple]) -> Iterator[tuple]:
+            for index, row in enumerate(rows):
+                if index % _OCCURRENCE_TRANSPORT_BATCH == 0 and not going():
+                    raise _CountStopped
+                yield row
+
         for key, clauses, filter_plan in clause_counts:
-            if keep_counting is not None and not keep_counting():
+            if not going():
                 return
-            predicate, params = view.counted_predicate(
-                view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope), registry_scope,
-            )
-            where, page_join = [f"u.{col} = 1", predicate], ""
+            plans = view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope)
+            source, proposal, proposed_params = f"{units} u", "1", []
             if filter_plan is not None:
                 eligibility = structured_filters.plan_index_eligibility(filter_plan)
                 self._require_row_key_projection(conn, eligibility)
                 proposal, proposed_params = _eligibility_sql(
                     conn, eligibility.expr, unit_missing=False, labels=_selected_axis_labels(self.vault_root, conn),
                 )
-                where.append(f"({proposal}) IS NOT 0")
-                params = [*params, *proposed_params]
-                page_join = f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
-            count = conn.execute(
-                f"SELECT COUNT(*) FROM {lexical_source(conn, 'semantic_units')} u{page_join} "
-                f"WHERE {' AND '.join([*where, *bounds])}",
-                [*params, *bound_params],
-            ).fetchone()[0]
-            if counts_out is not None:
-                counts_out[key] = int(count)
+                source += f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
+            within = " AND ".join([*bounds, f"({proposal}) IS NOT 0"])
+            within_params = [*bound_params, *proposed_params]
+            count = undecided = 0
+            if doubtful is not None:
+                # Only compact units are left here, and a kind never stands in for a compact unit's category.
+                compact = None if plans is None else [
+                    replace(plan, category_kind_labels=frozenset()) for plan in plans
+                ]
+                predicate, params = view.predicate(compact)
+                count, undecided = conn.execute(
+                    f"SELECT COUNT(*), COALESCE(SUM(({proposal}) IS NULL), 0) FROM {source} "
+                    f"WHERE {predicate} AND {within} AND u.form <> 'rich' "
+                    "AND u.parent_path NOT IN (SELECT value FROM json_each(?))",
+                    [*proposed_params, *params, *within_params, held],
+                ).fetchone()
+            predicate, params = view.predicate(plans)
+            rows = conn.execute(
+                f"SELECT {_OCCURRENCE_COLUMNS}, ({proposal}) IS NULL FROM {source} WHERE {predicate} AND {within}"
+                + ("" if doubtful is None else " AND u.parent_path IN (SELECT value FROM json_each(?))"),
+                [*proposed_params, *params, *within_params, *([] if doubtful is None else [held])],
+            )
+            found: set[str] = set()
+            try:
+                for row, unit in view.served(readable(rows)):
+                    if view.matches(plans, str(row[1]), unit):
+                        found.add(str(unit.unit_ref))
+                        undecided += int(row[-1])
+            except _CountStopped:
+                return
+            view.require_complete()
+            if counts_out is not None and not undecided:
+                counts_out[key] = int(count) + len(found)
 
     def _tiered_unit_rows(
         self, conn: sqlite3.Connection, view: _SelectedUnits, seek: TierSeek, k: int,
         plans: list[Any], bounds: list[str], params: list[Any],
     ) -> list[tuple] | None:
         """Count and seek the two tiers when their occurrence rows determine the selected units."""
-        from . import lifecycle_statuses, semantic_index
+        from . import lifecycle_statuses
         from .vocabulary import registry
 
         selected = view.interpretations.snapshots(None)
@@ -16793,14 +16868,7 @@ class LexicalStore:
         selection = f"FROM {units} u JOIN {pages} p ON p.path = u.parent_path"
         # A selected heading can hide compact lines on its page. A duplicate or retired anchor can
         # remove a unit's address. Keep these cases with the exact list's full interpretation.
-        exceptional = [
-            "p.content_hash IS NOT u.parent_source_hash",
-            "u.parser_version != ?",
-            "json_extract(p.structure_json, '$.structural_complete') IS NOT 1",
-            "json_array_length(p.structure_json, '$.prose_carriers.owned') IS NOT 0",
-            "instr(json_extract(p.structure_json, '$.frontmatter_yaml'), 'registry_scope:') > 0",
-        ]
-        exceptional_params: list[Any] = [semantic_index.PARSER_VERSION]
+        exceptional, exceptional_params = self._doubtful_rows(conn)
         if seek.require_owned:
             held = lexical_source(conn, "store_pages_meta")
             exceptional.append(
@@ -16818,11 +16886,6 @@ class LexicalStore:
             # A status outside the pack can use a page's own registry.
             exceptional.append("p.status IS NOT NULL AND p.status NOT IN (SELECT value FROM json_each(?))")
             exceptional_params.append(json.dumps(list(statuses)))
-        if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
-            exceptional.append(
-                "(u.anchor IS NOT NULL AND EXISTS (SELECT 1 FROM store_unit_aliases a "
-                "WHERE u.parent_ref IS NULL OR a.old_ref = u.parent_ref || '#' || u.anchor))"
-            )
         proposed, proposed_params = view.predicate(plans)
         where = " AND ".join([*bounds, "p.is_nav = 0"])
         # Check both anchor collisions on a parent and shared parent identities across matching pages.

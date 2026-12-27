@@ -85,17 +85,59 @@ def test_a_plain_heading_is_not_counted_as_a_statement(tmp_path: Path) -> None:
 
 
 @needs_fts5
+def test_a_statement_inside_a_block_is_not_counted_beside_it(tmp_path: Path) -> None:
+    """Catches a count of lines and headings that belong to the block they stand in, which no search returns."""
+    made = _vault(
+        tmp_path,
+        "## Decision\n- id: pier\n\nPaint it.\n\n- [goal] Light one. ^aa\n- [goal] Light two. ^bb",
+        "## Open questions\n- id: tide\n\nWhich?\n\n- [question] How high? ^cc\n- [question] How low? ^dd",
+        "## Decision\n- id: rope\n\nMend it.\n\n### Risk\n\nIt frays.\n\n### Evidence\n\nIt did.",
+        "## Notes\n\n### Risk\n- id: storm\n\nA storm.\n\n- [goal] Light three. ^ee",
+        "- [goal] Light four. ^ff",
+    )
+
+    assert _agrees(made, "goal", "question", "risk", "evidence", "decision")["goal"] == 1
+
+
+@needs_fts5
+def test_a_kind_that_one_project_uses_is_counted_on_its_pages(tmp_path: Path) -> None:
+    """Catches a count that leaves out a heading that only some pages read as a statement, or takes it in on others."""
+    made = near._vault(tmp_path, {})
+    registry = made / _KB / "_Schema" / "semantic-language-registry.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(
+        "schema_version: 1\nkinds:\n  shop_plan:\n    description: What the shop does next.\n"
+        "    scope:\n      projects: [shop]\n", encoding="utf-8",
+    )
+    near._page(made, "one", ["## Shop plan", "- id: one", "", "Open early."], project="shop")
+    near._page(made, "two", ["## Shop plan", "- id: two", "- category: errand", "", "Buy rope."], project="shop")
+    near._page(made, "three", ["## Shop plan", "", "Words.", "", "- [goal] Light one. ^aa"], project="boat")
+    near._refresh(made)
+
+    assert _agrees(made, "shop_plan", "errand", "goal") == {"shop_plan": 1, "errand": 1, "goal": 1}
+
+
+@needs_fts5
+def test_two_statements_with_one_anchor_count_as_the_search_returns_them(tmp_path: Path) -> None:
+    """Catches a count of rows whose shared anchor leaves them without an address of their own."""
+    made = _vault(tmp_path, "- [goal] Light one. ^aa\n- [goal] Light two. ^aa", "- [goal] Light three. ^bb")
+
+    _agrees(made, "goal")
+
+
+@needs_fts5
 @pytest.mark.parametrize("filters", [
     {"unit.category": {"$eq": "alpha"}}, {"unit.category": {"$in": ["alpha"]}},
     {"unit.category": {"$ne": "alpha"}}, {"unit.kind": {"$eq": "observation"}},
-], ids=["equal", "one of", "not", "kind"])
+    {"unit.category_key": {"$eq": "decisions"}}, {"unit.category_key": {"$ne": "alpha"}},
+], ids=["equal", "one of", "not", "kind", "key", "not key"])
 def test_a_filter_on_the_category_or_the_kind_gets_no_count(tmp_path: Path, filters: dict) -> None:
     """Catches a number from columns that only propose what such a filter matches."""
-    made = _vault(tmp_path, "- [alpha] First. ^aa", "- [zulu] Second. ^bb")
+    made = _vault(tmp_path, "- [alpha, zulu] First. ^aa", "- [zulu, alpha] Second. ^bb")
 
     counted = near._search(made, query="", filters=filters, list_categories=True, categories=["alpha", "zulu"])
 
-    assert not counted.get("categories_in_use")
+    assert not counted.get("categories_in_use") and "filters on the category or the kind" in counted["user_summary"]
     assert "alpha (" not in counted["user_summary"] and "zulu (" not in counted["user_summary"]
 
 

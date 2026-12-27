@@ -323,57 +323,14 @@ def unit_query_plan(
     )
 
 
-def statement_headings(adapters: Iterable[SemanticLanguageRegistry]) -> dict[str, frozenset[tuple[str, str]]]:
-    """Each heading label that makes a rich block a statement for one of `adapters`, with the `(category, kind)`
-    pairs of a block that has this heading and no category written.
-
-    A heading outside these labels stays plain text, although the store keeps a row for it.
-    """
-    found: dict[str, set[tuple[str, str]]] = {}
-    for adapter in adapters:
-        for label in _heading_labels(adapter, frozenset(adapter.core_kinds) | frozenset(adapter.kinds)):
-            kind = adapter.resolve_heading(label).resolved
-            if kind is None:
-                continue
-            category = adapter.resolve_category(label)
-            unnamed = category.status in {"unregistered", "registry_invalid"}
-            found.setdefault(label, set()).add((kind if unnamed else category.resolved or category.key, kind))
-    return {label: frozenset(pairs) for label, pairs in found.items()}
-
-
-def counted_predicate(
-    plan: UnitQueryPlan, headings: Mapping[str, frozenset[tuple[str, str]]], extra: str | None,
-) -> tuple[str, list[str]]:
-    """SQL over `semantic_units u` that holds for the units `plan` matches, for a count that checks no unit.
-
-    `UnitQueryPlan.predicate` proposes more rows, which its readers check one by one: plain headings, and every
-    unit whose kind has the name of a category. `headings` are the `statement_headings` of the adapters.
-    """
-    def among(column: str, labels: Iterable[str]) -> str:
-        bound = sorted(labels)
-        params.extend(bound)
-        return f"{column} IN ({','.join('?' for _ in bound)})"
-
-    params: list[str] = []
-    parts = [f"(u.form <> 'rich' OR {among('u.kind', headings)})"]
-    if plan.categories is not None:
-        titled = [
-            label for label, pairs in headings.items()
-            if any(plan.matches(category, kind, plan.instance_id) for category, kind in pairs)
-        ]
-        # A rich unit with no category written has its heading as both.
-        arms = [
-            f"({among('u.category', plan.category_labels)} AND NOT (u.form = 'rich' AND u.category = u.kind))",
-            f"(u.form = 'rich' AND u.category = u.kind AND {among('u.kind', titled)})",
-        ]
-        if extra is not None:
-            labels = sorted(plan.category_labels)
-            params.extend(labels)
-            arms.append(extra.format(labels=",".join("?" for _ in labels)))
-        parts.append(f"({' OR '.join(arms)})")
-    if plan.kinds is not None:
-        parts.append(among("u.kind", plan.kind_labels))
-    return f"({' AND '.join(parts)})", params
+def heading_labels(adapters: Iterable[SemanticLanguageRegistry]) -> set[str]:
+    """Every raw heading label that one of `adapters` can recognize as a kind, on some page. A compact kind has none."""
+    return {
+        label for adapter in adapters
+        for label in _heading_labels(
+            adapter, (frozenset(adapter.core_kinds) - semantic_kinds.compact_kinds()) | frozenset(adapter.kinds)
+        )
+    }
 
 
 @dataclass(frozen=True, slots=True)

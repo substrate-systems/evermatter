@@ -560,7 +560,7 @@ def names_category_or_kind(plan: FilterPlan) -> bool:
         if node is None:
             return False
         if isinstance(node, Predicate):
-            return node.field.name in {"unit.category", "unit.kind"}
+            return node.field.name in {"unit.category", "unit.category_key", "unit.kind"}
         if isinstance(node, Not):
             return visit(node.child)
         return any(visit(child) for child in node.children)

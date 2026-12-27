@@ -8120,8 +8120,9 @@ def _refuse_category_list(query: str, continuation: str | None) -> None:
 
 _CATEGORY_LIST_NOT_AVAILABLE = "The list of categories in use is not available to this caller."
 _CATEGORY_LIST_NOT_COUNTABLE = (
-    "The categories in use cannot be counted for this search, because it checks relations, people or "
-    "dimensions on the hits, or asks for pages or passages. Leave those out to list them."
+    "The categories in use cannot be counted for this search, because it filters on the category or the kind, "
+    "checks relations, people or dimensions on the hits, or asks for pages or passages. Leave those out to "
+    "list them. To count some categories only, name them in categories."
 )
 
 
