@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import time
 from pathlib import Path
 
@@ -107,6 +108,32 @@ def test_the_log_gets_the_place_of_a_panic_and_nothing_else_of_what_the_child_sa
     said = "\n".join(KeyValueFormatter().format(record) for record in caplog.records)
     assert "read_engine_panicked" in said and "src/page.rs:12:5" in said, said
     assert "PRIVATE" not in said + capfd.readouterr().err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no engine there")
+def test_a_child_that_outlasts_its_kill_does_not_hold_the_stop_of_the_worker(monkeypatch, tmp_path) -> None:
+    """Catches a worker that waits for a stuck child until the platform kills it in the middle of its own stop."""
+    from evermatter import cell_read_engine, read_engine_supervisor
+
+    monkeypatch.setattr(read_engine_supervisor, "STOP_SECONDS", 0.1)
+    child = tmp_path / "child"
+    child.write_text("#!/bin/sh\nexec sleep 60\n")
+    child.chmod(0o755)
+
+    async def run() -> None:
+        engine = cell_read_engine.CellEngine(tmp_path / "engine", binary=lambda: child, memory_bytes=1 << 30)
+        engine.start()
+        while engine.pid is None:
+            await asyncio.sleep(0.01)
+        pid, kill = engine.pid, os.killpg
+        monkeypatch.setattr(os, "killpg", lambda *_: None)  # as for a process that waits in the kernel
+        try:
+            await asyncio.wait_for(engine.stop(), 20)
+            assert engine.pid == pid, "a child that still runs is still named"
+        finally:
+            kill(pid, signal.SIGKILL)
+
+    asyncio.run(run())
 
 
 def _spy_dotenv(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:

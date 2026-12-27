@@ -196,6 +196,8 @@ class ReadEngineSupervisor:
             await asyncio.gather(task, return_exceptions=True)
         try:
             await self._end()
+            if self.process is not None:
+                log.warning("read %s is still ending", self.NAME)
         except Exception:  # noqa: BLE001 - the unit's cgroup cleanup takes what is left
             log.warning("read %s did not stop cleanly", self.NAME, exc_info=True)
 
@@ -284,6 +286,8 @@ class ReadEngineSupervisor:
             outcome = await self._watch(process, exited, binary)
         finally:
             await self._end()
+        while self.process is process:  # Never a second engine beside one that the kernel still holds.
+            await self._end()
         self.last_exit = {"reason": outcome, "returncode": process.returncode}
         self.engine = None
         self.rss_bytes = None
@@ -318,7 +322,11 @@ class ReadEngineSupervisor:
                 return "release_changed"
 
     async def _end(self) -> None:
-        """End the engine: close its stdin so it exits, then kill its process group if it has not."""
+        """End the engine: close its stdin so it exits, then kill its process group if it has not.
+
+        Neither wait is without a limit: a process stuck in the kernel outlasts SIGKILL. ``process`` then still names it,
+        and the reaper's thread waits on.
+        """
         process, exited = self.process, self._exited
         if process is None or exited is None:
             return
@@ -334,7 +342,8 @@ class ReadEngineSupervisor:
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-            await exited
+            if not (await asyncio.wait({exited}, timeout=STOP_SECONDS))[0]:
+                return
         if self.process is process:
             self.process, self._exited = None, None
 
