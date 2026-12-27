@@ -106,11 +106,12 @@ class Rest:
         self._trying = True
         return True
 
-    def ended(self, reason: str | None) -> None:
-        """Take the end of a read that the door got: why it passed, or None when it answered."""
+    def ended(self, reason: str | None) -> bool:
+        """Take the end of a read that the door got: why it passed, or None when it answered. Whether it ran out of time
+        and counted, so that ``not_let_in`` may take it back."""
         self._trying = False
         if reason in _UNASKED_REASONS or self.lasts() and reason != "memory":
-            return  # A read that began before the rest neither shortens it nor counts as the one that tries the door.
+            return False  # A read that began before the rest neither shortens it nor counts as the one that tries the door.
         self._late = self._late + 1 if reason in _DEADLINE_REASONS else 0
         if reason == "memory":
             self.reason, self.until = "memory", time.monotonic() + MEMORY_REST_SECONDS
@@ -119,6 +120,15 @@ class Rest:
             self.reason, self.until = "deadlines", time.monotonic() + seconds
         else:
             self.reason = None
+        return reason in _DEADLINE_REASONS
+
+    def not_let_in(self) -> None:
+        """Take back one read that ran out of time: the worker refused its caller, so the time went into a login and not
+        into an engine. A caller who may read nothing then sends nobody's reads to Python."""
+        self._late = max(0, self._late - 1)
+        if self.reason == "deadlines":
+            # Only this read began the rest: one that ends during a rest is not counted.
+            self.reason, self.until = None if self._late < self._deadlines else self.reason, 0.0
 
     def as_json(self) -> dict[str, str]:
         ends = datetime.fromtimestamp(time.time() + self.until - time.monotonic(), UTC)
@@ -158,6 +168,7 @@ class Copy:
     def __init__(self, body: bytes, command: str, unseen: str | None, missed: Callable[[Copy, str], None],
                  first: str | None = None, sampled: bool = False) -> None:
         self.id, self.first, self.sampled = secrets.token_hex(8), first, sampled
+        self.vocabulary: bytes = b""
         self.body, self.command, self.unseen, self._missed = body, command, unseen, missed
         self.canary = read_door.is_canary(body)
         self.ended = asyncio.Event()
@@ -178,7 +189,10 @@ class Copy:
             value += " anew"
         elif self.first is not None or self.sampled:
             value += " again"
-        return [] if self.unseen is not None else [(read_door.SHADOW_HEADER, value.encode("ascii"))]
+        if self.unseen is not None:
+            return []
+        return [(read_door.SHADOW_HEADER, value.encode("ascii")),
+                *([(read_door.VOCABULARY_HEADER, self.vocabulary)] if self.vocabulary else ())]
 
     def begin(self) -> None:
         """The worker is asked now."""
@@ -294,7 +308,7 @@ class DoorUpstream:
         asked for a hook's saved level alone, which it never answers.
         """
         started, command = time.monotonic(), self.routes.command(scope, body)
-        rest, reason = self._rests[command], RESTING
+        rest, reason, late = self._rests[command], RESTING, False
         if read_door.asks_level_alone(command, headers, body):
             reason = read_door.LEVEL_ALONE
         elif rest.lets_in():
@@ -306,11 +320,15 @@ class DoorUpstream:
                 reason, reply = await self._ask(command, httpx.Request(
                     scope["method"], self._client.base_url.copy_with(raw_path=target), headers=[*headers, *asked], content=body))
             finally:
-                rest.ended(reason)
-                if sample is not None and (reply is None or reply.kept != sample.id.encode("ascii")):
-                    if reply is not None:
-                        self._missed(sample, "memory" if reply.kept == b"memory" else "door_not_ready")
-                    sample, self._sampling = None, False
+                late = rest.ended(reason)
+                if sample is not None:
+                    kept, _, basis = (reply.kept if reply is not None else b"").partition(b" ")
+                    if kept == sample.id.encode("ascii"):
+                        sample.vocabulary = basis
+                    else:
+                        if reply is not None:
+                            self._missed(sample, "memory" if kept == b"memory" else "door_not_ready")
+                        sample, self._sampling = None, False
             if reply is not None:
                 self._served += 1
                 # nosemgrep: ep-lexical-intent -- a tag that the door sets itself, no text of a person
@@ -319,7 +337,13 @@ class DoorUpstream:
                 return replace(reply, sample=sample)
         self._passes[reason] += 1
         header = read_door.pass_header(reason, (time.monotonic() - started) * 1000)
-        return header, Copy(body, command, reason, self._count_handed_back)
+
+        def missed(copy: Copy, reason: str) -> None:
+            if late and copy.status in read_door.NOT_LET_IN:
+                rest.not_let_in()
+            self._count_handed_back(copy, reason)
+
+        return header, Copy(body, command, reason, missed)
 
     async def _ask(self, command: str, request: httpx.Request) -> tuple[None, DoorReply] | tuple[str, None]:
         """The door's reply within its budget, or why there is none. The door learns when this stops waiting.
@@ -484,6 +508,7 @@ class DoorUpstream:
         async def once_more() -> Copy:
             async with self._repeating:
                 repeat = Copy(copy.body, copy.command, None, self._missed, first=copy.id, sampled=copy.sampled)
+                repeat.vocabulary = copy.vocabulary
                 await with_the_worker(repeat)
                 return repeat
 
@@ -522,6 +547,8 @@ class DoorUpstream:
                 response = await sending
             outcome = b"".join(value for name, value in response.headers.raw if name.lower() == read_door.OUTCOME_HEADER)
             reason = None if outcome == read_door.SERVED else read_door.pass_reason(outcome) or "door_protocol"
+            if reason == read_door.AGAIN:
+                copy.vocabulary = _said(response, read_door.SAMPLE_HEADER)
             unkept = response.status_code != 200 or reason == "door_protocol"
         except TimeoutError:
             reason, unkept = "door_silent", True
@@ -535,7 +562,8 @@ class DoorUpstream:
             self._missed(copy, reason)
         elif copy.sampled and copy.first is None:
             self._samples["kept"] += 1
-        self._shadow_ended(copy.command, reason)
+        if reason not in _DEADLINE_REASONS or copy.status not in read_door.NOT_LET_IN:
+            self._shadow_ended(copy.command, reason)
         return reason
 
     def _shadow_ended(self, command: str, reason: str | None) -> None:

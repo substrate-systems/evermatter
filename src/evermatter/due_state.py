@@ -4734,7 +4734,7 @@ def _served_rows(
     ):
         with call_spans.span("recall.due_state.verdicts", {"paths": len(hit["asked"])}):
             try:
-                keep = egress_module.stored_row_filter(
+                keep = egress_module.due_list_filter(
                     Path(vault_root), principal=who, purpose=purpose
                 )
             except Exception:  # noqa: BLE001
@@ -5251,7 +5251,7 @@ def _served_entries_uncached(
         writer = bound_writer(vault_root)
         keep = (role_state.keep if role_state is not None else
                 writer._operation.allows_file if writer is not None else
-                egress_module.stored_row_filter(
+                egress_module.due_list_filter(
                     Path(vault_root), principal=principal, purpose=purpose
                 ))
     except Exception:  # noqa: BLE001
@@ -5833,7 +5833,7 @@ def block_for_write(
     parse, four page-local predicates, one small JSON replace. It never recomputes.
 
     The serve runs inside its OWN disclosure boundary. Counting is an egress
-    decision per page, and on a governed vault `release_walk_filter` records one
+    decision per page, and for a restricted reader `due_list_filter` records one
     outcome per due item — joining the mutation's collector would hand the caller
     a governance receipt for a write listing N pages the write never touched.
     Those decisions are real and are collected; they just belong to this advisory
