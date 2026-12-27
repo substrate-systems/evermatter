@@ -18,7 +18,7 @@ When the session context exceeds the client's cap, the hook SHALL give up its pa
 
 ### Requirement: The kept token names no standing block that the hook showed in part
 
-Before the hook saves a packet's token, it SHALL take out the field of the stance, the domain profiles or the domain registers when the packet held lines of it that the hook did not show. A profile SHALL count as shown when `--session-profile` printed all its lines of the packet at this start. The other fields SHALL stay. When it cannot take a field out, it SHALL keep the previous token. The map keeps its own rule. When a skill's name was cut, the hook SHALL keep the previous token. The hook's record of a held stance SHALL follow this rule.
+Before the hook saves a packet's token, it SHALL take out the field of the stance, the profiles or the registers when the packet held lines of it that the hook did not show. A profile SHALL count as shown when `--session-profile` printed all its lines at this start. When it cannot take a field out, or cut a skill's name, it SHALL keep the previous token. The map keeps its own rule. The hook's record of a held stance SHALL follow this rule.
 
 #### Scenario: A stance shown in part is sent again
 
