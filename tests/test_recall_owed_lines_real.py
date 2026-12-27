@@ -161,19 +161,20 @@ def test_a_reference_stands_alone_only_where_the_caller_opens_that_page_by_it(ki
 
 
 def test_one_look_up_answers_for_all_leads_and_a_reply_that_fits_makes_none(recall, monkeypatch) -> None:
-    asked: list[int] = []
+    asked: list[tuple[int, int]] = []
     find = recall_fit.refs_that_open
 
     def counted(root: Path, packet: dict[str, Any], purpose: str | None) -> frozenset[str]:
         found = find(root, packet, purpose)
-        asked.append(len(found))
+        asked.append((len(found), sum("read_ref" in lead for lead in packet["task_context"]["candidates"])))
         return found
 
     monkeypatch.setattr(recall_fit, "refs_that_open", counted)
     recall(TURN, 8000)
     assert not asked
     recall(TURN, 2500)
-    assert len(asked) == 1 and asked[0] >= 6
+    (opened, leads), = asked
+    assert opened == leads > 1
 
 
 def test_the_delivery_row_lists_the_page_of_each_lead_and_the_line_of_each_wish(kitchen: Path, recall) -> None:

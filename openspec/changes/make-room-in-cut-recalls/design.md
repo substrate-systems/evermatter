@@ -48,7 +48,7 @@ Each form of the notices leaves a different room, so each can give a different r
 
 - a shorter form steps in for a wish and for every other owed line. It costs only what the cut gives up earlier than the part that it brings back;
 - where one form has room for the only lead and another for a rule, the lead decides, as in the shortest status. So a larger reply never loses the first lead that a smaller one holds, except to a row found by its name;
-- a row found by its name (`find-rows-by-their-name`) is the best proved find. Its collection and the call that reads it decide before the first lead, and the row itself before a wish;
+- a row found by its name is the best proved find. `find-rows-by-their-name` keeps its collection and the call that reads it, and these decide before the first lead. This change places the rows themselves, which decide before a wish;
 - the owed profile entries, the third lead and the later stance lines count too. Without them, two replies with the same leads and wishes would be equal, and the one with more room can hold the rows of a full day in the place of a profile;
 - the form without titles steps in for each of these too. The count, the way to the review and the sentence on unconfirmed saves stay in every form, and "for a find without room, titles yield" holds as before.
 
@@ -79,7 +79,7 @@ The comparison reads each notice back into facts. The short sentence gets a read
 | "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. The short sentence on old failures is an exception to the words on how to clear saves: it names the review alone, and the review gives them. |
 | "A failure stops being announced a week after it failed" (`land-every-valid-save`) | Modified: the short sentence says "in 7 days" for "in the last 7 days". What it counts stays. |
 | "A reply with leads holds the first one before the owner's approaches" (`keep-owed-lines-longer-than-later-leads`) | Modified: the first lead can give way to a row found by its name, also in a larger reply. `find-rows-by-their-name` keeps the collection and the call of that row before any lead that shares only words with the turn. |
-| "Every owner reply carries a save notice" (`land-every-valid-save`) | Untouched. The short sentence is the notice, with the notice's own count. Its scenario "Failed rows from an earlier release count" gives the words "3 saves failed; see review." for each reply: except a cut recall's short sentence, which gives the same number in other words. |
+| "Every owner reply carries a save notice" (`land-every-valid-save`) | Modified: its scenario "Failed rows from an earlier release count" gives the words "3 saves failed; see review." for each reply, and now excepts a cut recall's short sentence, which gives the same number in other words. The short sentence is the notice, with the notice's own count. |
 | "Two states limit the window" (`settle-saves-…`) | Modified: the route may stand in the sentence. The block keeps the number and the coverage mark that it demands. Where that number would have to stand in the sentence, the whole block stays. |
 | "The day's items shorten for an owed line" (`keep-owed-lines-longer-than-later-leads`) | Modified: the key `durable` does not count in its comparison. |
 | "Other owner logins see only a count of failed saves" (`unify-durable-write-receipts`) | Modified: beside the short sentence the number stands without the next step. |

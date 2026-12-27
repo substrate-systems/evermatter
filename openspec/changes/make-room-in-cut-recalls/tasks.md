@@ -20,6 +20,7 @@
 
 - [x] 3.1 `src/evermatter/recall_fit.py`: make the key a step after the owed profile entries, and keep it out of the comparison that decides on the dates of the day. The shortest form is built without it and gets it back when the step is undone, with the keys in the order of the whole block. Verify 2.1 to 2.5.
 - [x] 3.2 Measure on the recorded look-ups with the agenda put in, for ordinary and for long rows, against today. Limits at the default size: the key in at least 85 of 100 replies in each group, and no wish, rule, first lead or second lead lost. At every other size: no such loss, and no reply that becomes a refusal. Record how many replies lose the third lead, a later stance line, an owed profile entry or the dates of the day.
+- [ ] 3.3 The entries of `records` with a row found by its name, in "The complete order". `recall_fit.py`: these entries go after 28, one collection at a time from the end; the first one's collection and call go last. Repeat 3.2 on look-ups that name a row and record the wishes lost.
 
 ## 4. The notices: tests first
 
@@ -39,8 +40,10 @@
 
 Later work: the gate of 5.3 is missed on the day full of plans, and with a stance of full length on both days, because some replies have less to spare than the notices keep free: for a signed login the withheld block alone, for a caller without a last check the sentence with every number of the block. No look-up with ordinary rows held fewer wishes than beside today's notices when the rules in force still came before the first lead. The same count for the present order and for long rows is open.
 
+Later work: the choice between the notices does not compare the form of the status before the counts of blocks (`_lacks` in `recall_fit.py`). So the whole notices can push the agenda down to its counts, where a shorter form would keep today's items. The code before this change does this too.
+
 ## 6. Delivery
 
 - [ ] 6.1 Add the user note. Regenerate the derived artifacts.
 - [ ] 6.2 Run the tests of the changed modules, the strict OpenSpec gate and the privacy gate. Get a blind review from a session that did not write the change.
-- [ ] 6.3 Archive after `land-every-valid-save`, `settle-saves-in-the-sending-conversation`, `unify-durable-write-receipts`, `keep-owed-lines-longer-than-later-leads` and `keep-an-idea-said-in-passing`, because this change modifies requirements that they hold, and after `find-rows-by-their-name`, whose row found by its name two of these requirements name. Refresh every restated block from the canonical spec before that, and unite the two texts of "Every reply says what may be saved unasked". Run the strict gate before and after the archive.
+- [ ] 6.3 Archive after `land-every-valid-save`, `settle-saves-in-the-sending-conversation`, `unify-durable-write-receipts`, `keep-owed-lines-longer-than-later-leads` and `keep-an-idea-said-in-passing`, because this change modifies requirements that they hold, and after `find-rows-by-their-name`, whose row found by its name three of these requirements name. Refresh every restated block from the canonical spec before that, and unite the two texts of "Every reply says what may be saved unasked". Run the strict gate before and after the archive.
