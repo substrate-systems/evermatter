@@ -7567,8 +7567,9 @@ def op_get_video_frames(
     Returns:
         A metadata block {path, duration_sec, start_sec, end_sec,
         frame_count, frames: [{index, timestamp_sec}], candidates,
-        dedup_dropped, max_frames_effective, max_side_effective, and
-        not_shown when the call's byte limit left frames out} followed by
+        dedup_dropped, max_frames_effective, max_side_effective,
+        not_shown when the call's byte limit left frames out, and for a
+        window `spoken`, the words said in it, or why there are none} followed by
         one JPEG image content block per frame in `frames[].index` order.
 
     Errors:
@@ -7641,6 +7642,10 @@ def _video_frames_result(
         "max_frames_effective": result.max_frames_effective,
         "max_side_effective": result.max_side_effective or "original",
     }
+    if (start_sec is not None or end_sec is not None) and not cloud_cell_module.cloud_mode_enabled():
+        from . import video_speech
+
+        meta.update(video_speech.in_window(vault_root, result.path, start_sec, end_sec))
     if result.requested_sec is not None:
         # `timestamp_sec` is the frame's own time; this is the time asked for.
         meta["requested_sec"] = result.requested_sec
