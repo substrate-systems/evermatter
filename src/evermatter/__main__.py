@@ -3391,6 +3391,7 @@ def _store_mode_main(argv: list[str]) -> int:
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
     from .held_fs import HeldFsError
+    from .vault_store import default_migration
     from .vault_store import migrate as store_migrate
     from .vault_store import mode as store_mode
     from .vault_store import release as store_release
@@ -3403,7 +3404,7 @@ def _store_mode_main(argv: list[str]) -> int:
                 result = store_mode.status(root)
             elif args.command == "migrate":
                 result = (
-                    store_migrate.apply_route(root, why=args.why, aliases_from=args.aliases_from)
+                    default_migration.migrate_for_owner(root, why=args.why, aliases_from=args.aliases_from)
                     if applying else store_migrate.dry_run(root)
                 )
             elif args.command == "release":
@@ -4293,6 +4294,10 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
+    if (reason := report.get("store_mode_reason")) is not None:
+        print("  This vault is in "
+              + ("store mode and ready to use. The move reported: " if report["store_mode"]
+                 else "file mode and ready to use. It is not in store mode because: ") + reason)
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
@@ -5694,10 +5699,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
+                # The upgrade shows this text and nothing else, so it carries the remedy, as the plan's refusal does.
+                refusal = " ".join(filter(None, (
+                    str(error) or type(error).__name__, getattr(error, "remediation", None))))
                 if args.json:
-                    print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                    print(json.dumps({"success": False, "error": {"message": refusal}}))
                 else:
-                    print(f"Error: {error}", file=sys.stderr)
+                    print(f"Error: {refusal}", file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:
