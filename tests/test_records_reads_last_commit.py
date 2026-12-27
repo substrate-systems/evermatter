@@ -160,6 +160,126 @@ def test_authority_that_changes_twice_during_a_read_answers_query_release_change
     assert refused.value.details["status"] == "retryable"
 
 
+def lapse_the_grant(manager, monkeypatch, answer=None):
+    """The coordinator granted a renewal whose reply was lost. From here on the service's own threads do not renew, so
+    no schedule ends this state by chance. ``answer`` replaces the coordinator's. Returns the renewals of this test."""
+    background, renew, renewals = set(threading.enumerate()) - {threading.current_thread()}, manager.client.renew, []
+    renew_store = manager._renew_collection_store
+
+    def renewing(*args, **kwargs):
+        renewals.append(threading.current_thread())
+        return (answer or renew)(*args, **kwargs)
+
+    monkeypatch.setattr(manager.client, "renew", renewing)
+    monkeypatch.setattr(manager, "_renew_collection_store", lambda *args, **kwargs: (
+        None if threading.current_thread() in background else renew_store(*args, **kwargs)))
+    with manager._lock:
+        manager._note_renewal_failed(TimeoutError("timed out"))
+    return renewals
+
+
+def lost_reply(*_args, **_kwargs):
+    raise writer_lease._coordinator_unavailable_error(TimeoutError("timed out"))
+
+
+@pytest.mark.parametrize("read", [
+    QUERY,
+    dict(action="inspect", collection=CID),
+    dict(action="find_title", collection=CID, title="Canonical"),
+], ids=["query", "inspect", "find_title"])
+def test_a_read_answers_after_a_renewal_whose_reply_was_lost(service, monkeypatch, read):
+    """Defect: the service held the lease, but refused every read of a collection until its next scheduled renewal."""
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as outage:
+        token, renewals = manager._fencing_token, lapse_the_grant(manager, outage)
+        call(root, "record_memory", **read)
+        assert (len(renewals), manager._fencing_token) == (1, token), "the read renewed the lease that it held"
+        call(root, "record_memory", **read)
+        assert len(renewals) == 1, "a read under a fresh grant does not renew"
+
+
+def test_reads_add_one_attempt_to_an_outage_and_stay_retryable(service, monkeypatch):
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as outage:
+        renewals = lapse_the_grant(manager, outage, answer=lost_reply)
+
+        def refused(_n):
+            with pytest.raises(OpError) as error:
+                call(root, "record_memory", **QUERY)
+            return error.value.code, error.value.details["status"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert set(pool.map(refused, range(4))) == {("QUERY_RELEASE_CHANGED", "retryable")}
+    assert len(renewals) == 1
+
+
+def test_a_reads_spent_attempt_is_given_back_by_the_next_renewal_and_by_a_grant(service, monkeypatch):
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as outage:
+        token, renew = manager._fencing_token, manager.client.renew
+        answers = [lost_reply, lost_reply, renew, renew]
+        renewals = lapse_the_grant(manager, outage, answer=lambda *args, **kwargs: answers.pop(0)(*args, **kwargs))
+        for _ in range(2):
+            with pytest.raises(OpError):
+                call(root, "record_memory", **QUERY)
+        assert len(renewals) == 1, "the second read makes no attempt"
+
+        with pytest.raises(OpError):
+            manager._renew_collection_store(token)  # as the schedule does; its reply is lost too
+        assert call(root, "record_memory", **QUERY)["rows"], "a renewal of the service gives the attempt back"
+        assert len(renewals) == 3
+
+        with manager._lock:
+            manager._note_renewal_failed(TimeoutError("timed out"))
+        assert call(root, "record_memory", **QUERY)["rows"], "so does a grant"
+        assert len(renewals) == 4 and manager._fencing_token == token
+
+
+def test_a_read_whose_renewal_is_rejected_leaves_the_lease(service, monkeypatch):
+    """Another holder took the lease: the read's renewal must end this one, never answer under it."""
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as moved:
+        moved.setattr(manager, "_mutation_timeout_seconds", 1)
+        token = manager._fencing_token
+        lapse_the_grant(manager, moved, answer=lambda *_args, **_kwargs: SimpleNamespace(
+            granted=False, holder="another-replica", fencing_token=token + 1, expires_at=None,
+            collection_store_head=None))
+        with pytest.raises(OpError) as fenced:
+            manager.renew_lapsed_grant(token, lambda lock: lock)
+        assert fenced.value.code == "WRITER_FENCED"
+        assert manager._fencing_token is None
+        with manager._lock:
+            manager._fencing_token = token  # the coordinator never moved it, so the service can close
+
+
+def test_a_second_try_under_a_fresh_grant_waits_for_no_renewal(service, monkeypatch):
+    """A changed source also gives a read its second try. A create or an import can hold ``_report_lock`` for long."""
+    root, manager = service.root, service.manager
+    fresh, reads = manager._grant_fresh, []
+
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as changing:
+        manager._renew_collection_store(manager._fencing_token)
+        changing.setattr(manager, "renew_lapsed_grant", lambda *args, real=manager.renew_lapsed_grant: (
+            reads.append(fresh()), changing.setattr(manager, "_grant_fresh", fresh), real(*args)))
+        changing.setattr(manager, "_grant_fresh", lambda: False)
+        with ThreadPoolExecutor(max_workers=1) as pool, manager._report_lock:
+            assert pool.submit(call, root, "record_memory", **QUERY).result(timeout=20)["rows"]
+    assert reads == [True]
+
+
+def test_a_read_leaves_at_its_deadline_while_a_renewal_runs(service, monkeypatch):
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as bounds:
+        lapse_the_grant(manager, bounds)
+        bounds.setattr(manager, "_mutation_timeout_seconds", 0.25)
+        with ThreadPoolExecutor(max_workers=1) as pool, manager._report_lock:
+            answer = pool.submit(call, root, "record_memory", **QUERY)
+            with pytest.raises(OpError) as refused:
+                answer.result(timeout=10)
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert runtime._LEASE_LOCK_BUSY in refused.value.message
+
+
 def test_a_move_of_the_lease_that_outlasts_the_deadline_answers_busy_naming_the_move(service, monkeypatch):
     root, manager = service.root, service.manager
     with monkeypatch.context() as moving:
