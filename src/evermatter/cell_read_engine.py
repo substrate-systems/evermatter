@@ -59,7 +59,7 @@ class CellEngine(read_engine_supervisor.ReadEngineSupervisor):
             raise
 
     def _answered(self, found: dict[str, Any]) -> None:
-        self.answering = found.get("pid") == self.pid
+        self.answering, self.refused = found.get("pid") == self.pid, None
 
     def ready(self) -> bool:
         return self.state == "healthy" and self.answering and self.pid is not None
@@ -111,12 +111,18 @@ def lifespan(inner, vault_root: Path):
 
     @asynccontextmanager
     async def serving(server):
-        global _running
+        global _running, _not_started
         from . import writer_lease
 
         async with inner(server) as state:
             # TMPDIR points at the volume in a cell. Keep the socket and the gate off the volume.
-            with tempfile.TemporaryDirectory(prefix="reads-", dir="/tmp") as directory:
+            try:
+                private = tempfile.TemporaryDirectory(prefix="reads-", dir="/tmp")
+            except OSError:  # Python answers every read without it.
+                _not_started = "no_directory"
+                yield state
+                return
+            with private as directory:
                 path = Path(directory) / read_engine_client.SOCKET_NAME
                 engine = CellEngine(path, binary=lambda: binary if os.access(binary, os.X_OK) else None,
                                     memory_bytes=MEMORY_BYTES, probe_seconds=0.5)

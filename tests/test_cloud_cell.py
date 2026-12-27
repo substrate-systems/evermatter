@@ -12,6 +12,7 @@ import asyncio
 import os
 import signal
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -66,6 +67,27 @@ def test_a_cell_says_what_its_read_engine_settings_do(monkeypatch, tmp_path) -> 
     assert cell_read_engine.status()["reason"] == "no_store"
 
 
+def test_a_cell_without_room_for_the_engine_s_directory_still_serves(monkeypatch, tmp_path) -> None:
+    """Catches a worker that does not start because an optional part of it has no place for its socket."""
+    from evermatter import cell_read_engine
+
+    def full(**_options):
+        raise OSError(28, "No space left on device")
+
+    @asynccontextmanager
+    async def inner(_server):
+        yield "served"
+
+    async def run() -> str:
+        async with cell_read_engine.lifespan(inner, tmp_path)(None) as state:
+            assert cell_read_engine.status()["reason"] == "no_directory"
+            return state
+
+    monkeypatch.setattr(cell_read_engine, "_why_not", lambda *_: None)
+    monkeypatch.setattr(cell_read_engine.tempfile, "TemporaryDirectory", full)
+    assert asyncio.run(run()) == "served"
+
+
 def test_the_engine_of_another_release_is_named_as_the_reason(monkeypatch, tmp_path) -> None:
     from evermatter import cell_read_engine, read_engine_client
 
@@ -79,6 +101,8 @@ def test_the_engine_of_another_release_is_named_as_the_reason(monkeypatch, tmp_p
         engine._probe()  # noqa: SLF001
     said = cell_read_engine.status()
     assert (said["attached"], said["reason"]) == (False, "engine_version")
+    engine._answered({"pid": None})  # noqa: SLF001
+    assert cell_read_engine.status()["reason"] != "engine_version", "an engine that answers is no longer of another release"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="no engine there")
