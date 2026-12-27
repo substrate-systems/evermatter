@@ -242,7 +242,7 @@ _LENGTH_ONLY_ARG_NAMES = frozenset({"conversation", "people"})
 #: The tools whose text arguments are recorded by length only, whatever they are called: a short question about a video
 #: can be confirmed by guessing. Other tools have arguments of the same names, and their rows keep the hash.
 _LENGTH_ONLY_TOOL_ARGS = {  # nosemgrep: ep-word-dict -- argument names that the tool schemas fix, not vocabulary.
-    "search_public_transcripts": frozenset({"topic", "maker", "link", "at"}),
+    "search_public_transcripts": frozenset({"topic", "maker", "link", "at", "platform"}),
     "read_public_page": frozenset({"looking_for", "options", "words"}),
 }
 

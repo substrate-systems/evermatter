@@ -656,7 +656,7 @@ class _Call:
         if not newest:
             notes.append("the list of the maker's recent uploads " + ("is empty" if "uploads" in listings else "failed"))
         elif not hits:
-            notes.append("so these are the maker's recent uploads, not hits for the topic")
+            notes.append(_ONLY_UPLOADS)
         return chosen[:limit], channel, notes
 
     # ----- captions
@@ -917,6 +917,9 @@ def _named(row: link_providers.ProviderRow, item: str, value: Kept) -> dict[str,
             "date": value.published or "unknown", "link": _link(row, item)}
 
 
+#: The search inside a channel gave no video, so nothing links the videos of the reply to the topic but the maker.
+_ONLY_UPLOADS = "The search in this channel gave no video, so these are the maker's recent uploads and not hits for the topic."
+
 #: In every reply to a search: an agent that began here has not seen what the person holds, and this call cannot say it.
 _MEMORY_TOO = ("This searched a public site only. Unless you did so for this question, call search_memory with the maker and "
                "the topic before you answer: the person may have saved a recording that answers it.")
@@ -945,6 +948,9 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
             "user_summary": f"Found {len(videos)} videos. This call read and saved none, and it cost nothing.{_saved_note(saved.values())}",
             "videos": [{**video.shown(row), **saved[video.id]} for video in videos],
             "next_step": "call again without read=false for what they say"}
+    if _ONLY_UPLOADS in notes:
+        notes.remove(_ONLY_UPLOADS)
+        found["user_summary"] += f" {_ONLY_UPLOADS}"
     if notes:
         found["note"] = "; ".join(notes)
     # What to do next stands before the long part of the reply.
