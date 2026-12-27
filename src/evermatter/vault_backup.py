@@ -871,10 +871,11 @@ def _snapshots(restic: _Restic, *, own: bool, wanted: str = "latest") -> list[di
     """The snapshots to choose from: with `own`, this vault's on this machine, otherwise all of this service's.
 
     A snapshot of a backup without originals names every file it holds, so a listing never asks for all
-    snapshots: it asks for the newest of each machine and vault, and an older one by its ID.
+    snapshots: it asks for the newest of each machine and vault, and an older one by its ID. restic 0.20 refuses
+    an ID beside a filter, so the ID goes alone and the tag of this service is checked in the answer.
     """
     filters = restic.own if own else ["--tag", TAG]
-    query = ["--group-by", "host,tags", "--latest", "1", *filters] if wanted == "latest" else [*filters, wanted]
+    query = ["--group-by", "host,tags", "--latest", "1", *filters] if wanted == "latest" else [wanted]
     try:
         done = restic.run(["snapshots", "--json", *query], kind="query", retries=_IDEMPOTENT_RETRIES)
     except BackupError as error:
@@ -887,8 +888,9 @@ def _snapshots(restic: _Restic, *, own: bool, wanted: str = "latest") -> list[di
         raise BackupError("restic_unusable", "snapshots") from None
     found = [snap for item in listed if isinstance(item, dict)
              for snap in (item["snapshots"] if isinstance(item.get("snapshots"), list) else [item])]
-    return [snap for snap in found if isinstance(snap, dict) and isinstance(snap.get("id"), str)
-            and isinstance(snap.get("paths"), list)]
+    found = [snap for snap in found if isinstance(snap, dict) and isinstance(snap.get("id"), str)
+             and isinstance(snap.get("paths"), list)]
+    return found if wanted == "latest" else [snap for snap in found if TAG in (snap.get("tags") or [])]
 
 
 def _instant(text: str) -> float:
