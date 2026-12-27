@@ -1,5 +1,6 @@
 //! The socket server: one thread per client connection, one frame at a time on each.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::io::AsRawFd;
@@ -9,18 +10,30 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::ask::{self, Asked, Asks, Client};
+use crate::browse;
+use crate::connect;
+use crate::curation;
+use crate::dataset;
+use crate::drift;
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::listing::KEPT;
+use crate::progress;
+use crate::lists;
+use crate::map;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::recall;
 use crate::records;
 use crate::resident::Resident;
+use crate::review;
+use crate::review_state::approvals;
+use crate::save::{Saves, CONFIRM};
 use crate::search;
 use crate::store::{Store, Window};
+use crate::suggest;
 
 /// The engine stops its own work this long before the client's budget runs out, so its reply arrives in time.
 pub const REPLY_GRACE_MS: u64 = 500;
@@ -38,6 +51,7 @@ struct Counters {
 
 pub struct Engine {
     store: Arc<Store>,
+    saves: Saves,
     resident: Arc<Resident>,
     counters: Mutex<Counters>,
     connections: AtomicUsize,
@@ -50,6 +64,7 @@ impl Engine {
         Arc::new(Engine {
             resident: Resident::new(store.clone(), memory_grant_bytes),
             store,
+            saves: Saves::default(),
             counters: Mutex::new(Counters::default()),
             connections: AtomicUsize::new(0),
             memory_grant_bytes,
@@ -83,6 +98,7 @@ impl Engine {
 
     fn connection(&self, line: &Line) {
         let mut greeted = false;
+        let session = self.saves.session();
         loop {
             let body = match line.next(MAX_REQUEST_BYTES, None) {
                 Ok(Next::Frame(body)) => body,
@@ -107,8 +123,8 @@ impl Engine {
                 let _ = line.send(&json_bytes(&self.refuse(id, Reason::HandshakeRequired)));
                 return;
             }
-            if op == ask::ANSWER {
-                // It came after its question's time. The request has had its reply.
+            if op == ask::ANSWER || op == CONFIRM {
+                // It came after its question's time. The request or the save has had its reply.
                 continue;
             }
             let (answer, keep) = match op.as_str() {
@@ -122,6 +138,16 @@ impl Engine {
                     Some(epoch) => (json_bytes(&self.control(id, &op, epoch)), true),
                     None => (json_bytes(&self.refuse(id, Reason::BadFrame)), false),
                 },
+                "grant" => (json_bytes(&session.grant(id, frame)), true),
+                "save" => {
+                    let whole = Cell::new(true);
+                    let reply = session.save(id, frame, &self.store, received, &|question, until| {
+                        let answer = confirmed(line, question, until);
+                        whole.set(answer.is_ok());
+                        answer.ok().flatten()
+                    });
+                    (json_bytes(&reply), whole.get())
+                }
                 // A reply goes straight to bytes: its `reply` keeps the field order the engine rendered.
                 _ => match Request::parse(frame) {
                     Ok(request) => (json_bytes(&self.handle(request, received, line)), true),
@@ -187,15 +213,18 @@ impl Engine {
             "resident": self.resident.report(),
             "listing": KEPT.state(),
             "connections": self.connections.load(Ordering::Acquire),
+            "saves": self.saves.status(),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
             "asks": counters.asks.report(),
             "memory_grant_bytes": self.memory_grant_bytes,
         })
     }
 
-    /// `close` returns only after every window ended and every connection closed: the ack is the proof.
+    /// `close` returns only after the save lease and every window ended and every connection closed: the ack is the
+    /// proof.
     fn control(&self, id: Option<String>, op: &str, epoch: i64) -> Value {
         if op == "close" {
+            self.saves.close();
             self.store.close();
         } else {
             self.store.reopen(epoch);
@@ -240,7 +269,7 @@ impl Engine {
         // The window drops here, before the reply is written.
         match self.store.begin(&request.store, deadline, Some(line.fd())) {
             Ok(mut window) => {
-                let revision = window.revision;
+                let revision = window.commit_seq;
                 run(request, &admitted, &mut window, &self.resident, client).unwrap_or_else(|reason| refused(reason, revision))
             }
             Err(reason) => refused(reason, None),
@@ -250,20 +279,50 @@ impl Engine {
 
 /// An operation whose decisions before any store work are taken.
 enum Admitted {
+    Browse(Box<browse::Admitted>),
+    Map(Box<map::Admitted>),
+    Connect(Box<connect::Admitted>),
+    Drift(Box<drift::Admitted>),
+    Lists(Box<lists::Admitted>),
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
+    Reviews(Box<approvals::Admitted>),
     Search(search::Admitted),
     Recall(recall::Admitted),
+    Progress(Box<progress::Admitted>),
+    Dataset(Box<dataset::Admitted>),
+    Suggest(Box<suggest::Admitted>),
+    Address(Box<crate::address::Admitted>),
+    Review(review::Admitted),
+    Audit(Box<crate::audit::Admitted>),
+    Curation(Box<curation::Admitted>),
+    RegistryReads(Box<crate::registry_reads::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
 /// shape the port renders, refuses here.
 fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     match request.op {
+        Op::Browse => browse::admit(request).map(|admitted| Admitted::Browse(Box::new(admitted))),
+        Op::Map => map::admit(request).map(|admitted| Admitted::Map(Box::new(admitted))),
+        Op::Connect => connect::admit(request, deadline).map(|admitted| Admitted::Connect(Box::new(admitted))),
+        Op::Drift => drift::admit(request).map(|admitted| Admitted::Drift(Box::new(admitted))),
+        Op::Lists => lists::admit(request).map(|admitted| Admitted::Lists(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
+        Op::Reviews => approvals::admit(request, deadline).map(|admitted| Admitted::Reviews(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
         Op::Recall => recall::admit(request).map(Admitted::Recall),
+        Op::Progress => progress::admit(request).map(|admitted| Admitted::Progress(Box::new(admitted))),
+        Op::Dataset => dataset::admit(request).map(|admitted| Admitted::Dataset(Box::new(admitted))),
+        Op::Suggest => suggest::admit(request).map(|admitted| Admitted::Suggest(Box::new(admitted))),
+        Op::Address => crate::address::admit(request).map(|admitted| Admitted::Address(Box::new(admitted))),
+        Op::Review => review::admit(request, resident).map(Admitted::Review),
+        Op::Audit => crate::audit::admit(request).map(|admitted| Admitted::Audit(Box::new(admitted))),
+        Op::Curation => curation::admit(request).map(|admitted| Admitted::Curation(Box::new(admitted))),
+        Op::RegistryReads => {
+            crate::registry_reads::admit(request).map(|admitted| Admitted::RegistryReads(Box::new(admitted)))
+        }
     }
 }
 
@@ -277,10 +336,35 @@ fn run(
 ) -> Result<Reply, Reason> {
     window.check()?;
     match admitted {
+        Admitted::Browse(admitted) => browse::serve(request, admitted, window),
+        Admitted::Map(admitted) => map::serve(request, admitted, window),
+        Admitted::Connect(admitted) => connect::serve(request, admitted, window),
+        Admitted::Drift(admitted) => drift::serve(request, admitted, window),
+        Admitted::Lists(admitted) => lists::serve(request, admitted, window),
         Admitted::Read(admitted) => read::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
+        Admitted::Reviews(admitted) => approvals::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
         Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),
+        Admitted::Progress(admitted) => progress::serve(request, admitted, window),
+        Admitted::Dataset(admitted) => dataset::serve(request, admitted, window),
+        Admitted::Suggest(admitted) => suggest::serve(request, admitted, window, resident),
+        Admitted::Address(admitted) => crate::address::serve(request, admitted, window),
+        Admitted::Review(admitted) => review::serve(request, admitted, window, resident),
+        Admitted::Audit(admitted) => crate::audit::serve(request, admitted, window, resident),
+        Admitted::Curation(admitted) => curation::serve(request, admitted, window),
+        Admitted::RegistryReads(admitted) => crate::registry_reads::serve(request, admitted, window),
+    }
+}
+
+/// Ask the worker to confirm a save that is inside its transaction. None when no answer comes until `until`. After an
+/// error the connection is of no more use.
+fn confirmed(line: &Line, question: &Value, until: Instant) -> Result<Option<Map<String, Value>>, FrameError> {
+    line.send(&json_bytes(question)).map_err(FrameError::Io)?;
+    match line.next(MAX_REQUEST_BYTES, Some(until))? {
+        Next::Frame(body) => decode_object(&body).map(Some),
+        Next::Ended => Err(FrameError::Truncated),
+        Next::Late => Ok(None),
     }
 }
 
@@ -290,7 +374,7 @@ fn json_bytes(value: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(value).unwrap_or_else(|_| b"null".to_vec())
 }
 
-fn thread_cpu_ms() -> f64 {
+pub(crate) fn thread_cpu_ms() -> f64 {
     let mut spent = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,

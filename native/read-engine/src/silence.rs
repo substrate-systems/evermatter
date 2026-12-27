@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::{self, Identity, Reader, Sources};
-use crate::yaml::{self, Mode};
+use crate::yaml;
 
 /// A folder that changed this short a time ago can change again without a new time stamp, so its listing is not kept.
 const SETTLED: Duration = Duration::from_secs(2);
@@ -61,7 +61,7 @@ pub fn identities(receipts: &str, managed: &str) -> Result<Identities, Reason> {
 /// `uuid.UUID` reads its 32 characters as a number, so it takes a sign, a prefix, underscores and the digits of other
 /// scripts too. No code writes such a name, but a copy made by hand can have one, and the Source that it silences must
 /// not speak: the call goes to Python.
-fn identity(name: &str) -> Result<Option<String>, Reason> {
+pub(crate) fn identity(name: &str) -> Result<Option<String>, Reason> {
     let name = read::py_strip(name).replace("urn:", "").replace("uuid:", "");
     let digits = name.trim_matches(['{', '}']).replace('-', "").to_ascii_lowercase();
     if digits.chars().count() != 32 {
@@ -77,7 +77,7 @@ fn identity(name: &str) -> Result<Option<String>, Reason> {
 
 /// `raw_protection.marked` for one name, which can hold quoted characters (`%5F`). No letter outside ASCII folds to one
 /// of `prefix`.
-fn marked(name: &str, prefix: &str) -> bool {
+pub(crate) fn marked(name: &str, prefix: &str) -> bool {
     let (bytes, prefix) = (name.as_bytes(), prefix.as_bytes());
     let digit = |at: usize| (*bytes.get(at)? as char).to_digit(16);
     let (mut plain, mut at) = (Vec::with_capacity(bytes.len()), 0);
@@ -100,7 +100,7 @@ fn marked(name: &str, prefix: &str) -> bool {
 /// The replaced Sources of the vault that one request reads.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Silence {
-    identities: Identities,
+    pub(crate) identities: Identities,
     pages: BTreeSet<String>,
     /// The folders beside those pages that hold further parts and frames of the same original.
     folders: HashSet<String>,
@@ -145,7 +145,7 @@ impl Silence {
         if !self.identities.iter().any(|id| front.contains(id.as_str())) {
             return Ok(());
         }
-        let front = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+        let front = yaml::parse(front).map_err(|_| Reason::PageUnported)?;
         match read::identity(&front, keys)? {
             Identity::Valid(id) if self.identities.contains(&id) => Err(Reason::Replaced),
             _ => Ok(()),
@@ -182,9 +182,8 @@ mod tests {
     fn silent(page: &str) -> Silence {
         let sources = serde_json::from_value(serde_json::json!({
             "corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
-            "extracted": "## Extracted text", "window": 5, "passage": 3, "ends": [], "withheld": "", "ocr_text": "",
-            "video_hosts": [],
-            "readings": {"open": "", "close": "", "note": ""},
+            "extracted": "## Extracted text", "capture": "## Capture", "window": 5, "passage": 3, "ends": [], "withheld": "<!-- low -->",
+            "readings": {"open": "", "close": "", "note": ""}, "ocr_text": "ocr-v1:", "video_hosts": [],
         }));
         Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources.unwrap())
     }

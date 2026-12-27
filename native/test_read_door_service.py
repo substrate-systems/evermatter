@@ -96,8 +96,11 @@ def store_mode_service(root, engine, layout: str = "nested") -> Iterator[Service
             shutil.rmtree(found.runtime_dir, ignore_errors=True)
 
 
-#: When a records query was answered, which its REST reply states.
-CLOCK = re.compile(r'generated_at[\\": ]+[0-9T:.-]+Z')
+#: When a records query was answered, which its REST reply states, and when the map was drawn.
+CLOCK = re.compile("|".join([
+    r'(?:generated|observed)_at[\\": ]+[0-9T:.-]+(?:Z|\+00:00)',
+    # Only a list for review that a kept pass answers says this, and a start of the worker drops the pass.
+    r',\s*\\*"as_of\\*":\s*\\*"[0-9T:.-]+Z\\*",\s*\\*"refreshing\\*":\s*(?:true|false)']))
 
 
 @pytest.fixture(scope="module")
@@ -114,13 +117,18 @@ def created(service: Service, title: str, constraint: str) -> dict:
     service.mcp("create_note", {
         "title": title, "type": "insight", "unlinked_reason": "standalone",
         "content": f"# {title}\n\n## Observations\n\n- [operating constraint] {constraint}\n"}, service.owner)
+    return settled_page(service, title)
+
+
+def settled_page(service: Service, title: str, words: str = "") -> dict:
+    """A page as the worker reads it once its last save, which wrote ``words``, has settled."""
     pages: list[dict] = []
 
     def settled() -> bool:
         """The save derives in a commit of its own a moment later, and that moves the page's ``mtime``."""
         pages.append(page_of(service, title))
         time.sleep(1)
-        return "body" in pages[-1] and len(pages) > 1 and pages[-1] == pages[-2]
+        return words in pages[-1].get("body", ()) and len(pages) > 1 and pages[-1] == pages[-2]
 
     service.until(settled, 120)
     return pages[-1]
@@ -257,6 +265,27 @@ def test_a_whole_file_that_holds_a_secret_is_refused_as_the_worker_refuses_it(se
         "a whole file with a secret": ("scrubbed", whole(masked)),
     })
     assert "SECRET_BLOCKED" in replies["a whole file with a secret"][2] and SECRET not in str(replies)
+
+
+def test_a_page_with_its_history_leaves_through_the_door_unless_the_worker_keeps_a_version_back(service):
+    """Catches a history that only one of the two processes shows, and an earlier version that leaves with a secret."""
+    service.running()
+    constraints = {"Kiosk hours": "Open the kiosk at noon", "Kiosk login": f"Authorization: Bearer {SECRET}"}
+    paths = {}
+    for title, constraint in constraints.items():
+        paths[title] = created(service, title, constraint)["path"]
+        changed = service.mcp("edit_note", {
+            "note": paths[title], "action": "replace_text", "old_text": "## Observations", "new_text": "Invented.\n\n## Observations",
+            "why": "Invented correction", "unlinked_reason": "standalone"}, service.owner)
+        assert "error" not in changed, changed
+        settled_page(service, title, "Invented.")
+    history = lambda title: {"page": paths[title], "part": "history"}  # noqa: E731
+    ask = lambda title: lambda: service.post_mcp("read_page", history(title), service.owner)  # noqa: E731
+    replies = same_from_both(service, {
+        "a history": ("served", ask("Kiosk hours")), "a history with a secret": ("scrubbed", ask("Kiosk login"))})
+    assert SECRET not in str(replies)
+    kept = {title: service.mcp("read_page", history(title), service.owner)["revision_history"]["returned"] for title in paths}
+    assert kept == {"Kiosk hours": 1, "Kiosk login": 0}
 
 
 def test_a_caller_who_is_not_the_owner_gets_the_workers_answer(service):

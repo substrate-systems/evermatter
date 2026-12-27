@@ -39,7 +39,7 @@ pub fn fingerprint(collection_id: &str, query: J, mode: &str) -> String {
 }
 
 /// JSON text as `json.dumps(..., ensure_ascii=True)` spells it.
-fn ascii(text: &str) -> String {
+pub(crate) fn ascii(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         if (' '..='~').contains(&character) {

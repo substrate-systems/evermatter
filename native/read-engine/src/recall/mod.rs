@@ -29,11 +29,14 @@ mod short_name;
 mod slice;
 mod state;
 mod text;
-mod tokens;
+pub(crate) mod tokens;
 mod trail;
 mod turn;
 mod units;
 mod work;
+pub(crate) use work::methods;
+
+pub(crate) use work::methods::quoted;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -42,6 +45,8 @@ use std::sync::Arc;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
+
+pub(crate) use work::links::{links as body_links, masked as without_code};
 
 use crate::ask::Client;
 use crate::protocol::{Reason, Record, Reply, Request, Status, StoreRef, Timings};
@@ -54,6 +59,7 @@ use crate::store::{Control, Window, STORE_FILE};
 use anchors::Anchors;
 use asked::{Asked, Bounds, Host, Token};
 pub use catalogue::World;
+pub(crate) use day::records::call::spell;
 use catalogue::Row;
 use conversation::Conversation;
 use leads::{Basis, Meaning};
@@ -491,7 +497,7 @@ pub fn serve(
         reply,
         records,
         intents,
-        revision: window.revision,
+        revision: window.commit_seq,
         timings: Timings::default(),
     })
 }

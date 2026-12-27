@@ -236,6 +236,16 @@ def listed(entry: InFlight) -> Iterator[None]:
 
 
 @contextmanager
+def unbounded() -> Iterator[None]:
+    """Run the calls inside as if no budget bound them. Only `write_intake.uncapped` uses it."""
+    token = _BUDGET.set(None)
+    try:
+        yield
+    finally:
+        _BUDGET.reset(token)
+
+
+@contextmanager
 def answering(entry: InFlight, login: Hashable | None) -> Iterator[Budget]:
     """Bound one interactive covered save by the budget, and list it as in flight until it answers."""
     started = time.monotonic()

@@ -41,18 +41,18 @@ impl Field {
 }
 
 /// A collection that could cite a page.
-struct Citing {
-    id: String,
+pub(crate) struct Citing {
+    pub(crate) id: String,
     fields: BTreeMap<String, Field>,
     natural_key: Vec<String>,
 }
 
 /// One citation: a row, and the link field that names the page.
-struct Entry<'a> {
-    citing: &'a Citing,
+pub(crate) struct Entry<'a> {
+    pub(crate) citing: &'a Citing,
     field: &'a str,
     relation: Option<&'a str>,
-    row_id: i64,
+    pub(crate) row_id: i64,
     key: String,
     row_version: i64,
 }
@@ -127,7 +127,7 @@ impl<'a> Citations<'a> {
     }
 
     /// Each collection that cites the page, with the number of its citations, and the first `most` of the listed ones.
-    fn entries(
+    pub(crate) fn entries(
         &self, id: &str, most: usize, listed: impl Fn(&str, &str) -> bool,
     ) -> Result<(Vec<(&Citing, i64)>, Vec<Entry<'_>>), Reason> {
         let cited = format!("memory:{id}");
@@ -154,7 +154,7 @@ impl<'a> Citations<'a> {
 
     /// How many citations there are, and the members of the `entries`. A number leaves with a record of each collection
     /// that it counts a row of, also of one that has no entry.
-    fn items(&self, counted: &[(&Citing, i64)], entries: &[Entry]) -> Result<(i64, Vec<Members>, Vec<Record>), Reason> {
+    pub(crate) fn items(&self, counted: &[(&Citing, i64)], entries: &[Entry]) -> Result<(i64, Vec<Members>, Vec<Record>), Reason> {
         let (mut items, mut records) = (Vec::new(), Vec::new());
         for of_one in entries.chunk_by(|left, right| std::ptr::eq(left.citing, right.citing)) {
             let (shown, source) = self.reader.shown(of_one[0].citing)?;

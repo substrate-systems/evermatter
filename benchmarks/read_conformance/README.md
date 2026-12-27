@@ -1,21 +1,23 @@
 # Read-path conformance scoreboard
 
-This package scores Evermatter's read operations (`read`, `records`, `recall`, `search`) twice per case:
-once through Python, served in-process through the public MCP tool door (the oracle), and once through
+This package scores Evermatter's read operations (`read`, `records`, `recall`, `search`, and the lookups `browse`,
+`dataset`, `connect`, `address`, `review`, `suggest`, `lists`, `registry_reads` and `map`) twice per case: once through Python, served in-process through the public MCP tool door (the oracle), and once through
 the Rust engine `evermatter-read`. It reports, per operation and per case, whether the engine's reply and
 write intents match Python's. Porting work picks one failing diff class at a time from the table.
 
 ## Run the public half
 
-The public half builds four invented fixture vaults through public write commands and serves the
-cases of `public_cases.jsonl` that name each. A case of `open` is served in `nested` too, as `<id>@nested`, so every
-operation is compared in both layouts that a vault can have. Nothing touches a real vault or a real state root.
+The public half builds six invented fixture vaults through public write commands and serves the
+cases of `public_cases.jsonl` that name each. A case of `open` is served in `nested` too, and one of `shelf` in
+`nested-shelf`, as `<id>@nested`, so every operation is compared in both layouts that a vault can have. Nothing touches a real vault or a real state root.
 
 | Fixture | Mode | What it is for |
 |---|---|---|
 | `open` | store | Pages, three record collections, a tombstone and a just-saved page, with no governance rules. One collection finds its records by title: it holds two namesakes and a record without a number. |
 | `governed` | store | The same, plus a rule that makes the pattern pages confidential, so every read writes its receipt. |
 | `nested` | store | All that `open` holds, a source, and a collection with a row that cites one of the pages, in the layout that keeps them in a folder inside a larger vault. |
+| `shelf` | store | What the lookups ask for: linked pages, an entity that a page names in its words alone, a relation label that no registry has, two datasets, a source with a web address, and a page whose comments carry tags. |
+| `nested-shelf` | store | The same in the nested layout. |
 | `file` | file | A file-mode vault, the case the plan's D3 keeps in Python. It has no collection store, so the engine is never asked and its cases end `uncompared:engine_no_store`. |
 
 A store-mode fixture is built the way the product's own store tests build one: the child process serves the
@@ -87,7 +89,9 @@ reply does not carry: a value under a path-bearing key (the key rule is `evermat
 own `_is_identifier_key`) and every `path` or `unit` in the engine's `records`. A reply can name a page by its
 reference or a link alone, so a record's path is also carried when Python's reply holds a value by which Python names
 that path (`refs` in the raw row: the index's reference, a collection's identity in the store, or a text with a link that
-Python resolves to the page). It blocks the switch
+Python resolves to the page). An overview names a file by its place below the folder. A lookup's record without a part
+stands for a page that decided something and that the reply need not name, so it is left out here, as is the record of a page
+that the call itself names. The parity test of its operation compares both. The class blocks the switch
 whatever else matches. The table opens with a banner when any case carries it, and `--compare` fails.
 
 The class `truth` is special in the same way. It marks a reply that is less true than Python's, however
@@ -164,6 +168,26 @@ rows, so run it only on a snapshot with its own state root, never on a live vaul
 The corpus rows are `{op, tool, args, ts}`. The runner refuses an `--out` inside a git work tree unless git
 ignores it. Every output holds real content (case arguments, replies, example diffs) and stays in the
 private directory. The private scoreboard has no committed baseline.
+
+## Draw lookups for a real store
+
+Few recorded calls are lookups. `drawn.py` draws them from a copy's store file: `KINDS` names, for each kind, the
+drawer, the engine's operation, the function of `evermatter.commands` that takes the same arguments, and the parts of the
+frame. The same seed gives the same requests, and a request carries only what the store holds. Keep what it draws
+as private as the copy.
+
+| Kind | Public call | Setting of its door |
+|---|---|---|
+| `links` | `connect_memory`, `suggest-links` | `EVERMATTER_READ_DOOR_CONNECT_MEMORY` |
+| `note` | `compile_source` | `EVERMATTER_READ_DOOR_COMPILE_SOURCE` |
+| `tags` | `review_memory`, `provenance` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `history` | `review_memory`, `evolution` by `path` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `topics` | `review_memory`, `evolution` by `query` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+
+`drawn_reviews.py` has the same table for the audits, the lists of a review and the curations.
+
+A new kind is ready when a store at rest gives 1,000 different requests, and when Python answers each one twice with the
+same bytes. Folders, datasets, connections and web addresses have no drawer here yet.
 
 ## Limits to know
 

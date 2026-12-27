@@ -44,9 +44,9 @@ import re
 import sqlite3
 import threading
 import time
-from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass, field
+from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -79,6 +79,9 @@ EQUAL_IN_A_THOUSAND = 999
 NOT_COMPARED_IN_A_HUNDRED = 10
 #: Independent of the release and the request scrubber. Unversioned comparisons have judge zero.
 JUDGE = 2
+
+# First observations of lookups only need to live until their retry.
+_KNOWN_FIRST = 64
 #: How far a file's time may lie behind the clock: the kernel stamps a file with its last tick.
 _FILE_TICK_SECONDS = 0.01
 
@@ -138,14 +141,19 @@ FIRST_REPLY_GONE = "first_reply_gone"
 LOGIN_ENDED = "login_ended"
 #: A possible title substitution is no proof. Only Python with a current table can confirm the original packet.
 TITLES_UNKNOWN = "titles_unverified"
+#: The verdict on two lookups that differ, before both were asked twice: a file beside the store may have changed. It
+#: stands only when the second pair could not be compared, or when the replies themselves say that their files changed all
+#: the time (``Compared.read``, ``Held``). Beside a difference it is the class that says so: the door served that reply, and
+#: nobody explained it yet.
+FILES_MOVED = "files_may_have_moved"
 #: Those of them after which a second read decides.
-_ASKED_AGAIN = (TITLES_UNKNOWN, STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, SUMMARY_UNKNOWN, TOLD_APART, WORKER_BEHIND)
+_ASKED_AGAIN = (TITLES_UNKNOWN, STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, SUMMARY_UNKNOWN, TOLD_APART, WORKER_BEHIND, FILES_MOVED)
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
 #: whose worker had no current list of titles and so quoted no line of a linked page: no fault of the engine, and no
 #: comparison either.
 WORKER_WARMING = "worker_warming"
 #: The classes that name another verdict beside a difference that it does not explain. None forbids a switch by itself.
-_EXCUSES = (read_door.COLD_TITLES, TITLES_UNKNOWN, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND, SUMMARY_UNKNOWN)
+_EXCUSES = (read_door.COLD_TITLES, TITLES_UNKNOWN, WORKER_WARMING, TOLD_APART, WORKER_CUT, WORKER_BEHIND, SUMMARY_UNKNOWN, FILES_MOVED)
 #: What such a worker says in place of the list. No other key stands beside the state.
 _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
 #: The fields of a skill's block that such a worker has no answer for.
@@ -540,6 +548,48 @@ def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[
         if diff.cls != reply_judge.GOVERNANCE]
 
 
+def _fields(part: Any, place: str = "$") -> Iterator[tuple[str, str]]:
+    """Each value of a reply as it is written, with the field that it stands in."""
+    if isinstance(part, dict) and part:
+        for key, value in part.items():
+            yield from _fields(value, f"{place}.{key}")
+    elif isinstance(part, list) and part:
+        for value in part:
+            yield from _fields(value, f"{place}[]")
+    else:
+        yield place, json.dumps(part)
+
+
+def _digests(answer: Any) -> dict[str, str]:
+    """What stands in each field of an answer, as a digest."""
+    fields = defaultdict(hashlib.sha256)
+    for place, value in _fields(answer):
+        fields[place].update(f"{value}\n".encode())
+    return {place: digest.hexdigest() for place, digest in fields.items()}
+
+
+@dataclass(frozen=True)
+class Held:
+    """What the two replies about a folder held: a digest of each field of the worker's and of the door's, and the names
+    that only the door gave."""
+
+    worker: dict[str, str]
+    door: dict[str, str]
+    beyond: frozenset[str]
+
+    def moved_since(self, first: Held) -> bool:
+        """Whether files that changed all the time explain why these replies differ, as the ``first`` ones did.
+
+        The second pair was read after both of the first. So a file that explains a field which differs now has changed
+        that field since then in one of the two. When only one of them says something new, a folder that changed twice
+        looks like an engine that is wrong, and that counts as a difference.
+        """
+        differ = [field for field in self.worker.keys() | self.door.keys() if self.worker.get(field) != self.door.get(field)]
+        return (bool(differ) and self.worker != first.worker and self.door != first.door and not self.beyond & first.beyond
+                and all(self.worker.get(field) != first.worker.get(field) or self.door.get(field) != first.door.get(field)
+                        for field in differ))
+
+
 @dataclass(frozen=True)
 class Compared:
     verdict: str
@@ -549,6 +599,11 @@ class Compared:
     #: Whether every page that only the engine named is one that the door's own release check had let go. Such a page may
     #: be gone, or closed to the caller, since the door read. No row keeps this.
     let_go: bool = field(default=False, compare=False)
+    #: The bytes that the two replies about a dataset were read from, the worker's first, as each names them (``sha256``).
+    #: No row holds them.
+    read: tuple[str, str] | None = None
+    #: What two replies about a folder held that differ. No row holds that either.
+    held: Held | None = None
 
 
 def _unavailable(ours: Answer) -> Compared | None:
@@ -636,6 +691,13 @@ def _names_a_save(name: str) -> bool:
     return name == ANY_REF or parse_ref(name, NAMESPACE) is not None
 
 
+def _bytes_read(reply: Any) -> str | None:
+    """How a reply about a dataset names the bytes that it was read from."""
+    named = reply.get("provenance") if isinstance(reply, dict) else None
+    found = named.get("sha256") if isinstance(named, dict) else None
+    return found if isinstance(found, str) else None
+
+
 def told_of_saves(worker: bytes, door: bytes | None, *, rest: bool = False) -> str | None:
     """``notices`` for two replies, over MCP or over ``rest``. Without one of the door's nobody knows."""
     if door is None:
@@ -645,7 +707,9 @@ def told_of_saves(worker: bytes, door: bytes | None, *, rest: bool = False) -> s
 
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
             kept_back: dict[str, str] | None = None, *, recall: bool = False, rest: bool = False,
-            lets_go: Callable[[str], bool] | None = None, observed: tuple[Window, Window] | None = None) -> Compared:
+            lets_go: Callable[[str], bool] | None = None, observed: tuple[Window, Window] | None = None,
+            lookup: bool = False, served: bool = False, folder: bool = False, dataset: bool = False,
+            first: Compared | None = None) -> Compared:
     """The judge's verdict on two replies to one request, a ``recall`` or a read, over MCP or over ``rest``.
 
     ``marks`` is what the two reads leave to record, or None when the worker cannot say. ``kept_back`` is what the
@@ -766,12 +830,29 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         gaps, same = _gaps(ours.result), _gaps(theirs.result)
         if gaps - same or not same:
             return Compared(WORKER_CUT, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
+    read, held = None, None
+    files_explain = False
+    files_may_have_moved = False
+    if ((lookup or folder or dataset) and ours.refused is theirs.refused is None and left == kept and not alone
+            and not events_differ and reply_judge.same(ours.around, theirs.around)):
+        if dataset and (worker_read := _bytes_read(ours.result)) and (door_read := _bytes_read(theirs.result)):
+            read = worker_read, door_read
+            files_explain = worker_read != door_read and (first is None or read != first.read)
+        if folder and (found or beyond):
+            held = Held(_digests([mine, ours.around]), _digests([its, theirs.around]), frozenset(beyond))
+            files_explain = first is not None and first.held is not None and held.moved_since(first.held)
+        files_may_have_moved = lookup and read is None
+        # A first shadow observation can straddle a file change. An answer already sent still needs a verdict.
+        if files_explain or (files_may_have_moved and not served and (found or beyond)):
+            return Compared(FILES_MOVED, tuple(dict.fromkeys(found)), notice, read=read, held=held)
     if classes := [*([reply_judge.GOVERNANCE] if beyond or alone or leaked else ()), *found, *alone]:
+        if files_may_have_moved and served:
+            classes.append(FILES_MOVED)
         return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *([WORKER_CUT] if cut else ()), *apart])), notice,
-                        let_go=bool(beyond) and harmless)
+                        let_go=bool(beyond) and harmless, read=read, held=held)
     explained = [cls for classes in excused.values() for cls in classes]
     verdict = TITLES_UNKNOWN if read_door.COLD_TITLES in excused else next(iter(excused), "same")
-    return Compared(verdict, tuple(dict.fromkeys([*explained, *apart])), notice)
+    return Compared(verdict, tuple(dict.fromkeys([*explained, *apart])), notice, read=read)
 
 
 def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_once: bool = True) -> Compared:
@@ -794,14 +875,15 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
         missing += (_NOT_COMPARED + NOTICE_KEY,)
     if reply_judge.GOVERNANCE in classes:
         if not at_once and moved:
-            return Compared(STORE_MOVED, classes)
-        return Compared(verdict, (*classes, *missing), notice, compared.let_go)
-    if verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
+            return replace(compared, verdict=STORE_MOVED, notice=None)
+        return replace(compared, classes=(*classes, *missing))
+    if verdict not in (*JUDGED, WORKER_BEHIND, FILES_MOVED) and notice is None:
         return compared
     # The row says that the worker's map was an earlier one, whatever else explains the difference, too.
     told = (*classes, WORKER_BEHIND) if verdict == WORKER_BEHIND else classes
-    if moved and (notice or verdict in ("differs", WORKER_BEHIND)):
-        return Compared(STORE_MOVED, told)
+    if moved and (notice or (verdict in ("differs", WORKER_BEHIND, FILES_MOVED)
+                            and compared.read is None and not (again and verdict == FILES_MOVED))):
+        return replace(compared, verdict=STORE_MOVED, classes=told, notice=None)
     if notice and verdict != "differs" and (notice == NOTICE_UNKNOWN or not again):
         return Compared(verdict if (verdict, notice) == (SUMMARY_UNKNOWN, NOTICE_UNKNOWN) else notice, told)
     if notice == NOTICE_DIFFERED and again:
@@ -809,7 +891,8 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
         verdict, classes = "differs", (NOTICE, *(classes if verdict in JUDGED else (verdict,)))
     if verdict == "differs":
         classes = (*classes, *missing)
-    return Compared(MARKS_UNKNOWN if verdict == "same" and not marked else verdict, classes)
+    return replace(compared, verdict=MARKS_UNKNOWN if verdict == "same" and not marked else verdict,
+                   classes=classes, notice=None)
 
 
 def worth_repeating(compared: Compared) -> bool:
@@ -1030,6 +1113,7 @@ class Shadow:
         # Private from its first byte: sqlite opens the file that is there.
         os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
         self._lock = threading.Lock()
+        self._first: OrderedDict[str, Compared] = OrderedDict()
         self._summary: dict[str, Any] | None = None
         self._handed_back: list[dict[str, Any]] | None = None
         self._connection = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
@@ -1106,6 +1190,13 @@ class Shadow:
                 [*((JUDGE, __version__, tally.command, tally.canary, tally.reason, "", False, "", now, tally.count)
                    for tally in tallies), *self._too_old()])
             self._summary = self._handed_back = None
+            if retry_of is not None:
+                self._first.pop(retry_of, None)
+            for read in reads:
+                if retry_of is None and read.copy is not None and read.compared is not None and (read.compared.read or read.compared.held):
+                    self._first[read.copy] = read.compared
+            while len(self._first) > _KNOWN_FIRST:
+                self._first.popitem(last=False)
 
     def _too_old(self) -> list[tuple[Any, ...]]:
         """Delete the rows past the two limits, keeping one count per original request under its own judge."""
@@ -1127,7 +1218,9 @@ class Shadow:
             row = self._connection.execute(
                 "SELECT verdict, classes FROM reads WHERE copy = ? AND judge = ? AND release = ? AND retry_of IS NULL",
                 (copy, JUDGE, __version__)).fetchone()
-        return None if row is None or judged and row[0] is None else Compared(row[0] or "", tuple(json.loads(row[1] or "[]")))
+            first = self._first.get(copy, Compared(""))
+        return None if row is None or judged and row[0] is None else replace(
+            first, verdict=row[0] or "", classes=tuple(json.loads(row[1] or "[]")))
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
         """The commands that a door gave back to the worker: where a served reply was wrong, and since when. One that
