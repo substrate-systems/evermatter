@@ -64,6 +64,12 @@ from evermatter.vault_store import read as store_read
 from evermatter.vocabulary import registry as vocabulary_registry
 
 
+@pytest.fixture(autouse=True)
+def _a_loaded_host_reads_links_slowly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lookup that runs out of its short bound says so in place of its links, which is another case than these."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 10.0)
+
+
 def store_without_extra_pages(root, other):
     """Copy the common fixture before adding pages that only one vault will ever hold."""
     shutil.copytree(root, other)
@@ -2662,6 +2668,7 @@ def test_more_withheld_links_than_the_bound_leave_the_reply_unchanged(served, wr
             )),
         ),
     ))
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 1.0)
     # Deciding one withheld page costs more than the whole bound. Time moves in no other way.
     clock = [time.monotonic()]
     frozen = SimpleNamespace(**{**vars(time), "monotonic": lambda: clock[0]})
