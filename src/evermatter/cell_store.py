@@ -468,7 +468,7 @@ def _finish_pending_import(vault_root: Path) -> None:
     Until then the vault refuses every collection, and neither the serving process nor a rollback can end that. A
     failure here leaves the pages served and the next start tries again.
     """
-    from . import cell_lease
+    from . import cell_lease, writer_lease
     from .vault_store import default_migration
 
     try:
@@ -479,6 +479,8 @@ def _finish_pending_import(vault_root: Path) -> None:
     try:
         with _cell_owner("cell-init"):
             cell_lease.embed("init", vault_root, operator=True)
+            # A step of this process that failed can still hold the lease, for one TTL at most.
+            cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
             default_migration.finish_collections(vault_root)
     except Exception as error:  # noqa: BLE001 - see above
         _log_store_event(logging.ERROR, "cell_store_import_unfinished", error)

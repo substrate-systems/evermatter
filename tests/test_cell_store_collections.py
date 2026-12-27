@@ -269,7 +269,7 @@ def test_only_a_lease_that_a_live_process_can_hold_stops_the_page_saves(cell, mo
         assert "Body, saved." in (root / ALPHA).read_text()
 
 
-def _move_and_die(environment: dict, root: str, host: str, name: str, when: str) -> None:
+def _die_in_the_collections_step(environment: dict, root: str, host: str, name: str, when: str) -> None:
     """A cell-init that the system kills in the collections step of a move, before or after ``name``."""
     os.environ.clear()
     os.environ.update(environment)
@@ -301,7 +301,7 @@ def test_a_move_killed_inside_its_collections_step_keeps_the_records_and_can_be_
     before = served(root, monkeypatch)
     _own_process(monkeypatch)
     child = multiprocessing.get_context("spawn").Process(
-        target=_move_and_die, args=(dict(os.environ), str(root), str(host), name, when))
+        target=_die_in_the_collections_step, args=(dict(os.environ), str(root), str(host), name, when))
     child.start()
     child.join(300)
     assert child.exitcode == KILLED
