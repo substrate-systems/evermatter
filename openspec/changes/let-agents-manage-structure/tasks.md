@@ -49,6 +49,7 @@ Start after `capture-structured-work-automatically` merges. Merge after the comp
 - [x] 6.6 Test that a row append's `user_summary` holds no path on each storage mode. Test that a withheld key names the collection alone, and that a rekey has no summary.
 - [x] 6.7 Regenerate the skill-contract stamps, the plugin skills, the cloud plugin bundles and the tool-surface fingerprint. Run each generator's own check.
 - [x] 6.8 Carry the reshape on the surfaces a session reads without bootstrap (design decision 4): a reshape clause in the per-turn capture rules within the hook's 1,000-character cap, `reshape_route` on the Records and Planning inventory, the rekey remedy on an `add_record` whose derived key a stored row holds, and `origin: user_design` on `new_collection`. Name an Entity merge in the instruction blocks' confirmed merge rule. Applied: `restructure.RESHAPE_CUE` closes `prominence._CAPTURE_RULES` 5 characters under the cap; `record_governance` returns `reshape_route` on the inventory; `record_memory._KEY_TAKEN_REMEDY` names the rekey step; `new_collection` describes `origin: user_design`; the instruction blocks in `docs/prominence.md` keep confirmation for "Entity merge or page curation".
+- [x] 6.9 Keep a further occurrence in one save: `occurrence_by` on `add_record` (design decision 4a), with tests for the taken key, the free key, a replay, the same date, a key that cannot change, and advisory capture.
 
 ## 7. Latency proof
 
@@ -85,7 +86,7 @@ Each item below MODIFIES a requirement that the parent change adds or rewrites. 
 ## 11. Delivery
 
 - [ ] 11.1 Run the scoped suites while building and the full corpus before review. Run the privacy gate.
-- [ ] 11.2 Port to the compiled engine: accept the new store schema, and hand back each write to a retired collection or to one with a retired field, each create and each `new_fields` addition that needs a shape-history entry. Test each with the engine's switches on, on the fixture of 7.2. Repeat the served hold of 7.1 with the engine saving beside it.
+- [ ] 11.2 Port to the compiled engine: accept the new store schema, hand back an append with `occurrence_by`, and hand back each write to a retired collection or to one with a retired field, each create and each `new_fields` addition that needs a shape-history entry. Test each with the engine's switches on, on the fixture of 7.2. Repeat the served hold of 7.1 with the engine saving beside it.
 - [ ] 11.3 Deliver in one PR with an independent review. The change touches stored data, so one review pass applies unless the reviewer writes `Risk lens: yes`.
 - [ ] 11.4 After release, run the acceptance check on the installed personal service from a fresh session.
 - [ ] 11.5 Synchronise the deltas into the canonical specs and archive with `openspec archive`, validating before and after.

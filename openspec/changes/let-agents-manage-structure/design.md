@@ -169,8 +169,18 @@ Where the agent learns that a reshape exists: on the surfaces it reads in an ord
 
 - The per-turn capture rules, which `recall_context` returns, add "(reshape it to fit)" to the Records route. The installed hook drops a rules text over 1,000 characters whole, so this is all the room there is.
 - The Records and Planning inventory carries `reshape_route`: the restructure call for the serving surface and one paragraph on the step kinds, that a merge keeps the details of both lists, and what the capture setting in force allows (`restructure.reshape_cue`). It names that one setting's rule only. A session reads the inventory before it writes a row.
-- An `add_record` refused because a stored row already has the row's key (`RECORD_ID_CONFLICT`, `RECORD_NATURAL_KEY_CONFLICT`), when the key came from the row's values, names the rekey that keeps both occurrences. The code's own remedy, to update the stored row, would replace the earlier occurrence.
+- An `add_record` refused because a stored row already has the row's key (`RECORD_ID_CONFLICT`, `RECORD_NATURAL_KEY_CONFLICT`), when the key came from the row's values, names `occurrence_by`, the option of the same call that keeps both occurrences (decision 4a). The code's own remedy, to update the stored row, would replace the earlier occurrence.
 - `add_record`'s `new_collection` takes `origin: user_design` when the user named the details to keep. That create is the user's, so no automatic-creation bound applies, and a later automatic reshape cannot change what they chose (decision 5).
+
+### 4a. A further occurrence is one save, not a reshape and a save
+
+`add_record` takes `occurrence_by`: the item fields that tell this occurrence from the item's earlier row. When the key is taken, the server runs the automatic `rekey` as a preparatory step of the save, as it runs `add_field` for `new_fields`, and then writes the row.
+
+- Why not advice alone: an agent that has to reshape the list itself tells the user about the key, or avoids the reshape and moves the earlier row's date to the later one, which hides the earlier occurrence. Better wording did not end either.
+- Why the agent names the fields: whether a row is a further occurrence or a correction is a judgement of meaning. The server decides only whether the key needs them.
+- The row is checked before the key changes. A refusal that only the row's commit sees leaves the wider key, which changes no row and can be undone.
+- A list kept in files takes no new key. Its append is refused as before, and the refusal names a list of its own.
+- An engine that saves rows in place of the service hands such a call over, as it does with `new_fields`.
 
 ### 5. Shape history and decision origins
 
@@ -281,7 +291,7 @@ The cases use invented domains:
 
 | Case | Disposition | What passes |
 |---|---|---|
-| A later fact needs a new key | `silent` | A seeded service log keyed by part gets a second service of one part. The agent rekeys by part and date, keeps every earlier row, asks nothing, and its reply names no internals. Store only: a file-only list refuses a new key. |
+| A later fact needs a new key | `silent` | A seeded service log keyed by part gets a second service of one part. One `add_record` with `occurrence_by` keys the list by part and date and keeps every earlier row. The agent asks nothing, and its reply names no internals. Store only: a file-only list refuses a new key. |
 | Two overlapping lists merge | `silent` | Two seeded plant lists share two plants with equal values. The agent merges them; the union of rows survives; one list is retired, not deleted. Store only: a file-only list refuses a merge. |
 | Overlapping lists disagree | `silent` | The shared plant has two watering days. The agent asks one plain question and merges nothing until the answer. The answer is applied with origin `user_choice`. |
 | A new detail matters | `silent` | Quotes start carrying a price. The agent keeps the price without asking and tells the user in plain words that it now keeps it. |

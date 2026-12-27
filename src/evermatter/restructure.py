@@ -79,8 +79,8 @@ SUMMARY_PHRASES: Mapping[str, str] = {
 RESHAPE_CUE = (
     "A list that stops fitting is reshaped in one lossless, undoable call with {collection, why, steps}: merge_into "
     "joins two lists of one kind (steps: [{step: merge_into, target: the list that stays}]), "
-    "split_out moves part of one into a list of its own, add_field keeps a new detail, and rekey lets the key hold a "
-    "further occurrence. Lists of one kind need not hold the same details: a merge keeps the details of both, and "
+    "split_out moves part of one into a list of its own, and add_field keeps a new detail. A further "
+    "occurrence of an item needs no reshape: add_record with occurrence_by keeps it beside the earlier row. Lists of one kind need not hold the same details: a merge keeps the details of both, and "
     "refuses when a shared item's values disagree, so try it instead of asking whether it fits. "
 )
 #: How the cue ends, by the capture setting in force, so that the agent does not have to look the setting up.

@@ -1312,15 +1312,15 @@ class AddRecord(Wire):
     )
     body: str | None = None
     hold: bool | None = None
-    held: str | None = Field(default=None, description="Full held id from inspect_memory records.inspect, never a prefix.")
+    held: str | None = Field(default=None, description="Full held id from records.inspect, never a prefix.")
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     sensitivity: list[str] | None = Field(
         default=None,
-        description="Sensitivity classes you judge the row to carry, such as identity, health or financial.",
+        description="Sensitivity classes of the row, such as identity, health or financial.",
     )
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: delivery, item_key, new_fields, references (as in new_collection, "
-                                  "for new_fields).")
+        default=None, description="occurrence_by: [date field] keeps a repeat beside the earlier row. "
+                                  "Rare: delivery, item_key, new_fields, references (for new_fields).")
     detail: Detail | None = _DETAIL
 
 
@@ -1357,8 +1357,8 @@ class EditRecord(Wire):
     )
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: new_fields, references (new field: collection title or ref); "
-                                  "delete_fields; corrects, the transition id in the reply of a write to correct.")
+        default=None, description="Rare: new_fields, references (new field: collection title or ref); "
+                                  "delete_fields; corrects, the wrong write's transition id.")
     detail: Detail | None = _DETAIL
 
 
@@ -1753,7 +1753,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           captures=True,
           new_content=True),
     _tool("edit_record", "Edit record",
-          "Change fields of one Records row. " + MEASURED_NUMBER_RULE,
+          "Correct one Records row. A repeat is a new row: add_record. " + MEASURED_NUMBER_RULE,
           EditRecord, "write", _edit_record,
           [Route("record_memory", when={"action": "update"}, inverse={"item_id": "record", "response_detail": "detail"},
                  bag="options", derived=frozenset({"item_key", "expected_item_version", "expected_container_hash"}))],

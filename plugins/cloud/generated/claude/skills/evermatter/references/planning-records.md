@@ -355,6 +355,12 @@ adds the fields. Propose them, make that call after the user confirms, then writ
 candidate. At the field bound, also save the rest of the row now and tell the user each field that was not added
 and its value, so a correction never disappears. A write that names an undeclared field without `new_fields` is refused with the same next step.
 
+An item can occur again: a second service of one part, a second visit to one place. Each occurrence is a row of its
+own, and changing the earlier row's date would lose it. Name the fields that tell the two apart in the same call:
+`add_record` with `options={"occurrence_by": [<fields of item, such as its date>]}`. The server keeps both rows,
+asks nothing under `silent`, and needs no reshape from you. A new value of the same fact, such as a corrected
+price, is a change to the row: `edit_record`.
+
 ### Reshaping a collection
 
 Change a collection's shape with one call:

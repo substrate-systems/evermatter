@@ -193,7 +193,7 @@
         },
         "held": {
           "type": "string",
-          "description": "Full held id from inspect_memory records.inspect, never a prefix."
+          "description": "Full held id from records.inspect, never a prefix."
         },
         "effective_at": {
           "type": "string",
@@ -204,11 +204,11 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Sensitivity classes you judge the row to carry, such as identity, health or financial."
+          "description": "Sensitivity classes of the row, such as identity, health or financial."
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: delivery, item_key, new_fields, references (as in new_collection, for new_fields)."
+          "description": "occurrence_by: [date field] keeps a repeat beside the earlier row. Rare: delivery, item_key, new_fields, references (for new_fields)."
         },
         "detail": {
           "enum": [
@@ -710,7 +710,7 @@
     }
   },
   "edit_record": {
-    "description": "Change fields of one Records row. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object.",
+    "description": "Correct one Records row. A repeat is a new row: add_record. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -743,7 +743,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: new_fields, references (new field: collection title or ref); delete_fields; corrects, the transition id in the reply of a write to correct."
+          "description": "Rare: new_fields, references (new field: collection title or ref); delete_fields; corrects, the wrong write's transition id."
         },
         "detail": {
           "enum": [

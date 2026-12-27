@@ -672,9 +672,9 @@ _RECORD_QUERY_FIELDS = (
 #: The field that carries a manifest's whole text. A save that sends it can change what a collection declares.
 MANIFEST_TEXT_FIELD = "manifest_text"
 #: The fields whose value, other than null, can change what a collection declares: a manifest's
-#: whole text, the fields a row save adds and the collection a row save starts.
+#: whole text, the fields a row save adds or takes into the key, and the collection a row save starts.
 # nosemgrep: ep-word-set -- closed tool-schema field names.
-DECLARATION_FIELDS = (MANIFEST_TEXT_FIELD, "new_fields", "new_collection", "references")
+DECLARATION_FIELDS = (MANIFEST_TEXT_FIELD, "new_fields", "occurrence_by", "new_collection", "references")
 _MANIFEST_REVISION_FIELDS = (
     "collection", MANIFEST_TEXT_FIELD, "expected_manifest_hash", "expected_container_hash", "why",
 )
@@ -759,7 +759,7 @@ RECORDS = CommandOperations(
             "append", CHANGE_RECORDS,
             (
                 "collection", "item", "why", "item_key", "expected_container_hash", "body",
-                "delivery", "held", "hold", "new_collection", "new_fields", "references", "effective_at",
+                "delivery", "held", "hold", "new_collection", "new_fields", "occurrence_by", "references", "effective_at",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
             custody=_custody("append", "collection", "item_key", profile="records", values="item", pins=("expected_container_hash",)),

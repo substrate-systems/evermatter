@@ -179,7 +179,7 @@ A read that starts after a retirement commits SHALL see it, and a reply SHALL no
 A process that saves rows in place of the service SHALL save nothing into a collection that is retired or holds a retired field, and nothing that needs a shape-history entry, unless it applies retirement and writes that entry itself. It SHALL hand each such write to the service, unchanged.
 
 #### Scenario: A write that adds a field goes to the service
-- **WHEN** such a process receives an `add_record` with `new_fields`, or a write to a collection with a retired field
+- **WHEN** such a process receives an `add_record` with `new_fields` or `occurrence_by`, or a write to a collection with a retired field
 - **THEN** the service performs the write, and the shape history and the retired values are as if that process did not exist
 
 ### Requirement: A retired collection answers by identity and refuses new rows

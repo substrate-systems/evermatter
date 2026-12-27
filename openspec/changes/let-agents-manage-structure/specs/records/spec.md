@@ -1,11 +1,26 @@
 ## ADDED Requirements
 
 ### Requirement: A further occurrence of an item gets its own row
-A new observation can be a further occurrence of an item whose row the natural key already names, such as a second trial or a later service. The agent SHALL keep each occurrence as its own row. It SHALL NOT overwrite the earlier row and SHALL NOT drop the new observation. Where the current key cannot tell the occurrences apart, the agent SHALL change the key through `restructure` under the served `proactive_capture` disposition and the automatic-restructure bounds.
+A new observation can be a further occurrence of an item whose row the natural key already names, such as a second trial or a later service. The agent SHALL keep each occurrence as its own row. It SHALL NOT overwrite the earlier row and SHALL NOT drop the new observation. It SHALL name in `add_record`'s `occurrence_by` the item fields that tell the occurrences apart, such as a date.
 
 #### Scenario: A second occurrence gets its own row under silent capture
 - **WHEN** `proactive_capture` is `silent`, a collection is keyed by part, and the user reports a second service of a part on a new date
-- **THEN** the agent rekeys the collection by part and date, adds the second service as its own row, keeps the first row unchanged, and asks nothing
+- **THEN** one `add_record` with `occurrence_by` keeps the second service as its own row, the first row is unchanged, and the agent asks nothing
+
+### Requirement: One save keeps a further occurrence
+When an append with `occurrence_by` meets a stored row with the same key and other values in those fields, the server SHALL add the fields to the key and save the row in the same call. The key change SHALL be an automatic `rekey` with its bounds and its shape-history entry. A free key, a replay, a row that its save refuses, or a stored row with the same values SHALL change no key.
+
+#### Scenario: The third occurrence needs no change of the key
+- **WHEN** a list was rekeyed by an earlier `occurrence_by`, and the item occurs again on another date
+- **THEN** the row is saved, all three rows stay, and the shape history gains no entry
+
+#### Scenario: A row of the same date changes nothing
+- **WHEN** an append with `occurrence_by` on the date holds the same key and date as a stored row, and other data
+- **THEN** the server refuses it as it refuses any taken key, and the key and the rows are unchanged
+
+#### Scenario: A bound refuses the key change
+- **WHEN** capture is `advisory`, or the user chose the list's key, and an append with `occurrence_by` needs a new key
+- **THEN** the server saves nothing, changes nothing, and names the way that keeps the occurrence
 
 ### Requirement: A further occurrence is kept when the key cannot change
 Where the server refuses a new key because the list is too large for one call, is kept only in files or has a row with no value for the new key, the agent SHALL keep this and later occurrences in a list of their own whose key tells them apart. The refusal of the taken key SHALL name that way.

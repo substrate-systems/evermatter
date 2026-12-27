@@ -17894,6 +17894,7 @@ def op_record_memory(
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
     new_fields: _NewFieldNames = None,
+    occurrence_by: list[str] | None = None,
     references: dict[str, str] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
@@ -17942,6 +17943,7 @@ def op_record_memory(
         automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. Restructure: true under silent proactive_capture, with no origin. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
         new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. Use origin: user_design when the user named the details to keep. A {value, unit} value types its field as a number in that unit.
         new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
+        occurrence_by: Append only: the item fields that tell a further occurrence of an item from its earlier row, such as ["visited_on"]; when that row has the key, the server lets the key hold them too, then writes the row; both rows stay.
         references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
@@ -18004,6 +18006,7 @@ def op_record_memory(
         automatic=automatic,
         new_collection=new_collection,
         new_fields=new_fields,
+        occurrence_by=occurrence_by,
         references=references,
         natural_key=natural_key,
         effective_at=effective_at,

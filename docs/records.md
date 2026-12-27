@@ -87,7 +87,8 @@ from its value (a whole number and a decimal are both a number), leaves the earl
 without a value for it, and reports `added_fields` in the reply. Under `advisory` or `off`, or
 when an automatic collection would pass 24 fields that no saved import fills, the call is refused with a proposal and the
 confirmed `revise` that makes the change: under `advisory` the agent proposes it first, and
-under `off` it makes it only if you asked. `new_fields` never renames, retypes or
+under `off` it makes it only if you asked. When something in a list happens again, such as a second service of
+one part, `options: {"occurrence_by": ["serviced_on"]}` keeps the new entry beside the earlier one. `new_fields` never renames, retypes or
 removes a field: that is a `restructure`, below.
 
 An automatic creation, whether through `new_collection` or `records.create` with

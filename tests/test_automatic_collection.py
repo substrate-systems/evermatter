@@ -12,7 +12,7 @@ import json
 import os
 import sqlite3
 import uuid
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import replace
 
 import pytest
@@ -568,16 +568,80 @@ def test_the_inventory_states_the_reshape_rule_of_the_capture_setting_in_force(f
     assert said in say and not any(other in say for other in others)
 
 
-def test_a_further_occurrence_under_a_taken_key_is_refused_with_the_reshape_that_keeps_both(service):
-    """A list keyed by item alone cannot hold the item's second occurrence. The refusal names the reshape that keeps
+def test_a_further_occurrence_under_a_taken_key_is_refused_with_the_call_that_keeps_both(service):
+    """A list keyed by item alone cannot hold the item's second occurrence. The refusal names the option that keeps
     both rows, where the code's own remedy (update the stored row) would replace the first occurrence."""
     with pytest.raises(OpError) as refused:
         served_call(service.root, "record_memory", action="append", collection=CID,
                     item={"title": "Canonical", "count": 7}, why=WHY)
 
     stored = served_call(service.root, "record_memory", action="query", collection=CID)["rows"]
-    assert "records.restructure" in refused.value.remediation and "rekey" in refused.value.remediation
+    assert "add_record again with options {occurrence_by" in refused.value.remediation
     assert [(row["title"], row.get("count")) for row in stored] == [("Canonical", None)]
+
+
+def _ledger_state(service):
+    rows = served_call(service.root, "record_memory", action="query", collection="Ledger")["rows"]
+    entry = served_inventory(service)["Ledger"]
+    return sorted((row["title"], row["seen_on"]) for row in rows), entry["natural_key"], [
+        [step["step"] for step in made["steps"]] for made in entry["shape_history"]["entries"]]
+
+
+def _occurrence(service, seen_on, **arguments):
+    return served_call(service.root, "record_memory", **{
+        "action": "append", "collection": "Ledger", "why": WHY, "occurrence_by": ["seen_on"],
+        "item": {"title": "first", "count": 2, "seen_on": seen_on, "score": 4.5, "done": False}, **arguments})
+
+
+def test_one_call_keeps_a_further_occurrence_beside_the_earlier_row(service):
+    """Defect: an agent had to reshape the list itself first. It told the user about the key, or moved the earlier
+    row's date to the later one."""
+    served_ledger(service)
+
+    receipt = _occurrence(service, "2026-12-02")
+    once = _ledger_state(service)
+    _occurrence(service, "2026-12-02")
+    _occurrence(service, "2026-12-09")
+
+    assert receipt["operation"] == "append"
+    assert once == ([("first", "2026-11-20"), ("first", "2026-12-02")], ["title", "seen_on"], [["rekey"], []])
+    assert _ledger_state(service) == (
+        [("first", "2026-11-20"), ("first", "2026-12-02"), ("first", "2026-12-09")], *once[1:])
+
+
+@pytest.mark.parametrize("item, refused", [
+    ({"title": "second", "count": 1, "seen_on": "2026-12-02", "score": 1.5, "done": False}, None),
+    ({"title": "first", "count": 9, "seen_on": "2026-11-20", "score": 4.5, "done": False}, "RECORD_"),
+], ids=["a free key", "a stored row of the same day"])
+def test_the_key_stays_when_the_occurrence_does_not_need_another(service, item, refused):
+    served_ledger(service)
+
+    with pytest.raises(OpError, match=refused) if refused else nullcontext():
+        _occurrence(service, "", item=item)
+
+    assert _ledger_state(service)[1:] == (["title"], [[]])
+
+
+def test_a_key_that_cannot_change_names_a_list_of_its_own_and_changes_nothing(service):
+    """The stored row holds no count, so no key with the count can name it."""
+    with pytest.raises(OpError) as refused:
+        served_call(service.root, "record_memory", action="append", collection=CID, why=WHY,
+                    item={"title": "Canonical", "count": 7}, occurrence_by=["count"])
+
+    stored = served_call(service.root, "record_memory", action="query", collection=CID)["rows"]
+    assert "a list of their own" in refused.value.remediation
+    assert [(row["title"], row.get("count")) for row in stored] == [("Canonical", None)]
+
+
+def test_a_further_occurrence_waits_for_the_user_outside_silent_capture(service):
+    served_ledger(service)
+    envelope.set_disposition("proactive_capture", "advisory")
+
+    with pytest.raises(OpError) as refused:
+        _occurrence(service, "2026-12-02")
+
+    assert refused.value.code == "AUTOMATIC_RESTRUCTURE_REFUSED" and "ask the user first" in refused.value.remediation
+    assert _ledger_state(service) == ([("first", "2026-11-20")], ["title"], [[]])
 
 
 def test_one_call_creates_the_collection_and_appends_the_row_on_a_served_store_vault(service):
