@@ -4907,14 +4907,16 @@ def _build_served(
             sources=sources,
             role_state=role_state,
         )
+    released = []  # keeps the old builds until the lock is free: a large one takes time to let go
     with _SERVE_LOCK:
         # A restore can make an earlier content key an exact hit again.
         # An expired exact key must still rebuild inline instead of borrowing.
         for other, entry in _SERVE_CACHE.items():
             if entry is not None and built - entry["built"] >= _SERVE_CACHE_STALE_SECONDS:
+                released.append(entry)
                 _SERVE_CACHE[other] = None
         if len(_SERVE_CACHE) >= _SERVE_CACHE_CAP:
-            _SERVE_CACHE.pop(next(iter(_SERVE_CACHE)), None)
+            released.append(_SERVE_CACHE.pop(next(iter(_SERVE_CACHE))))
         _SERVE_CACHE[key] = {
             "rows": [dict(row) for row in rows],
             "horizon": horizon,
