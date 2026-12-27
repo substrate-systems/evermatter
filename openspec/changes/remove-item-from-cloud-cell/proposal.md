@@ -5,7 +5,8 @@ Cloud operators need to remove a single saved item at the account holder's reque
 ## What Changes
 
 - Add `evermatter cell-remove plan` and `apply` as a manually started platform Job for one account and one Cloud cell.
-- Cover one note, Source or evidence file in either storage mode, with its Trash copies, including saves made before this release.
+- Cover one note, Source or evidence file in either storage mode, with the pages that the product made from it and its Trash copies, including saves made before this release.
+- Encrypt the readable part of the plan to the account holder. The operator works with line ids, counts and digests.
 - Verify that other items survived, make a clean backup, retire earlier snapshots and check when managed copies expire.
 - Replay recorded removals before any managed restore serves.
 

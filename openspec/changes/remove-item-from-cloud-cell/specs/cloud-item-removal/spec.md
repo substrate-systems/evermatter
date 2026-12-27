@@ -14,14 +14,63 @@ The platform SHALL admit only a hand-started operator Job with production permis
 - **WHEN** a connector or serving cell attempts to start the Job
 - **THEN** it cannot plan or apply a removal
 
-### Requirement: The plan reaches only the operator
+### Requirement: Only the account holder can read the words of the plan
 
-The plan SHALL reach only the operator, encrypted to the operator's key. Pod logs and the termination message SHALL carry only its digest, counts and codes.
+The titles, paths and words of the plan SHALL be encrypted inside the pod to recipients that the account holder supplied, and only to those. The operator SHALL get line ids, kinds, counts, codes, digests and dates. The request, the pod logs and the termination message SHALL hold no title, path or word of the account.
+
+#### Scenario: The operator opens everything that a plan leaves
+
+- **WHEN** the operator reads every file, Secret and log of a finished plan that they can decrypt
+- **THEN** they find how many places share words with the item, and no title, path or word
+
+#### Scenario: The account holder supplied no recipient
+
+- **WHEN** a plan is started without one
+- **THEN** it stops before it reads the cell
+
+#### Scenario: The owner answers a line
+
+- **WHEN** the owner reads a place in their part of the plan and answers with its line id
+- **THEN** apply acts on that place, and the operator never learned which page it is
 
 #### Scenario: The routine reader reads the logs of a plan
 
 - **WHEN** an identity that can read every pod log reads the log and status of a finished plan
 - **THEN** it finds no title, path, reference or text of the item
+
+### Requirement: An item includes the pages that the product made from it
+
+The set of an item SHALL be the page that the owner names and every page that belongs to it by the page-fields registry, live and in Trash. The personal removal SHALL read the same definition. A pointer field without a value there SHALL stop the plan.
+
+#### Scenario: A long text has further parts
+
+- **WHEN** the owner removes a Source whose text was filed in several parts
+- **THEN** every part goes with it, and no part is a place that the owner must answer for
+
+#### Scenario: A video has frames
+
+- **WHEN** the owner removes a video whose scenes were filed as pictures with pages of their own
+- **THEN** those pages and pictures go, unless another filing holds the same picture
+
+#### Scenario: A container has members
+
+- **WHEN** the owner removes a signed container
+- **THEN** the pages of its members go with it
+
+#### Scenario: A recording's page copied a transcript
+
+- **WHEN** the owner removes the transcript
+- **THEN** the copied words leave the page of the recording, and the recording stays
+
+#### Scenario: A collection was built from the item
+
+- **WHEN** the owner removes the file that a collection's rows were built from, and answers that they go
+- **THEN** no reply returns those rows, and the collection says that its source file is missing
+
+#### Scenario: The owner names a part
+
+- **WHEN** the named page belongs to another page
+- **THEN** the plan refuses and names that page in the owner's part
 
 ### Requirement: One filing has a defined removal boundary
 
@@ -39,7 +88,12 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 
 ### Requirement: One definition decides what copied text is
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. The plan and the last message SHALL say what this search does not find.
+
+#### Scenario: A page repeats the thought in other words
+
+- **WHEN** a page tells what the item says without eight of its words in a row
+- **THEN** the plan does not list the page, and it says that such places are not found
 
 #### Scenario: A short note was copied
 
@@ -158,6 +212,20 @@ After verifying the clean backup, the Job SHALL forget all other snapshots, incl
 - **WHEN** the clean tree and its backup are verified
 - **THEN** the cell can reopen within the hold budget with recovery fenced while the operator finishes prune
 
+### Requirement: Every copy that the run makes has an end
+
+The run SHALL name each copy that it makes, delete it at a named step and verify that it is gone. The expiry date SHALL cover the longest time that a deleted copy can remain in a snapshot. The case SHALL stay open while a copy is left.
+
+#### Scenario: A plan is given up
+
+- **WHEN** the owner decides against the removal after a plan
+- **THEN** the request, both parts of the plan and every scratch copy are deleted
+
+#### Scenario: A scratch copy is left
+
+- **WHEN** live removal and expiry are verified and one copy of the run still exists
+- **THEN** the case does not close, and the operator is told which copy it is
+
 ### Requirement: The account holder hears what is gone and what is not
 
 Acceptance SHALL be the time at which the approved digest is recorded. The account holder SHALL hear what is gone, where the item's name or shared words stay readable, which voice profiles were kept, that earlier restore points are gone, and the latest expiry date. The case SHALL close only after verified absence.
@@ -169,7 +237,7 @@ Acceptance SHALL be the time at which the approved digest is recorded. The accou
 
 ### Requirement: Restores honour the private case record
 
-The operator SHALL retain the opaque item reference, hash, reason code, requester, dates and outcome in a private case record outside the cell, with an encrypted copy outside the cluster. The record SHALL exclude item titles, paths and text. A managed restore SHALL replay recorded removals, or prove them already applied, before reopening the cell.
+The operator SHALL retain the opaque item reference, a keyed digest, reason code, requester, dates and outcome in a private case record outside the cell, with an encrypted copy outside the cluster. The record SHALL exclude item titles, paths and text. A managed restore SHALL replay recorded removals, or prove them already applied, before reopening the cell.
 
 #### Scenario: An older recovery image contains the item
 
