@@ -870,7 +870,8 @@ def _fold(world: _World, source: str, target: str, mapping, index, step) -> tupl
 
 def _unfold(world: _World, source: str, target: str, mapping, folded, added, index, step) -> None:
     """Undo `_fold`: take the copied rows and filled fields back out of `target`, drop its added fields, and restore
-    `source`. A copied row or filled field that changed since refuses, naming the rows: the undo would lose it."""
+    `source`. A copied row or filled field that changed since refuses, naming the rows: the undo would lose it. An
+    added field that a later row holds, or that the manifest now names, stays in use: the target's own rows need it."""
     s_edit = world.edits[source]
     if s_edit.document["lifecycle"] != collections.LIFECYCLE_RETIRED or s_edit.document.get("successor") != target:
         raise _refused(index, step, "the collection is no longer retired into the target, so the move changed since")
@@ -913,6 +914,8 @@ def _unfold(world: _World, source: str, target: str, mapping, folded, added, ind
     for key in taken:
         del t_rows[key]
     for name in reversed(added):
+        if _held(t_rows, name) or mentions(world.edits[target].document, name):
+            continue
         _remove_field(world.edits[target], t_rows, index, {"step": "remove_field", "field": name}, ())
     s_edit.set_value(("lifecycle",), collections.LIFECYCLE_ACTIVE)
     s_edit.remove_entry((), "successor")
@@ -933,12 +936,21 @@ def _unmerge(world: _World, index, step, titles):
     return [{"step": "merge_into", "target": target, "mapping": step["mapping"]}]
 
 
+def _as_predicate(where: Any) -> Any:
+    """`where`, also as `query_records` takes its `filters`: a list of `{column, op, value}`, which all must hold."""
+    if isinstance(where, list):
+        return {"all": [_as_predicate(item) for item in where]}
+    if isinstance(where, Mapping) and "column" in where and "field" not in where:
+        return {"field" if name == "column" else name: value for name, value in where.items()}
+    return where
+
+
 def _selected(manifest: collections.CollectionManifest, rows, where: Any, index, step) -> list[str]:
     """The keys of the rows the Records filter `where` selects, bound to the collection's declared fields."""
     from .query_engine import row_predicates, typed_rows, validation
 
     bound = validation.normalize_query(
-        {"version": 1, "where": where},
+        {"version": 1, "where": _as_predicate(where)},
         declarations={manifest.collection_id: typed_rows.declaration(manifest, _FILTER_BASIS)},
         collection=manifest.collection_id,
     )
@@ -946,7 +958,8 @@ def _selected(manifest: collections.CollectionManifest, rows, where: Any, index,
         finding = bound.findings[0] if bound.findings else None
         raise _refused(
             index, step, "where is a Records filter on the collection's fields"
-            + (f" ({finding.code} at {finding.at})" if finding else ""),
+            + (f" ({finding.code} at {finding.at})" if finding else "")
+            + "; write it as {field: <field>, op: in, value: [<value>, ...]}, and several as {all: [...]} or {any: [...]}",
         )
     instant = dt.datetime.now(dt.UTC)
     return [
@@ -1490,8 +1503,10 @@ def entries_from_lines(lines: Sequence[str], collection_id: str) -> list[dict[st
 
 
 def undo_target(history: Sequence[Mapping[str, Any]], entry_id: Any) -> Mapping[str, Any]:
-    """The entry an undo reverses, or the refusal that names why none can be."""
-    target = next((item for item in history if item["id"] == entry_id), None)
+    """The entry an undo reverses, or the refusal that names why none can be. A merge or a split has its entry on the
+    list it started from; its id sent to the other list gets the refusal that names the call to make there."""
+    target = next((item for item in history if item["id"] == entry_id), None) or next(
+        (item for item in history if (taken := taken_from(item)) is not None and taken["entry"] == entry_id), None)
     if target is None:
         raise refuse("RESTRUCTURE_UNDO_REFUSED", "undo names no shape-history entry of this collection", undo=entry_id)
     if target["origin"] == "declined":

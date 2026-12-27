@@ -74,14 +74,3 @@ The words that the server composes in these summaries SHALL NOT name the layer o
 #### Scenario: The rule keeps internals out of replies
 - **WHEN** `NARRATION_RULE` is read
 - **THEN** it tells the agent to speak of the user's things in their words, never of collections, Records, Planning, schemas, entities or paths, and to leave a change without a `user_summary` unmentioned unless asked
-
-### Requirement: A refused write asks for a quiet repair
-The message of every refused write that ends with the rule for failed writes SHALL also tell the agent to write nothing about a repair, also not between calls, and to tell the person when the write cannot succeed. It SHALL NOT ask for a resend, because the same rule ends an answer whose outcome is unknown.
-
-#### Scenario: A repaired call leaves no note for the user
-- **WHEN** the server refuses an `add_record` for an argument that the agent can correct
-- **THEN** the message names the correction and tells the agent to write nothing about it
-
-#### Scenario: A write that cannot succeed is told
-- **WHEN** a refused write has no correction that the agent can make
-- **THEN** the message tells the agent to tell the person

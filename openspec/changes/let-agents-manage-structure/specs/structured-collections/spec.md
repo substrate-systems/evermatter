@@ -63,6 +63,13 @@ A merge SHALL refuse, name the field and move nothing, where the two collections
 - **WHEN** the target has set "price" aside, the source keeps "price" in use, and a restructure merges them
 - **THEN** the server refuses naming "price", and both collections are unchanged
 
+### Requirement: A merge undo keeps what later rows use
+When a merge is undone, a field that the merge added SHALL leave the target only while no row that stays there holds it and the manifest does not name it. Otherwise it SHALL stay in use.
+
+#### Scenario: A row added after the merge keeps its value
+- **WHEN** a merge added "spot" to the target, a later row there holds a "spot", and an agent calls `undo` on that merge
+- **THEN** the source is back with its rows, and the target keeps the later row with its "spot" in use
+
 ### Requirement: A merge undo restores both collections
 The undo of a merge SHALL retract the copied rows from the target, take the values it filled in back out of each folded row and restore the source. It SHALL refuse, naming the row, when a copied row holds other values in the target since, or a folded row holds another value in a field that the merge filled. It SHALL refuse while the target is itself retired, because a later merge can have copied the rows onward, and SHALL say to undo that later change first.
 

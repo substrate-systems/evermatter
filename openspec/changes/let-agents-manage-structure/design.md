@@ -82,7 +82,7 @@ Each step's reversibility contract:
 | `retype_field` | The manifest version | Retypes it back | A later value does not convert back; the refusal names the rows |
 | `retire_field` / `restore_field` | The manifest version; values never move | The opposite step | The field was changed or renamed since |
 | `rekey` | The manifest version and both keys | Rekeys back | Rows written since collide under the old key; the refusal names them |
-| `merge_into` | The source's own rows, which stay in the retired source; each copied row's origin; the prior version of each folded row | Retracts the copied rows from the target, takes each value that the merge filled in out of its folded row, and restores the source | A copied row, or a value that the merge filled in, changed in the target since; the refusal names it. Or the target was itself put away since, or merged onward, even when it was restored after that |
+| `merge_into` | The source's own rows, which stay in the retired source; each copied row's origin; the prior version of each folded row | Retracts the copied rows from the target, takes each value that the merge filled in out of its folded row, drops the fields it added unless a later row or the manifest uses them, and restores the source | A copied row, or a value that the merge filled in, changed in the target since; the refusal names it. Or the target was itself put away since, or merged onward, even when it was restored after that |
 | `split_out` | Each moved row's origin | Copies the rows back into the source and retires the new collection, with the source as its successor | Rows written since collide; the refusal names them |
 | `retitle` | Both titles | Retitles back | The old title is taken since |
 | `retire` / `restore` | The retirement and its `why` | The opposite step | The collection was restored or retired since |
@@ -224,7 +224,7 @@ What surfaces and what stays silent: the agent tells the user when a change alte
 
 Why the capture reminder changes: plain replies no longer carry the marker, so the old regex would miss real saves on clients where it was the only signal. Reading the agent's prose for a marker is also the kind of word matching the repository forbids (C6).
 
-A refusal needs the same care as a receipt. An agent that corrects a refused call often writes a note between the calls, such as which argument it now leaves out, and the user reads it. The rule that ends every failed write therefore also tells the agent to write nothing about a repair, and still to tell the person when the write cannot succeed.
+A sentence in every refusal that asks the agent not to mention a repair was tried and dropped: agents read it and mentioned the repair as often as before. What helps is fewer refusals, so a call takes the forms that its neighbours take, and a refusal shows the form that works.
 
 ### 7. One plain question, only when it matters
 

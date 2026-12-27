@@ -150,6 +150,37 @@ def test_a_merge_whose_rows_hold_other_values_under_one_key_is_refused_naming_th
     assert state(store, work, target) == before
 
 
+def test_a_merge_undo_keeps_a_row_added_since_with_the_field_that_the_merge_brought(store, work, shape):
+    """Defect: the undo set the field aside, could not prove that it reverses, and refused, so a list that got one
+    more row after a merge could not be parted again."""
+    work.restructure(steps=[{"step": "add_field", "field": "spot", "type": "string"}])
+    work.update("b", {"spot": "rail"})
+    source = work.rows()
+    target = other(store, shape)
+    applied = work.restructure(steps=[{"step": "merge_into", "target": TARGET}])
+    target.append({"title": "z", "count": 9, "spot": "hall"})
+
+    undone = work.restructure(undo=applied["shape"]["id"])
+
+    assert work.rows() == source and work.manifest()["lifecycle"] == "active"
+    assert target.rows()["z"] == {"title": "z", "count": 9, "spot": "hall"}
+    assert "b" not in target.rows() or "spot" not in target.rows()["b"]
+    assert target.manifest()["item_schema"]["fields"]["spot"].get("retired") is None
+    work.restructure(undo=undone["shape"]["id"])
+    assert target.rows()["b"]["spot"] == "rail" and target.rows()["z"]["spot"] == "hall"
+
+
+def test_an_undo_sent_to_the_list_that_took_the_rows_names_the_call_to_make(store, work, shape):
+    """Defect: the refusal said that the entry does not exist, so the agent searched instead of undoing."""
+    target = other(store, shape)
+    applied = work.restructure(steps=[{"step": "merge_into", "target": TARGET}])
+
+    refused = target.refused(undo=applied["shape"]["id"])
+
+    assert refused["code"] == "RESTRUCTURE_UNDO_REFUSED"
+    assert refused["undo_call"] == {"collection": CID, "undo": applied["shape"]["id"]}
+
+
 def test_a_merge_undo_is_refused_when_a_copied_row_changed_in_the_target_since(store, work, shape):
     target = other(store, shape)
     applied = work.restructure(steps=[{"step": "merge_into", "target": TARGET}])
@@ -288,6 +319,23 @@ def test_a_split_moves_the_selected_rows_into_a_new_collection_and_its_undo_brin
     assert state(store, work)[0] == before[0]
     assert new.manifest()["lifecycle"] == "retired" and new.manifest()["successor"] == CID
     assert {path: view for path, view in views(store).items() if "/Later/" not in path} == before[1]
+
+
+@pytest.mark.parametrize("where", [
+    [{"column": "title", "op": "in", "value": ["b"]}], {"column": "title", "op": "in", "value": ["b"]},
+    {"all": [{"field": "title", "op": "in", "value": ["b"]}]},
+], ids=["filters", "one filter", "predicate"])
+def test_a_split_takes_the_filter_forms_that_a_query_takes(store, work, where):
+    """Defect: a split refused the `filters` form of query_records and never showed its own, so it took six tries."""
+    work.restructure(steps=[{"step": "split_out", "where": where, "title": "Later"}])
+
+    assert set(work.rows()) == {"a"}
+
+
+def test_a_split_with_an_unreadable_filter_shows_the_form(work):
+    refused = work.refused(steps=[{"step": "split_out", "where": {"title": {"in": ["b"]}}, "title": "Later"}])
+
+    assert "{field: <field>, op: in, value: [<value>, ...]}" in refused["message"]
 
 
 def test_a_split_verifies_each_event_of_the_store_at_most_twice(store, monkeypatch):
