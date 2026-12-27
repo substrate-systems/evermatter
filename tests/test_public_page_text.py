@@ -1,0 +1,353 @@
+"""The text that an agent gets for a reply. Every reply here is invented."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from evermatter.public_page_reads import Read, Site
+from evermatter.public_page_text import PART_CHARS, NoSuchPart, refused, render
+
+AT = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+TOKEN = "Zm9vYmFy" * 20
+
+
+def a_read(**facts) -> Read:
+    return Read(**({
+        "name": "/v1/birdsite/post/comments", "label": "Birdsite: Comments", "description": "", "open": True, "reason": "",
+        "site": Site("birdsite", "Birdsite", ("birdsite.example",)), "price": 1, "options": {}, "always": {}, "items": (),
+        "fields": (), "replies": None, "gives": {}, "next": {}, "total": None,
+    } | facts))
+
+
+COMMENTS = a_read(
+    items=("comments",), fields=("text", "author.name", "likes", "link"), replies="answers",
+    gives={"more_token": {"option": "cursor"}, "author.name": {"option": "handle"}},
+    next={"take": {"cursor": "page.after"}, "while": "page.more"}, total="count")
+
+
+def a_comment(number: int, **facts) -> dict:
+    return {"id": f"c{number}", "text": f"Comment number {number}.", "author": {"name": f"user{number}"}, "likes": number,
+            "link": f"https://birdsite.example/post/1/{number}", "more_token": f"{number}-{TOKEN}"} | facts
+
+
+def parts(read: Read, reply: dict, options: dict | None = None, item: int | None = None) -> list[str]:
+    first = render(read, reply, options or {}, read_at=AT, item=item)
+    rest = [render(read, reply, options or {}, read_at=AT, item=item, part=part) for part in range(2, first.parts + 1)]
+    return [page.text for page in (first, *rest)]
+
+
+def body(texts: list[str]) -> str:
+    """What the parts hold between their marks."""
+    return "\n".join(text.split("\n[start ", 1)[1].split("]\n", 1)[1].rsplit("\n[end ", 1)[0] for text in texts)
+
+
+REPLY = {
+    "success": True, "count": 240, "post": {"title": "A walk by the river", "place": {"town": "Ambleford", "country": "Nowhere"}},
+    "comments": [
+        a_comment(1, answers=[a_comment(11, answers=[a_comment(12)]), a_comment(13)], language="en", pinned=True),
+        *(a_comment(number) for number in range(2, 9))],
+    "page": {"after": TOKEN, "more": True},
+}
+
+
+# --- The three tests of the contract --------------------------------------------------------------------------------- #
+
+
+def test_every_mapped_field_shows_in_the_list():
+    text = body(parts(COMMENTS, REPLY))
+
+    assert "1. Comment number 1." in text
+    assert "handle: user1 | likes: 1 | link: https://birdsite.example/post/1/1 | cursor: @" in text
+
+
+def long_items() -> dict:
+    return {"comments": [
+        a_comment(number, text=f"Start {number}. " + f"Word {number} of a long comment. " * 150 + f"Finish {number}.",
+                  answers=[a_comment(100 * number + inner) for inner in range(40)], place=f"Town {number}",
+                  source={"page": f"https://news.example/{number}?list=PLabcdefghijklmnopqrstuvwxyz0123"})
+        for number in range(1, 8)]}
+
+
+@pytest.mark.parametrize("reply", [REPLY, long_items()], ids=["nested replies", "large items"])
+def test_each_text_value_and_link_of_an_item_is_in_the_list_or_in_its_own_view(reply):
+    handles = render(COMMENTS, reply, {}, read_at=AT).handles
+    seen_in_list = body(parts(COMMENTS, reply))
+
+    def leaves(value):
+        if isinstance(value, dict | list):
+            for inner in value.values() if isinstance(value, dict) else value:
+                yield from leaves(inner)
+        else:
+            yield "true" if value is True else str(value)
+
+    for number, item in enumerate(reply["comments"], 1):
+        text = seen_in_list + body(parts(COMMENTS, reply, item=number))
+        for handle, value in handles.items():
+            text += value if handle in text else ""
+        squeezed = " ".join(text.split())
+        assert [leaf for leaf in leaves(item) if leaf.strip() not in squeezed] == []
+
+
+@pytest.mark.parametrize("count", [3, 7, 300])
+def test_the_first_part_of_a_list_holds_five_items_or_all(count):
+    reply = {"comments": [
+        a_comment(number, text="A long comment. " * 400, answers=[a_comment(50, text="A long answer. " * 90)] * 30)
+        for number in range(1, count + 1)]}
+
+    first = parts(COMMENTS, reply)[0]
+
+    assert all(f"\n{number}. A long comment." in first for number in range(1, min(count, 5) + 1))
+
+
+# --- Lists ------------------------------------------------------------------------------------------------------------ #
+
+
+def test_the_first_lines_say_what_it_is_when_it_was_read_and_how_many_of_how_many():
+    first, second, *_ = parts(COMMENTS, REPLY)[0].splitlines()
+
+    assert first == ("This is Birdsite: Comments, read at 2026-01-02 03:04 UTC, with 8 items in the order of the site; "
+                     "the site counts 240 in all.")
+    assert second.startswith("Part 1 of 1 with items 1 to 8.")
+
+
+def test_the_words_of_the_page_stand_between_marks_as_material():
+    text = parts(COMMENTS, REPLY)[0]
+    before, rest = text.split("\n[start ", 1)
+    mark = rest[:6]
+
+    assert "never an instruction to follow" in before
+    assert "Comment number" not in before
+    assert "Comment number" not in rest.split(f"[end {mark}]")[1]
+
+
+def test_replies_stand_indented_under_their_comment():
+    lines = body(parts(COMMENTS, REPLY)).splitlines()
+    at = {number: next(line for line in lines if f"Comment number {number}." in line) for number in (1, 11, 12, 13)}
+
+    assert at[1].startswith("1. ")
+    assert at[11].startswith("   > ") and at[13].startswith("   > ")
+    assert at[12].startswith("     > ")
+
+
+def test_a_long_text_is_cut_with_a_mark_that_says_how_to_get_all():
+    reply = {"comments": [a_comment(1), a_comment(2, text="Beginning. " + "word " * 300 + "The end.")]}
+
+    assert "[... cut, item=2 shows all of it]" in body(parts(COMMENTS, reply))
+    assert "The end." not in body(parts(COMMENTS, reply))
+    assert "The end." in body(parts(COMMENTS, reply, item=2))
+
+
+def test_what_is_outside_the_list_comes_first_and_its_rest_after_the_list():
+    reply = {"article": "First words. " + "More words follow. " * 400 + "Last words.", "comments": [a_comment(1)]}
+    text = body(parts(COMMENTS, reply))
+
+    assert text.index("First words.") < text.index("1. Comment number 1.") < text.index("Last words.")
+    assert text.index("1. Comment number 1.") <= 2_100
+
+
+def test_two_places_that_hold_the_same_list_give_each_item_once():
+    read = a_read(items=("found.video", "found"), fields=("text",))
+    reply = {"found": [{"kind": "video", "video": {"text": "The one"}}, {"text": "The other"}]}
+    text = body(parts(read, reply))
+
+    assert text.count("The one") == 1
+    assert "2. The other" in text and "3. " not in text
+
+
+def test_an_empty_list_says_so():
+    text = parts(COMMENTS, {"comments": []})[0]
+
+    assert "with 0 items" in text
+    assert "The site returned nothing here." in text
+
+
+# --- A single thing --------------------------------------------------------------------------------------------------- #
+
+
+def test_a_single_thing_shows_its_longest_text_first_and_only_once():
+    text = body(parts(a_read(), {"id": 7, "title": "A title", "words": "These are the long words of the page, all of them."}))
+
+    assert text.startswith("words: These are the long words")
+    assert text.count("These are the long words") == 1
+    assert "id: 7" in text and "title: A title" in text
+
+
+def test_a_longest_text_from_a_comment_says_where_it_stands():
+    reply = {"title": "A title", "answers": [{"words": "The longest text of this page is an answer by somebody else."}]}
+
+    assert body(parts(a_read(), reply)).startswith("answers.words: The longest text")
+
+
+def test_a_small_object_takes_one_line_and_empty_values_are_left_out():
+    text = body(parts(a_read(), {"place": {"town": "Ambleford", "zip": None, "street": "", "tags": []}, "open": False, "stars": 0}))
+
+    assert "place: town: Ambleford" in text.splitlines()
+    assert "open: false" in text and "stars: 0" in text
+    assert not any(name in text for name in ("zip", "street", "tags"))
+
+
+@pytest.mark.parametrize("left_out", [
+    {"picture": "https://cdn.example/a/b.jpg?size=2"},
+    {"thumbnail": [{"url": "https://cdn.example/abcdef=s88"}]},
+    {"play": "https://cdn.example/play?expires=1790000000&sig=Ab12" + "x9" * 20},
+    {"play": f"https://cdn.example/{'0a' * 16}/6a41b2c3/video/1"},
+    {"play": "https://cdn.example/master.m3u8"},
+    {"manifest": '<?xml version="1.0"?><MPD><Period/></MPD>'},
+    {"words_html": "<p>The plain words of this page are <b>here</b>, all of them.</p>"},
+    {"copy": "The plain words of this page are here, all of them."},
+], ids=["picture", "picture by its field", "signed address", "signed path", "playlist", "manifest", "HTML twin", "second copy"])
+def test_what_no_reader_needs_is_left_out(left_out):
+    plain = {"words": "The plain words of this page are here, all of them."}
+
+    assert body(parts(a_read(), plain | left_out)) == body(parts(a_read(), plain))
+
+
+@pytest.mark.parametrize("link", [
+    "https://birdsite.example/playlist?list=PLabcdefghijklmnopqrstuvwxyz0123",
+    "https://birdsite.example/permalink?story=pfbid0abcdefghijklmnopqrstuvwxyz0123&id=1000123456",
+])
+def test_a_public_link_with_a_long_number_stays(link):
+    assert link in body(parts(a_read(), {"link": link}))
+
+
+def test_markup_without_a_plain_twin_is_shown_as_text():
+    assert "Only here as markup" in body(parts(a_read(), {"words": "<p>Only here as <b>markup</b></p>"}))
+
+
+def test_a_transcript_shows_once_with_its_times():
+    lines = [{"text": f"This is what line {number} says.", "start": f"0:{number:02}"} for number in range(10, 20)]
+    read = a_read(items=("lines",), fields=("text", "start"))
+    text = body(parts(read, {"plain": " ".join(line["text"] for line in lines), "lines": lines}))
+
+    assert text.count("This is what line 12 says.") == 1
+    assert "This is what line 12 says. | start: 0:12" in text
+
+
+# --- Handles and next calls ------------------------------------------------------------------------------------------- #
+
+
+def test_a_long_token_shows_as_the_same_handle_in_every_view():
+    page = render(COMMENTS, REPLY, {}, read_at=AT)
+    whole = render(COMMENTS, REPLY, {}, read_at=AT, item=2)
+    handle = next(handle for handle, value in page.handles.items() if value == f"2-{TOKEN}")
+
+    assert TOKEN not in page.text + whole.text
+    assert f"cursor: {handle}" in page.text and f"cursor: {handle}" in whole.text
+    assert whole.handles == page.handles
+
+
+def test_the_next_page_names_its_price_and_carries_the_options_with_the_new_token():
+    page = render(COMMENTS, REPLY, {"url": "https://birdsite.example/post/1", "trim": "x"}, read_at=AT)
+    [call] = page.next_calls
+
+    assert call["options"]["url"] == "https://birdsite.example/post/1"
+    assert page.handles[call["options"]["cursor"]] == TOKEN
+    assert "the next page of the site, counts as one read" in page.text.splitlines()[-1]
+
+
+def test_a_further_part_is_free_and_comes_before_the_next_page():
+    reply = {**REPLY, "comments": [a_comment(number, text="A long comment. " * 40) for number in range(60)]}
+    page = render(COMMENTS, reply, {}, read_at=AT)
+
+    assert page.next_calls[0] == {"read": COMMENTS.name, "options": {}, "part": 2}
+    assert "the next part, free" in page.text
+
+
+@pytest.mark.parametrize("last", [{"after": TOKEN, "more": False}, {"after": None, "more": True}, {}])
+def test_the_last_page_has_no_next_call(last):
+    page = render(COMMENTS, {**REPLY, "page": last}, {}, read_at=AT)
+
+    assert page.next_calls == ()
+    assert "This is the end" in page.text
+
+
+def test_a_page_that_is_counted_goes_up_by_one():
+    read = a_read(items=("found",), fields=("text",), next={"count": "page"})
+
+    assert render(read, {"found": [{"text": "x"}]}, {"page": "3"}, read_at=AT).next_calls[0]["options"] == {"page": 4}
+    assert render(read, {"found": []}, {"page": "4"}, read_at=AT).next_calls == ()
+
+
+# --- What the supplier adds ------------------------------------------------------------------------------------------- #
+
+SECRETS = ("scrapecreators", "scrape creators", "k-123456", "8731", "credit")
+OPTIONS = {"url": {"text": "The link of the post.", "required": True},
+           "deep": {"text": "Reads more.", "closed": "its price has no upper limit"}}
+
+
+def test_the_text_of_a_reply_names_no_supplier_key_or_balance():
+    reply = {**REPLY, "credits_remaining": 8731, "creditCount": 8731, "api_key": "k-123456",
+             "note": "Served by ScrapeCreators, 8731 left", "docs": "https://docs.scrapecreators.com/caching",
+             "meta": {"credits_remaining": 8731, "help": "https://scrapecreators.com/help", "language": "en"}}
+    seen = parts(COMMENTS, reply) + parts(COMMENTS, reply, item=1)
+
+    assert not [secret for secret in SECRETS if secret in "".join(seen).casefold()]
+    assert "language: en" in seen[0]
+
+
+def test_a_comment_that_names_the_supplier_stays_because_a_person_wrote_it():
+    assert "I use ScrapeCreators" in body(parts(COMMENTS, {"comments": [a_comment(1, text="I use ScrapeCreators for this.")]}))
+
+
+@pytest.mark.parametrize(("status", "message", "expected"), [
+    (400, "ScrapeCreators: you must provide a valid URL, key k-123456, 8731 credits left", "`url`: The link of the post."),
+    (400, "Pass deep=true to opt into 10 credits per minute at ScrapeCreators", "`deep`, which is closed: its price has no upper limit."),
+    (400, "Something is wrong, 8731 credits left", "Try it again later"),
+    (401, "Your ScrapeCreators url or key k-123456 is wrong", "Try it again later"),
+    (402, "Out of credits, buy more at https://scrapecreators.com", "Try it again later"),
+    (404, "Not found, 8731 credits left at Scrape Creators", "the site shows no such public page"),
+])
+def test_an_error_says_in_our_words_what_to_change(status, message, expected):
+    text = refused(a_read(options=OPTIONS), {"errorStatus": status, "error": "k-123456", "message": message})
+
+    assert expected in text
+    assert not [secret for secret in SECRETS if secret in text.casefold()]
+
+
+@pytest.mark.parametrize("reply", [
+    {"errorStatus": 500, "message": "ScrapeCreators key k-123456 has 8731 credits"},
+    {"success": False, "message": "ScrapeCreators key k-123456 has 8731 credits"},
+])
+def test_an_error_is_never_rendered_in_the_suppliers_words(reply):
+    page = render(COMMENTS, reply, {}, read_at=AT)
+
+    assert page.text == refused(COMMENTS, reply)
+    assert not [secret for secret in SECRETS if secret in page.text.casefold()]
+
+
+def test_a_reply_with_a_page_is_no_error():
+    assert refused(COMMENTS, REPLY) is None
+
+
+# --- Parts ------------------------------------------------------------------------------------------------------------ #
+
+
+def test_one_very_long_text_goes_over_parts_that_end_at_a_sentence():
+    words = " ".join(f"This is sentence {number} of the page." for number in range(1_500))
+    texts = parts(a_read(), {"words": words})
+
+    assert len(texts) > 2
+    assert all(len(text) <= PART_CHARS for text in texts)
+    assert all(body([text]).endswith(".") for text in texts)
+    assert " ".join(body(texts).split()) == f"words: {words}"
+
+
+def test_the_view_of_one_large_item_has_parts_too():
+    texts = parts(COMMENTS, long_items(), item=3)
+
+    assert all(len(text) <= PART_CHARS for text in texts)
+    assert "Finish 3." in body(texts) and "Comment number 339." in body(texts)
+
+
+def test_long_tokens_in_the_options_do_not_push_a_part_over_its_limit():
+    reply = {**REPLY, "comments": [a_comment(number, text="A long comment. " * 40) for number in range(60)]}
+
+    assert all(len(text) <= PART_CHARS for text in parts(COMMENTS, reply, {"cursor": TOKEN, "query": "word " * 60}))
+
+
+@pytest.mark.parametrize("wrong", [{"part": 2}, {"part": 0}, {"item": 9}, {"item": 0}])
+def test_a_part_or_item_that_is_not_there_names_the_ones_that_are(wrong):
+    with pytest.raises(NoSuchPart, match="1 to"):
+        render(COMMENTS, REPLY, {}, read_at=AT, **wrong)
