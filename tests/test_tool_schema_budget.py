@@ -204,7 +204,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and save_source 3,012. Round both up to the next 10 bytes.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
-TOTAL_BUDGET = 43_460
+# `search_public_transcripts` finds what public videos say about a question and reads it without saving (2026-12-25,
+# research-a-question-across-videos). It is one tool with seven short fields, under 970 B in all: an operation of the read door
+# would mark that door as reaching outside, so a client could ask the person before every read of memory.
+TOTAL_BUDGET = 44_460
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -264,6 +267,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "supersede_note": 1410,
     "upload_files": 2590,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
+    "search_public_transcripts": 970,
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only
