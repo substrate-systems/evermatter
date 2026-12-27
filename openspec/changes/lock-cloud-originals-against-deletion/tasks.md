@@ -1,7 +1,7 @@
 ## 1. Prove the provider
 
-- [ ] 1.1 On a disposable bucket created without a lock, with a one-day retention: turn the lock on; upload a small and a large file with a `readFiles` and `writeFiles` key; read their locks; let the extender lock a file from before; try to delete with a key that holds every capability; hide a name and upload over another; read both by version ID; confirm that the lifecycle rule deletes them after the lock ends. Record the results here.
-- [ ] 1.2 Confirm from a Terraform plan that the bucket changes in place.
+- [ ] 1.1 On a disposable bucket created without a lock, with a one-day retention: turn the lock on; set the default retention; upload a small and a large file with a key that holds only `readFiles` and `writeFiles`; read when their locks end; let the extender lock a file from before; try to delete with a key that holds every capability; hide a name and upload over another; read both by version ID; confirm that the lifecycle rule deletes them after the lock ends. Record the results here.
+- [ ] 1.2 On the same bucket, confirm that a Terraform plan after the API call shows a change in place, and that a plan before it shows a replacement that `prevent_destroy` refuses.
 
 ## 2. Bucket, key and job
 

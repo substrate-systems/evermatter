@@ -14,7 +14,7 @@
 - Cell deletion and the release of single originals still complete by themselves.
 
 **Non-Goals**
-- Protection against the closure of the storage account, or the loss of the provider. The backups have the same limit. `add-cloud-media-store` D7 lists what reopens a copy at another provider.
+- Protection against the closure of the storage account, or the loss of the provider. A person who can sign in as the account owner can close the account, and that deletes locked files too. The backups have the same limit. `add-cloud-media-store` D7 lists what reopens a copy at another provider.
 - Confidentiality. Cells encrypt originals before upload.
 - Originals still on a volume. The volume and its backup cover them.
 
@@ -26,7 +26,21 @@ The bucket gets Object Lock with a default retention of R days in compliance mod
 
 R is at most the backup bucket's R. A deleted cell's media then leaves no later than its backups, and the dates that a deletion states stay true.
 
+An installation can have a media bucket from before this change. The Terraform provider replaces a bucket when its lock flag changes (version 0.15.0, `ForceNew`), and the storage API turns the lock on in place. So on such an installation one API call, `b2_update_bucket` with `fileLockEnabled`, comes first. Then the configuration states the lock as enabled and adds the default retention, which Terraform changes in place. The bucket's `prevent_destroy` refuses a plan in the wrong order.
+
+What the provider documents ([Object Lock](https://www.backblaze.com/docs/cloud-storage-object-lock), [b2_update_bucket](https://www.backblaze.com/apidocs/b2-update-bucket)):
+- An existing bucket accepts the lock, and the lock can never be turned off.
+- No user can delete a version in compliance mode or shorten its lock. The lock can be extended.
+- The default retention covers later uploads only. A version from before needs its own lock.
+- A new upload under the same name is accepted, and the earlier version keeps its lock.
+- A key with `writeBucketRetentions` can change the default later. Versions already locked keep their lock.
+
+Confirmed earlier on a locked bucket (`automate-cell-storage-deletion` D2): a key with `writeFiles` can hide a locked version, a delete is refused while the lock holds, and the lifecycle rule deletes the hidden version once the lock ends.
+
+Not documented, and task 1.1 shows: that the default applies to an upload by a key without retention rights, and when the lock of a large file starts.
+
 Rejected:
+- **A new bucket with the lock, for an installation that has one already.** Every key and pin that names the bucket would change with it.
 - **A copy in a second account.** The copy follows hides, or it never follows a deletion. If it follows them, a foreign hide or an upload over the name reaches the copy too, and needs the same margin and the same alert as the lock. It also needs another account, a second set of keys, and a state in which the copy lags. It adds protection against the loss of the account only.
 - **Governance mode.** A key with the bypass capability can lift it.
 - **A lock without an extender.** The lock runs from the upload, so an old original has none left.
@@ -62,7 +76,7 @@ Seven days plus the watcher's hourly run stay well below M.
 ### D5. Order
 
 1. A disposable bucket proves the provider's behaviour (task 1.1).
-2. Terraform turns the lock on, with the watcher's new pins in the same step.
+2. The API call turns the lock on. Terraform then sets the default retention and creates the extender's key, and the watcher gets its new pins in the same step.
 3. The media extender completes one run. The watcher reports no missing and no short lock.
 4. The cells run a release with the check of D4.
 5. Eviction is turned on.
