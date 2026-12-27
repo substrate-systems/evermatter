@@ -74,6 +74,33 @@ pub struct Line {
     pub revision: i64,
 }
 
+struct UnitText {
+    content: String,
+    context: Option<String>,
+    tags: Option<String>,
+}
+
+impl UnitText {
+    /// `session_units.authored_text` for a whole connector profile.
+    fn line(&self, authored: bool) -> Result<String, Reason> {
+        let mut line = self.content.trim_matches(space).to_owned();
+        if authored && !line.is_empty() {
+            if let Some(tags) = &self.tags {
+                for tag in serde_json::from_str::<Vec<String>>(tags).map_err(|_| Reason::PageUnported)? {
+                    line.push_str(" #");
+                    line.push_str(&tag);
+                }
+            }
+            if let Some(context) = self.context.as_deref().filter(|context| !context.is_empty()) {
+                line.push_str(" (");
+                line.push_str(context);
+                line.push(')');
+            }
+        }
+        Ok(line)
+    }
+}
+
 /// The units that a trait of the registry marks: `read_engine_recall_units._marked`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +195,7 @@ pub struct Session<'a> {
     pub units: &'a Vocabulary,
     pub graph: &'a graph::Config,
     pub today: (u32, u32, u32),
+    authored: bool,
 }
 
 /// A unit and what the units of its page say of it.
@@ -188,7 +216,13 @@ impl<'a> Session<'a> {
             units: search.units(),
             graph: &search.graph,
             today: search.day()?,
+            authored: false,
         })
+    }
+
+    pub fn with_authored_text(mut self, authored: bool) -> Self {
+        self.authored = authored;
+        self
     }
 
     /// The pages of `paths` that may hold a marked unit, each with its own date. The index only names the page: its
@@ -330,15 +364,16 @@ impl<'a> Session<'a> {
                 continue;
             }
             let (rows, targets) = self.rows(unit)?;
-            let (content, context) = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
+            let text = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
+            let context = text.context.as_deref().unwrap_or_default();
             found.push(Candidate {
                 line: Line {
                     reference,
-                    text: content.trim_matches(space).to_owned(),
+                    text: text.line(self.authored)?,
                     title: self.pages.page(path)?.title.clone(),
                     date: match rows.as_of {
                         Some(day) => day,
-                        None => own_time(context.as_deref().unwrap_or_default())?,
+                        None => own_time(context)?,
                     },
                     kind: unit.kind.clone(),
                     categories: self.categories(unit)?,
@@ -364,19 +399,22 @@ impl<'a> Session<'a> {
             .map_err(self.reader.fail(Reason::PageUnported))
     }
 
-    /// The text and the context of each unit, by the key of its occurrence.
-    fn texts(&self, path: &str, hash: &str) -> Result<HashMap<String, (String, Option<String>)>, Reason> {
+    /// The text and its authored suffixes, by the key of each occurrence.
+    fn texts(&self, path: &str, hash: &str) -> Result<HashMap<String, UnitText>, Reason> {
         let lost = |error| self.reader.fail(Reason::StoreError)(error);
         let mut statement = self
             .reader
             .conn
             .prepare_cached(
-                "SELECT unit_ref, content, context FROM semantic_units \
-                 WHERE parent_path = ? AND parent_source_hash = ? AND parser_version = ?",
+                "SELECT unit_ref, content, context, CASE WHEN ?4 AND form = 'compact' THEN tags_json END \
+                 FROM semantic_units \
+                 WHERE parent_path = ?1 AND parent_source_hash = ?2 AND parser_version = ?3",
             )
             .map_err(lost)?;
         let rows = statement
-            .query_map((path, hash, self.reader.parser_version()), |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+            .query_map((path, hash, self.reader.parser_version(), self.authored), |row| {
+                Ok((row.get(0)?, UnitText { content: row.get(1)?, context: row.get(2)?, tags: row.get(3)? }))
+            })
             .map_err(lost)?;
         rows.collect::<Result<_, _>>().map_err(lost)
     }

@@ -213,6 +213,7 @@ def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         "each": each,
         "total": total,
         "named": connector_profiles.named_most(),
+        "authored": connector_profiles.whole(),
         "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001
         "subjects": _subjects(root, source_taxonomy.load_taxonomy(root), args),
     }

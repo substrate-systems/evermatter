@@ -783,6 +783,11 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     for key in _BLOCK_ITEM_LISTS.get(name, ()):
         if key in out:
             out[key] = _reduce_list(block, key, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP))
+    if name == "domain_profiles" and isinstance(out.get("profiles"), list):
+        # The profile budget can already have left lines out before the reply is fitted.
+        for item, original in zip(out["profiles"], block["profiles"], strict=True):
+            if isinstance(original, Mapping) and original.get("omitted"):
+                item["omitted"] = original["omitted"]
     if name == "task_context":
         if isinstance(out.get("candidates"), list):
             out["candidates"] = [_reduce_candidate(item) for item in block["candidates"]]

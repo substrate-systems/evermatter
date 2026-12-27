@@ -352,7 +352,7 @@ class _Connector(_Conversation):
         yield {"turn": TOPICS[0], "max_chars": 2000}
         yield {"turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
         yield {"turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
-        self._games(f"[goal] Seat six people {CREW}and never seven, see [[Table plan]].")
+        self._games(f"[goal] Seat six people {CREW}and never seven, see [[Table plan]]. (except during a tournament)")
         yield {"turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
         yield {"turn": TOPICS[1]}
         yield {"turn": TOPICS[0], "response_detail": "full"}
@@ -386,6 +386,8 @@ def test_a_connector_recall_brings_the_whole_profile_as_python_does(
     assert games(small)["omitted"] and "never four" not in str(small), small["domain_profiles"]
     assert "never four" in goals(whole) and not games(whole)["omitted"], whole["domain_profiles"]
     assert games(held)["state"] == "unchanged" and "never seven" in goals(edited)
+    [edited_goal] = [line["text"] for line in games(edited)["lines"] if "never seven" in line["text"]]
+    assert edited_goal.endswith("(except during a tournament)"), edited_goal
     assert not games(both)["omitted"], both["domain_profiles"]
     assert games(full)["omitted"] and "never seven" not in str(full), full["domain_profiles"]
     assert games(cut)["omitted"] and games(cut)["lines"], cut["domain_profiles"]

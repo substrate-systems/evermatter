@@ -181,6 +181,7 @@ class ProfilePage:
     path: str
     ref: str
     domain: str
+    title: str = ""
 
 
 def profile_pages(
@@ -202,7 +203,7 @@ def profile_pages(
             continue
         scope = vocabulary_resolution.profile_scope(taxonomy, entry.topics)
         if scope.kind == vocabulary_resolution.SCOPE_DOMAIN:
-            pages.append(ProfilePage(entry.path, entry.ref or entry.path, scope.domain))
+            pages.append(ProfilePage(entry.path, entry.ref or entry.path, scope.domain, entry.title))
     return sorted(pages, key=lambda page: page.path)
 
 
@@ -236,6 +237,8 @@ class Reading:
     selected: Mapping[str, domain_profile_selection.PageReading] = field(default_factory=dict)
     #: The selected domains that `budgets.profile_domains_max` cut, strongest first. The block lists each in `omitted`.
     cut_selected: tuple[str, ...] = ()
+    #: Restricted selection has already admitted the lines it may score.
+    admitted: _ProfileAdmission | None = None
 
     def domains(self) -> list[str]:
         """The touched domains, each followed by its ancestors, nearest first, once each."""
@@ -270,9 +273,9 @@ def read(
 ) -> Reading:
     """The domains the turn touches: those whose profile page clears a floor in `domain_profile_selection`, and the subject's.
 
-    The selection reads the turn vector the activation pass already holds, restricted to the caller's profile pages,
-    and one keyword query for the pages that vector did not score. The keyword query reads the catalogue at the
-    `lexical` checkpoint the request holds; with none it does not run. A domain that has no profile page is never touched.
+    For an unrestricted caller, selection uses the turn vector the activation pass already holds and reads the
+    catalogue at the `lexical` checkpoint for pages with no vector score. For a restricted caller, it ranks only
+    admitted titles, topics and lines. A domain that has no profile page is never touched.
 
     `subject_domains` are the topics of the projects the request works on, in the order of the projects. Those that
     resolve to a domain with a profile page the caller sees are touched in addition, within
@@ -286,6 +289,9 @@ def read(
         taxonomy = source_taxonomy.load_taxonomy(root)
         request_budget.checkpoint()
         pages = profile_pages(root, caller, catalogue, taxonomy)
+        admitted = None
+        if caller.restricted and pages:
+            admitted = _admit_profiles(root, caller, catalogue, taxonomy, {page.path: page.domain for page in pages})
     finally:
         if own_catalogue:
             catalogue.close()
@@ -299,6 +305,7 @@ def read(
         root, [page.path for page in pages], turn, turn_vector, restricted=caller.restricted, lexical=lexical,
         semantic_floor=float("inf") if semantic_floor is None else semantic_floor,
         lexical_floor=float("inf") if lexical_floor is None else lexical_floor,
+        released=None if admitted is None else admitted.text_by_path(pages),
     )
     domain_of = {page.path: page.domain for page in pages}
     # Like the other limits, a missing cap reads as 0: a broken install touches no subject domain.
@@ -321,7 +328,7 @@ def read(
     touched = (*direct, *(domain for domain in subjects if domain not in direct))
     return Reading(
         taxonomy, tuple(pages), touched, selection.evidence, tuple(subjects),
-        tuple(domain for domain in cut if domain not in touched), chosen, tuple(cut_selected),
+        tuple(domain for domain in cut if domain not in touched), chosen, tuple(cut_selected), admitted,
     )
 
 
@@ -373,6 +380,32 @@ class _Reader:
                     meaning.update(semantic_language_registry.served_skill(definition.skill, self._visible))
                 result.append((line["ref"], meaning))
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class _ProfileAdmission:
+    reader: _Reader
+    items: tuple[working_set.LaneItem, ...]
+    status_basis: lifecycle_statuses.Basis
+
+    def text_by_path(self, pages: Sequence[ProfilePage]) -> dict[str, list[str]]:
+        # The admitted title and topic can select an ancestor even when this page has no releasable goals.
+        texts = {page.path: [page.title, page.domain] for page in pages}
+        for item in self.items:
+            texts[item.path].append(item.text)
+        return texts
+
+
+def _admit_profiles(
+    root: Path, caller: Any, catalogue: Any, taxonomy: source_taxonomy.SourceTaxonomy,
+    domain_by_path: Mapping[str, str],
+) -> _ProfileAdmission:
+    reader = _Reader(root, caller, catalogue, taxonomy, domain_by_path)
+    text_of = session_units.authored_text if connector_profiles.whole() else lambda unit: unit.content
+    items, basis = session_units.admit(
+        root, caller, domain_by_path, reader.accepts, release_groups=domain_by_path, text_of=text_of,
+    )
+    return _ProfileAdmission(reader, items, basis)
 
 
 def compile_block(
@@ -430,11 +463,12 @@ def compile_block(
         if domain in by_domain and domain not in inherited_order
     ]
     domain_by_path = {page.path: domain for domain in (*order, *cut) for page in by_domain[domain]}
-    reader = _Reader(root, caller, catalogue, taxonomy, domain_by_path)
-    admitted, status_basis = session_units.admit(root, caller, domain_by_path, reader.accepts, release_groups=domain_by_path)
+    admission = reading.admitted or _admit_profiles(root, caller, catalogue, taxonomy, domain_by_path)
+    reader, status_basis = admission.reader, admission.status_basis
     admitted_by_domain: dict[str, list[working_set.LaneItem]] = {}
-    for item in admitted:
-        admitted_by_domain.setdefault(domain_by_path[item.path], []).append(item)
+    for item in admission.items:
+        if item.path in domain_by_path:
+            admitted_by_domain.setdefault(domain_by_path[item.path], []).append(item)
     meanings: list[tuple[str, dict[str, Any]]] = []
     block = _empty(selection=reading.evidence)
     pinned: list[dict[str, Any]] = []
@@ -445,6 +479,7 @@ def compile_block(
         entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
         if entry is None:
             continue
+        pinned.extend(units)
         # After the entry's generation: a changed score alone never resends a profile the caller already holds.
         basis = reading.basis_of(domain, scored=sees_all)
         entry["basis"] = basis
@@ -453,7 +488,6 @@ def compile_block(
         if not entry["lines"]:
             # Lines were admitted and none fit the profile's own bound: it does not fit.
             block["omitted"].append(unfit)
-            pinned.extend(units)
             continue
         offered = reader.meanings(entry, admitted_by_domain[domain])
         # A registry edit can change the reading without changing the profile's Markdown.
@@ -466,11 +500,9 @@ def compile_block(
             # A weaker profile never passes over a stronger one that did not fit.
             stopped = True
             block["omitted"].append(unfit)
-            pinned.extend(units)
             continue
         block["profiles"].append(entry)
         meanings.extend(offered)
-        pinned.extend(units)
         used += cost
     for domain in cut:
         entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
@@ -852,12 +884,17 @@ def _profile(
             "omitted": served.omitted, "expired": served.expired,
         }
         entry["generation"] = _digest(entry)
+    # The terminal guard decides every line the entry counts, including the ones it does not show.
+    units = (
+        [working_set._served_unit(item) for item in admitted]  # noqa: SLF001 - same shape as admission
+        if served.omitted or served.expired else served.units
+    )
     with _LOCK:
-        _CACHE[key] = (min(served.boundaries) if served.boundaries else None, copy.deepcopy(entry or {}), copy.deepcopy(served.units))
+        _CACHE[key] = (min(served.boundaries) if served.boundaries else None, copy.deepcopy(entry or {}), copy.deepcopy(units))
         _CACHE.move_to_end(key)
         while len(_CACHE) > CACHE_SIZE:
             _CACHE.popitem(last=False)
-    return entry, served.units
+    return entry, units
 
 
 def _pin(

@@ -38,10 +38,13 @@ from evermatter import (
     commands,
     connector_profiles,
     context_catalogue,
+    context_views,
     disk_report,
+    domain_profiles,
     recall_fit,
     recall_summary,
     reporting_detail,
+    skills_context,
     working_set,
     write_intake,
     write_intake_notice,
@@ -112,6 +115,23 @@ def test_a_first_default_recall_holds_every_goal_of_the_product(profiles_vault: 
     assert entry["lines_shown"] == 14 and "omitted" not in entry
     assert [*reply][-1] == "domain_profiles" and [*reply["domain_profiles"]][-2:] == ["profiles", "omitted"]
     assert all([*each][-1] == "lines" for each in reply["domain_profiles"]["profiles"])
+
+
+def test_a_whole_profile_keeps_the_condition_at_the_end_of_a_goal(profiles_vault: Path, connector) -> None:
+    goal = "Use cooperative games on Fridays (except during a tournament)"
+    _long_games(profiles_vault, last=goal)
+
+    assert _texts(connector(GAMES_TURN))[-1] == goal
+
+
+def test_a_small_recall_that_shows_part_of_a_profile_counts_the_missing_goals(
+    profiles_vault: Path, connector,
+) -> None:
+    _long_games(profiles_vault)
+
+    entry = _entry(connector(GAMES_TURN, max_chars=working_set.DEFAULT_BUDGET_CHARS - 1))
+
+    assert entry["lines"] and len(entry["lines"]) + entry["omitted"] == 14
 
 
 def test_each_recall_without_a_token_holds_the_profile_and_one_with_it_is_not_told_again(
@@ -251,6 +271,62 @@ def test_a_restricted_caller_sees_no_trace_of_a_withheld_goal(profiles_vault: Pa
     assert linked["domain_profiles"] == plain["domain_profiles"] and "hidden" not in json.dumps(linked)
     # The owner, who may read the page, gets the line and a count of one more.
     assert _entry(connector(GAMES_TURN))["lines_shown"] == _entry(linked)["lines_shown"] + 1
+
+
+def test_a_withheld_goal_cannot_select_a_profile(profiles_vault: Path, connector) -> None:
+    related = _page(profiles_vault, "inventory", body="A draft inventory.\n")
+    _withhold(profiles_vault, related, ceiling=0)
+    _long_games(profiles_vault, profile_lexical_floor=0)
+    turn = "Where should the periwinkle trellis go?"
+    first = connector(turn, who=_external())
+    _profile(profiles_vault, "games", ["games"], _goals("games") +
+             f"- [goal] Set the periwinkle trellis beside [[{related.removesuffix('.md')}]]. ^trellis\n")
+    _refresh(profiles_vault)
+
+    second = connector(turn, who=_external())
+
+    assert not first.get("domain_profiles")
+    assert second.get("domain_profiles") == first.get("domain_profiles")
+
+
+def test_a_terminal_release_proves_the_lines_it_counts(profiles_vault: Path) -> None:
+    _profile(profiles_vault, "games", ["games"], _rule("games"))
+    counted = _profile(profiles_vault, "workshop", ["games"],
+                       "- [goal] " + "Keep one place clear. " * 80 + "^shelf\n")
+    _set_budgets(profiles_vault, **{SETTING: 0})
+    _refresh(profiles_vault)
+    with (principal.request_scope(_external()), principal.invocation_scope(),
+          connector_profiles.scope(compact=True, whole=True)):
+        caller = context_views.CallerView.current(profiles_vault)
+        reading = domain_profiles.read(profiles_vault, caller, subject_domains=("games",))
+        block = domain_profiles.compile_block(profiles_vault, caller, reading=reading)
+        assert _entry({"domain_profiles": block})["omitted"] == 1
+
+        _withhold(profiles_vault, counted, ceiling=0)
+        caller = context_views.CallerView.current(profiles_vault)
+        released, _ = domain_profiles.guard_block(profiles_vault, caller, block)
+
+    assert not released["profiles"]
+
+
+def test_a_terminal_release_proves_the_skills_it_counts(profiles_vault: Path) -> None:
+    _write(profiles_vault, f"{KB}/Notes/Skills/loom/SKILL.md",
+           "---\nname: loom\ndescription: Check the loom.\n---\n\nCheck it before use.\n")
+    counted = f"{KB}/Notes/Skills/spool/SKILL.md"
+    _write(profiles_vault, counted, "---\nname: spool\ndescription: "
+           + "Check the spool and record the result " * 8 + "\n---\n\nCheck it before use.\n")
+    _set_budgets(profiles_vault, skills_names_max_chars=0, skills_max_chars=100)
+    _refresh(profiles_vault)
+    with principal.request_scope(_external()), principal.invocation_scope():
+        caller = context_views.CallerView.current(profiles_vault)
+        block = skills_context.compile_block(profiles_vault, caller)
+        assert block["omitted"] == 1 and [item["name"] for item in block["items"]] == ["loom"]
+
+        _withhold(profiles_vault, counted, ceiling=0)
+        caller = context_views.CallerView.current(profiles_vault)
+        released = skills_context.guard_block(profiles_vault, caller, block)
+
+    assert not released["omitted"]
 
 
 #: What differs between any two recalls, whatever the vault holds.

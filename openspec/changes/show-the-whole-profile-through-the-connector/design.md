@@ -22,7 +22,7 @@ So one place decides which lines are served, released, counted and recorded:
 
 - A second product that no longer fits is named within the bound of decision 3, not recorded, and comes whole when a later message is about it.
 - An edit of any line within the budget changes the generation, so the profile is sent again. So does a line that is added or removed past the budget, because the count of missing lines changes. An edit of a line past the budget does not. The count tells the assistant to read the page.
-- The release rules judge each line as before, and the read process has the record of each line that its last check needs.
+- The release rules judge the goal with its authored qualifiers. Restricted profile selection reads only admitted titles, topics and lines. The terminal check decides the admitted units that supply the profile and skill counts, including those left out of the reply.
 
 Python uses the same numbers when it answers a recall itself, so both engines give one reply. The numbers depend on the request, so they go into the part of the settings that is made for each request, not into the part that is kept for the vault. The total also bounds the definitions of the categories that the served lines use; more lines may bring more of them.
 
@@ -46,7 +46,7 @@ A compact connector recall of any size names at most 3 of the profiles that it l
 
 ### 4. The missing count travels
 
-The connector's short form drops the count of lines that a profile left out. From the default size up it now keeps that count when it is not 0, so the assistant can say that goals are missing and read the page. A smaller recall still cuts the profile without a count.
+The connector's short form drops the count of lines that a profile left out. It keeps that count when it is not 0 and the profile is shown, so the assistant can say that goals are missing and read the page. A smaller recall can still omit the profile block when the reply is fitted, and the reply says which block it cut.
 
 ### 5. Skills by name
 

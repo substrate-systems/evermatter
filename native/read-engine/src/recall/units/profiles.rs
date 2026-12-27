@@ -42,6 +42,8 @@ struct Profiles {
     total: i64,
     /// How many profiles without room the block names. None names each.
     named: Option<usize>,
+    /// Whether the connector serves the full authored sentence, including its suffixes.
+    authored: bool,
     domains: HashMap<String, Domain>,
     subjects: Vec<Subject>,
     /// What each category of the vocabulary means.
@@ -139,7 +141,7 @@ impl Part for Profiles {
             .chain(&cut)
             .flat_map(|domain| by_domain[domain].iter().map(|page| (&page.path, *domain)))
             .collect();
-        let session = Session::new(recall, &self.session)?;
+        let session = Session::new(recall, &self.session)?.with_authored_text(self.authored);
         let admitted = session.admit(domains.keys().copied(), |page| {
             Ok(self.session.profile(page)?
                 && place(&page.declared("topics")?, &recall.frame.placement)?.as_deref() == domains.get(&page.path).copied())
