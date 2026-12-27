@@ -74,6 +74,12 @@ When no other reminder continues the turn, an own document SHALL wait one cooldo
 - **THEN** the reminder at that Stop names the file of the reply
 - **AND** later Stops go on with the own calls where the look ended
 
+#### Scenario: An own document on a drive that does not answer
+
+- **WHEN** a look-up for an own document does not come back in time, and the reply names a new file
+- **THEN** the reminder at that Stop names the file of the reply
+- **AND** the next Stops do not wait for that drive again for ten minutes
+
 #### Scenario: A data file beside many notes
 
 - **WHEN** the reply names a data file, and the conversation wrote more new notes than a reminder can show

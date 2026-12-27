@@ -130,6 +130,7 @@ hook crash must not break the session.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import importlib.util
 import json
@@ -1795,6 +1796,8 @@ _DOCUMENTS = (".md", ".html", ".pdf", ".docx", ".odt", ".pptx")  # nosemgrep: ep
 #: Seconds after the process started. A look ends at the first, and at the second the hook answers without it: a client
 #: can stop the hook after five, and the older reminders must be out by then. Progress is saved twice a second.
 _LOOK_ENDS, _FILE_CHECK_ENDS, _SAVE_SECONDS = 1.5, 2.5, 0.5
+#: When the look for own documents is given up, and how long none starts after that.
+_OWN_LOOK_ENDS, _OWN_LOOK_RESTS = 2.0, 600.0
 #: A report or a folder gives this many names. A larger file does not count, and a report is in a transcript's last MiB.
 _LOOK_NAMES, _FILE_MAX_BYTES, _REPORT_BYTES = 2_000, 32 * 1024 * 1024, 1024 * 1024
 
@@ -1958,17 +1961,38 @@ class _FileCheck:
             waits = self._take_in(data)
             self._list()
             listed = True
-            self._digest()  # first, so that no own document delays a file that a report names
-            if self._own_calls:
-                with suppress(Exception):
-                    self._read_own()
+            self._digest(own=False)
+        self._mark_kept()
+        self.listed = listed
+        return listed and not waits
+
+    def with_own(self) -> _FileCheck:
+        """This check with the conversation's own documents looked up.
+
+        The look runs on a copy. A drive that does not answer in time costs that copy, and no file that a report names.
+        """
+        rests = 0 <= time.time() - self.memory.get("own_given_up", 0.0) < _OWN_LOOK_RESTS
+        if not (self._own_calls and self.listed) or rests or time.monotonic() - _STARTED > _LOOK_ENDS:
+            return self
+        later = copy.deepcopy(self)
+        if _bounded(later._look_own, _STARTED + _OWN_LOOK_ENDS - time.monotonic()):
+            return later
+        self.memory["own_given_up"] = time.time()
+        return self
+
+    def _look_own(self) -> bool:
+        with suppress(_OutOfTime):
+            self._read_own()
             self._list_own()
-            self._digest()
+            self._digest(own=True)
+        self._mark_kept()
+        return True
+
+    def _mark_kept(self) -> None:
         proofs = self.memory["proofs"]
         sent = {path: proofs[name] for name, path in self.memory["tickets"].items() if name in proofs}
         for path, row in self.files.items():  # a file that changed after its answer is not proven
             row["kept"] = row["sha256"] in proofs or row["changed"] <= sent.get(path, -1)
-        return listed and not waits
 
     def _take_in(self, data: dict) -> bool:
         """Read what the transcripts gained. True while a helper still runs."""
@@ -2223,9 +2247,13 @@ class _FileCheck:
             self.trees[folder] = os.path.exists(folder / ".git")
         return self.trees[folder]
 
-    def _digest(self) -> None:
-        """Digest each new or changed file, the new ones first. Drop one that is no result of this work."""
-        for path, row in sorted(self.files.items(), key=lambda item: bool(item[1]["sha256"])):
+    def _digest(self, *, own: bool) -> None:
+        """Digest each new or changed file of the reports, or each own document, the new ones first.
+
+        Drop one that is no result of this work.
+        """
+        rows = [(path, row) for path, row in self.files.items() if bool(row.get("own")) is own]
+        for path, row in sorted(rows, key=lambda item: bool(item[1]["sha256"])):
             reported = "asked" in row and not row.get("own")  # a report names a former own document
             if row["named"] > (2 if row.get("own") else 1) and not reported:
                 continue  # never named again
@@ -2510,7 +2538,9 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
     def check() -> str:
         path = Path(transcript).resolve()
         files = _FileCheck(path) if client == "claude" else _AntigravityFileCheck(path, data)
-        due = files.due(pace, joins=joins) if files.look(data) and not continuing else []
+        ended = files.look(data)
+        files = files.with_own()
+        due = files.due(pace, joins=joins) if ended and not continuing else []
         files.save()  # before the text: a file whose naming cannot be counted is never named
         return files.text(due) if due else ""
 
