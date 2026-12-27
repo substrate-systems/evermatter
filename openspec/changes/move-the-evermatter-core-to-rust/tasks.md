@@ -110,9 +110,9 @@ Each task closes when its piece's own change archives. That change holds the pie
 
 ## Cloud cells (design D12)
 
-- [ ] C1 Build the matching engine and notices into the Cloud image. Check an offline start under the pod restrictions.
-- [ ] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.
-- [ ] C3 Exercise child failure, readiness, shutdown during a save and rollback. Measure the worker, engine and whole cell under load.
+- [x] C1 Build the matching engine and notices into the Cloud image. Check an offline start under the pod restrictions.
+- [x] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.
+- [x] C3 Exercise child failure, readiness, shutdown during a save and rollback. Measure the worker, engine and whole cell under load.
 - [ ] C4 Before rollout, wire the setting through the platform and qualify both commands on the serving image under D10.
 
 ## 6. Closure
