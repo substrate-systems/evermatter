@@ -1010,11 +1010,15 @@ class FasterWhisperBackend:
         The parts are lines split at a speaker change; each decodes sequentially in its line's language, so a
         short clip never needs a batch. A part of a named track gives no text, so its line stays whole: only
         the first audio stream's lines are split.
+
+        The engine reads a part window by window and starts the next window where its last line ended. What it says
+        of a rest shorter than `min_split_seconds` is left out, for the reason that no shorter part is asked for.
         """
-        from . import media_models
+        from . import media_models, speaker_policy
 
         policy = media_models.model_spec("speech")["faster_whisper"]
         rate = media_models.model_spec("speech")["sample_rate"]
+        shortest = speaker_policy.current().min_split_seconds
         texts: list[str] = []
         with runtime_resources.model_execution():
             model = _get_whisper()
@@ -1030,7 +1034,9 @@ class FasterWhisperBackend:
                     model, policy, piece, language=language, multilingual=False, clips=[(0.0, len(piece) / rate)],
                     unbatched=True,
                 )
-                texts.append(" ".join(seg.text.strip() for seg in segments if seg.text.strip()))
+                rest = (len(piece) / rate - shortest) * model.frames_per_second  # a window from here on is too short
+                texts.append(" ".join(
+                    text for seg in segments if (text := seg.text.strip()) and (seg.seek == 0 or seg.seek <= rest)))
         return texts
 
     def prewarm(self) -> None:

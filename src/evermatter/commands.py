@@ -20712,7 +20712,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         (),
-        {"public_title": "Answer for a recurring unknown voice: not now, ignore or forget", "surface": "advanced", "actions": ("update",), "first_run_safe": False},
+        {"public_title": "Answer about a recurring voice", "surface": "advanced", "actions": ("update",), "first_run_safe": False},
     ),
     (
         "manage_packs",

@@ -171,6 +171,7 @@ When a transcript line overlaps another speaker's turn for at least the speaker 
 
 - **WHEN** a piece between two turn boundaries lasts less than `min_split_seconds`
 - **THEN** it joins its longer neighbour, and no part shorter than `min_split_seconds` is decoded alone
+- **AND** what the engine says of a rest of a part shorter than `min_split_seconds` is left out
 
 #### Scenario: A part gives no text
 

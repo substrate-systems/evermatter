@@ -38,9 +38,12 @@ class _FakeSeg:
         self.text = text
         self.start = start
         self.end = end
+        self.seek = 0  # the frame where the engine's window starts
 
 
 class _FakeWhisper:
+    frames_per_second = 100
+
     def __init__(self, segs: list) -> None:
         self._segs = segs
 
@@ -379,6 +382,16 @@ def test_no_part_is_shorter_than_the_shortest_that_is_decoded_alone(turns, decod
 
     assert asked == decoded
     assert (held.split, len(held.segments)) == (int(bool(decoded)), len(decoded) or 1)
+
+
+def test_what_the_engine_says_of_a_short_rest_of_a_part_is_left_out(monkeypatch) -> None:
+    """Catches the phrase that the engine makes up when it reads on into the last fraction of a second of a part."""
+    lines = [_FakeSeg("we start here", 0.0, 3.0), _FakeSeg("and we end here", 3.0, 5.4), _FakeSeg("Thank you.", 5.4, 6.0)]
+    lines[1].seek, lines[2].seek = 300, 540
+    monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(lines))
+    monkeypatch.setattr(extract, "_decode_audio_float32", _timed_audio)
+
+    assert extract.FasterWhisperBackend().decode_parts(Path("x.wav"), [(0.0, 6.0, None, "en")]) == ["we start here and we end here"]
 
 
 def test_the_mark_for_unread_speech_is_never_split() -> None:
