@@ -30,8 +30,8 @@ _BIND_SECONDS = 0.2
 _BIND_SLOTS = BoundedSemaphore(4)
 _UNKNOWN_ROWS = count(1)
 _log = logging.getLogger(__name__)
-CHANGED_PAGE = "QUEUED_PAGE_CHANGED"
-UNAVAILABLE_PAGE = "QUEUED_PAGE_UNAVAILABLE"
+#: How a page that is gone, withheld or not named by one path answers a read.
+_UNREAD = (ValueError, page_names.AmbiguousTitle, get_page.GetError, memory_refs.ReferenceError)
 
 
 def _named_values(command: Any, arguments: Mapping[str, Any]) -> Iterator[tuple[operation_entries.PageTarget, str]]:
@@ -55,19 +55,30 @@ def page_key(root: Path, field: operation_entries.PageTarget, name: str, *, resi
             by_stem=field.mode == "editable", resident_only=resident_only,
         )
         page = _page(root, named)
-    except (ValueError, page_names.AmbiguousTitle, get_page.GetError):
+    except _UNREAD:
         return None
     # A content hash would turn an edit to a page without a ref into a change of identity.
     identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
-    return memory_refs.memory_ref(identity) if identity is not None else None
+    if identity is None:
+        return None
+    ref = memory_refs.memory_ref(identity)
+    # A reference that two pages hold names neither, so a save bound to it could only be refused.
+    return ref if len(memory_refs.owners_without_walk(root, ref) or ()) < 2 else None
 
 
 def capture(root: Path, command: Any, arguments: Mapping[str, Any]) -> dict[str, str | None]:
-    """Read page identities without a store-thread turn or a cold title build."""
+    """Read the page identities at the start of a call, without a store-thread turn or a cold title build.
+
+    Never raises, and takes at most `_BIND_SECONDS`, its own allowance: a call that spent its budget is the one that
+    waits. A field that could not be read in time keeps no identity.
+    """
     from .collection_store import preview
     from .vault_store import read as store_read
 
-    fields = tuple(_named_values(command, arguments))
+    try:
+        fields = tuple(_named_values(command, arguments))
+    except Exception:  # noqa: BLE001 - the call itself refuses arguments that select no operation
+        return {}
     keys: dict[str, str | None] = dict.fromkeys(field.name for field, _ in fields)
     if not fields:
         return keys
@@ -88,16 +99,16 @@ def capture(root: Path, command: Any, arguments: Mapping[str, Any]) -> dict[str,
         with preview.unbound(), preview.beside_store_only():
             read()
 
-    with request_budget.bound_to(_BIND_SECONDS) as budget:
-        # A detached read borrows the last committed store view. A stalled lock or file read
-        # costs at most this allowance, and no caller waits for a slot.
-        check = request_budget.ReadCheckpoint(budget, bound_store_reads=True, parent=request_budget.current_checkpoint())
+    with request_budget.window(_BIND_SECONDS) as budget:
+        # A detached read borrows the last committed store view. A stalled lock or file read, or a
+        # wait for a slot, costs at most this allowance.
+        check = request_budget.ReadCheckpoint(budget, bound_store_reads=True)
         with request_budget.checking(check):
             context = contextvars.copy_context()
             try:
                 request_budget.bounded_blocking_call(
                     lambda: context.run(detached_read),
-                    remaining=check.remaining, slots=_BIND_SLOTS, wait_for_slot=False,
+                    remaining=check.remaining, slots=_BIND_SLOTS,
                     thread_name="evermatter-intake-page-binding",
                 )
             except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - a binding is best effort
@@ -128,22 +139,69 @@ def load(row: sqlite3.Row) -> dict[str, str | None]:
     return keys
 
 
-def check_replay(root: Path, command: Any, claim: Any) -> None:
-    """Compare the original spellings under the same writer boundary as the leaf."""
-    for field, name in _named_values(command, claim.arguments):
-        expected = claim.page_keys.get(field.name)
-        if expected is None:
+def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None]) -> dict[str, Any]:
+    """The top-level arguments that name a bound page, with its reference in place of the caller's spelling.
+
+    The reference leads to the page wherever it moved, so a page that took the name is never the target. When the
+    page was replaced and the name left it, the save goes to the replacement, as a save sent now would.
+    """
+    bound: dict[str, Any] = {}
+    if not any(keys.values()):
+        return bound
+    for field, name in _named_values(command, arguments):
+        if (ref := keys.get(field.name)) is None:
             continue
-        current = page_key(root, field, name)
-        if current == expected:
-            continue
-        raise OpError(
-            UNAVAILABLE_PAGE if current is None else CHANGED_PAGE,
-            "The name no longer leads to an available page." if current is None
-            else "The name now leads to a different page.",
-            "Name the intended page by its memory reference and send the save again.",
-            details={"committed": False, "status": "terminal"},
-        )
+        if (successors := _successors(root, ref)) and (current := page_key(root, field, name)) != ref:
+            ref = current if current in successors else successors[-1]
+        top, *inner = field.name.split(".")
+        if inner:
+            bound[top] = {**bound.get(top, arguments[top]), inner[0]: ref}
+        else:
+            bound[top] = ref
+    return bound
+
+
+def still_named(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None] | None) -> bool:
+    """Whether each bound name still leads to the page that the save meant, or to one that replaced it."""
+    if not keys or not any(keys.values()):
+        return True
+    return all(
+        (ref := keys.get(field.name)) is None
+        or (current := page_key(root, field, name)) == ref or current in _successors(root, ref)
+        for field, name in _named_values(command, arguments)
+    )
+
+
+def _successors(root: Path, ref: str) -> list[str]:
+    """The references of the pages that replaced the page at `ref`, in order, through pages the caller may see whole."""
+    from . import context_task, find
+
+    found: list[str] = []
+    visible = page_names._nameable(root)  # noqa: SLF001 - the lookup of a page name
+    try:
+        page = _page(root, ref)
+        while page is not None and len(found) < context_task.SUCCESSOR_HOPS:
+            links = page.frontmatter.get("superseded_by")
+            link = links[0] if isinstance(links, list) and links else links
+            if not isinstance(link, str):
+                break
+            resolver = page_names._default_resolver(root, wait_for_build=False)  # noqa: SLF001 - the lookup of a page name
+            written = find.successor_link_paths(root, link, resolver=resolver, visible=visible)
+            page = next((seen for path in written if (seen := _seen(root, path)) is not None), None)
+            identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
+            if identity is None or (successor := memory_refs.memory_ref(identity)) in found:
+                break
+            found.append(successor)
+    except _UNREAD:
+        pass  # An unread chain names no further page: the save keeps the page that it was bound to.
+    return found
+
+
+def _seen(root: Path, path: str) -> get_page.GetResult | None:
+    try:
+        return _page(root, path)
+    except _UNREAD:
+        return None
 
 
 @dataclass(frozen=True, slots=True)

@@ -590,9 +590,11 @@ def resolve_page(
     if resolver_for is not None:
         resolver = resolver_for()
     elif resident_only:
-        # The store's normal writer resolver can walk the disk to prove its unowned pages.
-        borrow = find.borrow_query_resolver if find_corpus.store_serves(root) else find.borrow_preview_resolver
-        resolver = borrow(root, schedule_rebuild=False)
+        # Each commit advances the store's resident titles, and retires a borrowed query resolver.
+        resolver = (
+            semantic_contract.current_store_writer_resolver(root, walk=False)
+            or find.borrow_query_resolver(root, schedule_rebuild=False)
+        ) if find_corpus.store_serves(root) else find.borrow_preview_resolver(root, schedule_rebuild=False, wait=0.05)
     else:
         resolver = _default_resolver(root)
     if resolver is None:
@@ -637,10 +639,12 @@ def resolve_page(
         named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
-    if len(paths) > 1:
-        if resident_only:
-            # A correction's predecessor ownership can require a scan when its published view is cold.
+    if len(paths) > 1 and resident_only:
+        # A replaced page keeps its title as history. A corrected Source can need a scan to tell it from its replacement.
+        paths = _current(root, paths) if len(paths) <= _MAX_CANDIDATES_READ else paths
+        if len(paths) != 1 or prefer_source(paths[0]):
             raise PageTitlesWarming()
+    if len(paths) > 1:
         # A corrected Source shares its title with its replacement as a rule: the name means the page that speaks.
         replaced = source_corrections.silence(root)
         paths = [path for path in paths if not replaced.covers(path)] or paths
