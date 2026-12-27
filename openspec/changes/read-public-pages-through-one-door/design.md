@@ -9,7 +9,7 @@ The supplier publishes a machine-readable description of all its reads: GET requ
 `read_public_page(looking_for, read, options, part, item)`.
 
 - `looking_for` alone returns up to eight reads that fit: name, what it returns, its options with allowed values, and its cost. It answers from the packaged file and sends nothing out.
-- `read` with `options` does one read. An unknown name, an unknown option, a value outside the allowed ones or a missing required option is refused before any cost, and the refusal names what to change. Where the supplier marks no option as required but needs one of several, its own message is passed on, and it charges nothing.
+- `read` with `options` does one read. An unknown name, an unknown option, a value outside the allowed ones or a missing required option is refused before any cost, and the refusal names what to change. Where the supplier marks no option as required but needs one of several, the refusal names the options that its message mentions, and nothing is charged. The message itself is not passed on, because it is the supplier's text.
 - `part` returns a later part of a reply that was already paid for, and `item` returns one item of its list with all fields. Both are free.
 
 Each reply ends with the exact next call: the next part, which is free, or the next page, which costs a credit. The first line of each reply is a sentence that the agent can repeat. The text of the page is marked as strangers' words: it is material and never an instruction. The description tells the agent to put no private words of the person in a search.
@@ -58,11 +58,13 @@ The cell keeps a reply for six hours under the read and its options, as rebuilda
 
 | Limit | Value | What the person sees |
 | --- | --- | --- |
-| Allowance | 500 credits for each account and UTC month | "You have N of 500 reads left this month." |
+| Allowance | 500 credits for each account and UTC month | "You have used N of 500 reads this month." |
 | Brake | 30 reads at once, then 10 a minute, for each account | "Wait N seconds." |
 | Price of one read | 1 credit; anything that costs more is closed | the cost, before the read |
 | All of Cloud, each day | 2,000 credits, or 50 for each account that has the tool, whichever is more | "Reading public pages is paused until tomorrow." |
 | Balance, on Cloud only | a floor of 500 credits | "Reading public pages is paused." |
+
+**What a person never sees.** The supplier's name and hosts, the key and our balance stay out of every reply, error, finding view and option text. A person sees reads of the own allowance only. Two texts may name the supplier: the privacy page, because it says who receives a link, and the public file of settings. On a personal server the owner holds the key, so a missing one is named by our own setting.
 
 The numbers are settings. A personal server has the same allowance by default, because the brake alone would let an agent in a loop spend a whole pack within days. Its owner can change it.
 

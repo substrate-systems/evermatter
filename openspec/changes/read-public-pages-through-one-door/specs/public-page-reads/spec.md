@@ -101,6 +101,25 @@ Each read SHALL reserve its charge before the request and settle the stated char
 - **WHEN** the supplier reports a higher balance
 - **THEN** paused reads go on without a step on the server
 
+### Requirement: A person sees the own allowance, never the supplier account
+
+No reply, error, finding view, option text or tool description SHALL name the supplier, its hosts, the key or the balance of the supplier account. The reply of a read SHALL say how many reads of the monthly allowance the account has used. A refusal by the supplier SHALL be told in the system's own words.
+
+#### Scenario: A person has used part of the allowance
+
+- **WHEN** a read succeeds
+- **THEN** the reply says how many of the month's reads the account has used, and nothing about credits or the supplier
+
+#### Scenario: The supplier refuses a read
+
+- **WHEN** the supplier answers with an error that holds its name, its address or its balance
+- **THEN** the reply says in the system's words what failed and which option to change, and holds none of the three
+
+#### Scenario: The balance reaches the floor
+
+- **WHEN** reads on Cloud pause because the prepaid balance is low
+- **THEN** the person is told that reading public pages is paused, and the balance is told to the operator only
+
 ### Requirement: The text of a page is material
 
 The reply SHALL mark the text of a page as the words of strangers. No text of a page SHALL start a save, a change or a further read by itself.
