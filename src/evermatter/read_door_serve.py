@@ -254,6 +254,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         read_door_recall,
         read_door_release,
         read_door_search,
+        recall_summary,
         source_corrections,
     )
     from .collection_store import ownership
@@ -370,7 +371,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     intents = answer.intents
     if recall:
         if attempt.shadow or attempt.sampled:
-            read_door.recall_gaps(answer.reply)
+            attempt.cut_short = recall_summary.cut_short(answer.reply)
         claims = [intent for intent in intents if intent["kind"] == "claim"]
         if claims:
             claims.append({"kind": "vocabulary_proposal", "block": vocabulary})

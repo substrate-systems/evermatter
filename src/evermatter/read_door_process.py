@@ -772,8 +772,8 @@ class Gate:
                 for mark in read_door.log_marks(
                     {name: value for name, value in intent.items() if name not in ("request_id", "client")})]
         ours.extend(attempt.fit_marks)
-        if attempt.recall_gaps is not None:
-            ours.append(attempt.recall_gaps)
+        if attempt.cut_short:
+            ours.append(read_door.mark({"kind": read_door.CUT_SEARCH}))
         marks = None if left is None else (left, ours)
         try:
             if not attempt.served:

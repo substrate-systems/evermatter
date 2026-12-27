@@ -8043,11 +8043,6 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     return reply
 
 
-def _search_hit_summary(count: int) -> str:
-    """What `_agent_search_reply` says of ``count`` hits and of nothing else, for the read door's comparison."""
-    return f"Found {count} {'match' if count == 1 else 'matches'}." if count else "Found no matches."
-
-
 @_reads_one_store_snapshot
 def deep_engine_reply(
     vault_root: Path, reply: Mapping[str, Any], paths: Sequence[str], *, purpose: str | None = None

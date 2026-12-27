@@ -240,7 +240,8 @@ class Attempt:
     upkeep_due: bool = False
     episode_due: bool = False
     fit_marks: list[str] = field(default_factory=list)
-    recall_gaps: str | None = None
+    #: For the comparison of a recall: whether the engine says that its own reply was cut short.
+    cut_short: bool = False
     context_receipt: dict[str, Any] | None = None
     due_rows: list[dict[str, Any]] = field(default_factory=list)
     #: For the comparison of a recall: whether the release check let a page go that a reply names by this name.
@@ -347,14 +348,12 @@ _COPY = re.compile(rb"([0-9a-f]{16})(?: (again|anew))?")  # nosemgrep: ep-word-r
 #: of them can differ. A search's log row is compared without them. The order of the hits is compared, and so is every
 #: score that a reply shows (``reply_judge``).
 COMPUTED_SCORES, SCORE_PLACE = ("vector_score", "clip_score"), 0.0001
-QUERY_SHAPE = "query_shape:"
 QUERY_ROWS = "query_rows:"
 FIT_BASIS = "recall_fit_basis:"
 #: The reply as the fit itself made it, field by field. Notices, the transport and the connector only add to it later, so
 #: ``since_fit`` finds what they added by difference.
 FIT_RESULT = "recall_fit_result:"
 FIT_CUT = "recall_fit_cut"
-RECALL_GAPS = "recall_gaps:"
 CONTEXT_RECEIPT = "context_receipt:"
 #: Stands for the receipt when the worker could not write or change its own row of a recall.
 RECEIPT_UNWRITTEN = CONTEXT_RECEIPT + "unwritten"
@@ -377,15 +376,12 @@ def mark(intent: Mapping[str, Any]) -> str:
 
 
 def log_marks(intent: Mapping[str, Any]) -> list[str]:
-    """Keep enough transient log evidence to compare scores and explain a lost search lane."""
+    """The mark of an intent, and for a search the scores of its hits, which that mark leaves out."""
     digest = mark(intent)
     if "top_k" not in intent:
         return [digest]
-    top = intent["top_k"]
-    shape = mark({key: value for key, value in intent.items()
-                  if key != "top_k" and (key != "n_results" or value != len(top))})
-    rows = [[_line_digest(row["path"]), row.get("type"), row["signals"]] for row in top]
-    return [digest, QUERY_SHAPE + shape, QUERY_ROWS + json.dumps(rows, separators=(",", ":"), sort_keys=True)]
+    rows = [[_line_digest(row["path"]), row["signals"]] for row in intent["top_k"]]
+    return [digest, QUERY_ROWS + json.dumps(rows, separators=(",", ":"), sort_keys=True)]
 
 
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
@@ -397,7 +393,7 @@ COLD_TITLES = "python_cold_titles"
 #: engine's, or say less.
 COLD_LEADS = "python_cold_leads"
 #: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of its
-#: methods failed. Its hits or its leads are then no measure of the engine's.
+#: methods failed. Its reply is then no measure of the engine's. The engine's own recall gets the same mark.
 CUT_SEARCH = "python_cut_search"
 #: What a search marks when its words name somebody and it could not look up whom: the worker was still starting up, had no
 #: current list of the vault's entities, or a page changed meanwhile. It then says nothing of them.
@@ -501,19 +497,6 @@ def note_fit(basis: str | None, reply: dict[str, Any], cut: bool) -> None:
         marks.extend(proof)
     if (attempt := ATTEMPT.get()) is not None:
         attempt.fit_marks = proof
-
-
-def recall_gaps(packet: Mapping[str, Any]) -> None:
-    from .recall_summary import comparison_gaps
-
-    gaps = comparison_gaps(packet)
-    if not gaps:
-        return
-    witness = RECALL_GAPS + json.dumps(sorted(gaps), separators=(",", ":"))
-    if (marks := _LEFT.get()) is not None:
-        marks.append(witness)
-    if (attempt := ATTEMPT.get()) is not None:
-        attempt.recall_gaps = witness
 
 
 def asked_again() -> bool:
