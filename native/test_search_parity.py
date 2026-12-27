@@ -16,8 +16,8 @@ import json
 import os
 import random
 import re
-import statistics
 import sqlite3
+import statistics
 import subprocess
 import sys
 import time
@@ -26,11 +26,10 @@ from contextlib import asynccontextmanager, closing
 from difflib import unified_diff
 from pathlib import Path
 
-from httpx import ASGITransport, AsyncClient
-
 import pytest
 from _public_call import public_call
 from fastmcp import Client
+from httpx import ASGITransport, AsyncClient
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 for entry in (REPOSITORY, REPOSITORY / "native"):
@@ -1042,7 +1041,7 @@ def test_time_rest_search_on_ten_thousand_pages(vault_root, engine, monkeypatch)
     verify_rest_searches(vault_root, engine, monkeypatch, 4127, page_count=10_000, requests=60)
 
 
-def verify_rest_searches(root, engine, monkeypatch, seed, *, page_count, requests):
+def verify_rest_searches(root, engine, monkeypatch, seed, *, page_count, requests):  # noqa: F811
     from math import ceil
 
     from test_recall_parity import seed as write_pages

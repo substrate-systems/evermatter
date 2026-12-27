@@ -42,9 +42,9 @@ from test_search_parity import (  # noqa: E402
     file_page,
     filed,
     python_search,
+    same_search,
     serving,
     settled,
-    same_search,
 )
 
 from evermatter import commands, extraction_parts, init, read_engine_client, vault  # noqa: E402
