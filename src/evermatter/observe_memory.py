@@ -802,6 +802,8 @@ def observe_memory(
         preserved_metadata = _with_until_precision(
             _preserved_metadata(base_unit), until, getattr(base_unit, "until", None),
         )
+        if until is not None or as_of is not None:
+            _require_begun(normalized_as_of, normalized_until, dict(preserved_metadata).get("until_precision"))
         governed_passed = _governed_names(
             verdict=normalized_verdict,
             check_by=normalized_check_by,
@@ -2695,6 +2697,8 @@ def _canonical_arguments(
         if value is not None and str(value).strip()
     }
     _require_date_order(dates.get("as_of"), dates.get("until"))
+    ended = date_precision.past_end(until)
+    _require_begun(dates.get("as_of"), dates.get("until"), ended and ended[1])
     _canonical_relations(relations or [])
     return canonical_category, canonical_tags, canonical_context, dates
 
@@ -2703,6 +2707,18 @@ def _require_date_order(as_of: str | None, until: str | None) -> None:
     """Refuse an `until` before its `as_of`; both are canonical ISO dates or None."""
     if as_of and until and dt.date.fromisoformat(until) < dt.date.fromisoformat(as_of):
         raise ObserveMemoryError("INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of")
+
+
+def _require_begun(as_of: str | None, until: str | None, precision: str | None) -> None:
+    """Refuse a unit that has already ended but starts on a day still to come, such as an `until` of this month."""
+    # The day that a person names can be ahead of this machine's.
+    tomorrow = dt.date.today() + dt.timedelta(days=1)
+    if as_of and until and dt.date.fromisoformat(as_of) > tomorrow and date_precision.is_history(until, precision, tomorrow):
+        raise ObserveMemoryError(
+            "INVALID_SEMANTIC_DATE_ORDER",
+            f"until says that this has already ended, but as_of {as_of} is still to come. "
+            "Send an end that is still to come as its last day, YYYY-MM-DD",
+        )
 
 
 def one_line_refusal(

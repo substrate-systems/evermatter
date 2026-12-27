@@ -1949,6 +1949,30 @@ def test_an_end_that_is_still_to_come_is_refused_unless_it_is_a_full_date(tmp_pa
     assert saved.until == later.isoformat() and not date_precision.is_history(saved.until, None, dt.date.today())
 
 
+@pytest.mark.parametrize("operation", ["add", "validate"])
+def test_a_claim_that_has_ended_cannot_start_on_a_day_still_to_come(tmp_path: Path, operation) -> None:
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+    today = dt.date.today()
+    ahead = today + dt.timedelta(days=3)
+    unit = {"path": PAGE, "category": "rule", "kind": "claim", "content": "The window holds", "as_of": ahead.isoformat()}
+
+    # The year of the start: it has begun, unless these three days cross into the next one.
+    with pytest.raises(ValueError, match="INVALID_SEMANTIC_(DATE_ORDER|UNTIL)"):
+        commands.op_observe_memory(tmp_path, **unit, operation=operation, until=f"{ahead:%Y}")
+
+    assert page.read_bytes() == before
+    commands.op_observe_memory(tmp_path, **unit, operation=operation, until=(ahead + dt.timedelta(days=1)).isoformat())
+
+
+def test_a_year_sent_as_a_number_keeps_its_precision(tmp_path: Path) -> None:
+    page = _write_page(tmp_path)
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, category="rule", kind="claim", content="The window held", operation="add", until=2021)
+    text = page.read_text(encoding="utf-8")
+    assert "- until: 2021-12-31" in text and "- until_precision: year" in text
+
+
 def test_observe_accepts_legacy_vault_reference_inside_governed_kb(
     tmp_path: Path,
 ) -> None:

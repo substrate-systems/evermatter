@@ -619,7 +619,7 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
     "set_tags": (frozenset({"tags"}), ("tags",)),
     "set_fields": (frozenset({"fields"}), ("fields",)),
     "fill_row": (frozenset({"row", "take", "overwrite"}), ("row", "take")),
-    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "verdict"}), ("observation",)),
+    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "until", "verdict"}), ("observation",)),
     "remove_observation": (frozenset({"observation", "expected_revision"}), ("observation",)),
     "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
@@ -656,6 +656,7 @@ class EditNote(Wire):
     check_by: str | None = Field(default=None, description="A date to revisit the claim.")
     kind: str | None = Field(default=None, description="A kind such as hypothesis; needed to turn a plain observation into a claim.")
     as_of: str | None = Field(default=None, description="The date the claim started holding.")
+    until: str | None = Field(default=None, description="When the claim ended, as in add_observation.")
     category: str | list[str] | None = Field(default=None, description="Omit to keep the categories.")
     text: str | None = None
     context: str | None = None
@@ -710,7 +711,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
             **_given({
                 "category": wire.get("category"), "content": wire.get("text"), "tags": wire.get("tags"),
                 "context": wire.get("context"), "relations": _links(wire.get("links")),
-                "kind": wire.get("kind"), "as_of": wire.get("as_of"), "verdict": wire.get("verdict"),
+                "kind": wire.get("kind"), "as_of": wire.get("as_of"), "until": wire.get("until"), "verdict": wire.get("verdict"),
                 "expected_revision": wire.get("expected_revision"),
             }),
             **_given(_unlinked(wire)), **_edit_review(wire), **previewed_removal, **guard, **detail,
@@ -1645,7 +1646,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "'claim'; and links to [{relation: key, page: target}]. Make one call per relationship. If it "
           "has ended, set until to the stated date, month or year ('2015-03-31', '2015-03' or '2015'), or with none "
           "stated to <= and the day the person said so ('<=2015-03-31'); until ends the whole text and every link, "
-          "so save what is still true in its own call. An end still to come needs its last day. If the person names "
+          "so save what is still true in its own call. If a claim on the page still states it, end that one instead: edit_note, "
+          "edit_observation, new text, same kind and links, and until. An end still to come needs its last day. If the person names "
           "another page for the text, save it there too, without this link. Keep denied or uncertain ties in text only.",
           AddObservation, "write", _add_observation,
           [Route("observe_memory", when={"operation": "add"},

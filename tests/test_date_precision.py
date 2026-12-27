@@ -410,7 +410,7 @@ def test_the_taught_doubt_about_a_relation_is_a_belief_unit_that_assesses_it() -
 @pytest.mark.parametrize(("stated", "kept"), [
     ("2015", ("2015-12-31", "year")), (" 2016-02 ", ("2016-02-29", "month")),
     ("<=2015-03-31", ("2015-03-31", "on_or_before")), ("<= 2015-03-31", ("2015-03-31", "on_or_before")),
-    ("2015-03-31", None), ("<=2015", None), ("<=", None), ("2015-13", None), ("201503", None), ("2015-W01", None), ("15", None), ("2015-3", None), ("last year", None), ("", None), (None, None),
+    (2015, ("2015-12-31", "year")), ("2015-03-31", None), ("<=2015", None), ("<=", None), ("2015-13", None), ("201503", None), ("2015-W01", None), ("15", None), ("2015-3", None), ("last year", None), ("", None), (None, None),
 ])
 def test_a_past_end_known_less_than_to_the_day_gives_its_date_and_precision(stated, kept) -> None:
     assert date_precision.past_end(stated) == kept

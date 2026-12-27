@@ -1206,9 +1206,11 @@ def test_a_one_line_observation_that_cites_a_source_lifts_it_to_the_page_in_stor
     assert inbound["count"] >= 1 and note in {item["path"] for item in inbound["inbound"]}, inbound
 
 
+@pytest.mark.parametrize("known_before", [False, True])
 @pytest.mark.parametrize("grain", ["day", "month", "year", "on_or_before"])
-def test_an_ended_relationship_saved_in_one_call_reads_as_history_in_store_mode(stored, monkeypatch, grain):  # noqa: F811
-    """A client with only the tool list saves "left this year" as one claim with `until`, then checks its save.
+def test_an_ended_relationship_reads_as_history_in_store_mode(stored, monkeypatch, grain, known_before):  # noqa: F811
+    """A client with only the tool list saves "left this year" as one claim with `until`, then checks its save. When the
+    page already holds the tie as current, it ends that claim, so that no current tie stays beside the ended one.
 
     A period that is not over yet still ends the tie: "left this year" is history on the day it is said."""
     today = dt.date.today()
@@ -1244,12 +1246,18 @@ def test_an_ended_relationship_saved_in_one_call_reads_as_history_in_store_mode(
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
     mcp = _build(monkeypatch)
     with principal.request_scope(principal.owner_principal(surface="mcp")):
+        tie = {"kind": "claim", "links": [{"relation": "works_at", "page": firm}]}
+        ended = {"text": "Ida Berg no longer works at [[Harbour Bakery]]", "until": sent}
         saved = _tool(mcp, "add_observation", {
-            "note": person, "category": "fact", "kind": "claim", "until": sent,
-            "text": "Ida Berg no longer works at [[Harbour Bakery]]",
-            "links": [{"relation": "works_at", "page": firm}],
+            "note": person, "category": "fact", **tie,
+            **({"text": "Ida Berg works at [[Harbour Bakery]]"} if known_before else ended),
         })
         assert "error" not in saved, saved
+        if known_before:
+            saved = _tool(mcp, "edit_note", {
+                "note": person, "why": "She left", "action": "edit_observation", "observation": saved["unit_ref"], **tie, **ended,
+            })
+            assert "error" not in saved, saved
         read = _tool(mcp, "read_page", {"page": person, "options": {"unit_ref": saved["unit_ref"]}})
     links = read["stored_relationships"]["items"]
     assert [

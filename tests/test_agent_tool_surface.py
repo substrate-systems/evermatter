@@ -230,6 +230,30 @@ def test_a_relationship_that_has_ended_is_saved_with_its_end_in_one_call(build, 
     assert "- until: 2020-12-31" in claim and "- until_precision: year" in claim and "works_at" in claim and "Ida Berg worked at [[" in claim
 
 
+@pytest.mark.parametrize("preview", [False, True])
+def test_a_relationship_that_is_already_saved_is_ended_where_it_stands(build, vault, preview) -> None:
+    """A second, ended claim would leave the first one current, and readers show the current one."""
+    async def scenario(client):
+        await _new_note(client, "Ida Berg")
+        await _new_note(client, "Harbour Bakery")
+        added = await _call(client, "add_observation", {
+            "note": "Ida Berg", "category": "fact", "kind": "claim", "text": "Ida Berg works at [[Harbour Bakery]]",
+            "links": [{"relation": "works_at", "page": "Harbour Bakery"}],
+        })
+        return await _call(client, "edit_note", {
+            "note": "Ida Berg", "why": "She left", "action": "edit_observation", "observation": added["unit_id"],
+            "text": "Ida Berg worked at [[Harbour Bakery]] until 2020", "until": "2020", "preview": preview,
+            "kind": "claim", "links": [{"relation": "works_at", "page": "Harbour Bakery"}],
+        })
+
+    ended = _session(build(), scenario)
+
+    assert "error" not in ended, ended
+    text = _vault_text(vault, "Ida Berg")
+    assert text.count("## Claim") == 1 and text.count("works_at") == 1
+    assert ("- until: 2020-12-31" in text and "- until_precision: year" in text) is not preview
+
+
 def test_an_agent_adds_an_observation_then_edits_it_by_unit_id(build, vault) -> None:
     async def scenario(client):
         await _new_note(client, "Jitter policy")

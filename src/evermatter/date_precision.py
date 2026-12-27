@@ -130,7 +130,7 @@ def past_end(value: object) -> tuple[str, str] | None:
 
     Such an end is a year (`2015`), a month (`2015-03`) or a day that it came on or before (`<=2015-03-31`).
     """
-    text = value.strip() if isinstance(value, str) else ""
+    text = str(value).strip()
     grain, bound = {len("YYYY"): "year", len("YYYY-MM"): "month"}.get(len(text), "day"), "exact"
     if text.startswith(UPPER_MARK):
         text, grain, bound = text.removeprefix(UPPER_MARK).strip(), "day", "upper"
