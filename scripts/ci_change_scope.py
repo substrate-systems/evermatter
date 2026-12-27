@@ -73,14 +73,25 @@ _LIKELY_TESTS = {"shard": 0, "splits": 1, "selection": "likely tests"}
 #: and the package build never includes them (pyproject wheel and sdist inputs).
 _DOCS_TREES = ("docs", "openspec")
 # A change here can alter the native read engine, the frame it reads by, the files it shares with the worker, what it is
-# scored against, or the door that serves its replies, so it builds the engine. The modules that only supply a value of
-# the frame are left out: they change in too many pull requests for a Rust build in each.
+# scored against, the door that serves its replies, the modules that decide what a read may show, or this list itself,
+# so it builds the engine. The other governance modules, the workflow and the modules that only supply a value of the
+# frame are left out: they change in too many pull requests for a Rust build in each. Full on main and before a release
+# builds the engine after any change.
 # `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` names a path that is missing.
 NATIVE_PATHS = (
-    "native/", "benchmarks/read_conformance/",
+    "native/", "benchmarks/read_conformance/", "scripts/ci_change_scope.py",
     "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    # Decides what a read may show.
+    "src/evermatter/access.py", "src/evermatter/record_governance.py", "src/evermatter/source_corrections.py",
+    "src/evermatter/governance/companions.py", "src/evermatter/governance/connector_boundary.py",
+    "src/evermatter/governance/decisions.py", "src/evermatter/governance/egress.py",
+    "src/evermatter/governance/lifecycle.py", "src/evermatter/governance/membership.py",
+    "src/evermatter/governance/page_admission.py", "src/evermatter/governance/policy.py",
+    "src/evermatter/governance/principal.py", "src/evermatter/governance/raw_protection.py",
+    "src/evermatter/governance/scrubber.py",
+    # Carries the frame, or a value or file of it.
     "src/evermatter/collection_store/connection.py", "src/evermatter/deferred_index.py",
-    "src/evermatter/governance/principal.py", "src/evermatter/runtime_state.py", "src/evermatter/session_emission.py",
+    "src/evermatter/runtime_state.py", "src/evermatter/session_emission.py",
     "src/evermatter/vocabulary/packs/core/note-types.yaml",
 )
 #: The one root Markdown file that is a package input (the sdist readme).
@@ -246,8 +257,7 @@ def main(omitted: str) -> int:
             # release_evidence.py scope owns the Full decision; the workflow passes it here.
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
-            # Rust builds run on Full and on pull requests that change a native crate or the scoreboard that
-            # runs that crate's engine, never on other pushes.
+            # Rust builds run on Full and on pull requests that change one of NATIVE_PATHS, never on other pushes.
             native = full or (event == "pull_request" and (
                 paths is None or any(path.startswith(NATIVE_PATHS) for path in paths)
             ))
