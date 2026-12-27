@@ -191,18 +191,12 @@ A read command SHALL have three results with the core that will serve:
 
 ### Requirement: A service switches on its own evidence
 
-A switch SHALL belong to one service and rest on that service's own evidence. A release SHALL ship it `off` until a service has served the command with `on` for seven days, over one upgrade, without a difference that forbids the switch. A later release SHALL ship it `on`, and SHALL keep the position that a service has set itself.
+A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`.
 
 #### Scenario: The evidence comes from another service
 
 - **WHEN** one service has all three results for a command, and another service has none
 - **THEN** only the first may switch, and the default of the next release stays `off`
-
-#### Scenario: A command is proven for everybody
-
-- **WHEN** a service has served a command for seven days, over one upgrade, and no difference forbade the switch
-- **THEN** the next release ships that command `on`, and its notes name the undo
-- **AND** a service that has set the switch to `off` keeps it `off`
 
 ### Requirement: A sample of what the core serves is compared
 
@@ -708,11 +702,11 @@ A release SHALL name each save command that a service can switch on. Every other
 
 ### Requirement: A command that is switched off costs nothing
 
-The switch of a command SHALL be `off` by default until the command is proven for everybody. While every switch is `off`, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
+The switch of each command SHALL be `off` by default. With that default, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
 
 #### Scenario: A new release runs with the defaults
 
-- **WHEN** a release that ships every command `off` starts with no setting for the core
+- **WHEN** a release that contains the core starts with no setting for it
 - **THEN** the service runs the same processes and writes the same files as without the core
 
 ### Requirement: The core proves a row's history before it commits
