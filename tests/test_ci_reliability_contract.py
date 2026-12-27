@@ -122,7 +122,7 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
     junit_step = next(
         step for step in job["steps"] if step.get("name") == "Upload test timing evidence"
     )
-    assert junit_step["uses"] == "actions/upload-artifact@v4"
+    assert junit_step["uses"].startswith("actions/upload-artifact@")
     assert junit_step["if"] == "always()"
     assert junit_step["with"]["name"] == (
         f"{tier}-py${{{{ matrix.python-version }}}}-shard-${{{{ matrix.shard }}}}-junit"
@@ -175,7 +175,9 @@ def test_pr_tier_lanes_use_isolated_shards(
     # The tier suites share the environment the lean lane always had: full
     # history for the benchmark contract receipts, the pinned Bun runtime,
     # the bounded bubblewrap install, and a current lockfile.
-    checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v4")
+    checkout = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+    )
     assert checkout["with"]["fetch-depth"] == 0
     assert any(step.get("name") == "Install pinned Bun runtime" for step in job["steps"])
     assert any(
@@ -215,7 +217,7 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
     durations_step = next(
         step for step in job["steps"] if step.get("name") == "Upload refreshed test durations"
     )
-    assert durations_step["uses"] == "actions/upload-artifact@v4"
+    assert durations_step["uses"].startswith("actions/upload-artifact@")
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
@@ -1174,7 +1176,9 @@ def test_change_scope_runs_everything_for_unknown_history_and_non_pr_events(
 def test_change_scope_compares_the_merge_commit_with_its_base(job_id: str) -> None:
     """A checkout of the PR head would compare only its last commit."""
     job = _workflow()["jobs"][job_id]
-    checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v4")
+    checkout = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+    )
     assert "ref" not in checkout["with"]
     assert checkout["with"]["fetch-depth"] in (0, 2)
     scope = next(
@@ -1534,25 +1538,19 @@ def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -
     assert result.returncode == 1 and result.stdout.startswith("::error::") and "a.whl b.whl" in result.stdout
 
 
-def test_a_job_with_rights_pins_its_actions_to_commits() -> None:
-    """A tag can move to other code, and a job that may write, reads a secret or has an environment would run it."""
-    # The project's own action. Its job may write to pull requests, but not to code, commit statuses or releases.
-    own = {("ci.yml", "quality-report", "Artexis10/engineering-practices@v1")}
-    with_rights, moving = 0, set()
-    for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
-        for name, job in workflow["jobs"].items():
-            granted = job.get("permissions", workflow.get("permissions")) or {}
-            writes = granted == "write-all" or isinstance(granted, dict) and "write" in granted.values()
-            # Each job of the release workflow counts: one without rights builds what another one publishes.
-            if not (path.name == "release-please.yml" or writes or "environment" in job or "secrets" in job or "secrets." in json.dumps([job, workflow.get("env")])):
-                continue
-            with_rights += 1
-            moving |= {
-                (path.name, name, entry["uses"]) for entry in (job, *job.get("steps", ()))
-                if "uses" in entry and not re.search(r"^\./|@[0-9a-f]{40}$|@sha256:[0-9a-f]{64}$", entry["uses"])
-            }
-    assert with_rights
+def test_each_action_is_pinned_to_a_commit() -> None:
+    """A tag can move to other code, and the job would run it."""
+    # The project's own action. One of its jobs may write to pull requests, but none to code, commit statuses or releases.
+    own = {("ci.yml", job, "Artexis10/engineering-practices@v1") for job in ("quality", "quality-report")}
+    github, found, moving = ROOT / ".github", 0, set()
+    for path in sorted({*github.glob("workflows/*.y*ml"), *github.rglob("action.y*ml")}):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, group in (document.get("jobs") or {"runs": document["runs"]}).items():
+            for entry in (group, *group.get("steps", ())):
+                found += "uses" in entry
+                if "uses" in entry and not re.search(r"^\./|@[0-9a-f]{40}$|@sha256:[0-9a-f]{64}$", entry["uses"]):
+                    moving.add((path.name, name, entry["uses"]))
+    assert found
     assert moving == own
 
 
