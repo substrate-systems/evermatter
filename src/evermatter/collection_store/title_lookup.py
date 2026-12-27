@@ -30,7 +30,7 @@ from . import (
     row_ages,
     typed_storage,
 )
-from .native_layout import NativeLayout
+from .native_layout import Codec, NativeLayout
 from .native_projections import NativeProjectionPlan
 
 
@@ -232,7 +232,10 @@ def _scope(session, request, store_path, stack):
             continue
         details = tuple(name for name in declaration.details if name in fields) if declaration else ()
         if index:
-            details = tuple(dict.fromkeys((*manifest.schema.natural_key, *details)))
+            # `_prepare_batch` takes scalar cells only, and one refusal there ends the search of every collection.
+            key = (name for name in manifest.schema.natural_key
+                   if Codec.for_kind(manifest.schema.fields[name].type) is not Codec.JSON)
+            details = tuple(dict.fromkeys((*key, *details)))
         candidates = (*manifest.schema.natural_key, *(names if using_names else (declaration.field,)), *details)
         # A match names its row by the item key.
         if (plan.natural_key_withheld or plan.item_key_withheld or any(manifest.schema.fields[name].references is not None
