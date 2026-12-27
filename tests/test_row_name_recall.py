@@ -12,6 +12,8 @@ from evermatter import (
     record_word_recall,
     records_digest,
     row_name_index,
+    row_name_recall,
+    row_names,
 )
 from evermatter.governance.principal import owner_principal, request_scope
 
@@ -67,6 +69,31 @@ def test_whole_names_in_turn_and_focus(library, monkeypatch):
     assert not entries(weak)
     assert weak["next_action"]["args"]["title"] == "quillmere"
     assert "nothing" not in weak["user_summary"].lower()
+
+
+def test_a_long_message_keys_few_stretches_by_themselves(library, monkeypatch):
+    keyed, keys = [], row_names.keys
+    monkeypatch.setattr(row_names, "keys", lambda text, stops: keyed.append(text) or keys(text, stops))
+    for words, name in ((" ".join(f"word{n}" for n in range(500)), "Quillmere"),
+                        ("".join(chr(0x4E00 + n) for n in range(1500)), "青空文庫")):
+        before = len(keyed)
+        with records_digest.open_reads(library) as reads:
+            names = row_name_recall.find(library, ("", f"about {name} {words}"), reads, 60)
+        assert len(names.found.matches) == 1 and names.found.state == "complete"
+        assert not [text for text in keyed[before:] if len(text) > len(name)]
+
+
+def test_a_walk_cut_by_the_time_serves_what_it_found(library, monkeypatch):
+    asks = row_name_recall._asks
+
+    def slow(db, until):
+        ask, asked = asks(db, until), []
+        return lambda keys, nearest: not asked.append(keys) and len(asked) == 1 and ask(keys, nearest)
+
+    monkeypatch.setattr(row_name_recall, "_asks", slow)
+    packet = recall(library, "find Quillmere and dr quills clinic")
+    assert labels(packet) == ["Quillmere"]
+    assert recall_summary._LIMIT_NAMES_UNCHECKED in " ".join(packet["limits"])
 
 
 def test_shared_part_lists_the_rows_but_does_not_show_them(library):

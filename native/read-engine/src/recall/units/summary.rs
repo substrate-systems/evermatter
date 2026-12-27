@@ -96,7 +96,7 @@ impl Part for Summary {
         let empty = leads(draft).is_empty() && !self.unchanged(draft);
         let unread = draft.held::<Unread>().is_ok_and(|rows| rows.0);
         let unchecked =
-            recall.names.as_ref().is_some_and(|names| unread || empty && (names.uncovered || recall.filed));
+            recall.names.as_ref().is_some_and(|names| names.cut || unread || empty && (names.uncovered || recall.filed));
         let weak = recall.names.as_ref().and_then(|names| names.weak.as_ref()).filter(|_| empty);
         if unchecked {
             fired.push((Cause::NamesUnchecked, self.say("_LIMIT_NAMES_UNCHECKED")?.to_owned()));

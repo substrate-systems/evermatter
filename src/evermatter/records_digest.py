@@ -299,7 +299,8 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
                 names = lookup_names(root, packet, reads, turn, focus)
             found = record_word_recall.Found()
             if texts:
-                reached, found = _by_words(root, reached, texts, reads, window, skipped=skipped)
+                reached, found = _by_words(root, reached, texts, reads, window, skipped=skipped,
+                                           names_took=names.seconds if names is not None else 0.0)
                 looked_up = found
                 _note_lookup(root, packet, found)
             if names is not None:
@@ -619,7 +620,7 @@ def _served_ids(packet: Mapping[str, Any]) -> frozenset[str]:
 
 
 def _by_words(root: Path, reached: list[Reach], texts: Sequence[str], reads: runtime.SharedSnapshot | None,
-              window: float, *, skipped: bool) -> tuple[list[Reach], record_word_recall.Found]:
+              window: float, *, skipped: bool, names_took: float) -> tuple[list[Reach], record_word_recall.Found]:
     """``reached`` with the collections that only words of the turn reached, after the strong ones, and what they found.
 
     A weak reach that words reach too becomes strong by its rows; it falls back to its header when none is served.
@@ -632,8 +633,11 @@ def _by_words(root: Path, reached: list[Reach], texts: Sequence[str], reads: run
         with reads.session(root) as session:
             strong = [reach for reach in reached if reach.strong]
             held = _store_held(session, strong)
+            left = _left(reads, time.monotonic(), window)
+            # The lookup of names before this one takes nothing from it, and the rows keep time to be read.
+            seconds = min(left + names_took, left / (1 - row_name_recall.SHARE))
             found = record_word_recall.find(root, texts, named=frozenset(held.values()), store=session.connection,
-                                            seconds=_left(reads, time.monotonic(), window))
+                                            seconds=seconds)
             more = [collection_id for collection_id in found.matches if collection_id not in held.values()]
             paths = {collection_id: path for path, collection_id in _held_collections(session, [], more).items()}
             if lost := [collection_id for collection_id in more if collection_id not in paths]:
