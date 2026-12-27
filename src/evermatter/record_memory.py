@@ -1558,7 +1558,9 @@ def _bulk_upsert_contract(*, store_mode: bool = False) -> dict[str, Any]:
         },
         "identity": (
             "a row with a complete declared natural key derives its identity from it, so a "
-            "re-stated row is unchanged or updated. A row without one gets a generated "
+            "re-stated row is unchanged or updated. A row with the former key of an item whose "
+            "key was corrected is rejected RECORD_NATURAL_KEY_CONFLICT with the next step. "
+            "A row without one gets a generated "
             "identity and can only be inserted or rejected: re-running the same rows "
             "duplicates them. A repeated natural key inside one request is rejected "
             "DUPLICATE_ROW_KEY"
