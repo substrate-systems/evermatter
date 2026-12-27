@@ -1070,7 +1070,7 @@ def _read_evidence(wire: Mapping[str, Any]) -> Reading | None:
     command, owned = _evidence(wire)
     leaf = _given(owned)
     taken = ("text", "name") if command == "preserve_evidence" else ("upload",) if "upload" in leaf else ("files",)
-    left = _given({key: wire.get(key) for key in ("files", "text", "name") if key not in taken})
+    left = _given({key: wire.get(key) for key in ("files", "text", "name") if key not in taken})  # nosemgrep: ep-word-search -- closed field names of this tool's schema
     bag = wire.get("options")
     if isinstance(bag, Mapping):
         left.update({key: value for key, value in bag.items() if key in leaf and leaf[key] != value})

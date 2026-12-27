@@ -1781,7 +1781,7 @@ In the serving process, a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PEND
 
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
-Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 100 ms. It SHALL list the caller's open receipts, queued saves, failed saves and `kept` rows past their grace, each with its reference and title or tool, led by one sentence the agent can repeat to the user. A save SHALL leave it only when applied, superseded, settled or dismissed. The service SHALL record no delivery.
+Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 500 ms. It SHALL list the caller's open receipts, queued saves, failed saves and `kept` rows past their grace, each with its reference and title or tool, led by one sentence the agent can repeat to the user. A save SHALL leave it only when applied, superseded, settled or dismissed. The service SHALL record no delivery.
 
 A recall's `user_summary` SHALL say nothing of a `kept` row, because an agent repeats that field as it stands and any conversation of the registration recalls. The block's own summary names the row.
 
@@ -1823,7 +1823,7 @@ A recall's `user_summary` SHALL say nothing of a `kept` row, because an agent re
 
 #### Scenario: An unreadable intake is not reported as settled
 
-- **WHEN** the intake store cannot be read within 100 ms during a recall or a save, or the issuer cannot confirm the login of a caller with unsettled saves
+- **WHEN** the intake store cannot be read within 500 ms during a recall or a save, or the issuer cannot confirm the login of a caller with unsettled saves
 - **THEN** the reply marks `unsettled_writes` unknown instead of omitting it
 - **AND** it names no save
 

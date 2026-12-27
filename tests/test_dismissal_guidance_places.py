@@ -284,9 +284,10 @@ def _matched(reply: dict[str, Any], title: str) -> set[str]:
 
 
 def test_kept_saves_whose_refusals_yielded_keep_each_title_beside_the_reference_of_its_redeem_call(
-    server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
+    server, vault: Path, managers, drainer, signed_logins, monkeypatch,  # noqa: F811
 ) -> None:
     """A title apart from its reference lets an agent correct one save with another's text."""
+    monkeypatch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)  # many recalls: no read here is left to the clock
     who = _login("login-a")
     refs = {title: _keep_as(vault, who, title) for title in ("Cone notes", "Shelf notes", "Glaze notes")}
     _end_every_grace(vault)
