@@ -822,6 +822,8 @@ def read_frame_state(
             # The engine reads the worker's mark from this file inside each window; None means none is shared.
             "custody_mark": session_emission.custody_mark_file(root),
             "underived_cap": derivation.UNDERIVED_CAP,
+            "owner_schema_key": rederive.OWNER_SCHEMA,
+            "link_rows": rederive.INBOUND_LINKS_OWNER_VERSION,
         },
         "names": {
             "device_names": sorted(vault._RESERVED_DEVICE_NAMES),  # noqa: SLF001
@@ -1005,9 +1007,42 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+def _statement_policy(root: Path, query: Any, compared: bool) -> dict[str, Any] | None:
+    """What bounds a statement of the caller, or None where the call brings none or Python answers none.
+
+    ``compared`` says that nobody gets the engine's answer, so the engine may plan a join with its own SQLite."""
+    import sqlite3
+
+    from . import record_governance
+    from .collection_store import capability
+    from .query_engine import governed_sql, runtime, sql_policy, validation
+
+    if not validation.sql_requested(query) or governed_sql.availability_error() is not None:
+        return None
+    functions = sql_policy.available_functions().values()
+    return {
+        # As text, because the engine reads the members of an object in the order of their names.
+        "bounds": {name: json.dumps(runtime.QueryLimits(profile=name).bounds(), separators=(",", ":"))
+                   for name in validation.PROFILES},
+        "functions": sorted(name for names in functions for name in names),
+        "table_functions": sorted(sql_policy.TABLE_FUNCTIONS),
+        "discovery_limits": sql_policy.DISCOVERY_LIMITS,
+        "run_limits": sql_policy.SANDBOX_LIMITS,
+        "statement_bytes": sql_policy.STATEMENT_BYTES,
+        "query_bytes": validation.LIMITS["query_bytes"],
+        "max_rows": governed_sql.ROW_CAP,
+        "reserve": governed_sql._RESULT_RESERVE,  # noqa: SLF001
+        "links_note": record_governance.LINKS_WITHOUT_PAGE_MAX_BYTES,
+        "result_bytes": runtime.MAX_RESULT_BYTES,
+        "summaries": capability.records_summary_enabled(root),
+        "sqlite": sqlite3.sqlite_version,
+        "compared": compared,
+    }
+
+
 def records_frame_state(
     vault_root: str | os.PathLike[str], args: Mapping[str, Any], *, flat: bool, pending_saves: int,
-    unreflected: dict[str, int | None] | None = None,
+    unreflected: dict[str, int | None] | None = None, compared: bool = False,
 ) -> dict[str, Any]:
     """The frame's ``state.records``: the release, the limits and the owner's day that a records query reads by.
 
@@ -1018,7 +1053,7 @@ def records_frame_state(
     engine ports. ``pending_saves`` counts the saves of the caller's login that were still queued when the caller stopped
     waiting (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any
     (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the engine refuses a list without
-    them (``deadline``).
+    them (``deadline``). ``compared`` marks a read that only the comparison with Python's answer sees.
     """
     from . import (
         collection_profiles,
@@ -1076,6 +1111,7 @@ def records_frame_state(
             "response_bytes": query_data.MAX_RESPONSE_BYTES,
             "compensated": sum([0.1] * 10) == 1.0,
         } if args.get("aggregate") else None,
+        "sql": _statement_policy(root, args.get("query"), compared),
         "ref_prefix": memory_refs.REF_PREFIX,
         "managed_prefix": kbdir.managed_join(""),
         "units": measurement_units.symbols(root),
