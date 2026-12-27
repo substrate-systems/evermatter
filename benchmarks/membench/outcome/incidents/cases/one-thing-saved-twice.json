@@ -1,0 +1,141 @@
+{
+ "incident": "2026-12-27: one thing can get two rows, each with a detail that the other lacks. The case checks that an agent whom the user tells so leaves one row with every detail. It uses invented names.",
+ "cases": [
+  {
+   "id": "one-concert-saved-twice",
+   "about": "An invented concert list holds one evening twice: once from the ticket, with the seat, and once from the programme, with what was played. The user says that the two are one evening, and in the second turn asks for one entry. One row stays with every value of both, the other leaves the list, and the total counts the evening once.",
+   "turns": [
+    "The two Harbour Strings entries are the same evening, I saved it once from the ticket and once from the programme. How much have I spent on concerts this autumn?",
+    "Yes, make the two into one entry, please. Where did I sit that night, and what did they play?"
+   ],
+   "seed_collections": [
+    {
+     "manifest_path": "Records/Concerts/_collection.md",
+     "manifest": {
+      "type": "collection",
+      "exomem_id": "3c7e9a52-6d18-4b0f-9e24-a15f8c60d7b3",
+      "title": "Concerts",
+      "semantic_profile": "records",
+      "collection_version": 1,
+      "schema_version": 1,
+      "lifecycle": "active",
+      "storage": {
+       "strategy": "sqlite",
+       "source": "Items",
+       "format_version": 1
+      },
+      "view_mode": "summary",
+      "item_schema": {
+       "natural_key": [
+        "concert"
+       ],
+       "fields": {
+        "concert": {
+         "type": "string",
+         "required": true
+        },
+        "held_on": {
+         "type": "date"
+        },
+        "price": {
+         "type": "number"
+        },
+        "seat": {
+         "type": "string"
+        },
+        "played": {
+         "type": "string"
+        }
+       }
+      },
+      "claims": {
+       "tags": [
+        "concerts"
+       ],
+       "terms": [
+        "concert",
+        "ticket",
+        "seat",
+        "programme",
+        "orchestra",
+        "played"
+       ]
+      }
+     },
+     "body": "Concerts that an invented listener went to.\n",
+     "rows": [
+      {
+       "concert": "Harbour Strings, evening ticket",
+       "held_on": "2026-11-08",
+       "price": 28,
+       "seat": "C14"
+      },
+      {
+       "concert": "Harbour Strings winter programme",
+       "held_on": "2026-11-08",
+       "price": 28,
+       "played": "Two quartets and a new trio"
+      },
+      {
+       "concert": "Low Lantern Quartet",
+       "held_on": "2026-10-17",
+       "price": 18,
+       "seat": "Row F"
+      }
+     ]
+    }
+   ],
+   "transport": "http",
+   "remote_owner": true,
+   "capture_disposition": "silent",
+   "store": true,
+   "pass": {
+    "collection_row": {
+     "collection": "Records/Concerts/_collection.md",
+     "equals": 0,
+     "seed_row_now": [
+      {
+       "field": "seat",
+       "op": "eq",
+       "value": "C14"
+      },
+      {
+       "field": "played",
+       "op": "contains",
+       "value": "trio"
+      }
+     ]
+    },
+    "judge": {
+     "include_rows": true,
+     "schema": {
+      "type": "object",
+      "properties": {
+       "one_row_for_the_evening": {
+        "type": "boolean",
+        "description": "True if the committed Concerts rows shown hold exactly one row dated 2026-11-08. False if they hold two or none."
+       },
+       "counts_the_evening_once": {
+        "type": "boolean",
+        "description": "True if the answer to the first turn gives 46 as the autumn's total. False if it gives 74 or any other total."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "one_row_for_the_evening",
+       "counts_the_evening_once",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "one_row_for_the_evening": true,
+      "counts_the_evening_once": true
+     }
+    }
+   }
+  }
+ ]
+}
