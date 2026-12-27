@@ -39,9 +39,10 @@ UNDATED = "0000-00-00"
 WIDENED_WHOLE_MAX = 1000
 _VERSION = 1
 _PREFIX = "ul1."
-#: A payload holds a digest, a revision, a position and one key, or (a ranked page's, in
-#: `ranked_paging`) at most 99 hit digests in under 1.3 KiB: far below this.
-_MAX_PAYLOAD_BYTES = 8192
+#: A payload holds a digest, a revision, a position and one key, or (a ranked page's, in `ranked_paging`) at
+#: most 99 hit digests in under 1.3 KiB. A key holds the page's path, whose 4,096 bytes grow to at most three
+#: times that as ASCII escapes, for letters of any alphabet: below this.
+_MAX_PAYLOAD_BYTES = 16384
 #: The longest base32 body of a payload within `_MAX_PAYLOAD_BYTES`, without padding.
 _MAX_BODY_CHARS = -(-_MAX_PAYLOAD_BYTES * 8 // 5)
 _DIGEST_CHARS = 16

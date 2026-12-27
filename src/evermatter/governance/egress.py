@@ -5192,6 +5192,16 @@ def _frozen_release_identity(identity: tuple | None) -> str | None:
     )
 
 
+def rules_limit_caller(vault_root: Path) -> bool:
+    """Whether the policy may withhold a page from the request's caller: a rule names it, or the policy does not compile.
+
+    An owner whom a rule names passes `caller_restricted`, which asks about the connection and marked originals only.
+    """
+    who = effective_principal()
+    policy, _release_gate_active = gate_state(Path(vault_root), principal=who)
+    return policy.blocked or any(rule.audience == who.audience_id for rule in policy.rules)
+
+
 def counted_pages(vault_root: Path, pages: Callable[[], Iterable[str]]) -> frozenset[str] | None:
     """The pages of `pages` whose text a count may cover for the request's caller, or None when it may cover them all.
 
@@ -5203,10 +5213,8 @@ def counted_pages(vault_root: Path, pages: Callable[[], Iterable[str]]) -> froze
     """
     root = Path(vault_root)
     who = effective_principal()
-    policy, _release_gate_active = gate_state(root, principal=who)
     gone = lifecycle.tombstoned_paths(root)
-    if (not caller_restricted(root, principal=who) and not policy.blocked
-            and all(rule.audience != who.audience_id for rule in policy.rules)
+    if (not caller_restricted(root, principal=who) and not rules_limit_caller(root)
             and (not gone or not any(lifecycle.is_tombstoned_in(gone, path) for path in pages()))):
         return None
     wanted = tuple(pages())

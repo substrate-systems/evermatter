@@ -2232,12 +2232,19 @@ class _SelectedUnits:
             return [plan(clause.category_seeds, clause.kind_seeds) for clause in clauses]
         return [plan(categories or None, kinds or None)]
 
-    def predicate(self, plans: list[Any] | None, *, parents_first: bool = False) -> tuple[str, list[str]]:
-        """Conservative candidate SQL over `semantic_units u` for any of `plans`."""
+    def predicate(
+        self, plans: list[Any] | None, *, parents_first: bool = False, counted: bool = False,
+    ) -> tuple[str, list[str]]:
+        """Conservative candidate SQL over `semantic_units u` for any of `plans`.
+
+        `counted` leaves out the units whose kind is not their category: only a rich unit with no category
+        written has its heading as both.
+        """
         if plans is None:
             return "1", []
         extra = _extra_category_arm(self.conn, parents_first=parents_first)
-        parts = [plan.predicate("u.category", "u.kind", extra) for plan in plans]
+        when = "u.form = 'rich' AND u.category = u.kind" if counted else None
+        parts = [plan.predicate("u.category", "u.kind", extra, fallback_when=when) for plan in plans]
         if not parts:
             return "0", []
         return "(" + " OR ".join(sql for sql, _ in parts) + ")", [
@@ -16730,7 +16737,7 @@ class LexicalStore:
             if keep_counting is not None and not keep_counting():
                 return
             predicate, params = view.predicate(
-                view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope)
+                view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope), counted=True,
             )
             where, page_join = [f"u.{col} = 1", predicate], ""
             if filter_plan is not None:

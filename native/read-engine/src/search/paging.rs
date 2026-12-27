@@ -14,8 +14,8 @@ use crate::sha256;
 
 pub(super) const VERSION: i64 = 1;
 const PREFIX: &str = "rp1.";
-/// The longest body of a payload of at most 8,192 bytes, without padding (`unit_listing._MAX_BODY_CHARS`).
-const MAX_BODY_CHARS: usize = (8192_usize * 8).div_ceil(5);
+/// The longest body of a payload of at most 16,384 bytes, without padding (`unit_listing._MAX_BODY_CHARS`).
+const MAX_BODY_CHARS: usize = (16384_usize * 8).div_ceil(5);
 /// Hex characters of a request digest, a revision and a fingerprint.
 pub(super) const DIGEST_CHARS: usize = 16;
 /// Hex characters of one hit's digest.

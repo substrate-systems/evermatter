@@ -234,11 +234,14 @@ class UnitQueryPlan:
         """`matches` over every category of `unit`: a unit matches when any one category does."""
         return any(self.matches(category, unit.kind, instance_id) for category in unit.resolved_categories)
 
-    def predicate(self, category: str, kind: str, extra: str | None = None) -> tuple[str, list[str]]:
+    def predicate(
+        self, category: str, kind: str, extra: str | None = None, *, fallback_when: str | None = None,
+    ) -> tuple[str, list[str]]:
         """SQL proposing candidates over stored raw-label columns `category` and `kind`.
 
         `extra` is the SQL of a unit's categories 2 and later, with `{labels}` where a list of bound
-        labels goes; without it only the primary proposes a unit.
+        labels goes; without it only the primary proposes a unit. `fallback_when` is SQL that a row must meet for
+        its kind to stand in for its category, for a reader that counts candidates and never checks each unit.
         """
         parts: list[str] = []
         params: list[str] = []
@@ -248,7 +251,7 @@ class UnitQueryPlan:
             # A rich block without a recognized category falls back to its kind; only the primary does.
             parts.append(
                 f"({category} IN ({marks}) "
-                f"OR {kind} IN ({','.join('?' for _ in fallback)})"
+                f"OR {f'{fallback_when} AND ' if fallback_when else ''}{kind} IN ({','.join('?' for _ in fallback)})"
                 + (f" OR {extra.format(labels=marks)}" if extra is not None else "")
                 + ")"
             )

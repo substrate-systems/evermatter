@@ -3363,8 +3363,13 @@ def op_find(
             # Only when true, so an exact search keeps its digest and its more values.
             **({"widen_categories": True} if widen else {}),
         }
-        # search_memory refuses `more` under a read view, so a ranked page there mints none.
-        if principal_module.effective_principal().read_view is None:
+        # search_memory refuses `more` under a read view, so a ranked page there mints none. Nor does one of an
+        # owner whom a rule limits: its positions would count the pages that the last check withholds.
+        with principal_module.declared_purpose_scope(purpose):
+            rules_limit = egress_module.rules_limit_caller(vault_root)
+        if rules_limit and ranked_continuation is not None:
+            raise unit_listing_module.not_continuable()
+        if principal_module.effective_principal().read_view is None and not rules_limit:
             ranked_page = ranked_paging_module.for_request(
                 ranked_paging_module.request_digest(
                     listing_request, pack=pack, graph=graph, rerank=rerank,

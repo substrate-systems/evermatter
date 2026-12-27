@@ -71,6 +71,7 @@ from .find_types import (
     ParsedPage,
     SemanticUnitHit,
 )
+from .governance import lifecycle as governance_lifecycle
 from .governance import policy as governance_policy
 from .governance import principal as governance_principal
 from .governance import raw_protection
@@ -2477,6 +2478,10 @@ def find(
                 _release_identity(vault_root),
                 source_corrections.silence(vault_root),
                 None if listing is None else listing.cache_key(),
+                # `filter_key` is equal for a category given as a filter and as a shortcut, but the kept store
+                # count replaces only the shortcut.
+                None if category_counts_module.current() is None
+                else (_filter_plan_key(compiled(structured_filters.FilterShortcuts())), shortcuts.categories),
             )
             unit_cache_key = (unit_request_key, unit_fresh)
             with _span(timings, "cache_lookup", source=find_types.SOURCE_CACHE):
@@ -3575,25 +3580,29 @@ def _store_counts(
     Each key is the request with its category shortcut set to that key (`plan_for`), counted as the list's
     own `count_out` counts: its category and kind clauses, the filter columns it needs, the scope, the
     parents and the released parents. A plan whose filters the store cannot resolve exactly gets no count.
+    A key's plan can need its filter columns where the list's own plan did not, so each is asked by itself.
     """
     from . import lexstore
 
-    algebra = structured_filters.plan_index_candidates(plan)
-    if algebra.status != "complete":
-        return None
-    filtered = bool(plan.index_dimensions) or algebra.post_filter_required
-    if filtered:
-        eligibility = structured_filters.plan_index_eligibility(plan)
-        if not (eligibility.resolvable and eligibility.exact):
+    def countable(wanted: structured_filters.FilterPlan) -> tuple[tuple | None, Any | None] | None:
+        """The clauses of `wanted`, and the plan itself where its filter columns decide; None for no exact count."""
+        algebra = structured_filters.plan_index_candidates(wanted)
+        if algebra.status != "complete":
             return None
+        if not (wanted.index_dimensions or algebra.post_filter_required):
+            return algebra.clauses, None
+        eligibility = structured_filters.plan_index_eligibility(wanted)
+        return (algebra.clauses, wanted) if eligibility.resolvable and eligibility.exact else None
+
+    if countable(plan) is None:
+        return None
 
     def counts(keys: Sequence[str], keep_counting: Callable[[], bool]) -> dict[str, int] | None:
         sets: list[tuple[str, tuple | None, Any | None]] = []
         for key in keys:
-            key_plan = plan_for(key)
-            sets.append((
-                key, structured_filters.plan_index_candidates(key_plan).clauses, key_plan if filtered else None,
-            ))
+            if (found := countable(plan_for(key))) is None:
+                return None
+            sets.append((key, *found))
         counted: dict[str, int] = {}
         result = lexstore.search_semantic_units_result(
             vault_root,
@@ -3643,12 +3652,16 @@ def _read_by_view(vault_root: Path, plan: structured_filters.FilterPlan) -> stru
     return plan if by_view is None else plan.with_view(by_view)
 
 
-def _release_identity(vault_root: Path) -> tuple[str | None, str]:
-    """What decides the pages behind a kept answer beside the store: the declared purpose and the policy.
+def _release_identity(vault_root: Path) -> tuple[str | None, str, frozenset[str]]:
+    """What decides the pages behind a kept answer beside the store: the declared purpose, the policy and the
+    pages marked for deletion.
 
-    A rule can hold for one purpose only, and saving a rule moves no revision of the pages.
+    A rule can hold for one purpose only, and neither a saved rule nor a deletion mark moves a revision of the pages.
     """
-    return governance_principal.effective_principal().purpose, governance_policy.load(vault_root).fingerprint
+    return (
+        governance_principal.effective_principal().purpose, governance_policy.load(vault_root).fingerprint,
+        governance_lifecycle.tombstoned_paths(vault_root),
+    )
 
 
 def _origin_view(vault_root: Path) -> bool:

@@ -230,9 +230,9 @@ def test_a_token_past_the_payload_bound_is_refused_before_it_is_decoded(
     """Catches a decoder without its size bound: a token that encode wrote, but longer than any page mints,
     must be refused without decoding its body."""
     if module is ul:
-        cursor: Any = ul.Cursor(1, "0123456789abcdef", (0, "2026-03-01", "Notes/" + "a" * 9000 + ".md", 0))
+        cursor: Any = ul.Cursor(1, "0123456789abcdef", (0, "2026-03-01", "Notes/" + "a" * 18000 + ".md", 0))
     else:
-        cursor = rp.Cursor(seen=tuple(f"{index:012x}" for index in range(700)))
+        cursor = rp.Cursor(seen=tuple(f"{index:012x}" for index in range(1400)))
     token, digest = module.encode(cursor, "a" * 16), "a" * 16
     assert len(token) - 4 > ul._MAX_BODY_CHARS
     decoded: list[str] = []
