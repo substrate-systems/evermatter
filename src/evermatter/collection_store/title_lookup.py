@@ -6,11 +6,11 @@ import datetime as dt
 import json
 import sqlite3
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .. import collection_refs, memory_refs, vault
+from .. import collection_refs, memory_refs, row_name_index, row_names, vault
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..governance import egress, policy
@@ -96,9 +96,11 @@ class _Admitted:
     details: tuple[str, ...]
     projection: NativeProjectionPlan
     layout: NativeLayout
-    compiled: typed_sql.CompiledRows
+    compiled: typed_sql.CompiledRows | None
     #: The declared fields, or None for a caller whose field plan withholds one (`row_ages.Shown.fields`).
     fields: Mapping[str, Any] | None
+    names: tuple[str, ...] = ()
+    selected: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +176,7 @@ def _visible_manifests(session, proof, selector, files):
     return found
 
 
-def _scope(session, request, store_path):
+def _scope(session, request, store_path, stack):
     """Certify all visible declarations and relevant revisions before seeking any rows."""
     operation = session._authorization
     conn = session.connection
@@ -184,7 +186,13 @@ def _scope(session, request, store_path):
         raise QueryError("QUERY_UNAVAILABLE")
     store_id = proof.marker["store_id"]
     catalogue, plans, dependencies = {}, {}, {}
-    from .. import record_governance
+    from .. import record_governance, records_rows
+
+    index = None
+    sources = {}
+    if row_names.enabled() and records_rows.edits_whole(operation.root):
+        index = stack.enter_context(row_name_index.snapshot(operation.root, conn))
+    keys = row_names.keys(request.title, index.stops) if index else ()
 
     def files():
         # A visible file collection is one this lookup cannot read. Its sweep reads no store collection.
@@ -194,8 +202,14 @@ def _scope(session, request, store_path):
         catalogue.update((f"file:{path}", "not_supported") for _title, path, _cid in files())
     declared = []
     for manifest, contract, key_scheme in _visible_manifests(session, proof, request.selector, files):
-        # The exact lookup reads a one-field title index, so a declaration without one is not set up yet.
-        if manifest.title_lookup is None or not manifest.title_lookup.indexed:
+        cid = manifest.collection_id
+        if index:
+            source = ("names" if keys and cid in index.current else "behind" if keys and cid in index.behind
+                      else "derived" if manifest.derived else "outside" if cid in index.uncovered else "declared")
+            sources[cid] = (source, index.generations.get(cid))
+        if index and sources[cid][0] == "names":
+            declared.append((manifest, contract, key_scheme))
+        elif manifest.title_lookup is None or not manifest.title_lookup.indexed:
             catalogue[manifest.collection_id] = "not_set_up"
         else:
             declared.append((manifest, contract, key_scheme))
@@ -211,11 +225,15 @@ def _scope(session, request, store_path):
         plan = field_admission.resolve(operation, manifest, catalogue=field_admission.CatalogueFields(
             store_id, key_scheme, mappings.get(cid, ())))
         fields = plan.whole_fields
-        if declaration.field not in fields:
+        using_names = index and sources[cid][0] == "names"
+        names = tuple(name for name in row_name_index.fields(manifest) if name in fields) if using_names else ()
+        if not using_names and declaration.field not in fields:
             catalogue[cid] = "not_set_up"  # A withheld title declaration answers as an absent one.
             continue
-        details = tuple(name for name in declaration.details if name in fields)
-        candidates = (*manifest.schema.natural_key, declaration.field, *details)
+        details = tuple(name for name in declaration.details if name in fields) if declaration else ()
+        if index:
+            details = tuple(dict.fromkeys((*manifest.schema.natural_key, *details)))
+        candidates = (*manifest.schema.natural_key, *(names if using_names else (declaration.field,)), *details)
         # A match names its row by the item key.
         if (plan.natural_key_withheld or plan.item_key_withheld or any(manifest.schema.fields[name].references is not None
                                            for name in manifest.schema.natural_key)
@@ -224,13 +242,13 @@ def _scope(session, request, store_path):
             catalogue[cid] = "incomplete"
             continue
         dependencies[cid] = candidates
-        plans[cid] = (manifest, details, plan.binding(candidates),
+        plans[cid] = (manifest, details, names, plan.binding(candidates),
                       manifest.schema.fields if plan.holds_every_field(manifest) else None)
 
     layouts = index_migrations.ready_native_layouts(conn, tuple(plans), check=session.check)
     bases = query_freshness.uniform_bases(conn, dependencies, check=session.check)
     visible, grants, admitted = [], [], []
-    for cid, (manifest, details, field_grants, whole_fields) in plans.items():
+    for cid, (manifest, details, names, field_grants, whole_fields) in plans.items():
         session.check()
         declaration = manifest.title_lookup
         found = layouts.get(cid)
@@ -238,20 +256,24 @@ def _scope(session, request, store_path):
             catalogue[cid] = "incomplete"
             continue
         projection, layout = found
-        if not any(
-                scalar.field == declaration.field and scalar.kind == "string" and scalar.path == (declaration.field,)
-                for scalar in projection.scalars):
-            catalogue[cid] = "incomplete"
-            continue
-        query = _query(cid, declaration.field, request.title, request.limit)
-        compiled = typed_sql.compile_rows(query, projection, as_of=request.as_of)
-        if not compiled.page_bound or not compiled.usable_index or compiled.residual:
-            catalogue[cid] = "incomplete"
-            continue
-        catalogue[cid] = (manifest.title, manifest.path, projection.generation, declaration.field, details)
+        if index and sources[cid][0] == "names":
+            compiled = None
+            catalogue[cid] = (manifest.title, manifest.path, projection.generation, names, details)
+        else:
+            if not any(
+                    scalar.field == declaration.field and scalar.kind == "string" and scalar.path == (declaration.field,)
+                    for scalar in projection.scalars):
+                catalogue[cid] = "incomplete"
+                continue
+            query = _query(cid, declaration.field, request.title, request.limit)
+            compiled = typed_sql.compile_rows(query, projection, as_of=request.as_of)
+            if not compiled.page_bound or not compiled.usable_index or compiled.residual:
+                catalogue[cid] = "incomplete"
+                continue
+            catalogue[cid] = (manifest.title, manifest.path, projection.generation, declaration.field, details)
         visible.append((cid, cursors._hash(bases[cid])))
         grants.append((cid, field_grants))
-        admitted.append(_Admitted(manifest, details, projection, layout, compiled, whole_fields))
+        admitted.append(_Admitted(manifest, details, projection, layout, compiled, whole_fields, names))
 
     binding = cursors.caller_binding(session, _query("", "", request.title, request.limit))
     binding["query"] = cursors._hash(["records-title", request.title, request.selector, request.limit])
@@ -262,7 +284,14 @@ def _scope(session, request, store_path):
     for status in catalogue.values():
         if isinstance(status, str):
             unchecked[status] = unchecked.get(status, 0) + 1
-    return binding, unchecked, admitted
+    if index:
+        binding["schema"] = cursors._hash([binding["schema"], sorted(sources.items()), row_name_index.rules(index.stops)])
+        unchecked = {cid: sources.get(cid, ("file",))[0] for cid, status in catalogue.items()
+                     if isinstance(status, str) or sources[cid][0] in ("behind", "outside", "derived")}
+        for cid in unchecked:
+            if unchecked[cid] == "outside" and catalogue[cid] == "not_set_up":
+                unchecked[cid] = "undeclared"
+    return binding, unchecked, admitted, index, keys
 
 
 def _execute_arms(session, arms, *, order_by, limit=None):
@@ -348,7 +377,7 @@ def _prepare_batch(session, scopes, page, row_budget):
     projections = {}
     for rank in grouped:
         scope = scopes[rank]
-        selected = (scope.manifest.title_lookup.field, *scope.details)
+        selected = (scope.selected or scope.manifest.title_lookup.field, *scope.details)
         dense = dict.fromkeys((name for name in selected if name in scope.layout.fields), True)
         residual = dict.fromkeys((name for name in selected if name not in scope.layout.fields), True)
         prepared = native_rows.prepare_dense_selection(session.connection, scope.layout, dense,
@@ -402,9 +431,13 @@ def _decode_batch(session, scopes, projections, physical_rows, row_budget):
             continue
         manifest = scope.manifest
         item_key = decode_item_key(scope.layout, key)
-        row = {"title": values.pop(manifest.title_lookup.field), "details": session.read_by_view(values),
+        name = scope.selected or manifest.title_lookup.field
+        title = values[name] if name in scope.details else values.pop(name)
+        row = {"title": title, "details": session.read_by_view(values),
                "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id)},
                "record_ref": collections.record_ref(manifest.collection_id, item_key)}
+        if scope.selected:
+            row["field"] = name
         yield physical[0], row
 
 
@@ -433,14 +466,22 @@ def _page(session, scopes, request, token, codec):
             arms.append(arm)
     session.charge_visits(len(arms) * limit)
     page = _execute_arms(session, arms, order_by="1,3", limit=limit)
-    matches, size, last = [], 2, None
+    return _finish_page(session, scopes, request, codec, page)
+
+
+def _finish_page(session, scopes, request, codec, page, *, positions=None, keys=(), index=None, size=2):
+    matches, last = [], None
     ranks = {row_id: rank for rank, row_id, _ in page}
     shown = {}  # the stored row id and the match of each row shown, by its collection's rank
     more = len(page) > request.limit
     with closing(_hydrate(session, scopes, page[:request.limit])) as hydrated:
         for row_id, row in hydrated:
             if row is not None:
-                if row["title"] != request.title:
+                if positions is not None and scopes[ranks[row_id]].names:
+                    if (not set(keys).intersection(row_names.keys(row["title"], index.stops))
+                            or (row["title"] != request.title) != positions[row_id][0]):
+                        raise QueryError("QUERY_UNAVAILABLE")
+                elif row["title"] != request.title:
                     raise QueryError("QUERY_UNAVAILABLE")  # An indexed value cannot outlive its canonical row.
                 size += (runtime.wire_bytes(row) + row_ages.reserve_bytes(scopes[ranks[row_id]].fields)
                          + 2 * bool(matches))
@@ -451,12 +492,135 @@ def _page(session, scopes, request, token, codec):
                 break
             matches.append(row)
             shown.setdefault(ranks[row_id], []).append((row_id, row))
-            last = row_id
+            last = json.dumps(positions[row_id]) if positions is not None else str(row_id)
     said, _ = row_ages.mark_rows(session, [
         row_ages.Shown(scopes[rank].fields, [row_id for row_id, _ in found], [row for _, row in found],
                        [row["details"] for _, row in found]) for rank, found in shown.items()])
-    continuation = codec.mint(request.binding, as_of=request.as_of, boundary=str(last)) if more else None
+    continuation = codec.mint(request.binding, as_of=request.as_of, boundary=last) if more else None
     return matches, said, continuation
+
+
+def _name_groups(session, index, scopes, keys):
+    """Only admitted fields can supply a count or a match."""
+    by_id = {scope.manifest.collection_id: scope for scope in scopes if scope.names}
+    groups, shared = [], []
+    if not by_id or not keys:
+        return groups, shared
+    seen = set()
+    for key in reversed(keys):
+        for cid, name, flags, n in index.db.execute(
+                "SELECT collection,field,flags,n FROM counts WHERE key=?", (key,)):
+            session.check()
+            scope = by_id.get(cid)
+            if not scope or name not in scope.names or (cid, name) in seen:
+                continue
+            seen.add((cid, name))
+            if flags or n <= row_names.MAX_ROWS:
+                groups.append((cid, name, key))
+                continue
+            spellings = []
+            size = 0
+            for value, in index.db.execute(
+                    "SELECT DISTINCT spelling FROM names WHERE key=? AND collection=? AND field=?", (key, cid, name)):
+                session.check()
+                size += runtime.wire_bytes(value)
+                if size > _PAGE_WIRE_BYTES:
+                    raise QueryError("QUERY_RESULT_TOO_LARGE")
+                spellings.append(value)
+            shared.append({"collection": {"title": scope.manifest.title, "ref": memory_refs.memory_ref(cid)},
+                           "field": name, "rows": n, "filters": [{"column": name, "op": "in", "value": spellings}]})
+    return groups, shared
+
+
+def _name_hits(session, index, groups, request, start):
+    """Seek each matching field in row order. A row with an exact spelling in any field occurs only in that pass."""
+    for different in (False, True):
+        if different < start[0]:
+            continue
+        for cid, name, key in groups:
+            if (different, cid) < start[:2]:
+                continue
+            session.check()
+            after = start[2] if (different, cid) == start[:2] else 0
+            if different:
+                statement = ("SELECT row_id FROM names n WHERE key=? AND collection=? AND field=? AND row_id>? "
+                             "AND spelling<>? AND NOT EXISTS (SELECT 1 FROM names e WHERE e.collection=n.collection "
+                             "AND e.row_id=n.row_id AND e.spelling=? AND e.field IN (SELECT value FROM json_each(?))) "
+                             "ORDER BY row_id LIMIT ?")
+                arguments = (request.title, request.title, json.dumps([field for c, field, _ in groups if c == cid]))
+            else:
+                statement = ("SELECT row_id FROM names WHERE key=? AND collection=? AND field=? AND row_id>? "
+                             "AND spelling=? ORDER BY row_id LIMIT ?")
+                arguments = (request.title,)
+            for row_id, in index.db.execute(statement, (key, cid, name, after, *arguments, request.limit + 1)):
+                yield (different, cid, row_id), name
+
+
+def _declared_hits(session, scopes, request, start):
+    """Declared indexes compare the title literally, so all their rows stand in the first group."""
+    if start[0]:
+        return
+    arms = []
+    limit = request.limit + 1
+    for rank, scope in enumerate(scopes):
+        cid = scope.manifest.collection_id
+        if not scope.compiled or not scope.compiled.seeks or cid < start[1]:
+            continue
+        seek, = scope.compiled.seeks
+        relation = scope.projection.read_relation("main", index=scope.compiled.usable_index)
+        arms.append((f"SELECT * FROM (SELECT ? AS rank,p.row_id FROM {relation} p WHERE ({seek.where_sql}) "
+                     "AND p.row_id>? ORDER BY p.row_id LIMIT ?)",
+                     (rank, *seek.params, start[2] if cid == start[1] else 0, limit)))
+    session.charge_visits(len(arms) * limit)
+    for rank, row_id in _execute_arms(session, arms, order_by="1,2", limit=limit):
+        manifest = scopes[rank].manifest
+        yield (False, manifest.collection_id, row_id), manifest.title_lookup.field
+
+
+def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
+    start = tuple(json.loads(token["boundary"])) if token else (False, "", 0)
+    scopes.sort(key=lambda scope: scope.manifest.collection_id)
+    if index.db:
+        index.db.set_progress_handler(lambda: session._deadline.expired() is not None, 500)
+    groups, shared = _name_groups(session, index, scopes, keys)
+    size = runtime.wire_bytes(shared)
+    if size > _PAGE_WIRE_BYTES:
+        raise QueryError("QUERY_RESULT_TOO_LARGE")
+    hits = dict(_declared_hits(session, scopes, request, start))
+    for position, field in _name_hits(session, index, groups, request, start):
+        session.charge_visits(1)
+        hits.setdefault(position, field)
+    by_id = {scope.manifest.collection_id: scope for scope in scopes}
+    selected, page, positions = [], [], {}
+    for position in sorted(hits)[:request.limit + 1]:
+        _, cid, row_id = position
+        positions[row_id] = position
+        page.append((len(selected), row_id, None))
+        selected.append(replace(by_id[cid], selected=hits[position]))
+    matches, said, cursor = _finish_page(session, selected, request, codec, page, positions=positions,
+                                         keys=keys, index=index, size=size)
+    if matches:
+        summary = "Found matching Records rows."
+    elif shared:
+        summary = "Several rows share this value. Use the filters to list them."
+    elif unchecked:
+        summary = "The title may still be stored."
+    else:
+        summary = "No row has this title in the fields checked."
+    if unchecked:
+        noun = "collection" if len(unchecked) == 1 else "collections"
+        summary += f" The lookup did not fully check {len(unchecked)} Records {noun}."
+        if matches or shared:
+            summary += " The title may still be stored there."
+        if "behind" in unchecked.values():
+            summary += " The name index is catching up. Try again shortly."
+        if "undeclared" in unchecked.values():
+            summary += " For stored collections outside the index, declare title_lookup with an index on the title."
+    summary += (" The name index skips long text and links. Only declared title indexes can find titles"
+                " over 300 characters or made only of signs, using their exact spelling.")
+    coverage = "complete" if not unchecked else "partial" if scopes else "unavailable"
+    return {"summary": summary, "coverage": coverage, "matches": matches, **said,
+            **({"shared": shared} if shared else {})}, cursor
 
 
 def lookup(writer, values, *, private):
@@ -484,29 +648,33 @@ def lookup(writer, values, *, private):
         # A named manifest reads one collection. Searching for a title can visit the whole vault.
         with connection.session_at_pin(
                 writer.handle, writer.root, limits=_limits(), deadline=query_deadline,
-                collections=collection_ids, whole_vault=not named) as session:
+                collections=collection_ids, whole_vault=not named) as session, ExitStack() as stack:
             codec = cursors._codec(session)
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None
             if token is not None:
                 request = replace(request, as_of=token["as_of"])
-            binding, unchecked, scopes = _scope(session, request, writer.handle.path)
+            binding, unchecked, scopes, index, keys = _scope(session, request, writer.handle.path, stack)
             request = replace(request, binding=binding)
             if token is not None:
                 codec.verify(token, binding)
-            if not scopes:
-                if unchecked.get("incomplete"):
-                    return unavailable("TITLE_LOOKUP_INCOMPLETE")
-                if unchecked.get("not_set_up"):
-                    return unavailable("TITLE_LOOKUP_NOT_SET_UP")
-                if unchecked.get("not_supported"):
-                    return unavailable("TITLE_LOOKUP_UNSUPPORTED")
-                return {"summary": "No Records collections are available to check.", "coverage": "complete",
-                        "matches": []}
-            matches, said, continuation = _page(session, scopes, request, token, codec)
-            summary = "Found matching Records rows." if matches else "Found no matching title in the collections checked."
-            summary += _unchecked_note(unchecked)
-            payload = {"summary": summary, "coverage": "partial" if unchecked else "complete", "matches": matches,
-                       **said}
+            if index is not None:
+                payload, continuation = _name_page(session, scopes, request, token, codec, index, keys, unchecked)
+                matches = payload["matches"]
+            else:
+                if not scopes:
+                    if unchecked.get("incomplete"):
+                        return unavailable("TITLE_LOOKUP_INCOMPLETE")
+                    if unchecked.get("not_set_up"):
+                        return unavailable("TITLE_LOOKUP_NOT_SET_UP")
+                    if unchecked.get("not_supported"):
+                        return unavailable("TITLE_LOOKUP_UNSUPPORTED")
+                    return {"summary": "No Records collections are available to check.", "coverage": "complete",
+                            "matches": []}
+                matches, said, continuation = _page(session, scopes, request, token, codec)
+                summary = "Found matching Records rows." if matches else "Found no matching title in the collections checked."
+                summary += _unchecked_note(unchecked)
+                payload = {"summary": summary, "coverage": "partial" if unchecked else "complete", "matches": matches,
+                           **said}
             if continuation is not None:
                 payload["next_cursor"] = continuation
             operation = session._authorization
@@ -514,13 +682,15 @@ def lookup(writer, values, *, private):
                 (("matches", index, "record_ref"), row["record_ref"]),
                 (("matches", index, "collection", "ref"), row["collection"]["ref"]),
             ))
+            refs += tuple((("shared", i, "collection", "ref"), item["collection"]["ref"])
+                          for i, item in enumerate(payload.get("shared", ())))
             evidence = operation._inspection_proof(writer.handle, (), refs, title_lookup=request)
             return governance._seal_metadata_projection(payload, evidence)
     except (QueryError, typed_storage.TypedStorageError, collections.CollectionError, OpError) as error:
         if error.code in ("QUERY_CURSOR_INVALID", "QUERY_CURSOR_STALE", "AMBIGUOUS_COLLECTION", "COLLECTION_NOT_FOUND"):
             raise
         return unavailable(error.code)
-    except (TypeError, ValueError, KeyError):
+    except (TypeError, ValueError, KeyError, sqlite3.Error):
         return unavailable()
 
 
@@ -532,14 +702,14 @@ def revalidate(writer, payload, evidence):
     """
     try:
         with (policy.outside_request_policy_snapshot(),
-              runtime.read_session(writer.root, writer.handle.path, limits=_limits(), deadline=deadline()) as session):
+              runtime.read_session(writer.root, writer.handle.path, limits=_limits(), deadline=deadline()) as session, ExitStack() as stack):
             operation = session._authorization
             operation._validate_metadata_binding(payload, writer.handle, evidence)
-            binding, _partial, _scopes = _scope(session, evidence.title_lookup, writer.handle.path)
+            binding, *_ = _scope(session, evidence.title_lookup, writer.handle.path, stack)
             if binding != evidence.title_lookup.binding:
                 return None
     except (QueryError, typed_storage.TypedStorageError, collections.CollectionError, OpError, TypeError, ValueError,
-            KeyError):
+            KeyError, sqlite3.Error):
         return None
     return replace(evidence, title_lookup=replace(evidence.title_lookup, verified=True))
 
