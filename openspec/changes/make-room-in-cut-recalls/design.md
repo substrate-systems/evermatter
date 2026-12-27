@@ -51,7 +51,7 @@ The other choice was to let titles yield only to a find. It keeps more titles an
 
 ### 4. The settle step once
 
-The first two forms give the whole settle step for each unconfirmed save. Now the step stands once, before the lines of the saves that share it, in the words that it has for a save without a title ("its target"). A lead-in says how it is meant: "For each of these 3 saves, one by one:". Without it an agent could check one target and send all three again. In the block, `next_step` stands once beside `saves` only where all entries with `committed: null` share it, and it begins "For each save here with `committed: null`, one by one:", because the list also holds failed, kept and queued saves. Where two steps stand, each entry keeps its own. A caller on Evermatter Cloud gets only the block. A save with another step has its own group. With one unconfirmed save the text is as before. The words belong to the changes on settling and are not touched here.
+The first two forms give the whole settle step for each unconfirmed save. Now the step stands once, before the lines of the saves that share it, in the words that it has for a save without a title ("its target"). A lead-in says how it is meant: "For each of these 3 saves, one by one:". Without it an agent could check one target and send all three again. In the block, `next_step` stands once beside `saves` only where all entries with `committed: null` share it, and it begins "For each save here with `committed: null`, one by one:", because the list also holds failed, kept and queued saves. Where two steps stand, each entry keeps its own. A caller on Evermatter Cloud gets only the block. In the notice, a save with another step has its own group. With one unconfirmed save the text is as before. The words belong to the changes on settling and are not touched here.
 
 ### 5. The place of the key `durable`
 
@@ -88,7 +88,7 @@ The comparison reads each notice back into facts. The short sentence gets a read
 
 - **An agent takes the short sentence for unimportant, or repeats it unasked.** The check with a model covers both (task 5.4).
 - **A title is missing where the person would want it.** In a cut recall the title of a new failure gives way to a wish. The reply to the next save and every recall that is not cut name it, for as long as its window lasts.
-- **Four other open changes hold the same requirements.** Task 1.1 names the order of the archives and who refreshes what.
+- **Four other open changes hold the same requirements.** Task 6.3 names the order of the archives and who refreshes what.
 
 ## Migration
 

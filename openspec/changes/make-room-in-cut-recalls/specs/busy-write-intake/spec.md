@@ -30,7 +30,7 @@ For the gather offer, a compact recall SHALL say that the review tells how to cl
 - **THEN** the step stands once, before the three lines, and says first that it is to be done for each of these saves, one by one
 - **AND** each line gives the save's title, that it may have landed, and its reference
 - **AND** where one of the three has another step, each step stands once in the notice, before the lines of its own saves
-- **AND** in the block, one shared step stands once beside `saves`, says that it is for each save there with `committed: null`, and no failed, kept or queued save counts as one of them; where two steps stand, each of these saves keeps its own
+- **AND** in the block, for saves that the notice does not name, one shared step stands once beside `saves`, says that it is for each save there with `committed: null`, and no failed, kept or queued save counts as one of them; where two steps stand, each of these saves keeps its own
 
 #### Scenario: A wish beside a new failure
 

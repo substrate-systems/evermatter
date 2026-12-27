@@ -30,5 +30,5 @@ Nothing changes in what clears a save, in the naming window, in the reply to a s
 - Who reads the fields: agents, and the comparison of two processes. No hook and no shipped skill reads `save_notice` or `unsettled_writes`.
 - `settle-saves-in-the-sending-conversation` holds "Save notices give way to a recall's answer" and four requirements on what the block says after the window. `unify-durable-write-receipts` holds "Other owner logins see only a count of failed saves". This change MODIFIES the six, and each block restates the text of its change.
 - `keep-owed-lines-longer-than-later-leads` and `keep-an-idea-said-in-passing` hold the five requirements of `context-activation` that this change MODIFIES. This change is built on both.
-- Archive order: this change archives after these five, because a requirement must be in the canonical spec before it can be modified. Its copies are refreshed before that (task 6.3).
+- Archive order: this change archives after these four, because a requirement must be in the canonical spec before it can be modified. Its copies are refreshed before that (task 6.3).
 - The release check of `keep-an-idea-said-in-passing` tests a placement of its sentence. This change moves the sentence, so that check runs on a build that holds both.
