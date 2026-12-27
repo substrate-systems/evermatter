@@ -26,6 +26,9 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
 
     if read_engine_settings.leaves_search():
         return "surface"
+    if arguments.get("continuation") is not None:
+        # Only the worker holds the governed projection snapshots these tokens name.
+        return "search_more_unported"
     if arguments.get("deep") and arguments.get("graph_enrich"):
         return "graph_enrich_unported"
     if arguments.get("projects") and (arguments.get("query") or "").strip():

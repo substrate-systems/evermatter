@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use crate::protocol::Reason;
 
 use super::filters::Filters;
+use super::pagination;
 use super::words::{self, Unit};
 
 /// `commands._validated_find_limit`.
@@ -54,10 +55,12 @@ pub struct Query {
     pub vault: bool,
     /// What the caller asks of the pages besides the words.
     pub filters: Filters,
-    /// How many hits the reply may hold.
+    /// How many page hits to prepare, before the release slice.
     pub shown: usize,
     /// How many hits the search looks for, which sets how deep each lane is read.
     pub pool: usize,
+    /// The values lane uses the unclamped retrieval limit.
+    pub value_limit: usize,
 }
 
 enum Token {
@@ -72,7 +75,7 @@ impl Query {
     }
 
     /// A query the port reads. Characters whose class or case the worker may read differently refuse.
-    /// `spare` is how many more hits the worker looks for, at most as many again (`egress.pool_limit`).
+    /// `spare` caps the extra candidates the release gate requests (`egress.pool_limit`).
     pub fn parse(text: &str, asked: i64, spare: i64) -> Result<Query, Reason> {
         if !words::portable(text) || text.chars().any(unsafe_case) {
             return Err(Reason::ArgsUnported);
@@ -95,9 +98,11 @@ impl Query {
             });
             group(word, found, &mut grouped);
         }
-        let most = |hits: i64| usize::try_from(hits).map_or(1, |hits| hits.min(MOST_HITS));
-        let (shown, pool) = (most(asked), most(asked.saturating_add(spare.min(asked))));
-        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool })
+        let most = |hits: i64| hits.clamp(1, MOST_HITS as i64) as usize;
+        let retrieval = pagination::retrieval_limit(asked, spare);
+        let (shown, pool) = (most(asked), most(retrieval));
+        let value_limit = retrieval.clamp(0, MOST_HITS as i64) as usize;
+        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool, value_limit })
     }
 
     pub fn words(&self) -> impl Iterator<Item = &str> {
@@ -255,5 +260,19 @@ mod tests {
         assert!(!query.supported(&set(&["where", "is", "the"]), &function));
         assert!(!query.supported(&set(&["the", "harbor"]), &function));
         assert!(query.supported(&set(&["is", "the", "harbor"]), &function));
+    }
+}
+
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_values_lane_uses_the_pool_before_finds_lower_clamp() {
+        for (asked, spare, values) in [(-1, 48, 0), (0, 0, 0), (0, 48, 1)] {
+            let query = Query::parse("pintle", asked, spare).unwrap();
+            assert_eq!((query.asked, query.shown, query.pool, query.value_limit), (asked, 1, 1, values));
+        }
     }
 }

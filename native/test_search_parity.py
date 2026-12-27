@@ -70,6 +70,7 @@ from evermatter import (  # noqa: E402
 )
 from evermatter import server as server_module  # noqa: E402
 from evermatter.collection_store import capability, connection  # noqa: E402
+from evermatter.governance import lifecycle, policy  # noqa: E402
 from evermatter.vault_store import derivation, mode, projector, rederive  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
@@ -81,9 +82,8 @@ VECTORS = REPOSITORY / "native" / "read-engine" / "src" / "search" / "word_vecto
 REFUSED = {
     "search-empty-query": "args_unported",
     "search-no-arguments": "args_unported",
-    "search-limit-zero": "args_unported",
     "search-deep": "args_unported",
-    "search-junk-continuation": "args_unported",
+    "search-junk-continuation": "search_more_unported",
     "search-unknown-option": "args_unported",
     "search-metadata-filter": "args_unported",
     # Python then says how many matches belong to no project (`commands._unfiled_matches_notice`).
@@ -516,6 +516,8 @@ KEPT_SEARCHES = (
     # Two datasets hold the account.
     ({"query": "EE81 7700 1234"}, None),
     ({"query": "EE81 7700 1234", "limit": 1}, None),
+    ({"query": "EE81 7700 1234", "limit": 0}, None),
+    ({"query": "EE81 7700 1234", "limit": -1}, None),
     ({"query": "ee8177001234"}, None),
     ({"query": "EE81 7700 1235"}, None),
     ({"query": "merrow ballast"}, None),
@@ -1104,3 +1106,138 @@ def verify_rest_searches(root, engine, monkeypatch, seed, *, page_count, request
     for reader, times in zip(("Python REST", "engine"), zip(*timers, strict=True), strict=True):
         print(f"{reader}: median={statistics.median(times):.3f} ms, "
               f"p95={sorted(times)[ceil(0.95 * len(times)) - 1]:.3f} ms", flush=True)
+
+
+@pytest.mark.parametrize("seed", [6173, 8641])
+def test_search_limits_below_one_keep_the_worker_slice(vault_root, engine, tmp_path, monkeypatch, seed):  # noqa: F811
+    print(f"search limit seed {seed}, 120 draws")
+    rng = random.Random(seed)
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    asker.reopen_store(1)
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "log"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    log = tmp_path / "log" / "queries.jsonl"
+
+    async def scenario():
+        async with serving() as client:
+            await call(client, *PAGES[0])
+            words = ("brattice", "cordage", "marlinspike", "pintle")
+            paths = []
+            for at in range(12):
+                title = f"Rigging folio {at}"
+                path = f"{FOLDER}/{title}.md"
+                text = file_page(at + 1400, title, " ".join(rng.sample(words, k=2)), type="insight")
+                await asyncio.to_thread(save, vault_root, path, text)
+                paths.append(path)
+            await settled(vault_root, paths)
+            assert (await python_search(client, {"query": "brattice", "limit": 1}))["hits"]
+            for at in range(120):
+                args = {
+                    "query": rng.choice((*words, "brattice cordage", "vexillulum")),
+                    "detail": rng.choice(("compact", "full")),
+                    "limit": rng.choice((0, -1, -2, rng.randint(-500, -3), -(2**63))),
+                }
+                if rng.randrange(2):
+                    args["types"] = rng.choice(([], ["insight"], ["unregistered"]))
+                if rng.randrange(2):
+                    args["more"] = None
+                if rng.randrange(2):
+                    args["options"] = {"rerank": False}
+                oracle = await python_search(client, args)
+                served = await asyncio.to_thread(engine_search, asker, vault_root, args)
+                same_search(oracle, served, logged_searches(log)[-1], f"{seed}/{at} {args}")
+                assert oracle["hits"] == [] and served.records == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("token", ["", "invented", "pc1." + "a" * 64])
+def test_a_search_continuation_leaves_its_validation_to_the_worker(vault_root, engine, token):  # noqa: F811
+    from evermatter import read_door_search
+
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    args = {"query": "brattice", "limit": 0, "more": token}
+    assert read_door_search.known_refusal({"query": "brattice", "continuation": token}) == "search_more_unported"
+    assert read_door_search.known_refusal({"query": "brattice", "continuation": None}) is None
+    answer = engine_search(asker, vault_root, args)
+    assert (answer.status, answer.reason, answer.reply, answer.records) == ("not_served", "search_more_unported", None, [])
+
+    async def scenario():
+        async with serving() as client:
+            oracle = await python_search(client, args)
+            assert oracle["error"]["code"] == "INVALID_CONTINUATION", oracle
+
+    asyncio.run(scenario())
+
+
+def test_the_worker_keeps_a_real_search_continuation_across_the_handback(vault_root, engine):  # noqa: F811
+    from test_governance_projected_runtime_lanes import _item, _runtime, _variant
+
+    from evermatter.governance import principal, projection_runtime
+
+    first = _variant(f"{FOLDER}/Pintle chart.md", "1" * 64, "The pintle holds.")
+    second = _variant(f"{FOLDER}/Pintle gauge.md", "2" * 64, "The pintle holds.")
+    runtime = _runtime((_item(first), _item(second)))
+    asked = {
+        "query": "pintle", "limit": 1, "scope": "kb", "mode": "keyword", "graph": False,
+        "rerank": False, "principal": principal.owner_principal(surface="library"), "purpose": None,
+    }
+    start = projection_runtime.find_projected_hits(vault_root, runtime, **asked)
+    assert start.continuation and len(start.hits) == 1
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    refused = engine_search(asker, vault_root, {"query": "pintle", "limit": 1, "more": start.continuation})
+    assert (refused.reason, refused.reply, refused.records) == ("search_more_unported", None, [])
+    end = projection_runtime.find_projected_hits(vault_root, runtime, continuation=start.continuation, **asked)
+    assert len(end.hits) == 1 and end.continuation is None
+    assert {start.hits[0].path, end.hits[0].path} == {first.item_identity, second.item_identity}
+
+
+@pytest.mark.parametrize("revoked", ["withheld", "deleted"])
+def test_a_search_does_not_name_a_page_taken_back(vault_root, engine, revoked):  # noqa: F811
+    from evermatter import access
+
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    asker.reopen_store(1)
+    title = "Pintle ledger"
+    path = f"{FOLDER}/{title}.md"
+
+    async def scenario():
+        async with serving() as client:
+            await call(client, *PAGES[0])
+            await asyncio.to_thread(save, vault_root, path, file_page(
+                339, title, "The brattice needs two pins.", type="insight"))
+            await settled(vault_root, [path])
+            args = {"query": "brattice", "limit": 1}
+            first = await asyncio.to_thread(engine_search, asker, vault_root, args)
+            assert first.served, first
+            assert [hit["title"] for hit in first.reply["hits"]] == [title]
+            assert [record["path"] for record in first.records] == [path]
+
+            if revoked == "withheld":
+                rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
+                rules.write_text("excluded: [Notes/Insights]\n", encoding="utf-8")
+            else:
+                governance = policy.governance_root(vault_root)
+                scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+                rules = []
+                for folder, text in (
+                    ("scopes", f'id: {scope}\nname: Removed\npaths: ["Notes/Insights/**"]\n'),
+                    ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\naudience: external\nceiling: 0\n'),
+                ):
+                    (governance / folder).mkdir()
+                    rule = governance / folder / "removed.yaml"
+                    rule.write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+                    rules.append(rule)
+                deletion = lifecycle.begin_deletion(vault_root, source_rel=path, trash_rel="Knowledge Base/_trash/Pintle ledger.md")
+                for rule in rules:
+                    rule.unlink()
+                    rule.parent.rmdir()
+                assert deletion.tombstone_path is not None
+                assert lifecycle.is_tombstoned_in(lifecycle.tombstoned_paths(vault_root), path)
+
+            for limit in (0, -1, 1):
+                refused = await asyncio.to_thread(engine_search, asker, vault_root, {**args, "limit": limit})
+                assert (refused.reason, refused.reply, refused.records) == ("governance", None, [])
+            assert (await python_search(client, args))["hits"] == []
+
+    asyncio.run(scenario())

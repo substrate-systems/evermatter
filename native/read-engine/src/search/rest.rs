@@ -17,6 +17,8 @@ pub(super) fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reaso
         match (key.as_str(), value) {
             ("mode", Value::String(mode)) if mode == "hybrid" => {}
             ("detail", Value::String(detail)) if detail == "compact" => {}
+            // The shared reader takes a limit below one; the hook never sends it, and no REST search has shown it equal.
+            ("limit", limit) if limit.as_i64().is_some_and(|limit| limit < 1) => return Err(refused),
             ("query" | "limit", _) => {
                 ranked.insert(key.clone(), value.clone());
             }

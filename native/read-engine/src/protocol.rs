@@ -45,6 +45,10 @@ pub enum Reason {
     SearchRestArgsUnported,
     /// A REST search names pages in links that the port cannot release by record.
     SearchRestLinksUnported,
+    /// A search continuation belongs to the worker's governed projection runtime.
+    SearchMoreUnported,
+    /// A nonpositive search limit cannot be represented exactly in the query log.
+    SearchLimitUnported,
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -156,6 +160,8 @@ impl Reason {
             Reason::ArgsUnported => "args_unported",
             Reason::SearchRestArgsUnported => "search_rest_args_unported",
             Reason::SearchRestLinksUnported => "search_rest_links_unported",
+            Reason::SearchMoreUnported => "search_more_unported",
+            Reason::SearchLimitUnported => "search_limit_unported",
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",

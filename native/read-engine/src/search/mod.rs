@@ -18,6 +18,7 @@ mod images;
 pub mod lexical;
 pub mod links;
 pub mod pages;
+mod pagination;
 mod parents;
 mod passage;
 mod pointers;
@@ -279,6 +280,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
         return Err(Reason::VectorLane);
     }
+    pagination::check_more(&request.args)?;
     let asked = if read.surface.kind == "rest" {
         rest::arguments(&request.args, search.default_limit)?
     } else {
@@ -324,11 +326,10 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
     for (key, value) in args.as_object().ok_or(Reason::ArgsUnported)? {
         match key.as_str() {
             // Python takes a null for an argument that was not given, and refuses one under a name that it does not know.
-            "query" | "types" | "projects" | "tags" | "file_types" | "filters" | "options" | "limit" | "detail"
+            "query" | "types" | "projects" | "tags" | "file_types" | "filters" | "options" | "limit" | "detail" | "more"
                 if value.is_null() => {}
             "query" => query = value.as_str(),
-            // Zero asks for nothing and a negative limit for one hit: both are rare, and Python answers them.
-            "limit" => asked.limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
+            "limit" => asked.limit = pagination::asked_limit(value)?,
             "detail" => match value.as_str() {
                 Some("full") => asked.full = true,
                 Some("compact") => {}
@@ -1238,7 +1239,8 @@ impl Run<'_> {
         revision: Option<i64>,
     ) -> Result<Reply, Reason> {
         let Run { reader, search, query, pages, .. } = *self;
-        let order = fused(selected.len(), self.found.len(), query.shown);
+        let limit = pagination::release_limit(query.asked, query.shown);
+        let order = fused(selected.len(), self.found.len(), limit);
         selected.truncate(order.iter().filter(|place| matches!(place, Place::Page(_))).count());
         // A vault without collections says nothing of citations.
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
@@ -1711,6 +1713,8 @@ mod tests {
         assert_eq!(arguments(&json!({"query": "tide", "limit": 500, "types": null, "options": null}), 15), tide(500, false));
         assert_eq!(arguments(&json!({"query": "tide", "options": {"rerank": null}}), 15), tide(15, false));
         assert_eq!(arguments(&json!({"query": "tide"}), 15), tide(15, false));
+        assert_eq!(arguments(&json!({"query": "tide", "limit": 0, "more": null}), 15), tide(0, false));
+        assert_eq!(arguments(&json!({"query": "tide", "limit": -2}), 15), tide(-2, false));
         assert_eq!(arguments(&json!({"query": "tide", "options": {"rerank": false}}), 15), tide(15, true));
         assert_eq!(arguments(&json!({"query": "tide", "filters": {}, "detail": "compact"}), 15), tide(15, false));
         for args in [
@@ -1731,7 +1735,6 @@ mod tests {
             json!({"query": "tide", "filters": {"page.type": "alpha"}}),
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
             json!({"query": "tide", "detail": "whole"}),
-            json!({"query": "tide", "limit": 0}),
             json!({"query": "tide", "limit": true}),
             json!({"query": "tide", "deep": false}),
             json!({"query": "tide", "options": {"rerank": false, "mode": "keyword"}}),
