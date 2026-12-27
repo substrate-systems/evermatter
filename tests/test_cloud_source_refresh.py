@@ -309,6 +309,24 @@ def test_the_collection_follows_a_new_name_that_the_person_confirmed_in_home(
     assert msids(service.root, collection) == ["m0", "m1"]
 
 
+def test_the_same_account_in_another_letter_case_starts_and_takes_the_providers_spelling(
+        service, cloud, origin, substrate, silent, monkeypatch):
+    collection = connected_with(cloud, origin, service.root, listen(T0, "m0"))
+    spelled = "River-Listener"
+    monkeypatch.setattr(test_connected_sources, "ACCOUNT", spelled)  # only this spelling answers at the origin
+    substrate.connections[OTHER_ID] = live(spelled, CELL)  # no name was confirmed: this is no new name
+    cloud.header = f"v1.{OTHER_ID}"
+    origin.listens.append(listen(T0 + 60, "m1"))
+
+    assert from_home(service.root)["outcome"] == "scheduled"
+    source_schedule.tick(service.root)
+
+    front = declared(service.root, collection)[0]
+    assert front["imports"][PROVIDER]["connection"] == {"provider": PROVIDER, "account": spelled}
+    assert msids(service.root, collection) == ["m0", "m1"]
+    assert refresh(service.root, provider=PROVIDER, account=ACCOUNT)["account"] == spelled
+
+
 def test_an_account_that_the_provider_no_longer_knows_stops_the_schedule_and_names_home(
         service, cloud, origin, silent, monkeypatch):
     connected_with(cloud, origin, service.root, listen(T0, "m0"))
@@ -461,6 +479,30 @@ def test_a_connection_that_ends_between_two_pages_keeps_the_pages_and_then_stops
     due(service.root)
     source_schedule.tick(service.root)
     assert source_schedule.status(service.root, PROVIDER)["reason"] == "connection_ended"
+
+
+@pytest.mark.parametrize("call", [lambda root: refresh(root, provider=PROVIDER), from_home], ids=["refresh", "home"])
+def test_a_connection_that_ran_out_and_was_extended_in_home_runs_again_under_its_identifier(
+        service, cloud, origin, substrate, silent, call):
+    connected_with(cloud, origin, service.root, listen(T0, "m0"))
+    substrate.connections[LIVE_ID] = live(ACCOUNT, CELL, expires_at="2020-01-01T00:00:00Z")
+    cloud.app.sources.kept.clear()
+    due(service.root)
+    source_schedule.tick(service.root)
+    assert source_schedule.status(service.root, PROVIDER)["reason"] == "connection_ended"
+
+    substrate.connections[LIVE_ID] = live(ACCOUNT, CELL)
+    call(service.root)
+
+    record = saved_schedule(service.root)
+    assert (record["state"], record["connection"]) == ("on", LIVE_ID) and record["next_due"] <= time.time()
+
+
+def test_homes_call_saves_nothing_while_nobody_can_tell_which_account_is_connected(
+        service, cloud, origin, substrate, silent):
+    substrate.broken = (503, b"{}")
+
+    assert from_home(service.root)["outcome"] == "retry_later" and saved_schedule(service.root) is None
 
 
 def test_replies_name_the_day_on_which_the_connection_runs_out_from_thirty_days_before(

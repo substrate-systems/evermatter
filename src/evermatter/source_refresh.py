@@ -844,9 +844,10 @@ def _claimed(row: connected_sources.Provider, account: str, front: Mapping[str, 
         return None
     connection = spec.get("connection") if isinstance(spec, Mapping) else None
     if isinstance(connection, Mapping) and connection.get("provider") == row.key:
-        if connection.get("account") != account:
+        saved = connection.get("account")
+        if not row.same_account(saved, account):
             raise _account_changed(row, entry["collection_id"])
-        return _Connected(entry["collection_id"], entry["manifest_path"], account, complete=False)
+        return _Connected(entry["collection_id"], entry["manifest_path"], saved, complete=False)
     raise _refuse("CONNECTED_SOURCE_IMPORT_TAKEN",
                   f"The {entry.get('title')} collection already has its own saved import named {row.key}.",
                   f"Rename that saved import in a revise of the collection, then refresh again; {row.label} saves "
@@ -1245,13 +1246,9 @@ def _scheduled(vault_root: Path, row: connected_sources.Provider, connection: Ma
         _candidate(row, titled)
     if not identifier:
         raise _not_connected(row)
-    named = connection.get("account")
-    try:
-        _agreed(row, _look_up(row, identifier), named, connected)
-    except cloud_source_transport.Waits:
-        if named is not None:
-            raise  # nobody could tell whether the named account is the connected one
-        # The gateway just said that the connection is live, and the first run asks the broker again before it fetches.
+    # When the broker cannot tell, this waits too and saves nothing: a schedule for another account or for a source that is
+    # off would show as connected in Home and never fetch.
+    _agreed(row, _look_up(row, identifier), connection.get("account"), connected)
     if schedule.get("every") is None:
         # Home sends no cadence: "start again" keeps the one that the person chose.
         cadence = max(source_schedule.cadence_seconds(vault_root, row.key), source_schedule.cadences(row)[1])
@@ -1279,14 +1276,16 @@ def _agreed(row: connected_sources.Provider, live: cloud_source_transport.Live, 
 
     The collection may still hold the earlier name of the account, once the person has confirmed the new one in Home.
     """
-    if named is not None and named != live.account:
+    if named is not None and not row.same_account(named, live.account):
         raise _account_changed(row, connected.collection_id if connected is not None else None)
-    if connected is not None and connected.account not in (live.account, live.earlier_account):
+    if connected is not None and not any(
+            row.same_account(connected.account, name) for name in (live.account, live.earlier_account)):
         raise _account_changed(row, connected.collection_id)
 
 
 def _renamed(vault_root: Path, row: connected_sources.Provider, connected: _Connected, account: str) -> _Connected:
-    """The connected collection under the account's new name, which the person confirmed in Home. Its rows stay."""
+    """The connected collection under the account's name as the provider spells it now: a new name that the person
+    confirmed in Home, or the same name in another letter case. Its rows stay."""
     front, text, drafted_from = _saved(vault_root, connected.collection_id)
     spec = {**front[automatic_collection.IMPORTS_KEY][row.key], "connection": {"provider": row.key, "account": account}}
     _revise(vault_root, row, connected.collection_id, automatic_collection.with_saved_import(text, row.key, spec),
@@ -1625,7 +1624,7 @@ def _refresh(vault_root: Path, row: connected_sources.Provider, connection: Mapp
         if connected is not None and connected.account != account:
             connected = _renamed(vault_root, row, connected, account)
     if connected is not None:
-        if account is not None and account != connected.account:
+        if account is not None and not row.same_account(account, connected.account):
             raise _account_changed(row, connected.collection_id)
         account, target = connected.account, {"collection_id": connected.collection_id}
         run.collection_id, run.manifest_path = connected.collection_id, connected.manifest_path

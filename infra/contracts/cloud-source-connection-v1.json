@@ -46,7 +46,7 @@
       },
       "nothing stored, call again": {
         "outcome": "retry_later",
-        "meaning": "the header said unknown, or the cell was busy"
+        "meaning": "nobody could check the connection, or the cell was busy"
       },
       "the vault still keeps files": {
         "error": { "code": "CONNECTED_SOURCE_NEEDS_STORE" },

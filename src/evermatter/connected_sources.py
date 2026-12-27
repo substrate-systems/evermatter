@@ -38,11 +38,13 @@ _COMMON = {"role", "credential", "url", "deployments", "reason", "max_bytes", "w
 #: Only a source paces its requests: it sends several in one call, and a delivery sends one.
 _SOURCE = _COMMON | {"interval_ms", "account", "cursor", "page", "overlap_seconds", "max_pages", "collection", "import",
                      "count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership",
-                     "cloud_cadence_seconds"}
+                     "cloud_cadence_seconds", "account_case"}
 #: The source attributes a row may leave out.
 # nosemgrep: ep-word-set -- closed attribute names of the pack's row schema
 _SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership",
-                              "cloud_cadence_seconds"})
+                              "cloud_cadence_seconds", "account_case"})
+#: The one value of `account_case`: the provider gives names that differ only in letter case to one account.
+CASE_IGNORED = "ignored"
 #: The importer formats whose rows are JSON objects, which the row's own import mapping reads (`export`).
 # nosemgrep: ep-word-set -- a closed subset of the importer's own formats
 _EXPORT_FORMATS = ("ndjson", "json-array")
@@ -139,6 +141,8 @@ class Provider:
     ownership: str = ""
     #: The cadences of a schedule on Cloud; None for a row that is off there.
     cloud_cadence: CloudCadence | None = None
+    #: Whether the provider ignores letter case in account names (`account_case`). Compare names with `same_account`.
+    ignores_account_case: bool = False
     # A destination row's attributes.
     request: Mapping[str, str] | None = None
     item_keys: tuple[str, ...] = ()
@@ -150,6 +154,12 @@ class Provider:
 
     def state(self, column: str) -> str:
         return dict(self.deployments)[column]
+
+    def same_account(self, one: Any, other: Any) -> bool:
+        """Whether two account names are one account at this provider: equal, or equal but for case where it ignores it."""
+        if self.ignores_account_case and isinstance(one, str) and isinstance(other, str):
+            return one.lower() == other.lower()
+        return one == other
 
     def address(self, account: str, template_url: str | None = None) -> str:
         """The row's URL for `account`, encoded into one path segment, or ValueError when it would leave the row.
@@ -227,6 +237,8 @@ def _row(entry: registry.Entry) -> Provider:
         raise _invalid(key, "a row that is off in a column gives its reason")
     if "ownership" in attributes and attributes["ownership"] not in OWNERSHIPS:
         raise _invalid(key, f"ownership must be one of {', '.join(OWNERSHIPS)}")
+    if "account_case" in attributes and attributes["account_case"] != CASE_IGNORED:
+        raise _invalid(key, f"account_case must be {CASE_IGNORED}, or be left out")
     if role == "source" and any(_state_on_for_cloud(state, column) for column, state in states.items()):
         if "ownership" not in attributes:
             # A shared service would fetch any account a caller names: a source needs an ownership proof first.
@@ -290,6 +302,7 @@ def _source(key: str, attributes: Mapping[str, Any], common: dict[str, Any]) -> 
         indexes=collection.get("indexes"), rollups=collection.get("rollups"),
         duplicates=_duplicates(key, attributes, fields), ownership=attributes.get("ownership", ""),
         cloud_cadence=_cloud_cadence(key, attributes.get("cloud_cadence_seconds")),
+        ignores_account_case="account_case" in attributes,
     )
 
 

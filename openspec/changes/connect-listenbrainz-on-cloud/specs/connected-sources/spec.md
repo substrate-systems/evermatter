@@ -50,7 +50,7 @@ A new collection and a manifest revision SHALL follow the vault's capture settin
 
 ### Requirement: A connected collection keeps its account
 
-A later call SHALL find the collection by its saved import and SHALL need no `account`. A call whose `account` differs from the connected account SHALL refuse with `CONNECTED_SOURCE_ACCOUNT_CHANGED`, fetch nothing, and name the revise that changes the connection. On Cloud it SHALL name the address in Home instead, and the collection SHALL take a new account name only when the owner confirmed it there.
+A later call SHALL find the collection by its saved import and need no `account`. Another `account` SHALL refuse with `CONNECTED_SOURCE_ACCOUNT_CHANGED`, fetch nothing, and name the revise that changes the connection. On Cloud it SHALL name Home instead, and the collection SHALL take a new account name only when the owner confirmed it there. Names that differ only in letter case SHALL be one account when the source row says that the provider ignores case.
 
 #### Scenario: A later call without an account
 - **WHEN** a collection holds the saved import for ListenBrainz and an agent calls `refresh_source` with `{provider: listenbrainz}`
@@ -59,6 +59,10 @@ A later call SHALL find the collection by its saved import and SHALL need no `ac
 #### Scenario: A different account
 - **WHEN** an agent calls `refresh_source` with an account that differs from the connected one
 - **THEN** the call refuses with `CONNECTED_SOURCE_ACCOUNT_CHANGED` and fetches nothing
+
+#### Scenario: The same account in another letter case
+- **WHEN** the row says that the provider ignores case, and the connected, named or live account differs from another only in letter case
+- **THEN** the refresh goes on and the rows stay, and on Cloud the collection takes the provider's spelling
 
 ## ADDED Requirements
 

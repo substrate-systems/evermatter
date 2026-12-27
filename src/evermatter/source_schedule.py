@@ -176,13 +176,19 @@ def turn_on(vault_root: Path, provider: str, every: int, principal: Mapping[str,
 
 
 def renew(vault_root: Path, provider: str, connection: str) -> None:
-    """Take a newer connection into a saved schedule, and start a schedule again that stopped for the older one."""
+    """Take a live connection into a saved schedule, and start a schedule again that stopped for the older one.
+
+    The identifier can be the same: a connection that ran out is live again once the person extends it in Home.
+    """
 
     def change(record: dict[str, Any]) -> bool | None:
-        if record.get("state") is None or record.get("connection") == connection:
+        same = record.get("connection") == connection
+        stopped = record.get("state") == "paused" and (
+            record.get("reason") == CONNECTION_ENDED or (record.get("reason") == ACCOUNT_UNKNOWN and not same))
+        if record.get("state") is None or (same and not stopped):
             return False
         record["connection"] = connection
-        if record.get("state") == "paused" and record.get("reason") in (CONNECTION_ENDED, ACCOUNT_UNKNOWN):
+        if stopped:
             record.update(state="on", reason=None, failures=0, next_due=time.time())
         return None
 
