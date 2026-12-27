@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,7 @@ HEADING = "## Readings"
 COUNT_FIELD = "reading_units"
 _OPEN = f"{HEADING}\n\n```json\n"
 _CLOSE = "\n```\n"
+_STORED_OPEN = re.compile(r"(?:^|[\r\n])" + r"(?>\r\n|[\r\n])".join(map(re.escape, _OPEN.split("\n"))))
 
 SERVER = "server"
 CLIENT = "client"
@@ -183,6 +185,11 @@ def on_page_of_original(frontmatter: Mapping[str, object]) -> bool:
     A note that only looks like a block keeps its text: the block's heading and fence are ordinary Markdown.
     """
     return bool(frontmatter.get("media_type")) or COUNT_FIELD in frontmatter or preserve.OCR_CONFIDENCE_FIELD in frontmatter
+
+
+def may_have_block(source: str) -> bool:
+    """Look for a readings opener before parsing front matter or normalising the source's line endings."""
+    return HEADING in source and _STORED_OPEN.search(source) is not None
 
 
 def read(text: str, frontmatter: Mapping[str, object]) -> Block | None:

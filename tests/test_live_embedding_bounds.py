@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
@@ -117,3 +118,57 @@ def test_service_int8_releases_execution_between_serial_inferences(
     assert turns == expected_turn_sizes
     assert result[:, 0].tolist() == list(range(6))
     assert embeddings.encode_batch_size(model) == 3  # Stored/operator batch policy is unchanged.
+
+
+@pytest.mark.parametrize("count", [7, 1025])
+def test_encode_turns_keep_bits_and_fit_two_vector_copies(monkeypatch, count: int) -> None:
+    monkeypatch.setenv("EVERMATTER_EMBED_BATCH", "8")
+    texts = [str(n * 17 % count) for n in range(count)]
+    width = 1024
+
+    def bits(texts):
+        return np.array([0x7FC00000 | int(text) for text in texts], dtype=np.uint32)[:, None]
+
+    def encode(batch, **_kwargs):
+        part = np.empty((len(batch), width), dtype=np.float32)
+        part.view(np.uint32)[:] = bits(batch)
+        return part
+
+    model = SimpleNamespace(encode=encode)
+    tracemalloc.start()
+    try:
+        result = embeddings._encode_in_turns(
+            model, texts, admission=contextlib.nullcontext, execution=contextlib.nullcontext,
+        )
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert result.dtype == np.float32
+    np.testing.assert_array_equal(result.view(np.uint32), np.broadcast_to(bits(texts), (count, width)))
+    if count > 8:
+        assert peak < 2 * result.nbytes
+
+
+@pytest.mark.parametrize("texts, rows", [
+    ([], []), (["a"], [0]), (["a", "b"], [1]), (["a", "bbb", "cc"], [1, 0]), (["a", "bbb", "cc"], [2, 2]),
+])
+def test_an_encoder_that_returns_another_number_of_vectors_is_refused(monkeypatch, texts, rows) -> None:
+    monkeypatch.setenv("EVERMATTER_EMBED_BATCH", "2")
+    sizes = iter(rows)
+    model = SimpleNamespace(encode=lambda *_args, **_kwargs: np.zeros((next(sizes), 2), dtype=np.float32))
+
+    with pytest.raises(ValueError, match=f"returned {sum(rows)} vectors for {len(texts)} texts"):
+        embeddings._encode_in_turns(model, texts, admission=contextlib.nullcontext, execution=contextlib.nullcontext)
+
+
+def test_encode_turns_keep_the_order_when_uneven_batches_return_enough_rows(monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_EMBED_BATCH", "2")
+    parts = iter([[[1.0]], [[2.0], [3.0]]])
+    model = SimpleNamespace(encode=lambda *_args, **_kwargs: next(parts))
+
+    result = embeddings._encode_in_turns(
+        model, ["a", "bbb", "cc"], admission=contextlib.nullcontext, execution=contextlib.nullcontext,
+    )
+
+    assert result[:, 0].tolist() == [3.0, 1.0, 2.0]
