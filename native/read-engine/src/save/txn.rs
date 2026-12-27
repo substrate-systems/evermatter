@@ -459,6 +459,103 @@ mod tests {
         assert_eq!(check(pages(), json!({})), Ok(()));
     }
 
+    /// A rule can stand on any folder above a page, and Python's answer about the page and its own folder does not show
+    /// it. The two pages share their upper folder.
+    #[test]
+    fn a_rule_on_any_folder_above_a_page_stops_its_save() {
+        let store: StoreRef = serde_json::from_value(json!({
+            "root": "/s", "store_id": "a", "instance_id": "b", "gate": {"lock": "/g", "state": "/h"}, "files": {},
+        })).unwrap();
+        let token = Token::try_from("0188c4a0b0007abc8def012345678901".to_owned()).unwrap();
+        let leases = Leases::default();
+        let asked_under_a_rule_on = |refused: &str| {
+            let ask = |question: &Value, _: Instant| {
+                let targets = question["targets"].as_array()?.iter();
+                let mut answer = question.as_object()?.clone();
+                answer.insert("allowed".into(), targets.filter(|target| target["path"] != refused).cloned().collect());
+                Some(answer)
+            };
+            let order = Order {
+                id: "s1", token: &token, command: Command::AddObservation, args: &Value::Null, store: &store, leases: &leases,
+                turn_ns: None, planned_at: Point { pages: 1, collections: None }, again: &|_| Err(Refusal::Conflict),
+                governance: Some("p"), ask: &ask,
+            };
+            let pages = ["Notes/Harbor/Log.md", "Notes/Pier/Log.md"].map(|page| PageRef::new(page).unwrap());
+            let writes = pages.map(|page| Write::Create { page, body: Body::whole("text") }).into();
+            Admitted::ask(&order, canonical::tests::plan(writes), Instant::now() + HOLD).map(|_| ())
+        };
+        assert_eq!(asked_under_a_rule_on("Another folder"), Ok(()));
+        for folder in ["Notes", "Notes/Harbor", "Notes/Pier"] {
+            assert_eq!(asked_under_a_rule_on(folder), Err(Reason::Governance.into()), "{folder}");
+        }
+    }
+
+    /// The other writer saves what this one has read. A save that goes on beside it, or that goes on afterwards from its
+    /// old plan, writes over that.
+    #[test]
+    fn a_save_that_was_planned_before_the_commit_of_another_writer_is_refused_while_it_holds_and_after_it() {
+        let root = std::env::temp_dir().join(format!("evermatter-overtaken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("journal")).unwrap();
+        let other = Connection::open(root.join(STORE_FILE)).unwrap();
+        other.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE store_mode(id INTEGER PRIMARY KEY, mode TEXT, revision INTEGER);
+             INSERT INTO store_mode VALUES (1, 'store', 7);
+             CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+             INSERT INTO store_meta VALUES ('store_id', 's'), ('instance_id', 'i'), ('schema_version', '26'), ('commit_seq', '1');
+             CREATE TABLE store_pages(path, revision, sha256, body, frontmatter_json);",
+        ).unwrap();
+        let gate = GateRef { lock: root.join("gate.lock"), state: root.join("gate.json") };
+        std::fs::write(&gate.lock, "").unwrap();
+        let open = json!({"open": true, "store_id": "s", "instance_id": "i", "fencing_token": 1});
+        std::fs::write(&gate.state, open.to_string()).unwrap();
+        let files = std::collections::BTreeMap::from([
+            (STORE_FILE.into(), FileIdentity::of(&root.join(STORE_FILE)).unwrap()),
+        ]);
+        let store = StoreRef { root: root.clone(), store_id: "s".into(), instance_id: "i".into(), gate, files };
+        let boundary = || super::super::lease::Boundary {
+            lock: root.join("boundary"), waiters: root.join("waiters"), holder: root.join("holder.json"),
+            generation: root.join("generation.txt"),
+        };
+        let leases = Leases::default();
+        leases.take(0, Grant {
+            store: store.clone(), fencing_token: 1, follows: true, _coordinated: false,
+            expires_ns: super::super::lease::boot_ns() + 60_000_000_000, sqlite_version: "3.51.3".into(),
+            boundary: boundary(), journal: root.join("journal"),
+        }).unwrap();
+        let token = Token::try_from("0188c4a0b0007abc8def012345678901".to_owned()).unwrap();
+        let ask = |question: &Value, _: Instant| {
+            let mut answer = question.as_object()?.clone();
+            answer.insert("allowed".into(), question["targets"].clone());
+            Some(answer)
+        };
+        let order = Order {
+            id: "s1", token: &token, command: Command::CreateNote, args: &Value::Null, store: &store, leases: &leases,
+            turn_ns: None, planned_at: Point::of(&other).unwrap(), again: &|_| Err(Refusal::Conflict),
+            governance: Some("p"), ask: &ask,
+        };
+        let save = || {
+            let page = PageRef::new("Notes/Log.md").unwrap();
+            let plan = canonical::tests::plan(vec![Write::Create { page, body: Body::whole("text") }]);
+            let admitted = Admitted::ask(&order, plan, Instant::now() + HOLD)?;
+            commit(&order, admitted, &mut Timings::default()).map(|saved| saved.revision)
+        };
+
+        let held = boundary::take(&boundary(), Instant::now() + WAIT).unwrap();
+        let beside = save();
+        other.execute("UPDATE store_meta SET value = '2' WHERE key = 'commit_seq'", []).unwrap();
+        held.advance(&boundary().generation);
+        drop(held);
+        let afterwards = save();
+        let rows: i64 = other.query_row("SELECT count(*) FROM store_meta", [], |row| row.get(0)).unwrap();
+        let journals = std::fs::read_dir(root.join("journal")).unwrap().count();
+        let generation = std::fs::read_to_string(boundary().generation).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!((beside, afterwards), (Err(Refusal::BoundaryBusy), Err(Refusal::Conflict)));
+        assert_eq!((rows, journals, generation.as_str()), (4, 0, "1"), "a refused save left something");
+    }
+
     /// A second plan that reads on keeps every other writer out, and a limit that outlives it stops the commit.
     #[test]
     fn a_second_plan_ends_with_the_time_of_the_turn() {

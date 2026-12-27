@@ -3,6 +3,7 @@
 use serde::Deserialize;
 
 use super::fields::{claim, Fields};
+use super::note::items;
 use super::recap::scalar;
 use super::Body;
 use crate::derive::value::V;
@@ -83,7 +84,6 @@ pub struct Sidecar<'a> {
 
 impl Sidecar<'_> {
     pub fn page(&self) -> Option<Body> {
-        let list = |items: &[String]| Some(items.iter().map(|item| scalar(item)).collect::<Option<Vec<_>>>()?.join(", "));
         let (Sidecar { name, sha256, size, .. }, path) = (self, scalar(self.path)?);
         let title = self.title.map_or_else(|| format!("{}: {name}", self.label), str::to_owned);
         let mut lines = vec![
@@ -95,7 +95,7 @@ impl Sidecar<'_> {
         lines.extend(self.title.map(|_| format!("{}: {}", self.title_mark.0, self.title_mark.1)));
         lines.extend([format!("source_type: {}", self.kind), format!("captured: {}", self.captured)]);
         if !self.topics.is_empty() {
-            lines.push(format!("topics: [{}]", list(self.topics)?));
+            lines.push(format!("topics: [{}]", items(self.topics)?));
         }
         let format = self.inspected.and_then(|inspected| inspected.format.as_ref());
         if let Some(inspected) = self.inspected {
@@ -135,7 +135,7 @@ impl Sidecar<'_> {
             format!("binary_sha256: {sha256}"),
             format!("binary_size: {size}"),
         ];
-        let ends = [format!("tags: [{}]", list(self.tags)?), "ingested_into: []".to_owned()];
+        let ends = [format!("tags: [{}]", items(self.tags)?), "ingested_into: []".to_owned()];
         if self.is_pending {
             // Python sets these fields in the finished page, so they stand at the header's end.
             lines.extend(ends.into_iter().chain(["processing_state: pending".to_owned()]).chain(facts));

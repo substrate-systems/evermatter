@@ -27,7 +27,7 @@ pub fn marked(stored: &str, successor: &str, second: &str) -> Option<Body> {
     }
     let header = stated(&stated(header, "status", REPLACED), "updated", second);
     let header = header.trim_end_matches(is_space);
-    Some(Body(format!("{FENCE}{header}\n{SUCCESSOR}:\n  - {}\n{FENCE}{body}", link_value(successor)).into_bytes()))
+    Some(Body(format!("{FENCE}{header}\n{SUCCESSOR}:\n  - {}\n{FENCE}{body}", link_value(successor)?).into_bytes()))
 }
 
 /// The header whose first line of `field` says `value`, or that has this line at its end.

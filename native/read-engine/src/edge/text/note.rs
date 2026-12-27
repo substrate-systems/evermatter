@@ -3,7 +3,7 @@
 //! Python's writer gives the same bytes (`note._render_note`, `vault.append_frontmatter_list_item`).
 
 use super::patched::reads_alike;
-use super::recap::scalar;
+use super::recap::{is_unwritable, scalar};
 use super::sensitivity::Classes;
 use super::{Body, Gain};
 use crate::derive::unicode::strip;
@@ -14,15 +14,23 @@ use crate::json::J;
 /// The pages that were written from a source.
 const INGESTED: &str = "ingested_into";
 
-/// A field of a page's header with the items of a list on its line (`vault.yaml_flow_list`).
-pub(super) fn list(field: &str, items: &[String]) -> Option<String> {
-    let items = items.iter().map(|item| scalar(item)).collect::<Option<Vec<_>>>()?;
-    Some(format!("{field}: [{}]", items.join(", ")))
+/// The items of a list on one line, without its brackets. None for an item with a question mark, which can start a key
+/// inside brackets: Python decides how it is written there.
+pub(super) fn items(items: &[String]) -> Option<String> {
+    let written = |item: &String| if item.contains('?') { None } else { scalar(item) };
+    Some(items.iter().map(written).collect::<Option<Vec<_>>>()?.join(", "))
 }
 
-/// A header value that reads as the link to `page` (`header_links.link_value`).
-pub(super) fn link_value(page: &str) -> String {
-    pyjson::dumps(&J::Str(format!("[[{page}]]")), pyjson::UNICODE)
+/// A field of a page's header with the items of a list on its line (`vault.yaml_flow_list`).
+pub(super) fn list(field: &str, listed: &[String]) -> Option<String> {
+    Some(format!("{field}: [{}]", items(listed)?))
+}
+
+/// A header value that reads as the link to `page` (`header_links.link_value`). None for a name with a character that no
+/// header holds, as `scalar` has none for it.
+pub(super) fn link_value(page: &str) -> Option<String> {
+    let link = format!("[[{page}]]");
+    (!link.contains(is_unwritable)).then(|| pyjson::dumps(&J::Str(link), pyjson::UNICODE))
 }
 
 /// The words of a new note as its page holds them.
@@ -73,13 +81,17 @@ impl New<'_> {
         lines.push(format!("updated: {}", self.made));
         lines.extend_from_slice(self.lead);
         lines.push(if self.sources.is_empty() { "sources: []".to_owned() } else { "sources:".to_owned() });
-        lines.extend(self.sources.iter().map(|page| format!("  - {}", link_value(page))));
+        for page in self.sources {
+            lines.push(format!("  - {}", link_value(page)?));
+        }
         if !self.projects.is_empty() {
             lines.push(list("projects", self.projects)?);
         }
         lines.extend_from_slice(self.tail);
         lines.push(list("tags", self.tags)?);
-        lines.extend(self.supersedes.map(|page| format!("supersedes: {}", link_value(page))));
+        if let Some(page) = self.supersedes {
+            lines.push(format!("supersedes: {}", link_value(page)?));
+        }
         lines.extend(["---".to_owned(), String::new(), self.body(), String::new()]);
         Some(Body(lines.join("\n").into_bytes()))
     }
@@ -119,7 +131,7 @@ pub fn cited(stored: &str, page: &str) -> Option<Gain> {
     let label = format!("{INGESTED}:");
     let from = if header.starts_with(&label) { 0 } else { header.find(&format!("\n{label}"))? + 1 } + label.len();
     let end = header[from..].find('\n').map_or(header.len(), |at| from + at);
-    let (value, item) = (&header[from..end], pyjson::dumps(&J::str(&link), pyjson::UNICODE));
+    let (value, item) = (&header[from..end], link_value(page)?);
     let (at, text) = match (strip(value), before.get(INGESTED)) {
         ("", Some(V::Null)) => (end, format!("\n  - {item}")),
         ("", _) => below(header, end, &item)?,
@@ -178,6 +190,15 @@ mod tests {
         made.insert_str(gain.at, &gain.text);
         let made = made.strip_prefix("---\ntype: source\n")?.strip_suffix("\n---\n\n# Harbor letters\n")?;
         Some(made.to_owned())
+    }
+
+    /// A link stands in quotes, so such a character would go into the header as it is.
+    #[test]
+    fn a_link_with_a_character_that_no_header_holds_is_not_written() {
+        for odd in ['\u{7f}', '\u{85}', '\u{2028}', '\u{feff}', '\u{ffff}'] {
+            assert_eq!(link_value(&format!("Sources/Tide{odd}table")), None, "{odd:?}");
+        }
+        assert_eq!(link_value("Sources/Tide \"low\"").as_deref(), Some(r#""[[Sources/Tide \"low\"]]""#));
     }
 
     /// Each form in which an owner's page may keep the list. A wrong place would break the header of a captured page.
