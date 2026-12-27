@@ -547,7 +547,7 @@ def test_a_batch_past_the_chain_depth_budget_refuses_up_front(
 
 
 def test_the_item_ceiling_refuses_whole(vault_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(records, "_MAX_ITEM_FILES", 3)
+    monkeypatch.setattr(record_formats, "_MAX_ITEM_FILES", 3)
     before = _state(vault_root)
     with pytest.raises(collections.CollectionError, match="COLLECTION_ITEM_LIMIT"):
         _bulk(vault_root, _rows(4))
@@ -562,8 +562,7 @@ def test_a_full_folder_takes_no_row_and_stays_readable(
     _bulk(vault_root, _rows(2))
     manifest = collections.load_manifest(vault_root, vault_root / LEDGER_COLLECTION_PATH)
     (vault_root / manifest.storage.source / "empty").mkdir()
-    for module in (records, record_formats):
-        monkeypatch.setattr(module, "_MAX_ITEM_FILES", 3)
+    monkeypatch.setattr(record_formats, "_MAX_ITEM_FILES", 3)
     before = _state(vault_root)
     row = _rows(1, start=10)[0]
     with pytest.raises(collections.CollectionError, match="COLLECTION_ITEM_LIMIT") as info:
@@ -574,6 +573,34 @@ def test_a_full_folder_takes_no_row_and_stays_readable(
                 vault_root, LEDGER_COLLECTION_PATH, item=row["item"], why="add one", expected_container_hash=_hash(vault_root)
             )
     assert info.value.details == {"items": 3, "adding": 1, "maximum": 3}
+    assert _state(vault_root) == before
+    assert len(record_formats.load_adapter(vault_root, manifest).read().records) == 2
+
+
+@pytest.mark.parametrize("limit", ["_MAX_ITEM_BYTES", "_MAX_COLLECTION_BYTES"])
+@pytest.mark.parametrize("save", ["one row", "a batch", "a longer row"])
+def test_a_folder_without_room_for_the_text_takes_none_and_stays_readable(
+    vault_root: Path, monkeypatch: pytest.MonkeyPatch, save: str, limit: str
+) -> None:
+    """Catches the row that is saved and then locks its whole collection: the reader also limits the bytes of a file and of
+    all files together."""
+    _bulk(vault_root, _rows(2))
+    manifest = collections.load_manifest(vault_root, vault_root / LEDGER_COLLECTION_PATH)
+    read = record_formats.load_adapter(vault_root, manifest).read()
+    sizes = [len(data) for _, data in read.source_bytes]
+    monkeypatch.setattr(record_formats, limit, max(sizes) + 20 if limit == "_MAX_ITEM_BYTES" else sum(sizes) + 20)
+    before, row = _state(vault_root), _rows(1, start=10)[0]
+    with pytest.raises(collections.CollectionError, match="COLLECTION_ITEM_LIMIT") as info:
+        if save == "a batch":
+            _bulk(vault_root, [{**row, "body": "long " * 200}])
+        elif save == "one row":
+            records.append_record(vault_root, LEDGER_COLLECTION_PATH, item=row["item"], body="long " * 200, why="add one",
+                                  expected_container_hash=_hash(vault_root))
+        else:
+            old = read.records[0]
+            records.update_record(vault_root, LEDGER_COLLECTION_PATH, item_key=old.identity.item_key, body="long " * 200,
+                                  why="say more", expected_container_hash=_hash(vault_root), expected_item_version=old.source.hash)
+    assert info.value.details["maximum_bytes"] == getattr(record_formats, limit)
     assert _state(vault_root) == before
     assert len(record_formats.load_adapter(vault_root, manifest).read().records) == 2
 
