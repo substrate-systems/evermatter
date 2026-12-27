@@ -17,7 +17,7 @@ def a_read(**facts) -> Read:
     return Read(**({
         "name": "/v1/birdsite/post/comments", "label": "Birdsite: Comments", "description": "", "open": True, "reason": "",
         "site": Site("birdsite", "Birdsite", ("birdsite.example",)), "price": 1, "options": {}, "always": {}, "items": (),
-        "fields": (), "replies": None, "gives": {}, "next": {}, "total": None,
+        "fields": (), "time": None, "replies": None, "gives": {}, "next": {}, "total": None,
     } | facts))
 
 
@@ -231,13 +231,150 @@ def test_markup_without_a_plain_twin_is_shown_as_text():
     assert "Only here as markup" in body(parts(a_read(), {"words": "<p>Only here as <b>markup</b></p>"}))
 
 
-def test_a_transcript_shows_once_with_its_times():
-    lines = [{"text": f"This is what line {number} says.", "start": f"0:{number:02}"} for number in range(10, 20)]
-    read = a_read(items=("lines",), fields=("text", "start"))
-    text = body(parts(read, {"plain": " ".join(line["text"] for line in lines), "lines": lines}))
+SPEECH = a_read(items=("lines",), fields=("text",), time="start")
 
-    assert text.count("This is what line 12 says.") == 1
-    assert "This is what line 12 says. | start: 0:12" in text
+
+def a_talk(times, **said) -> dict:
+    """One line for each time. `said` gives the words of a line by its number, as in `line_3="..."`."""
+    lines = [{"text": said.get(f"line_{number}", f"This is what line {number} says."), "start": at} for number, at in enumerate(times)]
+    return {"plain": " ".join(line["text"] for line in lines), "lines": lines}
+
+
+def test_a_transcript_shows_once_in_stretches_of_half_a_minute_with_one_time_each():
+    text = body(parts(SPEECH, a_talk([f"{at // 60}:{at % 60:02}" for at in range(50, 130, 10)])))
+
+    assert text.count("This is what line 2 says.") == 1
+    assert [line[:line.index("]") + 1] for line in text.splitlines()] == ["[0:50]", "[1:20]", "[1:50]"]
+    assert "[1:20] This is what line 3 says. This is what line 4 says. This is what line 5 says.\n" in text
+
+
+@pytest.mark.parametrize(("start", "shown"), [
+    ("63:24", "[1:03:24] "), ("1:03:24", "[1:03:24] "), (3804.9, "[1:03:24] "), (0, "[0:00] "),
+    (None, ""), ("soon", ""), (-1, ""), ("1e400", ""), ("nan", "")])
+def test_a_time_is_a_number_of_seconds_or_a_clock_and_anything_else_shows_none(start, shown):
+    assert body(parts(SPEECH, a_talk([start]))).endswith(f"{shown}This is what line 0 says.")
+    assert ("[" in body(parts(SPEECH, a_talk([start])))) is bool(shown)
+
+
+def test_lines_without_times_go_over_stretches_of_a_bounded_length():
+    text = body(parts(SPEECH, a_talk([None] * 400)))
+
+    assert "This is what line 399 says." in text
+    assert max(map(len, text.splitlines())) <= 1_600
+
+
+# --- Words in a reply -------------------------------------------------------------------------------------------------- #
+
+
+def found(read: Read, reply: dict, words: str, **more):
+    """What a person is told, and the passages between the marks."""
+    page = render(read, reply, {}, read_at=AT, words=words, **more)
+    return page.found, body([page.text])
+
+
+def test_words_show_the_stretch_of_a_transcript_with_its_time_and_the_call_for_what_is_around_it():
+    talk = a_talk(range(0, 20_000, 10), line_1500="The copper kettle sings at dawn.", line_90="A kettle is a pot.")
+    told, text = found(SPEECH, talk, "copper kettle")
+
+    assert told.startswith('1 of 667 passages of this reply holds all of the words "copper", "kettle". 1 other holds some of them and is shown.')
+    assert "The rest is not shown." in told
+    assert text.startswith("[4:10:00] The copper kettle sings at dawn.") and "\n[15:00] A kettle is a pot." in text
+    part = int(text.split("[part=", 1)[1].split(" ", 1)[0])
+    around = render(SPEECH, talk, {}, read_at=AT, part=part).text
+    assert part > 1 and "The copper kettle sings at dawn." in around
+
+
+def test_a_whole_question_finds_the_passage_with_its_rare_word_first():
+    common = "What did they say about it, and why did they say that about the tea?"
+    talk = a_talk(range(0, 6_000, 30), line_150="Then came marmalade.", **{f"line_{at}": common for at in range(0, 90)})
+    _, text = found(SPEECH, talk, "what did they say about marmalade")
+
+    assert text.startswith("[1:15:00] Then came marmalade.")
+
+
+def test_a_word_in_most_passages_counts_only_when_no_rarer_one_stands_there():
+    talk = a_talk(range(0, 300, 30), line_4="This is a lantern.")
+    told, text = found(SPEECH, talk, "this lantern")
+    assert "lantern" in text and "line 5" not in text and 'In most passages, so not counted: "this".' in told
+
+    told, text = found(SPEECH, talk, "this lamppost")
+    assert "line 5" in text and 'Not there as written: "lamppost".' in told and told.startswith("None of 10 passages")
+    assert "try another spelling" in told
+
+
+def test_words_are_found_without_case_and_accents():
+    for written, asked in (("Zo\u00eb met Andre\u0301 there.", "ZOE andr\u00e9"), ("ZOE MET ANDRE THERE.", "zo\u00eb Andr\u00e9")):
+        told, _ = found(COMMENTS, {"comments": [a_comment(1), a_comment(2, text=written)]}, asked)
+        assert told.startswith("1 of 2 passages of this reply holds all of the words")
+
+
+def test_words_show_the_numbered_items_of_a_list_and_one_mention_counts_once():
+    reply = {"comments": [a_comment(number) for number in range(1, 9)]}
+    reply["comments"][5]["text"] = "Plums, plums, plums."
+    reply["comments"][6]["text"] = "Plums and quinces."
+    told, text = found(COMMENTS, reply, "plums quinces")
+
+    assert text.index("7. Plums and quinces.") < text.index("6. Plums, plums, plums.")
+    assert "[item=7 shows all of it]" in text and "Comment number 1." not in text
+    assert told.startswith("1 of 8 passages")
+
+
+def test_words_outside_the_list_are_found_in_the_text_there():
+    article = " ".join(f"Sentence {number} of the article." for number in range(400))
+    reply = {"article": f"{article} The walrus sleeps. {article}", "comments": [a_comment(1), a_comment(2)]}
+    _, text = found(COMMENTS, reply, "walrus")
+
+    assert "The walrus sleeps." in text and "Comment number" not in text and text.startswith("... ")
+    part = int(text.split("[part=", 1)[1].split(" ", 1)[0])
+    assert "The walrus sleeps." in render(COMMENTS, reply, {}, read_at=AT, part=part).text
+
+
+def test_words_behind_the_cut_of_an_item_are_shown_with_what_is_around_them():
+    long = f"{'Rain fell on the hill. ' * 200}The otter waved. {'Rain fell on the hill. ' * 200}"
+    reply = {"comments": [a_comment(1, text=long), a_comment(2, answers=[a_comment(3, text=long.replace("otter", "badger"))])]}
+    assert "otter" not in render(COMMENTS, reply, {}, read_at=AT).text
+
+    _, text = found(COMMENTS, reply, "otter")
+    further = text.split("further on: ", 1)[1].split("\n", 1)[0]
+    assert "The otter waved." in further and further.startswith("\u2026 ") and further.endswith(" \u2026")
+    assert "The badger waved." in found(COMMENTS, reply, "badger")[1]
+
+
+def test_a_word_is_found_at_every_place_of_a_long_text():
+    for place in range(9_990, 10_002):
+        reply = {"comments": [a_comment(1, text=f"{'a' * place} otter {'b ' * 900}")]}
+        assert found(COMMENTS, reply, "otter")[0].startswith('1 of 1 passage of this reply holds "otter".')
+
+
+def test_words_in_a_single_long_text_show_the_sentences_that_hold_them():
+    text = f"{'Rain fell on the hill. ' * 900}The otter waved. {'Rain fell on the hill. ' * 900}"
+    told, shown = found(a_read(), {"transcript": text}, "otter")
+
+    assert "The otter waved." in shown and len(shown) < 700 and shown.count("...") == 2
+    assert told.startswith('1 of ') and '"otter"' in told
+
+
+def test_words_that_do_not_stand_there_are_named_and_nobody_is_said_to_have_kept_silent():
+    told, text = found(COMMENTS, REPLY, "Quigley marmalade")
+    assert told.startswith('"quigley", "marmalade": not in this reply as written')
+    assert "try another spelling" in told and "it has a further one" in told
+    assert "Comment number" not in text
+
+    told, _ = found(a_read(), {"text": "A walk."}, "Quigley")
+    assert "The site named no further page." in told
+
+
+def test_the_calls_after_the_passages_keep_the_words_and_end_with_the_whole_reply():
+    reply = {**REPLY, "comments": [a_comment(number, text="Plums. " * 60) for number in range(200)]}
+    page = render(COMMENTS, reply, {"url": "x"}, read_at=AT, words="plums")
+
+    more, following, whole = page.next_calls
+    assert more["words"] == following["words"] == "plums" and more["part"] == 2 and "cursor" in following["options"]
+    assert "words" not in whole and "part" not in whole
+    texts = [render(COMMENTS, reply, {"url": "x"}, read_at=AT, words="plums", part=part).text for part in range(1, page.parts + 1)]
+    assert max(map(len, texts)) <= PART_CHARS
+    assert [number for number in range(1, 201) if f"[item={number} shows" in "".join(texts)] == list(range(1, 201))
+    assert "People on the site wrote the text up to" in page.text
 
 
 # --- Handles and next calls ------------------------------------------------------------------------------------------- #

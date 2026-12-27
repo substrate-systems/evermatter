@@ -53,6 +53,8 @@ class Read:
     always: Mapping[str, str]
     items: tuple[str, ...]
     fields: tuple[str, ...]
+    #: The field of an item that says when it is said, for the lines of a transcript.
+    time: str | None
     replies: str | None
     gives: Mapping[str, Mapping[str, Any]]
     next: Mapping[str, Any]
@@ -86,7 +88,7 @@ def _read(name: str, entry: Mapping[str, Any]) -> Read:
         name=name, label=entry["label"], description=entry["description"], site=sites()[one["site"]],
         open=one["state"] == "open", reason=one.get("reason", ""), price=one["price"], options=one["options"],
         always=one.get("always", {}), items=tuple(one.get("items", ())), fields=tuple(one.get("fields", ())),
-        replies=one.get("replies"), gives=one.get("gives", {}), next=one.get("next", {}), total=one.get("total"),
+        time=one.get("time"), replies=one.get("replies"), gives=one.get("gives", {}), next=one.get("next", {}), total=one.get("total"),
     )
 
 

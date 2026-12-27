@@ -25,7 +25,7 @@ import yaml
 PACK = Path(__file__).resolve().parents[1] / "src/evermatter/vocabulary/packs/core/public-page-reads.yaml"
 NOT_REVIEWED = "not reviewed yet"
 PRICE_CHANGED = "its price changed and is not reviewed yet"
-ORDER = ("site", "state", "reason", "price", "amounts", "options", "always", "items", "fields", "replies", "gives", "next", "total")
+ORDER = ("site", "state", "reason", "price", "amounts", "options", "always", "items", "fields", "time", "replies", "gives", "next", "total")
 HEADER = """\
 # The reads of public pages that one supplier offers, and which of them are open. scripts/public_page_reads.py writes
 # this file from the supplier's published description and keeps every reviewed value; a review changes values, never
@@ -51,6 +51,8 @@ HEADER = """\
 #   items          where the reply holds its list. A path passes through a list to each of its members. Several paths
 #                  make one list.
 #   fields         what the list view shows of an item, its text first. Paths start at the item.
+#   time           the field of an item that says when it is said, for the lines of a transcript. They are shown in
+#                  stretches of about half a minute, each with the time of its start in brackets.
 #   replies        where an item holds the replies to it. They show the same `fields`, so a reply's own text is one.
 #   gives          a field of an item, or of the reply outside the list, that fills an option of other reads:
 #                  of `reads`, or without it of every read of the site that has the option.

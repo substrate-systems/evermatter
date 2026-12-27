@@ -1391,6 +1391,7 @@ class ReadPublicPage(Wire):
     options: dict[str, Any] | None = Field(default=None, description="That read's options. A value like @a1b2c3-1 stands for one of an earlier reply.")
     part: int | None = Field(default=None, description="A later part of the reply. Free.")
     item: int | None = Field(default=None, description="All of one numbered item. Free.")
+    words: str | None = Field(default=None, description="With read: only the passages of a long reply that hold any of these words. Free while kept.")
 
 
 def _read_public_page(wire: dict[str, Any], ctx: Context) -> Translated:

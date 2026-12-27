@@ -22,6 +22,8 @@
 #   items          where the reply holds its list. A path passes through a list to each of its members. Several paths
 #                  make one list.
 #   fields         what the list view shows of an item, its text first. Paths start at the item.
+#   time           the field of an item that says when it is said, for the lines of a transcript. They are shown in
+#                  stretches of about half a minute, each with the time of its start in brackets.
 #   replies        where an item holds the replies to it. They show the same `fields`, so a reply's own text is one.
 #   gives          a field of an item, or of the reply outside the list, that fills an option of other reads:
 #                  of `reads`, or without it of every read of the site that has the option.
@@ -266,7 +268,8 @@ entries:
           text: Set to 'true' to use AI only when existing captions are unavailable. Defaults to false. Over 120 seconds, videos cannot be AI-transcribed by default.
           amounts: [10, 30, per minute]
       items: [transcript_with_timestamp]
-      fields: [text, start, end]
+      fields: [text]
+      time: start
       gives:
         url:
           option: url
@@ -752,6 +755,9 @@ entries:
           type: boolean
           amounts: [10, 30, per minute]
           closed: its price has no upper limit
+      items: [transcripts.transcript_with_timestamp]
+      fields: [text]
+      time: start
   /v1/instagram/search:
     label: Search Instagram
     description: 'This route first tries Instagram''s anonymous native search. If that fails, it uses Google-indexed public results and returns source: google. Users, hashtags, places, and keyword suggestions depend on the query and available source; any of these arrays can be empty.'
@@ -1144,7 +1150,8 @@ entries:
         language: {text: 'Language code, ie ''en'', ''es'', ''fr'' or ''en-US''. Overrides the default track selection unless original_audio=true.'}
         original_audio: {text: Set to true to return captions only in the original spoken language identified by YouTube. Takes precedence over language., type: boolean}
       items: [transcript]
-      fields: [text, startTimeText]
+      fields: [text]
+      time: startTimeText
       gives:
         url:
           option: url

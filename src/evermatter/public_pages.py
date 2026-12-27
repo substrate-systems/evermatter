@@ -21,7 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from . import private_state, public_page_reads, public_page_text
+from . import private_state, public_page_reads, public_page_text, public_page_words
 from .page_read_spending import Limits, PageReader, PageReadRefused, Supplier
 from .public_page_reads import Read
 
@@ -94,14 +94,22 @@ def _offered(read: Read) -> bool:
 def read_public_page(
     vault_root: Path, *, looking_for: str | None = None, read: str | None = None,
     options: Mapping[str, Any] | None = None, part: int | None = None, item: int | None = None,
+    words: str | None = None,
 ) -> dict[str, Any]:
     if why := _why_not():
         raise ValueError(f"PUBLIC_PAGES_UNAVAILABLE: {why}")
     if not read:
-        if not looking_for:
-            raise ValueError("READ_REQUIRED: pass looking_for with the link or a few words to find a read, or read with options to do one")
+        if words or not looking_for:
+            raise ValueError("READ_REQUIRED: pass looking_for with the link or a few words to find a read, or read with options to do one. words needs a read")
         return _found(looking_for)
     chosen = _chosen(read)
+    if words is not None:
+        if item is not None:
+            raise ValueError("WORDS: pass words or item, not both. part shows more passages with the words.")
+        try:
+            public_page_words.Words(words)
+        except ValueError as error:
+            raise ValueError(f"WORDS: nothing was read or counted. {error}.") from None
     given = _options(vault_root, chosen, options or {})
     kept = _kept(vault_root, chosen, given)
     if kept is not None:
@@ -122,10 +130,10 @@ def read_public_page(
         summary = f"{chosen.label}, read now. " + (
             f"You have used {reply.used} of {reply.allowance} reads this month." if reply.counted else "No read was counted.")
     try:
-        page = public_page_text.render(chosen, kept.reply, given, read_at=kept.read_at, part=part or 1, item=item)
+        page = public_page_text.render(chosen, kept.reply, given, read_at=kept.read_at, part=part or 1, item=item, words=words)
     except public_page_text.NoSuchPart as error:
         raise ValueError(f"PART_NOT_FOUND: {error}") from None
-    return {"outcome": "read", "user_summary": summary, "text": page.text}
+    return {"outcome": "read", "user_summary": f"{page.found} {summary}".strip(), "text": page.text}
 
 
 def _found(looking_for: str) -> dict[str, Any]:
