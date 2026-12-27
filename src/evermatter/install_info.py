@@ -262,7 +262,7 @@ def report() -> dict[str, Any]:
 def print_version(*, as_json: bool) -> int:
     identity = report()
     if as_json:
-        print(json.dumps(identity, ensure_ascii=False))
+        print(json.dumps(identity))
     else:
         print(f"evermatter {identity['version']}")
     return 0
