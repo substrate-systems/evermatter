@@ -36,6 +36,14 @@ def test_an_option_that_costs_more_than_one_credit_is_closed_everywhere(option):
     assert [read.name for read in having if not read.options[option].get("closed")] == []
 
 
+def test_an_open_option_with_a_listed_rate_has_reviewed_one_read_terms():
+    """Transcription options with a per-minute rate used to have no recorded flat-price terms."""
+    unreviewed = [(read.name, name) for read in reads().values() if read.open for name, facts in read.options.items()
+                  if not facts.get("closed") and any(isinstance(amount, str) for amount in facts.get("amounts", ()))
+                  and not facts.get("price_note")]
+    assert unreviewed == []
+
+
 def test_what_a_reply_gives_is_an_option_of_the_reads_that_it_names():
     wrong = [
         (read.name, path, other) for read in reads().values() for path, give in read.gives.items()
@@ -132,6 +140,22 @@ def test_a_closed_read_is_never_found():
 
 def test_words_that_fit_nothing_find_nothing():
     assert find("qwxzv") == []
+
+
+def test_discovery_finds_a_spoken_reel_and_explains_the_thread_limit():
+    """A plain question about speech missed the transcript, and a tweet result obscured the thread limit."""
+    reel = "what did the speaker say on https://www.instagram.com/reel/abcd"
+    thread = "show me the thread at https://x.com/club/status/1234"
+
+    assert "/v2/instagram/media/transcript" in [read.name for read in find(reel)]
+    best = find(thread)[0]
+    assert best.name == "/v1/twitter/tweet" and "No read returns the whole X thread" in best.description
+
+
+@pytest.mark.parametrize("words", ["whatever works", "that is not all", "the second one"])
+def test_discovery_asks_for_a_subject_instead_of_guessing(words):
+    """Contextless follow-ups previously returned unrelated reads from incidental words."""
+    assert find(words) == []
 
 
 @pytest.mark.parametrize(("link", "site"), [

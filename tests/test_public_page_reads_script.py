@@ -114,6 +114,49 @@ def test_a_changed_price_closes_an_open_read():
     assert any("/v1/birdsite/post" in note and "price" in note for note in notes)
 
 
+@pytest.mark.parametrize(("field", "earlier", "later"), [
+    ("summary", "One credit.", "Costs thirteen credits."),
+    ("description", "Costs 1 credit per 100 results.", "Costs 1 credit per 10 results."),
+    ("option", "Returns the post.", "Returns the post. Costs 1 extra credit."),
+    ("option", "Costs 1 credit per 100 results.", "Costs 1 credit per 10 results."),
+])
+def test_price_digests_close_unreviewed_changes_in_every_input(field, earlier, later):
+    """Price prose once vanished from the proposal when its number or unit escaped the recognizer."""
+    first = description()
+    name = "/v1/birdsite/post"
+    operation = first["paths"][name]["get"]
+    target = operation["parameters"][0] if field == "option" else operation
+    member = "description" if field == "option" else field
+    target[member] = earlier
+    before, _ = script.next_file(first, {})
+    old = before["entries"][name]["attributes"]
+    old["state"] = "open"
+    old.pop("reason")
+    old["options"]["url"].pop("closed", None)
+    target[member] = later
+
+    updated, notes = script.next_file(first, before)
+
+    new = updated["entries"][name]["attributes"]
+    if field == "option":
+        assert new["state"] == "open" and new["options"]["url"].get("closed") == script.PRICE_CHANGED
+    else:
+        assert new["state"] == "closed" and new.get("reason") == script.PRICE_CHANGED
+    assert new["price_inputs"] != old["price_inputs"]
+    assert any("price input changed" in note for note in notes)
+
+
+def test_an_option_default_change_closes_the_read_too():
+    """Omitting an option can change the charge when the supplier changes that option's default."""
+    def new_default(paths):
+        cursor = paths["/v1/birdsite/post/comments"]["get"]["parameters"][1]
+        cursor["schema"]["default"] = "all"
+
+    updated, notes = after(new_default)
+    assert updated["/v1/birdsite/post/comments"]["state"] == "closed"
+    assert any("price input changed" in note for note in notes)
+
+
 @pytest.mark.parametrize("text", [
     "Adds the replies. Costs 15 credits.", "Transcribes the sound at 10 credits per started minute.",
     "Reads more, one credit for each comment.",
@@ -174,6 +217,34 @@ def test_what_is_the_suppliers_own_is_in_no_text_and_no_option():
     assert entry["label"] == "Account: Post"
     assert entry["description"] == "Reads one post. Uses AI only without captions."
     assert list(entry["attributes"]["options"]) == ["url"]
+
+
+def test_a_pack_alias_is_used_and_an_unknown_reply_field_reaches_the_proposal():
+    """A new field spelling and a supplier spelling added to the pack previously had no path into generation."""
+    name = "/v1/birdsite/post/comments"
+    later = description()
+    operation = later["paths"][name]["get"]
+    operation["summary"] = "Comments from Vendor Example"
+    example = script.example_reply(operation)
+    example["comments"][0] = {"blurb": "The rain fell.", "mystery": "This value must stay out of the proposal"}
+    _, unknown = script.next_file(later, {})
+    assert any("comments.blurb" in note for note in unknown)
+    generator = yaml.safe_load(script.PACK.read_text(encoding="utf-8")).get("generator", {})
+    pack = {"supplier": ["vendor example"], "generator": generator}
+    generator.setdefault("fields", {})["text"] = r"^(text|blurb)$"
+
+    proposed, notes = script.next_file(later, pack)
+
+    entry = proposed["entries"][name]
+    assert "blurb" in entry["attributes"]["fields"]
+    assert "Vendor Example" not in entry["label"]
+    assert any("comments.mystery" in note for note in notes)
+    assert all("This value" not in note for note in notes)
+
+    example["comments"][0]["unmapped"] = example["comments"][0].pop("mystery")
+    updated, notes = script.next_file(later, proposed)
+    assert updated["entries"][name]["attributes"]["example_fields"] != entry["attributes"]["example_fields"]
+    assert any("comments.unmapped" in note for note in notes)
 
 
 def test_a_required_option_that_no_reply_fills_is_listed():

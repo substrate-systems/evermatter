@@ -23,6 +23,7 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS reservation (
         id TEXT PRIMARY KEY, account TEXT NOT NULL, day TEXT NOT NULL, credits INTEGER NOT NULL CHECK (credits >= 0),
         reserved_at REAL NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS reservation_age ON reservation (reserved_at, credits)",
     """CREATE TABLE IF NOT EXISTS balance (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1), available INTEGER NOT NULL, taken_at REAL NOT NULL)""",
     "CREATE TABLE IF NOT EXISTS closed_read (read TEXT PRIMARY KEY, charged INTEGER NOT NULL)",
@@ -30,6 +31,7 @@ _SCHEMA = (
 #: After this time the supplier's own figure holds the charge of a read whose reply was lost, if there was one. The
 #: account and the day keep the count; only the balance stops subtracting it a second time.
 _REFLECTED_SECONDS = 86_400
+_RETIRE_BATCH = 64
 
 
 class CreditLedgerUnavailable(RuntimeError):
@@ -113,6 +115,7 @@ class SupplierCreditLedger:
         today = _day(now)
         day = today.isoformat()
         with self._transaction() as conn:
+            self._retire(conn, now)
             used = _used(conn, account, day)
             day_used = _number(conn, "SELECT used FROM day WHERE day = ?", day) or 0
             available = _number(conn, "SELECT available FROM balance")
@@ -130,12 +133,33 @@ class SupplierCreditLedger:
             held = Reservation(None, used + credits, uuid.uuid4().hex, account, day, credits)
             # Last month stays: a read that began in it can still settle there.
             last_month = today.replace(day=1) - timedelta(days=1)
-            conn.execute("DELETE FROM account_month WHERE month < ?", (last_month.isoformat()[:7],))
+            conn.execute(
+                "DELETE FROM account_month WHERE (month, account) IN ("
+                "SELECT month, account FROM account_month WHERE month < ? ORDER BY month, account LIMIT ?)",
+                (last_month.isoformat()[:7], _RETIRE_BATCH))
             conn.execute("INSERT OR IGNORE INTO account_month VALUES (?, ?, 0)", (day[:7], account))
             conn.execute("INSERT OR IGNORE INTO day VALUES (?, 0)", (day,))
             conn.execute("INSERT INTO reservation VALUES (?, ?, ?, ?, ?)", (held.id, account, day, credits, now))
             _add(conn, account, day, credits)
             return held
+
+    @staticmethod
+    def _retire(conn: sqlite3.Connection, now: float) -> None:
+        # Retire details only. An uncertain dispatch stays in the account, day and last known balance.
+        conn.execute(
+            "DELETE FROM reservation WHERE rowid IN ("
+            "SELECT rowid FROM reservation WHERE reserved_at < ? ORDER BY reserved_at LIMIT ?)",
+            (now - _REFLECTED_SECONDS, _RETIRE_BATCH))
+
+    def usage(self, account: str, *, now: float) -> int:
+        """What this account has used in the current UTC month."""
+        try:
+            if not self._path.exists():
+                return 0
+            with closing(sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+                return _used(conn, account, _day(now).isoformat())
+        except (OSError, sqlite3.Error):
+            raise CreditLedgerUnavailable("the usage of paid reads is unavailable") from None
 
     def settle(self, held: Reservation, read: str, charged: int, *, now: float) -> int:
         """Replace a reservation by the stated charge and return what the account used this month.
@@ -157,10 +181,11 @@ class SupplierCreditLedger:
             conn.execute("DELETE FROM closed_read WHERE read = ?", (read,))
 
     def take_balance(self, reported: int, *, now: float) -> None:
-        """Set the bound to the report less each open reservation. No call may be on its way since it was asked for."""
+        """Subtract holds still too recent to be reflected in the report. No call may have left since it was asked for."""
         with self._transaction() as conn:
-            conn.execute("DELETE FROM reservation WHERE reserved_at < ?", (now - _REFLECTED_SECONDS,))
-            lost = _number(conn, "SELECT coalesce(sum(credits), 0) FROM reservation")
+            self._retire(conn, now)
+            lost = _number(conn, "SELECT coalesce(sum(credits), 0) FROM reservation WHERE reserved_at >= ?",
+                           now - _REFLECTED_SECONDS)
             conn.execute("INSERT OR REPLACE INTO balance VALUES (1, ?, ?)", (reported - lost, now))
 
     def view(self, *, days: int, now: float) -> LedgerView:

@@ -253,9 +253,9 @@ def test_the_brake_allows_thirty_reads_at_once_and_then_ten_a_minute():
     assert [brake.take("account-a", limits, 100.0) for _ in range(32)] == [0] * 30 + [6, 6]
     assert brake.take("account-a", limits, 104.5) == 2
     assert [brake.take("account-a", limits, 112.0) for _ in range(3)] == [0, 0, 6]
-    # After three minutes the whole burst is there again, and the account takes no memory.
+    # After three minutes the first account can burst again and the second has its own brake.
     assert brake.take("account-b", limits, 292.0) == 0
-    assert list(brake._rested_at) == ["account-b"]
+    assert [brake.take("account-a", limits, 292.0) for _ in range(31)] == [0] * 30 + [6]
 
 
 def test_a_new_month_gives_a_new_allowance(reader):

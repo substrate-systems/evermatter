@@ -22,8 +22,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Literal
 
+from . import public_page_reads
 from .supplier_credit_ledger import CreditLedgerUnavailable, Reservation, SupplierCreditLedger
 from .supplier_transport import SupplierResponse, SupplierTransport, SupplierTransportError
 
@@ -79,8 +80,6 @@ class Supplier:
     #: The path of the free read of the balance, and the top-level field of its reply.
     balance_read: str
     balance_field: str
-    #: Whether the words of an error reply say that the page is private, removed or missing.
-    says_no_page: Callable[[Mapping[str, Any]], bool] = lambda _reply: False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -197,13 +196,6 @@ def _stated(document: dict | None, field: str) -> int | None:
     return value if type(value) is int and 0 <= value < 1 << 53 else None
 
 
-def _mentioned(document: dict | None, options: Collection[str]) -> tuple[str, ...]:
-    """The `options` that a message of the supplier names. The result holds nothing else of the message."""
-    text = str(document or "").replace("\\n", " ")
-    words = set("".join(char if char.isalnum() or char in "_-" else " " for char in text).split())
-    return tuple(option for option in options if option in words)
-
-
 class PageReader:
     """Reads public pages through one supplier account. One instance for each ledger, called from many threads."""
 
@@ -274,20 +266,25 @@ class PageReader:
     def _answered(
         self, held: Reservation, read: str, response: SupplierResponse, options: Collection[str], limits: Limits,
     ) -> PageReply:
-        status, document = response.status, _document(response.body)
+        document = _document(response.body)
         used, counted = self._settle(held, read, _stated(document, self._supplier.charge_field))
-        if status in (401, 402):
-            _log.error("public page reads are refused with status %d until the operator acts", status)
-            raise PageReadRefused("paused", counted=counted, status=status)
-        if status != 200:
-            _log.warning("a public page read failed with status %d", status)
+        problem = public_page_reads.failure(response.status, document or {}, tuple(options))
+        if problem and problem.status in (401, 402):
+            _log.error("public page reads are refused with status %d until the operator acts", problem.status)
+            raise PageReadRefused("paused", counted=counted, status=problem.status)
+        if problem:
+            _log.warning("a public page read failed with status %d", problem.status)
             raise PageReadRefused(
-                "failed", counted=counted, status=status, options=_mentioned(document, options),
-                no_page=self._supplier.says_no_page(document or {}))
+                "failed", counted=counted, status=problem.status, options=problem.options,
+                no_page=problem.no_page)
         if document is None:
             _log.warning("the reply of a public page read holds no JSON object; its price stays counted")
             raise PageReadRefused("lost", counted=counted)
         return PageReply(response.body, counted, used, limits.month_credits)
+
+    def usage(self, account: str) -> tuple[int, int]:
+        """Current UTC month's usage and allowance, including unresolved reservations."""
+        return self._ledger.usage(account, now=self._clock()), self.limits.month_credits
 
     def _settle(self, held: Reservation, read: str, charged: int | None) -> tuple[int, int]:
         """Record a stated charge. Return what the account used this month, and what this read counts."""
