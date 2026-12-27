@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Evermatter Review Studio</title>
   <link rel="icon" href="/studio/assets/studio-icon.v1.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/studio/assets/styles.v3.css">
+  <link rel="stylesheet" href="/studio/assets/styles.v4.css">
 </head>
 <body>
   <a class="skip-link" href="#workspace">Skip to review workspace</a>
@@ -33,7 +33,8 @@
       <form id="auth-form">
         <label for="api-key">REST bearer key</label>
         <div class="field-row">
-          <input id="api-key" name="api-key" type="password" autocomplete="off" spellcheck="false">
+          <!-- No name: if the script does not load, the browser sends the form itself, and a named key would stand in the address. -->
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false">
           <button type="submit">Connect</button>
         </div>
       </form>

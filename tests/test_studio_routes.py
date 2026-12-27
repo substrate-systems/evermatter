@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from importlib.resources import files
 from pathlib import Path
 
@@ -30,10 +31,10 @@ def test_packaged_manifest_contains_every_source_controlled_asset() -> None:
     studio = files("evermatter").joinpath("studio")
     manifest = json.loads(studio.joinpath("manifest.json").read_text(encoding="utf-8"))
 
-    assert manifest["version"] == 9
+    assert manifest["version"] == 10
     assert set(manifest["assets"]) == {
         "index.html",
-        "styles.v3.css",
+        "styles.v4.css",
         "api.v1.js",
         "state.v2.js",
         "model.v1.js",
@@ -94,6 +95,14 @@ def test_shell_is_inert_and_client_keeps_key_session_scoped(
     assert "Authorization" in api_client
     assert "credentials: \"same-origin\"" in api_client
     assert "https://" not in all_assets and "http://" not in all_assets
+
+
+def test_the_key_field_has_no_name_that_a_form_sent_without_the_script_would_put_in_the_address() -> None:
+    shell = files("evermatter").joinpath("studio", "index.html").read_text(encoding="utf-8")
+    fields = re.findall(r"<input[^>]*type=\"password\"[^>]*>", shell)
+
+    assert len(fields) == 1
+    assert " name=" not in fields[0]
 
 
 def test_adoption_mutations_request_full_terminal_diagnostics(
