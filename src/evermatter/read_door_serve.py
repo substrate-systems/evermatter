@@ -302,8 +302,14 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     # The first record is the page that was asked for. It bears the page's path when the page has no ref.
                     collector.refs = {page["path"]: page["unit"] for page in answer.records[:1]
                                       if page.get("unit", page["path"]) != page["path"]}
+                # A header names its page by title and id alone. The filter decides and receipts a page by its path, which the
+                # worker's reply still has when it is filtered.
+                unnamed = asks is None and not records and "path" not in reply and bool(answer.records)
+                shown_to_filter = {"path": answer.records[0]["path"], **reply} if unnamed else reply
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
-                    result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
+                    result = egress.postfilter(command.name, shown_to_filter, root, request_kwargs=arguments)
+                if unnamed and isinstance(result, dict):
+                    result = {name: value for name, value in result.items() if name != "path"}
             coverage = _coverage(root, reply, arguments) if records else {}
             owners.finish()
             if attempt.shadow or attempt.sampled:
