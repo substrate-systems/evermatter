@@ -294,6 +294,26 @@ def test_owed_lines_that_no_step_took_make_no_refusal(found: dict[str, Any]) -> 
     assert answered
 
 
+def test_the_text_of_a_rules_block_without_a_rule_takes_no_room_of_an_owed_line() -> None:
+    """The only find comes back before the standing lines. A rules block that holds no rule is no find, and its text goes
+    long before any of them."""
+    rows = {"state": "ready", "omitted": 0, "entries": [
+        {"state": "ready", "summary": f"Bills {n}: 7 rows match. " + "Row: paid at the counter. " * 6} for n in range(3)]}
+    rules = {"state": "empty", "about": "Rules in force on the pages that this turn reached, and how to use one. " * 5,
+             "supersession": "checked", "items": [], "overflow_refs": [], "omitted": 0}
+    owed = {"stance": _stance(*(f"{wish} " * 3 for wish in WISHES * 3)),
+            "domain_profiles": _profiles(_entry("Depot", "depot", "Braise slowly."))}
+    packet = _packet(task_context=None, records=rows, standing_rules=rules, **owed)
+    half, held = (len(WISHES) * 3 + 1) // 2, []
+    for size, reply in _cuts(packet, range(500, _size(packet), 20)):
+        wishes, block = len(_stance_of(reply)), reply.get("standing_rules") or {}
+        assert "records" in reply, size
+        assert wishes == len(WISHES) * 3 or "about" not in block, size
+        assert wishes <= half or _entries_of(reply), (size, "the rest of the stance goes before a profile")
+        held.append(wishes)
+    assert 0 in held and any(0 < wishes < half for wishes in held)
+
+
 #: Every part of a reply in the order of design decision 2, without the leads' second reference and the shortest status.
 ORDER = (
     "unnamed", "empty rules' text", "owner_page", "related", "domain_registers", "skills list", "map", "learning",
