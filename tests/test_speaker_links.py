@@ -5,6 +5,7 @@ Everything runs on the real profile store, the real entity writer and the real s
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -136,6 +137,37 @@ def test_a_page_with_a_broken_header_keeps_the_link(vault: Path) -> None:
     # A page without an id that only cites the person does not hold the link.
     page.write_text(f"# Index\n\nSee {linked}.\n", encoding="utf-8")
     assert speaker_links.drop_gone(vault) == ["Alice"]
+
+
+@pytest.mark.parametrize("missing", ["the whole vault", "its content"])
+def test_a_vault_that_is_not_there_keeps_the_link(vault: Path, tmp_path: Path, missing: str) -> None:
+    """Catches a link deleted because the disk that holds the pages was not mounted."""
+    store, _path = _linked(vault)
+    linked = _link(vault, store)
+    pages, away = vault / "Knowledge Base", tmp_path / "away"
+    pages.rename(away)
+    if missing == "its content":
+        pages.mkdir()
+
+    assert speaker_links.drop_gone(vault) == []
+    if missing == "its content":
+        pages.rmdir()
+    away.rename(pages)
+    assert _link(vault, store) == linked and speaker_links.drop_gone(vault) == []
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a folder that this user cannot list")
+def test_a_folder_that_cannot_be_listed_keeps_the_link(vault: Path) -> None:
+    """Catches a link deleted because the census passed over a folder without a word."""
+    store, path = _linked(vault)
+    linked, folder = _link(vault, store), (vault / path).parent
+    mode = folder.stat().st_mode
+    folder.chmod(0)
+    try:
+        assert speaker_links.drop_gone(vault) == []
+    finally:
+        folder.chmod(mode)
+    assert _link(vault, store) == linked
 
 
 @pytest.mark.parametrize("ceiling", [0, 1, 4])

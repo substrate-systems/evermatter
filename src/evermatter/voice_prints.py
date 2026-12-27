@@ -183,10 +183,11 @@ def turn_off(vault_root: Path) -> dict[str, object]:
                     # Rows first, with secure_delete on, so their bytes are overwritten before the files go.
                     for table in ("waiting", "prints", "voices", "consent"):
                         connection.execute(f"DELETE FROM {table}")
-    except sqlite3.OperationalError:
-        raise  # a busy store: the owner runs `off` again
-    except sqlite3.DatabaseError:
-        # A damaged store, or one of a newer release: its files still go, but nothing in it can be counted.
+    except sqlite3.DatabaseError as error:
+        if getattr(error, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise  # another process writes: the owner runs `off` again
+        # A store that is damaged, cannot be opened or is of a newer release: its files still go, but nothing in it
+        # can be counted.
         counts = {"prints": None, "voices": None}
     remaining = []
     directory = store_dir(vault_root)
@@ -521,9 +522,10 @@ def sweep(
     cutoff = (_now(now) - timedelta(days=policy.single_recording_days)).isoformat(timespec="seconds")
     waited = (_now(now) - timedelta(days=WAITING_DAYS)).isoformat(timespec="seconds")
     with closing(connection), connection:
-        connection.execute("DELETE FROM waiting WHERE created_at < ?", (waited,))
         refs = [row[0] for row in connection.execute("SELECT DISTINCT source_ref FROM prints")]
+        # Read the vault before the first delete: that takes the write lock, which `off` and the media child wait for.
         missing = speaker_links.refs_gone(vault_root, refs) if gone is None else frozenset(filter(gone, refs))
+        connection.execute("DELETE FROM waiting WHERE created_at < ?", (waited,))
         removed = [ref for ref in refs if ref in missing]
         prints = 0
         for ref in removed:

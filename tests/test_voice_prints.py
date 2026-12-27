@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -418,6 +419,38 @@ def test_off_removes_a_damaged_store(prints_on: Path, capsys) -> None:
 
     assert cli._voice_prints_main(["off", "--vault", str(prints_on)]) == 0
     assert "without a count" in capsys.readouterr().out and not voice_prints.store_dir(prints_on).exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a file that this user cannot open")
+def test_off_removes_a_store_that_cannot_be_opened(prints_on: Path) -> None:
+    """Catches `off` that takes every failure to open the store for a busy one."""
+    voice_prints.store_path(prints_on).chmod(0)
+
+    assert voice_prints.turn_off(prints_on)["prints"] is None and not voice_prints.store_dir(prints_on).exists()
+
+
+def test_off_leaves_a_busy_store_for_the_next_try(prints_on: Path, monkeypatch) -> None:
+    """Catches `off` that deletes the files under another process and says that it is done."""
+    monkeypatch.setattr(voice_prints, "BUSY_TIMEOUT_MS", 50)
+    with sqlite3.connect(voice_prints.store_path(prints_on)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(sqlite3.OperationalError):
+            voice_prints.turn_off(prints_on)
+    assert voice_prints.store_path(prints_on).exists()
+
+
+def test_a_sweep_reads_the_vault_before_it_locks_the_store(prints_on: Path, policy, monkeypatch) -> None:
+    """Catches `off` and the media child failing on a store that is locked while a large vault is read."""
+    monkeypatch.setattr(voice_prints, "BUSY_TIMEOUT_MS", 50)
+    _heard(prints_on, _recording(prints_on, "monday"), axis=3, seed=1, policy=policy)
+    found = [voice_prints.Candidate(_vector(4, 1), 18.0, TURNS, TURNS[:1]).payload()]
+    old = voice_prints.hand_over(prints_on, found, now=datetime.now(UTC) - timedelta(days=voice_prints.WAITING_DAYS + 1))
+    tokens = []
+
+    voice_prints.sweep(prints_on, policy=policy,
+                       gone=lambda _ref: bool(tokens.append(voice_prints.hand_over(prints_on, found))))
+
+    assert voice_prints.take(prints_on, old) is None and voice_prints.take(prints_on, tokens[0])
 
 
 def test_the_store_refuses_a_newer_schema_instead_of_writing_over_it(prints_on: Path) -> None:

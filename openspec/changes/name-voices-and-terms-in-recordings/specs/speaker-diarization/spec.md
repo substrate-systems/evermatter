@@ -234,7 +234,7 @@ While prints are on, each unclaimed cluster, with named turns below `named_share
 
 ### Requirement: The Voice-Print Store Is Private And Short-Lived
 
-The print store SHALL be a SQLite database in the private state directory with `secure_delete` on, rebuildable so backups leave it out, never in pages or the index. Its removal entry SHALL be `clear` by Source ref, so removing a Source deletes its prints. A sweep at each print write and worker start SHALL delete one-recording voices older than `single_recording_days` and prints whose Source no longer resolves. Diarizing again SHALL replace a recording's prints, keeping voices by turn overlap.
+The print store SHALL be a SQLite database in the private state directory with `secure_delete` on, rebuildable so backups leave it out, never in pages or the index. Its removal entry SHALL be `clear` by Source ref, so removing a Source deletes its prints. A sweep at each print write and worker start SHALL delete one-recording voices older than `single_recording_days` and prints whose recording was removed. Diarizing again SHALL replace a recording's prints, keeping voices by turn overlap.
 
 #### Scenario: The recording of a voice is removed
 
@@ -243,8 +243,18 @@ The print store SHALL be a SQLite database in the private state directory with `
 
 #### Scenario: A recording deleted outside the removal path
 
-- **WHEN** a recording's Source no longer resolves, whatever removed it
+- **WHEN** no page of the vault holds a recording's Source any more, whatever removed it
 - **THEN** the next sweep deletes that recording's prints
+
+#### Scenario: The vault cannot be read whole
+
+- **WHEN** a sweep runs while a folder or page cannot be read, or the disk of the vault is not mounted
+- **THEN** no print and no profile link is deleted
+
+#### Scenario: A recording is read but never published
+
+- **WHEN** a process measured prints and its result was never published
+- **THEN** the prints wait in the print store only, and the first sweep after one day deletes them
 
 #### Scenario: A one-recording voice expires
 
