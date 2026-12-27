@@ -565,6 +565,19 @@ def retain_block_names(before: str, after: str) -> str:
     return after
 
 
+def heading_line(line: str, spaces: str | None = None) -> tuple[int, str] | None:
+    """The depth and title of a line that starts with one to six number signs and a space, without its closing signs.
+
+    `spaces` holds the characters that count as spaces; every whitespace character does without it. The title is cut
+    here and not by a pattern: a pattern that looks for the closing signs tries each space inside the title again.
+    """
+    rest = line.lstrip("#")
+    title = rest.lstrip(spaces)
+    if title == rest or not 1 <= len(line) - len(rest) <= 6:
+        return None
+    return len(line) - len(rest), title.rstrip(spaces).rstrip("#").rstrip(spaces)
+
+
 def block_headings(text: str) -> tuple[tuple[int, int, str], ...]:
     """The offset, depth and inline text of each top-level CommonMark heading."""
     offsets, _ = line_bounds(text)
