@@ -1,21 +1,24 @@
 ## 1. Index
 
-- [ ] 1.1 Add the key rule with a shared table of cases (case, apostrophes, leading stopwords, unspaced text, digits, eight words).
-- [ ] 1.2 Add the `names` table to the row word index, written by the same pass from the same read, with word entries only while the word switch is on.
-- [ ] 1.3 Start the pass for the names setting, and test an upgrade, a downgrade, a changed manifest and a renamed, deleted and restored row.
+- [ ] 1.1 Add the key rule with a shared table of cases: case, accents, apostrophes, marks, leading stopwords, unspaced text, digits, long titles.
+- [ ] 1.2 Add the index file with its own state, the count for each value, and a seek by row. Keep it current with a pass that only the lease holder runs.
+- [ ] 1.3 Test an upgrade, a downgrade, a changed manifest, the switch off and on again with changes between, a value that a sixth row takes, and a renamed, deleted and restored row.
 
 ## 2. Answers
 
-- [ ] 2.1 Serve rows found by name in `records` ahead of other rows, with the bounds, the check of the current value and the limits of the spec.
-- [ ] 2.2 Keep the collection's title and its call in a reply without room for the rows.
-- [ ] 2.3 Answer `query_records` titles from the index for collections without a declared index, and never word a partial check as an absence.
-- [ ] 2.4 Let the Rust engine form the same keys and hand a recall with a hit to Python. Test one turn with and one without a hit through both engines.
-- [ ] 2.5 Test that a restricted caller's reply does not change.
+- [ ] 2.1 Serve rows found by name in `records`, with the order, the bounds, the check of the current value and the limits of the spec.
+- [ ] 2.2 Keep the collection's title and its call in a reply without room for the rows, and name the call as the next step.
+- [ ] 2.3 Answer the unrestricted owner's titles from the index, with order, continuation and recheck, and never word a partial check as an absence.
+- [ ] 2.4 Let the Rust engine form the same keys and hand over as design 6 says, also all title lookups of the unrestricted owner. Test each case through both engines.
+- [ ] 2.5 Test that a restricted caller's replies do not change.
 
-## 3. Proof and delivery
+## 3. Proof
 
-- [ ] 3.1 Repeat the count on ordinary messages with the finished code. At most 5 of 120 may get a row by name.
-- [ ] 3.2 Ask for stored rows by name in a client that has only the public tools, blind, before and after the change.
-- [ ] 3.3 Compare the time of a recall with and without the lookup on a large store.
-- [ ] 3.4 Remove the open change `fold-record-title-lookup`, whose remaining tasks this change replaces.
-- [ ] 3.5 Add the user note, synchronise the requirements and archive the change.
+- [ ] 3.1 Count the 120 ordinary messages of the word lookup with the finished code. At most 2 may get a row by name.
+- [ ] 3.2 Count stored names in plain questions without a model: at least 85 of 100 strong names bring their row, and every title lookup of 100 stored titles returns it. Then ask 12 such questions, blind, in a client that has only the public tools, before and after the change. At least 11 must get the row after it.
+- [ ] 3.3 Count the hand-overs of the Rust engine and time them over MCP and REST. Measure the first pass, one save and the file size at 200,000 rows. A save may not become slower.
+
+## 4. Delivery
+
+- [ ] 4.1 Add the user note, synchronise the requirements and archive the change.
+- [ ] 4.2 Remove the open change `fold-record-title-lookup` and the unused code of its first release, after a check that no stored plan names a fold key.

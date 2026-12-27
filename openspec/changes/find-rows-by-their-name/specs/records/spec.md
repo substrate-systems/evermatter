@@ -2,7 +2,7 @@
 
 ### Requirement: Exact-title lookup returns matching Records rows
 
-`query_records` SHALL accept a title, with optional collection, limit and continuation. It SHALL use a declared title index, or, for the unrestricted owner, the derived index of row names. The latter SHALL ignore letter case, spacing and apostrophes. A match SHALL carry its title, fully released scalar identifying details, and released collection and row provenance. Distinct matching rows SHALL remain distinct.
+`query_records` SHALL accept a title, with optional collection, limit and continuation. It SHALL use a declared title index, or, for the unrestricted owner, the derived index of row names. The latter SHALL ignore letter case, spacing, accents and apostrophes. A match SHALL carry its title, fully released scalar identifying details, and released collection and row provenance. Distinct matching rows SHALL remain distinct.
 
 #### Scenario: Two collections hold the same title
 
@@ -11,8 +11,23 @@
 
 #### Scenario: The collection declares no title lookup
 
-- **WHEN** the unrestricted owner looks up "the lanterns hour", and a collection without a title declaration stores "The Lantern's Hour" in a required text field
+- **WHEN** the unrestricted owner looks up "the lanterns hour", and a collection without a title declaration stores "The Lantern's Hour" in a text field
 - **THEN** the reply returns that row with its title as stored
+
+#### Scenario: A declared title in another letter case
+
+- **WHEN** the unrestricted owner looks up a title in lower case, and a collection with a title declaration stores it with capitals
+- **THEN** the reply returns that row
+
+#### Scenario: A long title or a title of digits
+
+- **WHEN** the unrestricted owner looks up "1984", or a stored title of twelve words
+- **THEN** the reply returns the row that holds it
+
+#### Scenario: Many rows hold the value
+
+- **WHEN** more than five rows hold the value in a field that is neither key nor declared title
+- **THEN** the reply names the collection, the field and the count, and the filter that lists the rows
 
 #### Scenario: The caller lists or queries Records without an exact title
 

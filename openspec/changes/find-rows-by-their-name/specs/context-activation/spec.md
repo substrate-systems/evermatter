@@ -2,11 +2,11 @@
 
 ### Requirement: Recall finds a Records row by its whole name
 
-For the unrestricted owner, recall SHALL serve the current rows whose whole name stands in the turn or the caller's focus, whatever else the turn reached. A name is the value of a field that the schema makes part of the key, a title or a required text field. Its words SHALL stand together and in order, apart from letter case, apostrophes and leading stopwords, and at least one SHALL be uncommon in the vault.
+For the unrestricted owner, recall SHALL serve the current rows whose whole name stands in the turn or the caller's focus, whatever else the turn reached. A name is a short text value that is part of the key or the declared title, or that at most five rows of the collection hold. Its words SHALL stand together and in order, apart from letter case, accents, apostrophes and leading stopwords. It SHALL have three words that are no stopwords, or two of which one is uncommon in the vault.
 
 #### Scenario: A row is named in a question about it
 
-- **WHEN** a collection keyed by a code holds a row with the required title "The Lantern's Hour", and the turn asks "what did I think of the lanterns hour?"
+- **WHEN** a collection keyed by a code holds a row with the title "The Lantern's Hour", and the turn asks "what did I think of the lanterns hour?"
 - **THEN** the `records` block serves that row, although the turn does not name the collection and its manifest declares no title lookup
 
 #### Scenario: The words stand apart
@@ -14,19 +14,24 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 - **WHEN** the turn is "the hour was late and the lantern's glass broke"
 - **THEN** the name brings no row
 
-#### Scenario: A name of common words
+#### Scenario: A value that many rows share
 
-- **WHEN** a row is named "why not now" and the turn holds these words
-- **THEN** the name brings no row
+- **WHEN** forty rows hold the same city, and the turn names that city
+- **THEN** the city brings none of them as a row found by name
+
+#### Scenario: A mark inside the name
+
+- **WHEN** a row is named "Dr. Quill's Clinic" and the turn is "when was I last at dr quills clinic"
+- **THEN** recall serves the row
 
 #### Scenario: A row was renamed after the index read it
 
 - **WHEN** the current value of the row no longer holds the name
 - **THEN** recall does not serve the row for it
 
-### Requirement: A name of one word counts only as it is written
+### Requirement: A weak name counts only as it is written
 
-A name of one word SHALL find its row only when the turn writes it as the row does, with a capital first letter, and not as the first word of a sentence.
+A name of one word, or one of common words only, SHALL find its row only when the turn writes it exactly as the row does, with a capital letter, and not at the start of a sentence.
 
 #### Scenario: A title that is also a verb
 
@@ -38,9 +43,14 @@ A name of one word SHALL find its row only when the turn writes it as the row do
 - **WHEN** the turn is "have we watched Quillmere?" and a row has that title
 - **THEN** recall serves the row
 
+#### Scenario: A title of common words
+
+- **WHEN** a row is titled "Two Weeks" and the turn says "back in two weeks"
+- **THEN** the name brings no row
+
 ### Requirement: A row found by name comes first and stays bounded
 
-A row found by its name SHALL come before rows that recall serves for being new. Recall SHALL serve at most five rows for one name and at most three collections found by name, and SHALL give the count and the `query_records` call for the rest. When a reply has no room for the rows, it SHALL keep the collection's title and that call before any lead that shares only words with the turn.
+A row found by its name SHALL come before rows that recall serves only for being new, and after those of a collection that the turn named. Recall SHALL serve at most five rows for one name and at most three collections found by name, and SHALL give the count and the `query_records` call for the rest. When a reply has no room for the rows, it SHALL keep the collection's title and that call before any lead that shares only words with the turn, and name the call as the next step.
 
 #### Scenario: Many rows share a name
 
@@ -64,6 +74,11 @@ When the lookup of names was cut by time, was left out, or its index does not co
 ### Requirement: The setting for row names is on by default
 
 `EVERMATTER_RECALL_ROW_NAMES` SHALL be on unless it is set to `off`. With `off`, recall and title lookup SHALL answer as they do without this capability. An engine that cannot serve a row found by name SHALL hand that recall to one that can.
+
+#### Scenario: The setting was off for a while
+
+- **WHEN** rows changed while the setting was `off`, and it is switched on again
+- **THEN** a collection counts as checked only after a pass has read its changes
 
 #### Scenario: The engine finds a name
 
