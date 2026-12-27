@@ -244,11 +244,14 @@ def maintain(conn, manifest, txn_id: int) -> None:
     rewritten: a write replaces them, a retraction removes them and a re-admission rebuilds them. A warming
     index takes only the rows its build has passed. Reads take the raw connection of the accounted `conn`.
     """
-    indexes = _reconciled(conn, manifest)
-    if not indexes:
-        return
     touched = [row_id for (row_id,) in conn.execute(
         "SELECT DISTINCT row_id FROM audit_effects WHERE txn_id=? AND row_id IS NOT NULL", (txn_id,))]
+    maintain_rows(conn, manifest, touched)
+
+
+def maintain_rows(conn, manifest, touched: list[int]) -> None:
+    """Bring these rows' spans up to their current immutable history."""
+    indexes = _reconciled(conn, manifest)
     kept = {(field_key, row_id) for field_key, _, _, built_through, is_ready in indexes
             for row_id in touched if is_ready or row_id <= built_through}
     if not kept:

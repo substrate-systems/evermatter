@@ -37,7 +37,7 @@ from evermatter import corpus_aware as corpus_aware_module
 from evermatter import embeddings as embeddings_module
 from evermatter import epistemic_graph as epistemic_graph_module
 from evermatter import find as find_module
-from evermatter import recall_policy
+from evermatter import public_tools, recall_policy, writer_lease
 from evermatter import review_state as review_state_module
 from evermatter.audit import AuditFinding
 from evermatter.find import Hit
@@ -798,7 +798,8 @@ def test_a_stanced_reason_is_visible_on_a_partially_stanced_item(
     assert all("pair_ref" in r for r in item.reasons)
 
 
-def test_an_orphaned_stance_is_clearable_by_its_pair_ref(vault: Path) -> None:
+@pytest.mark.parametrize("public", [False, True])
+def test_an_orphaned_stance_is_clearable_by_its_pair_ref(vault: Path, public: bool) -> None:
     """A stance whose pair left every queue item is still reachable.
 
     It is on no item's reasons, so the item-walking clear cannot see it, while it
@@ -825,7 +826,13 @@ def test_an_orphaned_stance_is_clearable_by_its_pair_ref(vault: Path) -> None:
     _build_graph(vault)
     assert _open_paths(vault) == []
 
-    cleared = commands_module.op_triage_memory(vault, ref=pair_ref, action="reopen")
+    if public:
+        # `decide_review_item` has one field for an id and a ref, and binds it before the save.
+        name, arguments = public_tools._decide_review_item({"review_item": pair_ref, "decision": "reopen"}, None)
+        command = next(command for command in commands_module.PRODUCT_COMMANDS if command.name == name)
+        cleared = writer_lease.invoke_command(command, vault, **arguments)
+    else:
+        cleared = commands_module.op_triage_memory(vault, ref=pair_ref, action="reopen")
     assert cleared["state"] == "open"
     assert cleared["cleared"] == "competing"
     assert review_state_module.ReviewStateStore(vault).load()["records"] == {}

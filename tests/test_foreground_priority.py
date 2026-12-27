@@ -925,6 +925,30 @@ def test_a_parked_pass_ends_when_its_scope_stops_without_waiting_out_the_cap() -
     assert elapsed < foreground_priority.MAX_YIELD_SECONDS / 2, elapsed
 
 
+def test_a_pass_parked_behind_the_request_that_needs_its_slot_gives_way_at_once() -> None:
+    """The request that asks for the slot is in flight, and the pass parks for it: both would wait out the cap."""
+    awaited = foreground_priority.StopEvent()
+    parked = threading.Event()
+    outcome: list[str] = []
+
+    def giving_way() -> None:
+        try:
+            with foreground_priority.bulk(), foreground_priority.giving_way(awaited):
+                parked.set()
+                foreground_priority.yield_to_foreground(max_wait=30.0)
+            outcome.append("finished")
+        except foreground_priority.GaveWay:
+            outcome.append("gave way")
+
+    with foreground_priority.foreground():
+        worker = threading.Thread(target=giving_way, name="parked-pass", daemon=True)
+        worker.start()
+        assert parked.wait(5)
+        awaited.set()
+        worker.join(foreground_priority.MAX_YIELD_SECONDS / 2)
+        assert outcome == ["gave way"]
+
+
 def test_recorded_waits_separate_a_pass_waiting_from_a_pass_working() -> None:
     """A span around a background pass counts its pauses for requests as work. The field says
     how much of the span was waiting, and is absent from a span that did not wait."""

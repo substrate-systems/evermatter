@@ -88,7 +88,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, is_dataclass
@@ -118,6 +118,7 @@ from .planning_values import PlanningValues
 
 if TYPE_CHECKING:
     from .structured_collections import CollectionManifest
+    from .vault_store.foreign_commits import SavedRow
 
 log = logging.getLogger(__name__)
 
@@ -346,10 +347,10 @@ def _queued(delta: Callable[..., Any]) -> Callable[..., Any]:
     """
 
     @functools.wraps(delta)
-    def offer(vault_root: Path, *args: Any, **kwargs: Any) -> Any:
+    def offer(vault_root: Path, *args: Any, points: Any = None, **kwargs: Any) -> Any:
         from . import due_state_queue
 
-        if due_state_queue.offer(vault_root, functools.partial(delta, vault_root, *args, **kwargs)):
+        if due_state_queue.offer(vault_root, functools.partial(delta, vault_root, *args, **kwargs), points=points):
             return None
         return delta(vault_root, *args, **kwargs)
 
@@ -1557,7 +1558,8 @@ def _apply_manifest_row(vault_root: Path, path: str, row: dict[str, Any], *, ret
 
 @canonical_read
 def _recompute_claims(
-    vault_root: Path, *, authorize_path: Any = None
+    vault_root: Path, *, authorize_path: Any = None,
+    candidate: Callable[[CollectionManifest], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Rebuild a claims census, filtering supports before an audience-scoped read."""
     from . import record_formats
@@ -1571,6 +1573,7 @@ def _recompute_claims(
     for manifest in discovered:
         if (
             manifest.semantic_profile != "records"
+            or (candidate is not None and not candidate(manifest))
             or (authorize_path is not None and not authorize_path(manifest.path))
             # A collection in the store has no source file to release, bound or not.
             or (selected_writer(vault_root, manifest) is None and authorize_path is not None
@@ -1719,6 +1722,7 @@ def routing_targets(
     require_visible_claims: bool = False,
     manifests: Mapping[str, Any] | None = None,
     page_facets: Mapping[str, Iterable[object]] | None = None,
+    counted: bool = True,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
@@ -1732,16 +1736,27 @@ def routing_targets(
     `manifests` are manifests by path that this caller's read already released; the others load here.
     `page_facets` keeps only the collections that `route_page` can name for a page with these facets.
     Deciding and normalising the items of every other collection made a save's cost grow with the vault.
+    Without `counted`, only the collections that declare their pages are named, and no item is read: each claims
+    the words that its manifest lists, for a caller that counts what the rows repeat itself.
     """
     from . import collection_claims, write_advice
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
     root = Path(vault_root)
+    observed = collection_claims.normalize_match(page_facets) if page_facets is not None else None
+
+    def candidate(manifest: CollectionManifest) -> bool:
+        return observed is None or bool(collection_claims.held_predicates(
+            collection_claims.normalize_match(manifest.claim_match), observed
+        ))
+
     bound = bound_writer(root) is not None
     state = None if bound and not projected else payload or _load_shared(root)
     if bound and not isinstance((state or {}).get("claims"), Mapping):
-        state = {"claims": _recompute_claims(root)}
+        # Test each current declaration before loading its rows. Even a collection absent
+        # from the projection can compete with the winner of a previous comparison.
+        state = {"claims": _recompute_claims(root, candidate=candidate)}
     rows = (state or {}).get("claims")
     if not isinstance(rows, Mapping):
         return []
@@ -1767,18 +1782,16 @@ def routing_targets(
             if require_visible_claims and keep(manifest_path) and (root / manifest_path).exists():
                 raise
             continue
-    if page_facets is not None:
-        observed = collection_claims.normalize_match(page_facets)
-        manifests = {
-            path: manifest for path, manifest in manifests.items()
-            if collection_claims.held_predicates(collection_claims.normalize_match(manifest.claim_match), observed)
-        }
+    if observed is not None:
+        manifests = {path: manifest for path, manifest in manifests.items() if candidate(manifest)}
+    if not counted:
+        manifests = {path: manifest for path, manifest in manifests.items() if manifest.claim_match}
     # Naming the pages lets the store decide every store-owned one in one request, not one per page.
     # Only a page under a collection placement can be store-owned, and routing each other page costs time.
     named: list[str] = []
     if not ownership.file_only(root):
         for manifest_path, manifest in manifests.items():
-            items = rows[manifest_path].get("items")
+            items = rows[manifest_path].get("items") if counted else None
             item_paths = [
                 item["path"] for item in (items if isinstance(items, list) else ())
                 if isinstance(item, Mapping) and type(item.get("path")) is str
@@ -1788,11 +1801,12 @@ def routing_targets(
                 if ownership.relevant(path)
             )
     with published_admission.deciding(named):
-        return _routing_targets(root, rows, manifests, keep, checkpoint)
+        return _routing_targets(root, rows, manifests, keep, checkpoint, counted=counted)
 
 
 def _routing_targets(
-    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any, checkpoint: Callable[[], None]
+    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any, checkpoint: Callable[[], None],
+    *, counted: bool,
 ) -> list[Any]:
     from . import collection_claims, record_governance
 
@@ -1812,8 +1826,11 @@ def _routing_targets(
         stored_items = row.get("items")
         if not isinstance(stored_items, list):
             continue
-        items = [item for item in stored_items if isinstance(item, Mapping) and type(item.get("path")) is str]
-        if writer is not None:
+        items = [
+            item for item in (stored_items if counted else ())
+            if isinstance(item, Mapping) and type(item.get("path")) is str
+        ]
+        if writer is not None and counted:
             # Decided once per kind of row: a save routes over every item of every collection, and one
             # decision per item made each save's reply cost grow with the vault's rows.
             allowed = writer.released_item_keys(
@@ -1826,7 +1843,7 @@ def _routing_targets(
         visible = [dict(item) for item in items]
         claims = record_governance.effective_claims(
             manifest,
-            _observed_claim_counts(manifest, visible) if row.get("complete") is True else None,
+            _observed_claim_counts(manifest, visible) if counted and row.get("complete") is True else None,
         )
         if not record_governance.is_routing_target(manifest, claims):
             continue
@@ -1907,9 +1924,33 @@ def _store_claim_items(root: Path, writer: Any, manifest_path: str) -> list[dict
     return _claim_projection_row(manifest, snapshot)["items"]
 
 
+def _observation_facets(entries: Mapping[str, list[dict[str, Any]]]) -> dict[str, set[str]] | None:
+    """Keep every target that could hold even one predicate of any page in this comparison.
+
+    Each page still ranks those targets on its own facets. A legacy or malformed shape
+    that cannot be combined leaves the full set of targets in play.
+    """
+    combined: dict[str, set[str]] = {}
+    for group in entries.values():
+        for entry in group:
+            component = entry["component"]
+            # A backfill names its collection directly, so it never needs a page route.
+            if component.get("kind") == BACKFILL_KIND:
+                continue
+            facets = component.get("facets") or {}
+            if not isinstance(facets, Mapping):
+                return None
+            for key, values in facets.items():
+                if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+                    return None
+                combined.setdefault(key, set()).update(values)
+    return combined
+
+
 def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any, *,
     manifests: Mapping[str, Any] | None = None,
+    observations: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> Callable[[], Any]:
     """Reuse routing only within one projection read and its audience.
 
@@ -1927,7 +1968,10 @@ def _routing_snapshot(
             # Reloading the whole projection for every finding multiplies
             # carrier latency by the number of collection candidates.
             corpus = collection_claims.RoutingCorpus.of(
-                routing_targets(vault_root, payload=payload, authorize_path=keep, manifests=manifests)
+                routing_targets(
+                    vault_root, payload=payload, authorize_path=keep, manifests=manifests,
+                    page_facets=_observation_facets(observations) if observations is not None else None,
+                )
             )
         return corpus
 
@@ -1981,8 +2025,8 @@ def _collection_observation_coverages(
     keep = _decided_once(authorize_path)
     # Routing stays canonical, not projected: an inspection must not count an observation as unreflected after
     # an update removed its support and before the projection catches up. It reuses the caller's manifests.
-    routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests)
     entries = _observation_entries_by_collection(payload, frozenset(paths))
+    routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests, observations=entries)
     page_exists = _page_exists_memo(Path(vault_root))
     coverages: dict[str, dict[str, Any]] = {}
     for path in paths:
@@ -2348,6 +2392,21 @@ def _in_background(root: Path, job: str, work: Callable[[], None]) -> None:
         log.warning("could not start %s for %s", job, root, exc_info=True)
 
 
+def refresh_after_ownership_question(vault_root: Path, path: str) -> None:
+    """The asked ledger can move after a page delta. Refresh just that page, from its current text."""
+    from . import find
+
+    if not _projection_exists(vault_root):
+        return
+
+    def refresh() -> None:
+        page = find._CACHE.get(vault_root / path, vault_root)
+        if page is not None:
+            apply_ownership_delta(vault_root, [page])
+
+    _merge(vault_root, refresh, points=None)
+
+
 def apply_ownership_delta(
     vault_root: Path, pages: list[Any], *, today: dt.date | None = None
 ) -> None:
@@ -2594,19 +2653,37 @@ def apply_write_delta(
     )
 
 
-def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite]) -> None:
+def refresh_after_writes(
+    vault_root: Path, writes: Iterable[PageWrite], *, points: Any = None, governed: Sequence[str] | None = None
+) -> None:
     """Apply the projection delta of writes that have committed, best effort.
+
+    ``points`` is the store's point pair (`due_state_queue.points_at`) at the snapshot that named the
+    writes, for a caller that follows another process's commits and so has no writer to read it from.
+    ``governed`` is as in `apply_write_deltas`.
 
     A fault here costs the projection a refresh that the next reconcile performs,
     never the write that already committed.
     """
     writes = list(writes)
-    if not writes:
+    if not writes and not governed:
         return
     try:
-        apply_write_deltas(vault_root, writes)
+        apply_write_deltas(vault_root, writes, governed=governed, points=points)
     except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
+
+
+def refresh_after_rows(vault_root: Path, rows: Iterable[SavedRow], *, points: Any) -> None:
+    """Apply the projection delta of each row that the save core committed, best effort as for a page's write.
+
+    ``points`` is as in `refresh_after_writes`.
+    """
+    for row in rows:
+        try:
+            apply_saved_row(vault_root, *row, points=points)
+        except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
+            log.debug("due-state delta failed for a saved row", exc_info=True)
 
 
 class _ResolverUnavailable(Exception):
@@ -2810,6 +2887,7 @@ def apply_write_deltas(
     writes: Iterable[PageWrite],
     *,
     today: dt.date | None = None,
+    governed: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """Recompute the entries of a batch of written pages with one load and one save.
 
@@ -2817,6 +2895,11 @@ def apply_write_deltas(
     reason: a missing projection is recovered by a read surface. One batch shares one
     wikilink snapshot, one review-ref lookup and one save of the projection, so a
     bulk import pays for the projection once per batch rather than once per page.
+
+    ``governed`` names the page of each governed write, for a caller whose pages are not one
+    write each: a followed commit also names the log that its save wrote. Such a companion page
+    is refreshed, but it is no write, and it leaves the artifact roles alone: each delta there has
+    a time limit, and one that misses it withdraws the roles of every page until a reconcile.
 
     The page-local half always runs here and the returned projection carries it. The
     Source half, which resolves the pages' `sources:` claims, needs the wikilink
@@ -2900,6 +2983,8 @@ def apply_write_deltas(
             if enabled:
                 trial_basis = note_types.Basis(vault_root, owner_local=True)
                 for rel, page in page_of.items():
+                    if governed is not None and rel not in governed:
+                        continue
                     try:
                         artifact_role_state.apply_delta(vault_root, rel, page, families=enabled)
                         if page is not None and trial_basis.selects(
@@ -2944,7 +3029,9 @@ def apply_write_deltas(
             # "more automatic" claim is measured against, and it has to be
             # persisted because the emission governor above it is per-process
             # memory no projector can read.
-            "emission": _bump_ledger(vault_root, current, writes=len(writes)),
+            "emission": _bump_ledger(
+                vault_root, current, writes=len(writes if governed is None else governed)
+            ),
             # Carried, not rebuilt. A page write learns nothing about bindings
             # and must not drop the index the structured deltas depend on --
             # losing it here would silently send every later plan write back to
@@ -3929,6 +4016,37 @@ def apply_plan_write_delta(
         _prune_missing_joined(Path(vault_root), pages, today, affected_paths)
         categories[_OUTCOME_FAMILY] = pages
         return _persist_delta(Path(vault_root), current, categories, today)
+
+
+@_queued
+@_owner_local
+@canonical_read
+def apply_saved_row(
+    vault_root: Path, collection: str, transition: str, manifest_written: bool,
+) -> dict[str, Any] | None:
+    """Fold the row that the save core committed as ``transition`` into ``collection``, its manifest's path.
+
+    The core hands over no values, so what the row held before and holds now is read from its versions.
+    """
+    from . import due_state_queue, structured_collections
+    from .collection_store import typed_storage
+
+    if not _projection_exists(vault_root):
+        return None
+    conn = bound_writer(vault_root).connection
+    text, key, row, *versions = conn.execute(
+        "SELECT m.manifest_text, e.item_key, e.row_id, e.version_before, e.version_after FROM audit_effects e "
+        "JOIN txns t ON t.txn_id = e.txn_id "
+        "JOIN collection_manifests m ON m.collection_id = t.collection_id "
+        "AND m.manifest_version = t.manifest_version_after WHERE t.transition_id = ?", (transition,)).fetchone()
+    # Another commit can revise the manifest before the drainer gets to this row.
+    manifest = structured_collections.parse_manifest_bytes(vault_root, collection, text.encode("utf-8"))
+    previous, values = (version and typed_storage.version_values(conn, row, version)[0] for version in versions)
+    if manifest_written and not due_state_queue.read_past(vault_root):
+        # A revise carries earlier claims across the new schema hash before the row delta applies.
+        apply_manifest_write_delta(vault_root, manifest)
+    delta = apply_plan_write_delta if manifest.semantic_profile == "planning" else apply_record_write_delta
+    return delta(vault_root, manifest, path=collection, key=key, values=values, previous=previous)
 
 
 @dataclass(frozen=True)
@@ -5615,11 +5733,95 @@ def stored_identity(vault_root: Path, review_id: str) -> tuple[str, str, str] | 
     """``(fingerprint, category, path)`` of one stored entry, or None. No audit.
 
     Read from the per-projection-file index the carrier already keeps, so a
-    review of one delivered ref costs a dictionary lookup once it is warm.
+    review of one delivered ref costs a dictionary lookup once it is warm. An entry can be older than
+    its page: the caller checks it on that page.
     """
-    return _fingerprints_for(vault_root).get(
-        context_refs.stored(review_state_module.review_ref(review_id))
-    )
+    ref = context_refs.stored(review_state_module.review_ref(review_id))
+    stored = _fingerprints_for(vault_root).get(ref)
+    checked = _CHECKED.get(str(vault_root), {})
+    if stored is not None and stored[2] not in checked:
+        return stored
+    return next((page.entries[ref] for page in checked.values() if ref in page.entries), stored)
+
+
+@dataclass(frozen=True)
+class _CheckedPage:
+    """What the checks of one page yielded at one version of it, in the shape of `_fingerprints_by_ref`."""
+
+    version: tuple[str | None, dt.date]
+    entries: dict[str, tuple[str, str, str]]
+
+
+#: How many pages committed after the index's covered point one look-up checks itself. An allowance:
+#: each costs its page-level checks.
+_NEWER_PAGES_CAP = 32
+#: The checked pages of the last look-up per vault. Each result names an entry to check again on its
+#: page, and proves none.
+_CHECKED: dict[str, dict[str, _CheckedPage]] = {}
+
+
+def check_newer_pages(vault_root: Path) -> bool:
+    """Check the pages committed after the point that the index covers, for `stored_by_head`.
+
+    Where a projection queue serves the vault, a page's entries reach the index some time after its
+    commit. The check of a page can take a tenth of a second, so this runs on the request thread, and
+    only a page with another version is checked again. False where the entries can still miss a page:
+    the index covers no point, or too many pages changed since.
+    """
+    from . import due_state_queue, request_budget
+    from .vault_store import mode as store_mode
+    from .vault_store import read
+
+    root = Path(vault_root)
+    held = due_state_queue.published_points(root)
+    if held is None or not store_mode.store_mode_active(root):
+        return True
+    covered, queued = held
+    if covered is None:
+        due_state_queue.request_rebuild(root)
+        return False
+    with read.snapshot(root) as view:
+        now = due_state_queue.points_at(view.connection)
+        changed = view.pages_changed_since(covered.audit) if now.store == covered.store else None
+        if changed is None or len(changed[1]) > _NEWER_PAGES_CAP:
+            if not queued:
+                # No queued update will move the point, so only a rebuild lets a later call succeed.
+                due_state_queue.refresh(root)
+            return False
+        versions = view.page_hashes(changed[1])
+    moment = dt.datetime.now(dt.UTC)
+    known = _CHECKED.get(str(root), {})
+    checked = {page: known[page] for page in changed[1] if page in known}
+    try:
+        for page in sorted(changed[1]):
+            version = (versions.get(page), moment.date())
+            hit = known.get(page)
+            if hit is None or hit.version != version:
+                request_budget.checkpoint()
+                hit = _CheckedPage(version, _entries_of_page(root, page, today=moment.date(), now=moment))
+            checked[page] = hit
+    finally:
+        # A budget that ends here keeps what is done, so a retry gets further.
+        with _FINGERPRINTS_LOCK:
+            _CHECKED.pop(str(root), None)
+            while len(_CHECKED) >= _FINGERPRINTS_CAP:
+                _CHECKED.pop(next(iter(_CHECKED)))
+            _CHECKED[str(root)] = checked
+    return True
+
+
+@_owner_local
+def _entries_of_page(
+    vault_root: Path, page: str, *, today: dt.date, now: dt.datetime
+) -> dict[str, tuple[str, str, str]]:
+    """What the page's own checks yield now."""
+    found: dict[str, dict[str, dict[str, list[dict[str, Any]]]]] = {}
+    for category in _page_rechecks():
+        for finding in recheck_page(vault_root, category, page, today=today, now=now) or ():
+            entry = entry_for(vault_root, finding)
+            if entry is not None:
+                found.setdefault(category, {}).setdefault(page, {"open": []})["open"].append(entry)
+    return _fingerprints_by_ref({"categories": found})
 
 
 #: `short-id head -> refs` per vault, valid for the one `_fingerprints_for` index it was built from.
@@ -5631,7 +5833,8 @@ def stored_by_head(vault_root: Path, head: str) -> list[tuple[str, str]]:
 
     A short id cannot be decoded, so a decision that names one needs this index to find the entry
     without rebuilding a review queue. Two refs share a head only by hash collision; the caller
-    picks the one whose whole id matches.
+    picks the one whose whole id matches. The entries of the pages that `check_newer_pages` checked
+    come first. An entry can be older than its page, so the caller checks it there.
     """
     fingerprints = _fingerprints_for(vault_root)
     key = str(vault_root)
@@ -5647,7 +5850,11 @@ def stored_by_head(vault_root: Path, head: str) -> list[tuple[str, str]]:
             _HEADS[key] = (fingerprints, heads)
     else:
         heads = hit[1]
-    return [(ref, fingerprints[ref][0]) for ref in heads.get(head, ())]
+    newer = [
+        (ref, entry[0]) for page in _CHECKED.get(key, {}).values() for ref, entry in page.entries.items()
+        if page_ids.part_head(ref) == head
+    ]
+    return list(dict.fromkeys([*newer, *((ref, fingerprints[ref][0]) for ref in heads.get(head, ()))]))
 
 
 def _page_local_supersession(vault_root: Path, pages: list[Any], **_dates: Any) -> list[Any]:
