@@ -297,6 +297,14 @@ def test_replace_refuses_instead_of_half_marking_an_unextendable_superseded_by(
     assert _markdown_snapshot(vault) == before
 
 
+def test_a_field_that_a_page_holds_twice_is_named_by_its_line() -> None:
+    with pytest.raises(replace_module.ReplaceError) as refused:
+        replace_module._set_line("title: A\nstatus: active\nstatus: draft", "status", "superseded", "Notes/A.md")
+
+    assert "duplicate key at line 4" in refused.value.reason and "Notes/A.md" in refused.value.reason
+    assert "shares a value" not in refused.value.reason
+
+
 def test_replace_bumps_old_updated_date(vault: Path) -> None:
     old_rel = _make_insight(vault, "Bumped Insight")
     later = dt.date(2026, 6, 1)
