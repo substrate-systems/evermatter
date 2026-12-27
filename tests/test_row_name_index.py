@@ -102,6 +102,31 @@ def test_a_change_during_a_pass_leaves_no_state_with_other_names(world, monkeypa
         assert read.behind == {books}, "the index vouches for a state whose name it does not hold"
 
 
+def test_a_collection_that_changes_in_every_round_stays_behind_and_holds_up_no_other(world, monkeypatch):
+    moving, still = sorted((declare(world, "books"), declare(world, "gear")))
+    for collection in (moving, still):
+        fill(world, collection, [{"title": "Volume", "code": 1, "note": "Lantern"}])
+    only, batches, rests = key_of(world, "Volume", moving), record_word_index._batches, []
+
+    def importing(reader, collection, changed):
+        read = list(batches(reader, collection, changed))
+        if collection == moving:
+            change(world, moving, only, note=f"Quill {len(world.reads)}")
+        return read
+
+    with monkeypatch.context() as patch:
+        patch.setattr(record_word_index, "_batches", importing)
+        patch.setattr(index, "request_pass", lambda _root, rest: rests.append(rest))
+        assert not index.run_pass(world.root)
+    assert [collection for collection, _ in world.reads] == [moving] * record_word_index.ROUNDS + [still]
+    assert len(rests) == 1 and rests[0] > 0, "the pass asks for the next one, after a rest"
+    with index.snapshot(world.root, world.store.connection) as read:
+        assert read.current == {still} and read.behind == {moving}
+    assert index.run_pass(world.root)
+    with index.snapshot(world.root, world.store.connection) as read:
+        assert read.current == {moving, still}
+
+
 def test_a_restored_store_and_a_collection_that_fits_again(world, monkeypatch, tmp_path):
     books = declare(world, "books")
     fill(world, books, [{"title": "Lantern", "code": 1}])

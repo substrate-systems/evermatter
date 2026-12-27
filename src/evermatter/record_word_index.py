@@ -42,6 +42,10 @@ TOO_MANY_ROWS, NO_FIELD, DERIVED = "too_many_rows", "no_field", "derived"
 JOIN_SECONDS = 2.0
 #: Rows read from the store at a time, each batch in a read of its own.
 BATCH_ROWS = 500
+#: How often one pass reads a collection that keeps changing. The second read takes in what was saved during the first,
+#: and the third what was saved during the second, which is short after a save. A collection that still changes is in an
+#: import: each of its reads can be a full one, and none of them would be the last.
+ROUNDS = 3
 BUSY_TIMEOUT_SECONDS = 1.0
 STOP_SECONDS = 2.0
 
@@ -281,7 +285,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
     path = connection.store_path(root)
     if not path.exists() or not runtime.admitted(root):
         return False
-    complete = True
+    complete, settled, started = True, True, time.monotonic()
     if root in _DAMAGED:
         reset(root)
     try:
@@ -297,7 +301,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
                     continue
                 _go_on(root)
                 try:
-                    visit_settled(store, index, now, before, functools.partial(_visit, store, index, root))
+                    settled &= visit_settled(store, index, now, before, functools.partial(_visit, store, index, root))
                 except (structured_collections.CollectionError, typed_storage.TypedStorageError):
                     # One collection that cannot be read stays behind; it must not keep the others from the index.
                     log.warning("a Records collection could not be read into the word index", exc_info=True)
@@ -312,7 +316,9 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
     except (connection.CollectionStoreError, connection.CollectionStoreUnavailable):
         log.info("the word index pass could not read the collection store", exc_info=True)
         return False
-    return complete
+    if not settled:
+        request_pass(root, rest=time.monotonic() - started)
+    return complete and settled
 
 
 def _go_on(root: Path) -> None:
@@ -331,22 +337,31 @@ def write_state(index: sqlite3.Connection, now: State, uncovered: str | None) ->
             (uncovered, *now)).fetchone()[0]
 
 
+class _Moving(Exception):
+    """A collection changed during each read of it."""
+
+
 def visit_settled(store: sqlite3.Connection, index: sqlite3.Connection, now: State, before: _Held | None,
-                  visit: Callable[[State, _Held | None], None]) -> None:
+                  visit: Callable[[State, _Held | None], None]) -> bool:
     """Read one collection into the index in one commit, and again while the store has moved on from the state read.
+    False when it still moved after `ROUNDS` reads. The index then keeps what it held of it before, so it stays behind.
 
     A batch can hold a row that a commit changed after `now` was read. Recorded as `now`, the old value would be missing
     for a reader that stands at `now`, and for good in a store that is restored to it. The state never comes back to one
     that it has left, so rows read between two equal states are the rows of that state.
     """
-    with _writing(index):
-        visit(now, before)
-        while (later := _standing(store, now.collection)[0]) != [now._replace(rules=RULES)]:
+    with contextlib.suppress(_Moving), _writing(index):
+        for _ in range(ROUNDS):
+            visit(now, before)
+            later = _standing(store, now.collection)[0]
+            if later == [now._replace(rules=RULES)]:
+                return True
             if not later:
                 # The collection left the store. The commit that took it away asks for the next pass.
                 raise foreground_priority.BulkCancelled
             before, now = _held(index)[now.collection], later[0]._replace(rules=now.rules)
-            visit(now, before)
+        raise _Moving
+    return False
 
 
 def _visit(store: sqlite3.Connection, index: sqlite3.Connection, root: Path, now: State, before: _Held | None) -> None:
@@ -429,13 +444,16 @@ class PassRunner:
         runtime.follow_commits(request)
         request(root)
 
-    def request_pass(self, vault_root: Path) -> bool:
+    def request_pass(self, vault_root: Path, *, rest: float = 0.0) -> bool:
+        """Ask for a pass, `rest` seconds from now. A pass that left a collection behind gives the seconds that it ran, so
+        that such passes take at most half of the time of a long import. `asked` is then the end of the rest, and no
+        commit in between makes it shorter."""
         with _LOCK:
             passes = self.served.get(Path(vault_root).resolve())
             if passes is None:
                 return False
-            if passes.asked is None:
-                passes.asked = time.monotonic()
+            if passes.asked is None or rest:
+                passes.asked = time.monotonic() + rest
             if passes.thread is None:
                 thread = threading.Thread(target=owner_local_thread(self._run), args=(passes,), name=self.name, daemon=True)
                 try:
