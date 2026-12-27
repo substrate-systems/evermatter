@@ -541,7 +541,7 @@ def test_queued_edit_with_no_binding_uses_the_previous_replay(
             if legacy:
                 conn.execute("ALTER TABLE intake DROP COLUMN page_keys")
             else:
-                assert json.loads(encoded) == {"path": None}
+                assert json.loads(encoded)["keys"] == {"path": None}
         (vault / _PAGE).write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")
         _publish_file_changes(vault)
 
