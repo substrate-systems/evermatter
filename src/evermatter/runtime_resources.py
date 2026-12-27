@@ -668,8 +668,9 @@ class SemanticPreparation:
     def _lower(general: int, vectors: int | None) -> int:
         """The general charge, or the one for a page that is only prepared for vectors where that is less.
 
-        Both cover such a page. Taking the lower one means that no page is refused which the general
-        charge admits.
+        Taking the lower one means that no page is refused which the general charge admits. The one for vectors
+        is measured on each kind of page. The general one was never measured, and it undercounts a page that
+        is mostly links.
         """
         return general if vectors is None else min(general, vectors)
 

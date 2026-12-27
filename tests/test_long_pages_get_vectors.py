@@ -32,6 +32,12 @@ KINDS = {
     "wide text": "- [decision] " + "ü" * 200 + " #tag\n",
     "quoted lists": "> - a\n",
     "one line of emoji words": "😀 " * 60,
+    # A character outside Latin-1 is an object of its own wherever a reader makes a list of a text's characters.
+    "Russian prose with a link": "слово " * 60 + "[[a]]\n",
+    "Chinese prose with a link": "我们今天开会" * 20 + "[[a]]\n",
+    "Russian prose with a link and code": "слово " * 60 + "[[a]] `x`\n",
+    "Russian lines in code": "```\nслово слово\n```\n[[a]]\n",
+    "a Russian list with links": "- [decision] " + "слово " * 60 + "[[a]] `x`\n",
     **{f"statements ended by {end!a}": "- [decision] a" + end for end in ("\r", "\r\n", "\v", "\x85", "\u2028")},
 }
 

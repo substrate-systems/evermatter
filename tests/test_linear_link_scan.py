@@ -295,3 +295,18 @@ def test_the_review_audit_counts_links_as_the_pattern_does(tmp_path: Path, monke
     found = findings()
     monkeypatch.setattr(vault, "iter_wikilinks", lambda pattern, text: pattern.finditer(text))
     assert found and found == findings()
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("no code [[A]]\n", "no code [[A]]\n"),
+        ("слово `[[A]]` [[B]]\n", "слово         [[B]]\n"),
+        ("a\n```py\n[[A]]\r\n```\n[[B]]\n", "a\n     \n      \n   \n[[B]]\n"),
+        ("~~~\n[[A]]\n```\n[[B]]", "   \n     \n   \n     "),
+        ("``a`b`` `x\ny` [[C]]", "`   b`   x\ny` [[C]]"),
+    ],
+    ids=["no-code", "inline", "fence", "open-fence", "uneven-backticks"],
+)
+def test_code_becomes_spaces_at_the_same_offsets(text: str, masked: str) -> None:
+    assert vault._mask_code_spans(text) == masked
