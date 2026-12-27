@@ -173,6 +173,7 @@ def test_one_look_up_answers_for_all_leads_and_a_reply_that_fits_makes_none(reca
     recall(TURN, 8000)
     assert not asked
     recall(TURN, 2500)
+    # The key `durable` of the saving policy takes room of the leads here, so fewer arrive than there are notes. Each that does is asked for.
     (opened, leads), = asked
     assert opened == leads > 1
 
