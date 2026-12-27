@@ -71,14 +71,19 @@ For a stopped cell that makes no backups, `cellctl` SHALL list the prefix once a
 - **WHEN** a later listing shows a new hide under the cell's prefix
 - **THEN** `cellctl` raises the alert
 
-### Requirement: A finding is mailed again when it grows, and a recorded loss leaves it
+### Requirement: A finding is mailed again when it changes, and a recorded loss leaves it
 
-`cellctl` SHALL close and raise the alert of a cell's check again when its count rises. The operator SHALL be able to record a lost original by the digest of its name and version, and the check SHALL then leave it out.
+`cellctl` SHALL close and raise the alert of a cell's check again when other originals are missing than it last reported, also after a restart of `cellctl`. The operator SHALL be able to record a lost original by the digest of its name and version, and the check SHALL then leave it out.
 
 #### Scenario: More originals are hidden after the first mail
 
 - **WHEN** a cell's count rises from one to three while its alert is active
 - **THEN** the operator gets a second mail
+
+#### Scenario: Another original goes missing at the same count
+
+- **WHEN** one original came back, another one is missing, and `cellctl` restarted between the two backups
+- **THEN** the alert is raised again and the operator gets a new mail
 
 #### Scenario: An original is lost for good
 
@@ -119,7 +124,12 @@ The operator SHALL keep eviction off until the lock, one complete extender run a
 
 ### Requirement: Every cell can bring its evicted originals back
 
-`cellctl` SHALL give the hydration capacity and the upload floor to every cell that has a store or still holds evicted originals, whatever its selection for eviction, its image or its store switch. The cell SHALL refuse a read-back or an upload as busy when it would leave less than the floor free, and SHALL still save notes. The cell SHALL limit the capacity to a quarter of its volume plus 0.25 GiB.
+`cellctl` SHALL give the hydration capacity and the upload floor to every cell that has a store or still holds evicted originals, whatever its selection for eviction, its image or its store switch. The cell SHALL refuse a read-back or an upload as busy when it would leave less than the floor free, and SHALL still save notes. The cell SHALL limit the capacity to a quarter of its volume plus 0.25 GiB, or to its largest evicted original when that is larger.
+
+#### Scenario: A cell is restored onto a smaller volume
+
+- **WHEN** an owner opens an evicted original that is larger than a quarter of the new volume, and the volume has room
+- **THEN** the cell brings the original back and serves it
 
 #### Scenario: A cell is taken off the selection
 

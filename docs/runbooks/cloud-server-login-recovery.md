@@ -32,7 +32,7 @@ The steps fit the servers that Terraform creates at the cloud provider. A dedica
    ```
 
    The second file matters too. The provider puts its SSH key entry there when it creates the server, and `root` can log in with that key. It can be missing.
-6. Save a copy of both files. In the administrator's file, replace the lost key's line with the new public line. In `root`'s file, remove every lost key. Check the owner and the mode, then unmount:
+6. Save a copy of both files. In the administrator's file, replace the line of every lost key with the new public line. In `root`'s file, remove every lost key. Skip `root`'s file when it is missing. Check the owner and the mode, then unmount:
 
    ```bash
    cp -p /mnt/home/exomem-admin/.ssh/authorized_keys /mnt/root/administrator-keys.before
@@ -47,9 +47,9 @@ The steps fit the servers that Terraform creates at the cloud provider. A dedica
 7. Restart the server from the website. It starts its own system again, because the rescue system applies to one start.
 8. Log in over the private network with the new key. Touch it when it asks.
 9. Check that every cell pod is ready and that cellctl reports no error. Use the routine reader of [Cloud operator access](cloud-operator-access.md).
-10. In the Ansible inventory, replace the lost key with the new public line in `base_administrator_authorized_keys`. Do this before any run of the base role. The role writes the whole administrator file from that list, so a run with the old list locks you out again.
+10. In the Ansible inventory, replace every lost key with the new public line in `base_administrator_authorized_keys`. Do this before any run of the base role. The role writes the whole administrator file from that list, so a run with the old list locks you out again.
 11. All servers take the same list, so the lost key is still on the others. Repeat steps 2 to 9 on each server that no key of yours opens. Take one server at a time.
-12. Run the base role on every server. It does not touch `root`'s file. Read both files on each server, and remove the lost key where it is still there.
+12. Run the base role on every server, as the administrator: generate the inventory with `--user exomem-admin`. The generator uses `root` by default, and `root` may have no key left. It does not touch `root`'s file. Read both files on each server, and remove the lost key where it is still there.
 13. If the lost key is the one in the provider's SSH key entry, every new server would get it for `root`. Do not change that entry in Terraform alone: a changed key can make Terraform plan new servers. Plan it first, and stop if the plan replaces a server. Until it is changed, remove the key from `root`'s file on each new server.
 14. When every server is checked, delete the two copies of step 6.
 
