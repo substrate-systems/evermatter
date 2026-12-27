@@ -9,6 +9,7 @@ use super::listing::{Listed, Scratch};
 use crate::save::secrets::Secrets;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rules {
     /// Whether the registries have no fault, need no approval that a save would have to bind and give the kind no class
     /// of its own.
@@ -49,4 +50,7 @@ pub struct Rules {
     pub secrets: Secrets,
     /// The ids of the sources that a correction replaced. No answer shows one of them.
     pub corrected: BTreeSet<String>,
+    /// Checked as `original::Stated` at the door and read only by a save of an original.
+    #[serde(rename = "originals")]
+    _originals: Option<serde::de::IgnoredAny>,
 }

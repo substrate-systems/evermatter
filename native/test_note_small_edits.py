@@ -113,6 +113,7 @@ CALLS: dict[str, list[Step]] = {
         linked("Lone pier", "one", TIDE, "args_unported", kind="hypothesis", expected_revision=1),
         linked("Lone pier", "one", TIDE, "args_unported", kind="hypothesis", span="One bell"),
         linked("Lone pier", "one", TIDE, "args_unported", kind="hypothesis", verdict="held"),
+        linked("Lone pier", "one", TIDE, "args_unported", kind="hypothesis", review="seen"),
         linked("Lone pier", "one", "Lone pier", "args_unported", kind="hypothesis"),
         change("Lone pier", "link_observation", "args_unported", unit="two", kind="hypothesis", links=[]),
         linked("Barred pier", "one", TIDE, kind="hypothesis"),
@@ -170,6 +171,7 @@ CALLS: dict[str, list[Step]] = {
         removed("Plain pier", shown(5, "named_id_0"), "args_unported", expected_revision=1),
         removed("Plain pier", shown(5, "named_id_0"), "args_unported", preview=True),
         removed("Plain pier", shown(5, "named_id_0"), "args_unported", text="Another text"),
+        removed("Plain pier", shown(5, "named_id_0"), "args_unported", review="seen"),
         removed("Plain pier", shown(4, "named_id_0"), "name_unresolved"),
         removed("Plain pier", "one", "name_unresolved"),
         removed("No such pier", shown(5, "named_id_0"), "name_unresolved"),
@@ -229,10 +231,11 @@ CALLS: dict[str, list[Step]] = {
         filled("Rowed pier", "slow tide", "Two\nlines", "args_unported"),
         filled("Rowed pier", "slow boat", "Calm", "args_unported", preview=True),
         filled("Rowed pier", "slow boat", "Calm", "args_unported", old_text="Slow"),
+        filled("Rowed pier", "slow boat", "Calm", "args_unported", review="seen"),
         filled("No such pier", "slow boat", "Calm", "name_unresolved"),
         looked_at("Rowed pier"),
         filled("Rowed pier", "slow boat", "Calm"),
-        filled(shown(12), "deep quay", "Calm", "name_unresolved"),  # the page moved on
+        filled(shown(13), "deep quay", "Calm", "name_unresolved"),  # the page moved on
         change("Rowed pier", "set_fields", "args_unported", fields={"status": "archived"}),
         filled("Rowed pier", "deep quay", "Calm", "args_unported"),
     ],

@@ -414,7 +414,7 @@ def test_the_status_says_what_the_serving_process_counted(
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
     off, on = {"state": "off"}, {"state": "on"}
     assert resource_status.collect()["save_core"] == {
-        "as_of": None, "commands": {**dict.fromkeys(PORTED, off), "save_episode": on}}
+        "as_of": None, "commands": {**dict.fromkeys(PORTED, off), "save_episode": on}, "not_ready": save_route.not_ready()}
 
     for labels, saves in ((("save_episode", {"by": "core"}), 3), (("save_episode", {"by": "python", "reason": "no_lease"}), 1),
                           (("a_later_command", {"by": "core"}), 9)):
@@ -438,6 +438,21 @@ def test_the_status_says_what_the_serving_process_counted(
     # After its switch went off, the owner still sees that the core saved here.
     said["commands"]["save_episode"]["state"] = "off"
     assert save_route.lines(said) == [f"save_episode: off, {counts}"]
+
+
+def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
+    state_dir: Path, sound_sqlite: None, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Catches a clean audit that is read as proof for a save that no rule of it judges."""
+    lacking = save_route.not_ready()
+    assert lacking.keys() == {"edit_note", "add_record", "save_source", "save_evidence", "change_records", "manage_memory_file"}
+    assert "set_tags" in lacking["edit_note"] and "replace_text" not in lacking["edit_note"]
+    assert (lacking["add_record"], lacking["change_records"]) == (["new_collection"], ["change_records"])
+
+    assert cli.main(["save-core", "on", "change_records", "save_episode"]) == 0
+    assert "change_records: not ready; the daily audit has no rule for change_records\n" in capsys.readouterr().out
+    change, recap = sorted(save_route.lines(save_route.status()))
+    assert "not ready, because the daily audit has no rule for change_records" in change and "not ready" not in recap
 
 
 @pytest.mark.parametrize(("name", "public", "wire", "proven"), [

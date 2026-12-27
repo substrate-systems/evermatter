@@ -205,6 +205,16 @@ def commands() -> list[str]:
     return [*_PORTED]
 
 
+def not_ready() -> dict[str, list[str]]:
+    """By command, its operations whose saves the daily audit has no rule for; a command without operations names itself.
+
+    A clean audit says nothing about them, so nobody should rely on it when they switch such a command on.
+    """
+    lacking = {command: [name for name in _ACCEPTED.get(command, (command,)) if judged and name not in judged]
+               for command, judged in save_audit.JUDGED.items()}
+    return {command: found for command in _PORTED if (found := lacking.get(command, [command]))}
+
+
 def switch(chosen: Iterable[str], value: str) -> Path:
     """Send the saves of these commands to the core (``on``) or keep them here (``off``), from the next save on.
 
@@ -247,6 +257,10 @@ def main(argv: list[str]) -> int:
         print(f"save-core: {path} does not say {args.value} for {', '.join(other)}; run the command again", file=sys.stderr)
         return 1
     print(f"{', '.join(chosen)}: {args.value} from the next save on ({path})")
+    lacking = not_ready() if args.value == "on" else {}
+    for command in chosen:
+        if command in lacking:
+            print(f"{command}: not ready; the daily audit has no rule for {', '.join(lacking[command])}")
     return 0
 
 
@@ -492,6 +506,8 @@ def _save(
     made: list[Any] = []
     reply = _ask(route, public, dict(wire), token, frame, confirm, partial(save_place.place, root, made))
     route.heard(reply.reason)
+    if reply.field is not None:
+        logger.debug("The save core refused a field in a %s request: %r", public, reply.field)
     if reply.skew is not None:
         logger.warning("the save core gave a save back, because the state does not fit: %s", reply.skew)
     if reply.status == save_protocol.UNSETTLED or (
@@ -681,7 +697,8 @@ def committed(vault_root: Path | None) -> None:
 
 def status() -> dict[str, Any]:
     """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``. The
-    reason of ``not_open`` says that no setting switches the command on. ``turn_ms`` says how long the core held the
+    reason of ``not_open`` says that no setting switches the command on. ``not_ready`` names what the audit has no rule for
+    (`not_ready`). ``turn_ms`` says how long the core held the
     store's turn, and ``handed_back_ms`` how much later Python began the saves that the core did not make.
 
     The serving process keeps its counts every minute, over its restarts. ``as_of`` is None when it kept none.
@@ -713,7 +730,7 @@ def status() -> dict[str, Any]:
                 found["core"] = entry["value"]
             else:
                 found["python"][labels["reason"]] = entry["value"]
-    return {"as_of": as_of, "commands": shown}
+    return {"as_of": as_of, "commands": shown, "not_ready": not_ready()}
 
 
 def lines(status: Mapping[str, Any]) -> list[str]:
@@ -728,7 +745,9 @@ def lines(status: Mapping[str, Any]) -> list[str]:
         counts = f"{by_core} saves by the core, {sum(by_python.values())} by Python" if status["as_of"] else "no counts yet"
         back = found.get("handed_back_ms")
         later = f", each {back['mean']} ms later on average because the core was asked first" if back else ""
-        said.append(f"{command}: {state}, {counts}" + (f" ({why})" if why else "") + later)
+        lacking = ", ".join(status["not_ready"].get(command, ()))
+        said.append(f"{command}: {state}, {counts}" + (f" ({why})" if why else "") + later
+                    + (f"; not ready, because the daily audit has no rule for {lacking}" if lacking else ""))
     return said
 
 

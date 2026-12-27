@@ -33,7 +33,7 @@ const ACTION: &str = "link_observation";
 /// The fields of `public_tools.EditNote` that this action takes. Another one gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     note: String,
     why: String,
     #[serde(rename = "action")]
@@ -43,6 +43,8 @@ struct Wire {
     links: Vec<WireLink>,
     kind: Option<String>,
     unlinked_reason: Option<String>,
+    /// Python judges a review of this action.
+    review: Option<String>,
     preview: Option<bool>,
     /// How long the reply is. The door makes the reply from the stored terminal.
     #[serde(rename = "detail")]
@@ -57,7 +59,8 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
     let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
     let wire = Wire::deserialize(&request.args).map_err(|_| back(ArgsUnported))?;
-    require(wire.preview != Some(true) && is_told(&wire.why, rules), ArgsUnported)?; // a preview commits nothing
+    // A preview commits nothing.
+    require(wire.preview != Some(true) && wire.review.is_none() && is_told(&wire.why, rules), ArgsUnported)?;
     let asked = match (wire.unit, wire.span) {
         (Some(unit), None) => Asked::Unit(strip(&unit).to_owned()),
         (None, Some(words)) => Asked::Words(words),

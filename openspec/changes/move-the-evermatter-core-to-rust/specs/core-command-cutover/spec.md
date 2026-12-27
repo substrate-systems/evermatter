@@ -16,6 +16,16 @@ The core SHALL compute a command that it serves from the command's arguments to 
 - **THEN** it refuses the request with a counted reason and writes nothing
 - **AND** Python serves the same request from its start
 
+### Requirement: The frames of a save are closed
+
+A save frame and its reply SHALL hold only the fields that both sides name, and the receiver MUST check them before it uses any. The core SHALL refuse a malformed request with `bad_frame`, a valid call that it does not carry out with `args_unported`, and a state of another release with `registry_skew`, and write nothing. Python MUST settle a save whose reply does not fit from the store before anyone makes it again.
+
+#### Scenario: A save has a field that the core does not know
+
+- **WHEN** a worker sends a save whose arguments have a field that the schema of the public tool does not have
+- **THEN** the core refuses it with `bad_frame` and the path of that field, and the store is as it was
+- **AND** a call that the public tool allows and the core does not carry out is refused with `args_unported` instead
+
 ### Requirement: What Python hands the core decides nothing but a release
 
 Until Python's core paths retire, Python MAY hand the core facts of its own process, finished members of a reply, and the release decision of its policy kernel. The design SHALL list them, and none of them may rank or choose. The core SHALL apply that release decision, and SHALL check before the receipt that the policy behind it is still the same.
@@ -907,12 +917,22 @@ While the core serves a write command on an owner's machine, the service SHALL b
 
 ### Requirement: The audit judges the text of a core's save
 
-The audit SHALL judge what a save did against its request, for each kind of save that has an exact rule (design D12), and SHALL count every other save as unchecked, by reason. No rule SHALL report a save that Python would have made the same way. The rules SHALL be run over the conformance cases before a release opens a command.
+The audit SHALL judge what a save did against its request, for each kind of save that has an exact rule (design D12), and SHALL count every other save as unchecked, by reason. It SHALL count a part of a save that no rule reads as unjudged, and never as equal. The status SHALL name what was left open, and SHALL show a command as not ready while the audit has no rule for one of its operations. No rule SHALL report a save that Python would have made the same way. The rules SHALL be run over the conformance cases before a release opens a command.
 
 #### Scenario: A save lost a line
 
 - **WHEN** an observation by the core dropped another line of the note, and was reported as saved
 - **THEN** the next audit reports a difference in the text for that command
+
+#### Scenario: A save put a line in the wrong place
+
+- **WHEN** an observation by the core stands between two earlier lines of the note, stands there twice, or brought along a line that nobody asked for
+- **THEN** the next audit reports a difference in the text for that command
+
+#### Scenario: A command has no rule
+
+- **WHEN** the owner switches on a command, and the audit has no rule for one of its operations
+- **THEN** the command's answer and the status show it as not ready and name the operation
 
 #### Scenario: A save lost a value
 

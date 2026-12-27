@@ -13,6 +13,7 @@ use super::unicode::{casefold, strip, Version};
 use super::{linkify_tables, lineage, media, scopes, stem, units, Derived, Refusal};
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Inputs {
     pub versions: Versions,
     pub generation: Generation,
@@ -39,8 +40,9 @@ pub struct Inputs {
     pub breadth_tags: BTreeSet<String>,
     /// The spellings that name each Entity in prose, by the path of its page.
     pub entity_names: BTreeMap<String, Vec<String>>,
-    /// What makes an Entity of a page. None where Python did not state it, or where the vault has several vocabularies.
-    #[serde(default)]
+    /// What makes an Entity of a page. Python always sends it: null where the vault's pages may belong to several
+    /// vocabularies, or where its Entity types cannot be read.
+    #[serde(deserialize_with = "crate::save::wire::nullable")]
     pub entity_types: Option<EntityTypes>,
     /// Markdown files that a link may name though the store does not own them.
     pub loose_files: BTreeSet<String>,
@@ -194,6 +196,7 @@ impl Places {
 
 /// The tables and rules that this engine shares with the Python that wrote the rows.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Versions {
     pub unicode: Version,
     pub stemmer: String,

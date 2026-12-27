@@ -7,7 +7,7 @@
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::row::Present;
 use super::{
@@ -22,18 +22,18 @@ use crate::save::{Refusal, Request};
 
 /// The public arguments of `manage_memory`.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Call {
     operation: String,
-    arguments: Value,
+    arguments: Retract,
     /// How much of the answer the caller sees. The answer that is stored is the same.
-    #[serde(default, rename = "detail")]
-    _detail: Option<String>,
-    #[serde(flatten)]
-    other: Map<String, Value>,
+    #[serde(rename = "detail")]
+    _detail: Option<crate::save::wire::Detail>,
 }
 
 /// `records.retract`: the row by its id, which names its version too, or by its key with both guards.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Retract {
     collection: String,
     why: String,
@@ -41,17 +41,22 @@ struct Retract {
     item_key: Option<String>,
     expected_container_hash: Option<String>,
     expected_item_version: Option<String>,
-    #[serde(flatten)]
-    other: Map<String, Value>,
 }
 
 pub fn decide(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let call: Call = read(&request.args)?;
-    require(call.other.values().all(Value::is_null), ArgsUnported)?;
     match call.operation.as_str() {
-        "records.retract" => retract(request, store, read(&call.arguments)?),
+        "records.retract" => retract(request, store, call.arguments),
         _ => Err(back(ArgsUnported)),
     }
+}
+
+pub(super) fn check_frame(args: &Value) -> Result<(), crate::save::wire::BadField> {
+    let call: Call = crate::save::wire::read(args, "args")?;
+    if call.operation != "records.retract" {
+        return Err("args.operation".to_owned());
+    }
+    Ok(())
 }
 
 fn read<T: DeserializeOwned>(given: &Value) -> Result<T, Refusal> {
@@ -69,7 +74,7 @@ struct Retraction {
 }
 
 fn retract(request: &Request, store: &Connection, call: Retract) -> Result<Plan, Refusal> {
-    require(call.other.values().all(Value::is_null) && is_reason(&call.why), ArgsUnported)?;
+    require(is_reason(&call.why), ArgsUnported)?;
     let named = Named::read(request, store, &call.collection, Profile::Records)?;
     let target = &named.target;
     let guards = (call.item_key, call.expected_container_hash, call.expected_item_version);

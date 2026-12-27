@@ -2645,7 +2645,12 @@ def apply_write_delta(
 
 
 def refresh_after_writes(
-    vault_root: Path, writes: Iterable[PageWrite], *, points: Any = None, governed: Sequence[str] | None = None
+    vault_root: Path,
+    writes: Iterable[PageWrite],
+    *,
+    points: Any = None,
+    governed: Sequence[str] | None = None,
+    count_write: bool = True,
 ) -> None:
     """Apply the projection delta of writes that have committed, best effort.
 
@@ -2654,13 +2659,13 @@ def refresh_after_writes(
     ``governed`` is as in `apply_write_deltas`.
 
     A fault here costs the projection a refresh that the next reconcile performs,
-    never the write that already committed.
+    never the write that already committed. `count_write` is as in `apply_write_deltas`.
     """
     writes = list(writes)
     if not writes and not governed:
         return
     try:
-        apply_write_deltas(vault_root, writes, governed=governed, points=points)
+        apply_write_deltas(vault_root, writes, governed=governed, count_write=count_write, points=points)
     except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
 
@@ -2675,6 +2680,27 @@ def refresh_after_rows(vault_root: Path, rows: Iterable[SavedRow], *, points: An
             apply_saved_row(vault_root, *row, points=points)
         except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
             log.debug("due-state delta failed for a saved row", exc_info=True)
+
+
+def refresh_rewritten_pages(vault_root: Path, paths: Iterable[Path]) -> None:
+    """Refresh what is due for pages that a machine-owned write changed after their save, best effort.
+
+    The save's delta described the text before, so without this the page's due item and its
+    artifact-role row name a text that is gone, and a dismissal of the page as it now reads
+    matches no item. No person made the write, so it counts no save.
+
+    Only where a projection queue serves the vault: there the item applies in commit order and
+    shares the queue's next save. Elsewhere a refresh would save the whole projection for each
+    page, so the rows wait for the next reconcile.
+    """
+    from . import due_state_queue
+
+    if not due_state_queue.serves(vault_root):
+        return
+    base = Path(vault_root).absolute()
+    written = (path.absolute() for path in paths if path.suffix.lower() == ".md")
+    pages = [path.relative_to(base).as_posix() for path in written if path.is_relative_to(base)]
+    refresh_after_writes(vault_root, [PageWrite(page) for page in pages], count_write=False)
 
 
 class _ResolverUnavailable(Exception):
@@ -2879,6 +2905,7 @@ def apply_write_deltas(
     *,
     today: dt.date | None = None,
     governed: Sequence[str] | None = None,
+    count_write: bool = True,
 ) -> dict[str, Any] | None:
     """Recompute the entries of a batch of written pages with one load and one save.
 
@@ -2891,6 +2918,11 @@ def apply_write_deltas(
     write each: a followed commit also names the log that its save wrote. Such a companion page
     is refreshed, but it is no write, and it leaves the artifact roles alone: each delta there has
     a time limit, and one that misses it withdraws the roles of every page until a reconcile.
+
+    `count_write` is False for a machine-owned rewrite of pages that a save already
+    counted (`refresh_rewritten_pages`): it refreshes the same entries and artifact roles and
+    leaves the ledger alone. A hidden part page of a long extraction gets no entries: the
+    full pass reads none either.
 
     The page-local half always runs here and the returned projection carries it. The
     Source half, which resolves the pages' `sources:` claims, needs the wikilink
@@ -2916,10 +2948,15 @@ def apply_write_deltas(
         )
         for write in writes
     ]
+    counted = len(writes if governed is None else governed)
     page_of: dict[str, Any] = {}
     for write in writes:
+        page = find_module._CACHE.get(vault_root / write.path, vault_root)
+        if page is not None and page.part_of is not None:
+            continue
         _track_batch_path(vault_root, write.path)
-        page_of[write.path] = find_module._CACHE.get(vault_root / write.path, vault_root)
+        page_of[write.path] = page
+    writes = [write for write in writes if write.path in page_of]
     pages = [page for page in page_of.values() if page is not None]
 
     # The suite asks for background work inline, so there the walk may happen here.
@@ -3020,8 +3057,10 @@ def apply_write_deltas(
             # "more automatic" claim is measured against, and it has to be
             # persisted because the emission governor above it is per-process
             # memory no projector can read.
-            "emission": _bump_ledger(
-                vault_root, current, writes=len(writes if governed is None else governed)
+            "emission": (
+                _bump_ledger(vault_root, current, writes=counted)
+                if count_write
+                else _ledger_section(vault_root, current)
             ),
             # Carried, not rebuilt. A page write learns nothing about bindings
             # and must not drop the index the structured deltas depend on --

@@ -4,15 +4,17 @@ The other checks of the audit ask whether the store follows from the bytes that 
 those bytes, or the values of the row, follow from the request. It has a rule only where the request alone settles the
 answer, and each rule holds for every right save, whichever program made it:
 
-- An observation: the lines of the earlier body all stand in the new one, in their order, and what is new holds the text.
+- An observation: the new body is the earlier one with the unit of the request where Python's own writer puts it
+  (`observe_memory`), and with no other line.
 - An edit that replaces text: the earlier body with the old words replaced is the new body.
-- A new note, a note that replaces another, a first recap: each line of the request stands in the body, in its order. The
-  body of a replaced note stays as it was.
+- A new note, a note that replaces another, a recap: the body is the title and the text of the request, and nothing else.
+  The body of a replaced note stays as it was.
 - A row and a plan item: each value of the request is the stored one, and a field that an edit does not name keeps its value.
 
 A rule reads the body of a page and not its header, which each save renews. What a rule cannot settle is counted by reason:
-an unknown thing is never called a difference, because the owner would then switch a sound command off. A text with a link
-is such a thing, because the store keeps the path of the page that the link named at that moment.
+an unknown thing is never called a difference, because the owner would then switch a sound command off, and never called
+equal. The target of a link is such a thing, because the store keeps the path of the page that the link named at that
+moment; the words around it and their place are judged. So are a kind and a verdict that only the vault's registry knows.
 
 The request and the earlier text come from the save's journal. The text that the save left stands in the store, in the
 journal of the core's next save of the page, or in the entry that the next change of the page left in its history. The hash
@@ -21,6 +23,7 @@ in the trail of the store proves each of them.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import re
@@ -29,18 +32,38 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
-from . import compiled_history, context_refs, memory_refs, vault
+from . import (
+    compiled_history,
+    context_refs,
+    episode_capture,
+    memory_refs,
+    observe_memory,
+    semantic_kinds,
+    vault,
+)
 from .collection_store import typed_storage
-from .save_audit import NO_JOURNAL, Order
+from .episode_model import EpisodeError
+from .save_audit import JUDGED, NO_JOURNAL, Order
 from .save_audit_saves import Save, request_of
+from .semantic_language_registry import normalize_label
+from .source_coverage import CAPTURE_HEADING
 
 #: What a save did other than it was asked.
 EARLIER_TEXT, ASKED_TEXT, REPLACED_TEXT, REPLACED_NOTE = (
     "body.earlier:changed", "body.asked:missing", "body:not_as_asked", "replaced_note.body:changed")
+#: More lines than the request has; a unit in another form; every line there, but not in its place; or other blank lines.
+UNASKED_TEXT, ASKED_FORM, ELSEWHERE, BLANK_LINES = (
+    "body.unasked:added", "body.asked:form", "body.asked:elsewhere", "body.blank_lines:changed")
 VALUE_LOST, VALUE_CHANGED, OTHER_VALUE, ROW_BODY = (
     "row.value:missing", "row.value:changed", "row.other_value:changed", "row.body:changed")
 
 _ANY_LINK = re.compile(r"\[\[[^\]]*\]\]")
+#: The heading over the observations of one line, which the first of them brings along.
+_SECTION = "## Observations"
+#: The name of a unit, at the end of its line or in its row.
+_NAME = re.compile(r"(?:^- id:|.\s\^)\s*([0-9A-Za-z-]+)$")
+#: What follows the name that a unit's words give when the page has or had that name (`unit_anchors.allocate`).
+_AGAIN = r"(?:-\d+)?(?:-[0-9a-f]{12}(?:-\d+)?)?"
 #: The lists of a recap, in the order in which its body shows them.
 _RECAP_LISTS = ("worked_on", "decided", "open", "said")
 
@@ -91,23 +114,33 @@ class Asked:
         self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
     ) -> Iterator[str]:
         text = _text(args, "text").strip()
-        before, after = self._sides(save, earlier, revision)
+        before, after = self._sides(save, earlier, revision, left)
         if (added := _added(before, after)) is None:
             yield EARLIER_TEXT
             return
-        if "[[" in text:
+        shown = _without_targets if "[[" in text else str
+        if shown is _without_targets:
             left.append("linked_text")
-            return
-        rest = iter(added)
-        if not all(any(line.strip() in more for more in rest) for line in _filled(text)):
+        rest = iter(map(shown, added))
+        if not all(any(line.strip() in more for more in rest) for line in _filled(shown(text))):
             yield ASKED_TEXT
+            return
+        try:
+            placed = [(shown(_ended(body)), unread) for body, unread in _placed(before, args, text, added)]
+        except observe_memory.ObserveMemoryError:
+            raise Unsettled("python_refuses") from None
+        after = shown(_ended(after))
+        if (unread := next((unread for body, unread in placed if body == after), None)) is not None:
+            left.extend(unread)
+        else:
+            yield from _difference(placed[0][0], after, ASKED_FORM)
 
     def _edit(
         self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
     ) -> Iterator[str]:
-        if (action := _text(args, "action")) != "replace_text":
+        if (action := _text(args, "action")) not in JUDGED["edit_note"]:
             raise Unsettled(f"no_rule_for_{action}")
-        before, after = self._sides(save, earlier, revision)
+        before, after = self._sides(save, earlier, revision, left)
         for edit in args.get("edits") or [args]:
             before = _replaced(before, _text(edit, "old_text"), _text(edit, "new_text"), is_all=bool(edit.get("replace_all")))
         if before.strip("\n") != after.strip("\n"):
@@ -116,10 +149,8 @@ class Asked:
     def _note(
         self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
     ) -> Iterator[str]:
-        asked = _text(args, "content").strip().split("\n")
-        if asked[0].startswith("# "):  # the heading with the note's title stands in its place
-            del asked[0]
-        yield from self._stands(save, asked, left, revision)
+        asked = vault.ensure_canonical_h1(_text(args, "content"), _text(args, "title"))
+        yield from self._holds(save, asked, left, revision)
         if save.command == "supersede_note":
             older = save.leaf.get("old_path")
             if older not in earlier:
@@ -132,24 +163,30 @@ class Asked:
     def _recap(
         self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
     ) -> Iterator[str]:
-        if save.path in earlier:  # the lines that go stand in no request
-            raise Unsettled("revised_recap")
-        yield from self._stands(
-            save, [f"- {' '.join(item.split())}" for name in _RECAP_LISTS for item in args.get(name) or ()], left, revision)
+        try:  # the clock and the audience name the page and stand in no line of it
+            recap = episode_capture.prepare(
+                **{name: args.get(name) for name in ("episode", "subject", "summary", "about", "client", *_RECAP_LISTS)},
+                when=dt.datetime.now(dt.UTC), audience="")
+        except EpisodeError:
+            raise Unsettled("request_form") from None
+        body = f"# {recap.subject}\n\n{CAPTURE_HEADING}\n\n{recap.body}"
+        yield from self._holds(save, body, left, revision, earlier.get(save.path))
 
-    def _stands(self, save: Save, asked: Iterable[str], left: list[str], revision: int | None) -> Iterator[str]:
-        """Whether each line of a new page's request stands in its body, in the order of the request."""
-        if (page := self._left(save.path, revision)) is None:
+    def _holds(
+        self, save: Save, asked: str, left: list[str], revision: int | None, earlier: str | None = None,
+    ) -> Iterator[str]:
+        """Whether the page of ``save`` holds ``asked`` and nothing else."""
+        if (page := self._left(save.path, revision, earlier)) is None:
             raise Unsettled("changed_since")
-        lines = [line for line in asked if line.strip()]
-        plain = [line for line in lines if "[[" not in line and "]]" not in line]
-        if len(plain) < len(lines):
+        asked, now = _ended(_with_line_feeds(asked, left)), _ended(_with_line_feeds(_body(page), left))
+        if "[[" in asked:
             left.append("linked_text")
-        rest = iter(_body(page).split("\n"))
-        if not all(line in rest for line in plain):
-            yield ASKED_TEXT
+            asked, now = _without_targets(asked), _without_targets(now)
+        yield from _difference(asked, now, ASKED_TEXT)
 
-    def _sides(self, save: Save, earlier: Mapping[str, str], revision: int | None) -> tuple[str, str]:
+    def _sides(
+        self, save: Save, earlier: Mapping[str, str], revision: int | None, left: list[str],
+    ) -> tuple[str, str]:
         """The body of the page that ``save`` changed, before and after it."""
         if save.path not in earlier:
             raise Unsettled("earlier_text_unknown")
@@ -158,7 +195,7 @@ class Asked:
             raise Unsettled("earlier_text_unproved")
         if (after := self._left(save.path, revision, before)) is None:
             raise Unsettled("changed_since")
-        return _body(before), _body(after)
+        return _with_line_feeds(_body(before), left), _with_line_feeds(_body(after), left)
 
     def _left(self, path: str | None, revision: int | None, earlier: str | None = None) -> str | None:
         """The text that the commit of ``revision`` left at ``path``, from wherever it still stands."""
@@ -216,6 +253,8 @@ class Asked:
                 left.append("linked_value")
             else:
                 yield VALUE_CHANGED
+        if args.get("new_collection"):
+            left.append("new_collection")  # the page that states the collection
         if args.get("held"):
             left.append("values_of_the_refused_row")  # what the call leaves out comes from a page that is gone
             return
@@ -249,6 +288,102 @@ def _body(text: str) -> str:
     if header is None and text.startswith("---"):
         raise Unsettled("header_form")
     return body
+
+
+def _with_line_feeds(text: str, left: list[str]) -> str:
+    """``text`` as the writers edit it. They put the page's own line ends back, which no rule reads."""
+    if "\r" in text:
+        left.append("line_ends")
+    return vault.with_newline(text, "\n")
+
+
+def _ended(body: str) -> str:
+    """``body`` as a page holds it: the header may have a blank line below it, and the last line has its end."""
+    return body.lstrip("\n") + ("" if body.endswith("\n") else "\n")
+
+
+def _without_targets(text: str) -> str:
+    return vault.replace_matches(text, vault.iter_wikilinks(_ANY_LINK, text), lambda _: "[[]]")
+
+
+def _difference(asked: str, now: str, missing: str) -> Iterator[str]:
+    """What sets the body ``now`` apart from the one that was ``asked`` for. ``missing`` names a line that is not there."""
+    if asked == now:
+        return
+    wanted, found = _filled(asked), _filled(now)
+    gone = Counter(wanted) - Counter(found)
+    if gone and not (missing == ASKED_FORM and gone.keys() == {_SECTION}):  # a unit without its section is out of its place
+        yield missing
+    elif Counter(found) - Counter(wanted):
+        yield UNASKED_TEXT
+    elif wanted != found:
+        yield ELSEWHERE
+    else:
+        yield BLANK_LINES
+
+
+def _placed(before: str, args: Mapping[str, Any], text: str, added: list[str]) -> Iterator[tuple[str, list[str]]]:
+    """The bodies that Python's writer makes of ``before`` and the request, each with what no rule reads of it.
+
+    The writer's own functions render and place the unit. Its name and the words that only the vault's registry knows
+    come from the lines that the save ``added``.
+    """
+    unread: list[str] = []
+    rows = {key: value for key, _, value in (
+        line[2:].partition(": ") for line in reversed(added) if line.startswith("- "))}  # the unit's own rows come first
+    category = observe_memory._canonical_category(args.get("category"))
+    tags = observe_memory._canonical_tags(args.get("tags") or [])
+    context = observe_memory._canonical_context(args.get("context"))
+    days = {name: observe_memory._canonical_date(value, name)
+            for name in ("check_by", "as_of", "until") if str(value := args.get(name) or "").strip()}
+    verdict = str(args.get("verdict") or "").strip() or None
+    if verdict is not None and (stored := rows.get("verdict")):
+        if normalize_label(verdict) != stored:
+            unread.append("unit_verdict")  # the registry gives a label its key
+        verdict = stored
+    kind = args.get("kind")
+    is_dated = kind is None and bool(days.keys() & {"as_of", "until"}) and verdict is None and "check_by" not in days
+    if is_dated:
+        kind = next(key for key, known in semantic_kinds.pack().items() if "dated_default" in known.traits)
+    elif not observe_memory.names_a_rich_kind(kind):
+        kind = semantic_kinds.compact_kind()
+    elif (kind := semantic_kinds.heading_aliases().get(name := normalize_label(kind), name)) not in semantic_kinds.pack():
+        unread.append("unit_kind")  # the registry knows it, and says too whether it is only the label of a line
+        heading = next((line for line in added if line.startswith(("## ", "### ")) and line != _SECTION), None)
+        if heading is not None:
+            kind, is_dated = normalize_label(heading.lstrip("# ")), heading.startswith("###")
+        elif not (days or verdict):
+            kind = semantic_kinds.compact_kind()
+
+    if kind == semantic_kinds.compact_kind() and (days or verdict):
+        raise Unsettled("python_refuses")  # a line has no place for them
+
+    def rendered(level: int) -> str:
+        return observe_memory._render_unit(
+            kind=kind, category=category, content=text, tags=tags, context=context, relations=(), anchor=name,
+            verdict=verdict, heading_level=level, **days)
+
+    if args.get("anchor") is not None:
+        name = str(args["anchor"]).strip()
+    else:
+        links = (link[0] for link in vault.iter_wikilinks(_ANY_LINK, "\n".join(added)))
+        # The name comes from the words as the page has them.
+        content = vault.replace_matches(
+            text, vault.iter_wikilinks(_ANY_LINK, text), lambda link: next(links, link[0]))
+        base = observe_memory._generated_anchor_base(kind, category, content, tags, context, (), None)
+        names = [found[1] for line in added if (found := _NAME.search(line))]
+        name = next((each for each in names if re.fullmatch(re.escape(base) + _AGAIN, each)), base)
+        if name == base and base not in names and names and ("[[" in text or "unit_kind" in unread):
+            unread.append("unit_name")
+            name = names[0]
+    if kind == semantic_kinds.compact_kind():
+        yield observe_memory._add_compact(before, rendered(2)), unread
+        return
+    if is_dated and (nested := observe_memory._place_dated_block(before, rendered(3))) is not None:
+        yield nested, unread
+        # A vault can give the heading of the section to a kind of its own. The unit then stands at the end.
+        unread = [*unread, "unit_place"]
+    yield observe_memory._append_rich(before, rendered(2)), unread
 
 
 def _filled(text: str) -> list[str]:

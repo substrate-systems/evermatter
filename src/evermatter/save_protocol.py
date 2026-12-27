@@ -26,7 +26,9 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import __version__, read_engine_client, request_budget, save_place
+from pydantic import ValidationError
+
+from . import __version__, read_engine_client, request_budget, save_place, save_reply
 from .governance.principal import effective_principal
 from .read_engine_client import EngineFailure
 
@@ -90,6 +92,8 @@ class SaveReply:
     unplaced: list[str] = field(default_factory=list)
     #: What of the state does not fit the core or the store, for a save refused with ``registry_skew``.
     skew: str | None = None
+    #: The field that did not fit, for a save refused with ``bad_frame``. None where the core found no single one.
+    field: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,7 +193,8 @@ class SaveClient(read_engine_client.ReadEngineClient):
             "principal": principal,
             "budget_ms": budget_ms,
             "store": store,
-            "digests": {"due_state": None, "governance": None, "access": None, "registry": None, **(digests or {})},
+            "digests": {"due_state": None, "governance": None, "access": None, "registry": None,
+                        "connector_boundary": None, **(digests or {})},
             "state": state or {},
             "given": vars(given),
         }
@@ -340,22 +345,34 @@ def _confirmed(
 
 def _read(answer: dict[str, Any], token: str) -> SaveReply:
     """The reply in a frame. One that does not say what became of this token is a failure, so it is not trusted."""
-    status, reason, revision = answer.get("status"), answer.get("reason"), answer.get("revision")
-    kinds = {"intents": list, "timings": dict, "unplaced": list}
-    parts = {name: answer.get(name) or kind() for name, kind in kinds.items()}
-    known = answer.get("token") == token and all(isinstance(parts[name], kind) for name, kind in kinds.items()) and (
-        status == SAVED and type(revision) is int and isinstance(answer.get("terminal"), dict)
-        or status == ANSWERED
-        or status in (REFUSED, UNSETTLED) and isinstance(reason, str)
-    )
-    if not known:
+    try:
+        found = save_reply.REPLY.validate_python(answer)
+    except ValidationError:
+        raise EngineFailure("engine_protocol") from None
+    if found["token"] != token or not _outcome_fits(found):
         raise EngineFailure("engine_protocol")
-    return SaveReply(
-        status=status,
-        reason=reason,
-        reply=answer.get("reply"),
-        terminal=answer.get("terminal"),
-        revision=revision,
-        skew=answer.get("skew"),
-        **parts,
-    )
+    # Keep the order and types that the writer used when it kept the terminal.
+    return SaveReply(**{name: value for name, value in answer.items() if name not in ("id", "token")})
+
+
+def _outcome_fits(found: save_reply.Reply) -> bool:
+    status, reason = found["status"], found["reason"]
+    terminal, intents, answer = found["terminal"], found["intents"], found["reply"]
+    field = found["field"]
+    # The core also finds a bad frame while it plans or places files, where it has no field to name. Nothing is saved then.
+    if field == "" or (field is not None and reason != "bad_frame") or (reason == UNPLACED) != bool(found["unplaced"]):
+        return False
+    if status == SAVED:
+        if (reason is not None or answer is not None or terminal is None or found["revision"] is None
+                or found["skew"] is not None or not terminal["leaf_result"]
+                or ("path" in terminal) == ("paths" in terminal)):
+            return False
+        names = [name for intent in intents for name in intent]
+        return "wrote" in names and len(names) == len(set(names))
+    if terminal is not None or intents or found["revision"] is not None:
+        return False
+    if status == ANSWERED:
+        return reason is None and found["skew"] is None and answer is not None
+    # nosemgrep: ep-word-membership -- Refusal.status in the save wire protocol
+    unknown = reason in ("token_used", "token_old", "commit_unknown", "files_unsettled")
+    return answer is None and reason is not None and (status == UNSETTLED) == unknown

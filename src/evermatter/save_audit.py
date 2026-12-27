@@ -95,6 +95,20 @@ _UNPROVED = ("rewritten", "broken")
 AGE_FIRST, AGE_FOLLOWS, AGE_OTHER, AGE_PUT_BACK = "first_seen", "follows", "another_store", "put_back"
 _CHECKS = ("text", "rows", "asked")
 
+#: The saves that a rule judges by their requests (`save_audit_asked`): all of a command, or only the operations named here,
+#: as `save_route._ACCEPTED` names them. A save without a rule counts as unchecked and speaks for no switch.
+JUDGED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the commands and operations that have a rule
+    "add_observation": (),
+    "edit_note": ("replace_text",),
+    "create_note": (),
+    "supersede_note": (),
+    "save_episode": (),
+    "add_record": ("row",),
+    "edit_record": (),
+    "add_plan_item": (),
+    "edit_plan_item": (),
+}
+
 
 #: What a save stores of a page and no audit can make again: when it was, why, what is drawn at random, and what the caller said
 #: that the text of the page does not hold. A row's own `unjudged` adds what could not be judged of that page alone. A row of
@@ -557,12 +571,22 @@ def _differing(audits: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return found
 
 
+def _unsettled(audits: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """By command, how often the kept audits could not judge a save, or a part of one, by its request, and why."""
+    found: dict[str, Counter[str]] = {}
+    for audit in audits:
+        for command, checks in audit["commands"].items():
+            figures = checks.get("asked") or {}
+            found.setdefault(command, Counter()).update({**figures.get("unchecked", {}), **figures.get("unjudged", {})})
+    return {command: dict(counts) for command, counts in sorted(found.items()) if counts}
+
+
 def status(vault_root: Path | None) -> dict[str, Any]:
-    """The last audit, and every command that a kept audit found a difference in. It names no page."""
+    """The last audit, every command that a kept audit found a difference in, and what no rule settled. It names no page."""
     audits = None if vault_root is None else _audits(Path(vault_root))
     # Neither the examples nor the waiting pages leave the owner's record: they name pages.
     last = {key: value for key, value in audits[-1].items() if key not in ("examples", "carry")} if audits else None
-    differing = _differing(audits or [])
+    differing, unsettled = _differing(audits or []), _unsettled(audits or [])
 
     def day(is_found: Callable[[dict[str, Any]], bool]) -> str | None:
         return next((_day(audit) for audit in reversed(audits or []) if is_found(audit)), None)
@@ -573,8 +597,9 @@ def status(vault_root: Path | None) -> dict[str, Any]:
     spoiled = day(lambda audit: bool((audit.get("kept") or {}).get("different")))
     return {
         "state": last["state"] if last else NEVER if enabled() else OFF,
-        "summary": _summary(last, differing, receipts, put_back, spoiled),
+        "summary": _summary(last, differing, unsettled, receipts, put_back, spoiled),
         "differences": differing,
+        "unsettled": unsettled,
         "store_put_back": put_back,
         "kept_differing": spoiled,
         "last": last,
@@ -586,8 +611,8 @@ def _day(audit: dict[str, Any]) -> str:
 
 
 def _summary(
-    last: dict[str, Any] | None, differing: dict[str, dict[str, Any]], receipts: str | None, put_back: str | None,
-    spoiled: str | None,
+    last: dict[str, Any] | None, differing: dict[str, dict[str, Any]], unsettled: dict[str, dict[str, int]],
+    receipts: str | None, put_back: str | None, spoiled: str | None,
 ) -> str:
     """What the owner reads. ``receipts``, ``put_back`` and ``spoiled`` are the last days on which an audit could not follow
     the records' receipts, found an older store, and found a kept page or row that does not match its history."""
@@ -628,6 +653,9 @@ def _summary(
         "It found no difference in these." if checked or again else "It judged nothing, so it says nothing about the saves.",
         f"{unchecked} checks and {unread} saves could not be judged.",
         (judged or unasked) and f"It judged {judged} saves by what their requests asked for, and could not judge {unasked} by that.",
+        unsettled and "No rule settled these in the kept audits, so they do not speak for a switch: " + "; ".join(
+            f"{command} ({', '.join(f'{reason} {count}' for reason, count in sorted(counts.items()))})"
+            for command, counts in unsettled.items()) + ".",
         waits and f"It did not reach {waits} saves and pages, which the next audit takes first.",
         last["stopped"] and f"It ended early ({last['stopped']}).",
         last.get("saves_by_python") and f"Python made {last['saves_by_python']} saves itself after the save core had been asked for them.",

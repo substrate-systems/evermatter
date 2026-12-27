@@ -38,7 +38,8 @@ GIVEN_BACK: dict[str, dict[int, str]] = {
     "fields_python_keeps": dict.fromkeys(range(1, 16), "args_unported"),
     # Two fields in one call, and a word of another action, are refused before anybody asks the engine.
     "fields_other_values": {**dict.fromkeys(range(1, 8), "args_unported"), 8: READS, 9: READS, 10: "name_unresolved"},
-    "fields_other_folders": {1: "args_unported", 2: "page_unported"},  # a source, and an entity without a unit
+    # A source, an entity without a unit, and a life date of an entity, which Python checks.
+    "fields_other_folders": {1: "args_unported", 2: "page_unported", 3: "args_unported"},
 }
 #: The cases in groups of about the same length, so that several processes share the work.
 GROUPS = (
@@ -92,4 +93,5 @@ def test_the_state_names_every_field_that_python_refuses_works_out_or_files(tmp_
     assert {"type", "entity_type", "aliases", "learned_aliases", "topics", "outcome", "sensitivity", "sources", "views",
             "title", "project", "projects", vault.UPDATED_FIELD} <= kept
     assert {*vault.EXCLUDED_FRONTMATTER_FIELDS, *page_fields.pointer_fields(tmp_path)} <= kept
+    assert {"birth_date", "death_date"} <= kept
     assert not kept & {"severity", "status", "tags"}

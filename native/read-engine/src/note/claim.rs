@@ -55,7 +55,7 @@ impl Act {
 /// The fields of `public_tools.EditNote` that these actions take. Another one gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     note: String,
     why: String,
     #[serde(rename = "action")]
@@ -63,6 +63,7 @@ struct Wire {
     unit: Option<String>,
     span: Option<String>,
     observation: Option<String>,
+    expected_revision: Option<i64>,
     text: Option<String>,
     category: Option<Labels>,
     kind: Option<String>,
@@ -123,6 +124,7 @@ pub struct Old<'a> {
 /// The claim as the caller words it, without a kind and a category where the call names none, and the older one.
 pub fn read(act: Act, args: &Value, inputs: &Inputs, rules: &Rules) -> Result<(Call, Claim), Refusal> {
     let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
+    require(wire.expected_revision.is_none(), ArgsUnported)?;
     require(wire.preview != Some(true), ArgsUnported)?; // it commits nothing
     let is_assessed = act == Act::Assess;
     let has_rows = wire.verdict.is_some() || wire.check_by.is_some();

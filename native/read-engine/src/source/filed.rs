@@ -47,7 +47,8 @@ const NAMES: usize = 50;
 
 /// The upload that the door holds for this save, in the part `file` of the state.
 #[derive(Deserialize)]
-struct Upload {
+#[serde(deny_unknown_fields)]
+pub(super) struct Upload {
     path: PathBuf,
     size: u64,
     sha256: String,
@@ -65,7 +66,7 @@ struct Upload {
 /// A handle of the call (`public_tools.FileHandle`). What it says of the file is the door's to read.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Handle {
+pub(super) struct Handle {
     #[serde(rename = "download_url")]
     _reference: String,
     file_id: String,
@@ -73,8 +74,8 @@ struct Handle {
     _mime_type: Option<String>,
     #[serde(rename = "file_name")]
     _file_name: Option<String>,
-    diarize: Option<Value>,
-    tracks: Option<Value>,
+    diarize: Option<bool>,
+    tracks: Option<Vec<serde_json::Map<String, Value>>>,
 }
 
 /// Whether the call hands over files that the door holds.

@@ -140,6 +140,7 @@ CASES: tuple[Case, ...] = (
         Step("save_source", {"title": "Raft buyer letter", "source_kind": "letter", "content": "The raft is sold.\n"}, SAVED),
         _set("Raft buyer letter", "severity", "low", "APPEND_ONLY"),
         _set("Marlowe Tide Cooperative", "severity", "low"),
+        _set("Marlowe Tide Cooperative", "birth_date", "soon", "INVALID_LIFE_DATE"),
     ), python=_PYTHONS),
     Case("edit_note/fields_meanwhile", (  # another hand changes the page between the plan and the commit
         _made(_page(_ANCHOR, 0xF5, front="depth: 5\n")),

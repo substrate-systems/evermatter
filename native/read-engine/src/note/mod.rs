@@ -153,6 +153,42 @@ pub fn manage_memory_file(request: &Request, store: &Connection) -> Result<Decis
     Ok(Decision::Commit(Box::new(append::plan(request, store)?)))
 }
 
+pub(crate) fn check_frame(request: &Request) -> Result<(), crate::save::wire::BadField> {
+    use crate::save::wire::{check, need, read};
+    use crate::save::Command::*;
+
+    let args = &request.args;
+    match request.command {
+        AddObservation => check::<args::Wire>(args, "args"),
+        CreateNote => check::<args::WireNote>(args, "args"),
+        SupersedeNote => superseded::check_frame(args),
+        ManageMemoryFile => append::check_frame(args),
+        EditNote => {
+            let fields = args.as_object().ok_or("args")?;
+            let action: String = read(need(fields, "args", "action")?, "args.action")?;
+            match action.as_str() {
+                "set_fields" => check::<fields::Wire>(args, "args"),
+                "link_observation" => check::<linked::Wire>(args, "args"),
+                "remove_observation" => check::<unlinked::Wire>(args, "args"),
+                "fill_row" => check::<take::Wire>(args, "args"),
+                "revert" => check::<reverted::Wire>(args, "args"),
+                "supersede_observation" | "edit_observation" | "assess_observation" => {
+                    if let Some(key) = match action.as_str() {
+                        "supersede_observation" => Some("text"),
+                        "edit_observation" => Some("observation"),
+                        _ => None,
+                    } {
+                        need(fields, "args", key)?;
+                    }
+                    check::<claim::Wire>(args, "args")
+                }
+                _ => edit::check_frame(args),
+            }
+        }
+        _ => unreachable!("a note command"),
+    }
+}
+
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
     units_in(page.reading, page.inputs)
 }

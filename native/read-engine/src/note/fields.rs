@@ -38,7 +38,7 @@ const LOGGED: &str = "set_frontmatter_field";
 /// The public tool's arguments (`public_tools.EditNote`). A field that this engine does not know gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     note: String,
     why: String,
     #[serde(rename = "action")]

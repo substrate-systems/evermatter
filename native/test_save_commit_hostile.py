@@ -261,7 +261,7 @@ def _entity(frame: dict[str, Any]) -> None:
     places = frame["save"]["inputs"]["places"]["paths"]
     frame["save"]["writes"].append({"kind": "create", "page": page, "text": text})
     places[page] = places[KELP]
-    del frame["save"]["inputs"]["entity_types"]
+    frame["save"]["inputs"]["entity_types"] = None  # so Python says that it cannot tell what names an Entity
 
 
 @pytest.mark.parametrize(("edit", "refusal"), [

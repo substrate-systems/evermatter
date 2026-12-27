@@ -485,6 +485,17 @@ def test_a_difference_stays_in_the_status_after_a_clean_audit_and_names_no_page(
     assert "edit_note" in block["summary"] and "a page of the owner" not in json.dumps(block)
 
 
+def test_what_no_rule_settled_is_named_by_command_and_reason():
+    """Catches a clean audit that hides how much of the saves nobody judged."""
+    audits = [_kept(Path(), at) for at in (1000.0, 2000.0)]
+    figures = {"checked": 1, "different": 0, "classes": {}, "unchecked": {"no_rule_for_set_tags": 2}, "unjudged": {"linked_text": 1}}
+    audits[0]["commands"]["edit_note"]["asked"] = figures
+    unsettled = save_audit._unsettled(audits)
+    assert unsettled == {"edit_note": {"no_rule_for_set_tags": 2, "linked_text": 1}}
+    assert "edit_note (linked_text 1, no_rule_for_set_tags 2)" in save_audit._summary(
+        audits[-1], {}, unsettled, None, None, None)
+
+
 def test_a_difference_that_pythons_own_pages_share_is_not_blamed_on_the_core(stored):  # noqa: F811
     """Catches an audit that reads every page wrongly and tells the owner to switch a healthy command back."""
     store = private_state.store(stored, save_audit.STORE_DIRNAME)

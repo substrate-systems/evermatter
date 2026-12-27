@@ -34,6 +34,8 @@ def kept(root: Path) -> list[str]:
         # these change the page's kind, or hold names, topics or a verdict that Python works out
         *kind_move.KIND_FIELDS, *entity_candidates.alias_fields(), set_frontmatter_field.TOPICS_FIELD,
         sensitivity_classes.FIELD, *_WORKED_OUT,
+        # Python checks these on an entity's page against its type, each other and the owner's day
+        *page_fields.SHIPPED_LIFE_DATE_FIELDS, *page_fields.life_date_fields(root).values(),
         # these lead to other pages, or carry a project key, for which Python also writes the registry of the projects
         *page_fields.pointer_fields(root), *relation_registry.load_registry(root).frontmatter_fields(),
     }

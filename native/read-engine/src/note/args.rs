@@ -21,7 +21,7 @@ use crate::save::Refusal;
 /// back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     note: String,
     category: Labels,
     text: String,
@@ -56,12 +56,7 @@ pub struct WireLink {
     page: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Detail {
-    Compact,
-    Full,
-}
+pub(super) use crate::save::wire::Detail;
 
 /// One new unit, before it has a place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,7 +144,7 @@ pub fn words(text: &str, context: Option<String>, rules: &Rules) -> Result<(Stri
 /// The public tool's arguments (`public_tools.CreateNote`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WireNote {
+pub(super) struct WireNote {
     title: String,
     content: String,
     #[serde(rename = "type")]
@@ -166,16 +161,29 @@ struct WireNote {
     sensitivity: Option<Vec<String>>,
     /// These ask for a word of the vocabulary or an earlier preview.
     #[serde(rename = "vocabulary_decision")]
-    _vocabulary: Option<Never>,
+    vocabulary: Option<VocabularyDecision>,
     #[serde(rename = "review")]
-    _review: Option<Never>,
+    review: Option<String>,
     #[serde(rename = "detail")]
     _detail: Option<Detail>,
 }
 
-/// No value reads as this, so a call with one goes back.
 #[derive(Deserialize)]
-enum Never {}
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // A decision for the vocabulary is applied by Python.
+struct VocabularyDecision {
+    evidence_fingerprint: String,
+    outcome: VocabularyOutcome,
+    canonical: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum VocabularyOutcome {
+    Reuse,
+    Create,
+    Defer,
+}
 
 /// A new note, before it has a place.
 pub struct NewCall<'a> {
@@ -207,6 +215,7 @@ pub struct NewCall<'a> {
 
 pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<'a>, Refusal> {
     let wire = WireNote::deserialize(args).map_err(|_| back(ArgsUnported))?;
+    require(wire.vocabulary.is_none() && wire.review.is_none(), ArgsUnported)?;
     require(wire.preview != Some(true) && wire.suggest_links != Some(true), ArgsUnported)?;
     let key = wire.note_type.as_deref().unwrap_or(&new.default_type);
     let (key, made) = new.types.get_key_value(key).ok_or_else(|| back(ArgsUnported))?;

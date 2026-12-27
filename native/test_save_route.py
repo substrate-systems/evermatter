@@ -120,6 +120,9 @@ def asking(self, *arguments, **options):
         fault.unlink()
     except OSError:
         return ask(self, *arguments, **options)
+    if point == "bad_frame":
+        command, args = arguments
+        return ask(self, command, {**args, "unexpected": None}, **options)
     engine = self._engine[0]
     if point == "before":
         os.kill(os.getpid(), signal.SIGKILL)
@@ -334,7 +337,9 @@ def _times(service: Service, page: str, text: str) -> int:
     return service.mcp("read_page", {"page": page}, service.owner)["body"].count(text)
 
 
-@pytest.mark.parametrize(("fault", "writer"), [("gone", "python"), ("slow", "python"), ("lost", "core")])
+@pytest.mark.parametrize(("fault", "writer"), [
+    ("gone", "python"), ("slow", "python"), ("lost", "core"), ("bad_frame", "python"),
+])
 def test_a_core_that_fails_in_a_save_costs_the_caller_only_time(service: Service, fault: str, writer: str) -> None:
     """Catches a save that is lost with its core, one that Python makes again after the core committed it, a stopped
     core that commits once it runs on, and a core that gets no saves any more."""
@@ -354,6 +359,8 @@ def test_a_core_that_fails_in_a_save_costs_the_caller_only_time(service: Service
             pass
     now = _made(service) - before
     assert (now["core"], sum(now.values())) == ((1, 1) if writer == "core" else (0, 1)), now
+    if fault == "bad_frame":
+        assert now == {"bad_frame": 1}
     _on_core(service, page)
     assert _times(service, page, text) == 1
 

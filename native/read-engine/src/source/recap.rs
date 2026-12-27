@@ -35,7 +35,7 @@ const UNNAMED: &str = "episode";
 /// The public tool's arguments (`public_tools.SaveEpisode`). A field that this engine does not know gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(super) struct Wire {
     episode: Option<String>,
     subject: String,
     summary: String,
@@ -48,7 +48,7 @@ struct Wire {
     sensitivity: Option<Vec<String>>,
     /// How long the reply is. The door makes the reply from the stored terminal.
     #[serde(rename = "detail")]
-    _detail: Option<Value>,
+    _detail: Option<crate::save::wire::Detail>,
 }
 
 /// One recap, before it has its key or its place.

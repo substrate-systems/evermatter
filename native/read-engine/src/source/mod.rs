@@ -71,6 +71,48 @@ pub fn save_evidence(request: &Request, store: &Connection) -> Result<Decision, 
     Ok(Decision::Commit(Box::new(evidence::evidence(request, store)?)))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // A request to upload is Python's. The core only keeps a file that arrived.
+struct UploadFile {
+    path: String,
+    filename: Option<String>,
+}
+
+pub(crate) fn check_frame(request: &Request) -> Result<(), crate::save::wire::BadField> {
+    use crate::save::wire::check;
+    use crate::save::Command::*;
+
+    match request.command {
+        SaveEpisode => check::<recap::Wire>(&request.args, "args"),
+        SaveSource => check::<original::Wire>(&request.args, "args"),
+        SaveEvidence if ["files", "upload"].iter().any(|key| request.args.get(*key)
+            .is_some_and(|files| !files.is_null())) =>
+        {
+            check::<evidence::Wire<Option<String>>>(&request.args, "args")
+        }
+        SaveEvidence => check::<evidence::Wire>(&request.args, "args"),
+        _ => unreachable!("a source command"),
+    }
+}
+
+pub(crate) fn check_state(request: &Request) -> Result<(), crate::save::wire::BadField> {
+    use crate::save::wire::check;
+    use crate::save::Command::*;
+
+    let source = &request.state["source"];
+    check::<rules::Rules>(source, "state.source")?;
+    check::<original::Stated>(source, "state.source")?;
+    if let Some(evidence) = request.state.get("evidence") {
+        check::<evidence::Tree>(evidence, "state.evidence")?;
+    }
+    match (request.command, request.state.get("file")) {
+        (SaveSource, Some(file)) => check::<filed::Upload>(file, "state.file"),
+        (SaveEvidence, Some(file)) => check::<evidence_filed::Upload>(file, "state.file"),
+        _ => Ok(()),
+    }
+}
+
 pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     // Another caller has a folder of its own.
     require(request.principal.unrestricted, Governance)?;

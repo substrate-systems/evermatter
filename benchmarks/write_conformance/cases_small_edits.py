@@ -140,6 +140,14 @@ CASES: Sequence[Case] = (
         _read("Boom slip"), _read("Boom slip", "history"), _read("Boom yard"),
     )),
     Case("edit_note/linked_lines", _linked_lines()),  # Python names the pages whose links then lead nowhere
+    Case("edit_note/small_edits_reviewed", (  # a review that belongs to no such edit, which Python judges
+        _create("Reviewed slip", f"Rows as in [[{_TIDE}]].\n\n- Hand winch [take: ]\n\n## Observations\n" + _LINES, linked=True),
+        _link("Reviewed slip", _TIDE, "LIFECYCLE_TRANSITION_INVALID_TOKEN", unit="planks", review="no-such-review"),
+        _read("Reviewed slip", "units"),
+        _remove("Reviewed slip", "schützt das Holz", "INVALID_OPERATION_ARGUMENTS", review="no-such-review"),
+        _fill("Reviewed slip", "hand winch", "fine", "LIFECYCLE_TRANSITION_INVALID_TOKEN", review="no-such-review"),
+        _read("Reviewed slip"),
+    )),
     Case("edit_note/small_edits_back", (  # Python words each refusal
         _with_lines(_UNICODE), _with_rows(_UNICODE, "- Hand pump [take: ]\n- Hand saw [take: ]"), _read(_UNICODE),
         _fill(_UNICODE, "hand", "fine", "AMBIGUOUS_ROW"), _fill(_UNICODE, "foot pump", "fine", "ROW_NOT_FOUND"),

@@ -48,25 +48,26 @@ const SPARE: u64 = 64 << 20;
 /// The public tool's arguments (`public_tools.SaveEvidence`). A field that this engine does not know gives the call back.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Wire {
+pub(super) struct Wire<T = String> {
     scope: String,
     category: String,
-    pub(super) name: String,
-    text: String,
+    pub(super) name: T,
+    text: T,
     pub(super) description: Option<String>,
     title: Option<String>,
     domain: Option<String>,
-    files: Option<Value>,
-    upload: Option<Value>,
-    sensitivity: Option<Value>,
-    options: Option<Value>,
+    files: Option<Vec<super::filed::Handle>>,
+    upload: Option<super::UploadFile>,
+    sensitivity: Option<Vec<String>>,
+    options: Option<serde_json::Map<String, Value>>,
     /// How long the reply is. The door makes the reply from the stored terminal.
     #[serde(rename = "detail")]
-    _detail: Option<Value>,
+    _detail: Option<crate::save::wire::Detail>,
 }
 
 /// What Python states of the vault's originals (`evermatter.save_state_evidence`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Tree {
     /// Whether an original is a plain file here, and its page has no class of its own.
     pub(super) is_sound: bool,
@@ -286,8 +287,8 @@ fn read(args: &Value, secrets: &Secrets, tree: &Tree) -> Result<Wire, Refusal> {
 
 /// The call of a text or a file, once Python would keep its words and its names as they stand.
 pub(super) fn said(args: &Value, secrets: &Secrets, tree: &Tree) -> Result<Wire, Refusal> {
-    let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
-    let is_bare = [&wire.files, &wire.upload, &wire.sensitivity, &wire.options].iter().all(|field| field.is_none());
+    let wire = Wire::<String>::deserialize(args).map_err(|_| back(ArgsUnported))?;
+    let is_bare = wire.files.is_none() && wire.upload.is_none() && wire.sensitivity.is_none() && wire.options.is_none();
     require(is_bare && !wire.text.is_empty(), ArgsUnported)?;
     let is_kept = |name: &String| {
         let device = lower(name.split('.').next().unwrap_or_default());
