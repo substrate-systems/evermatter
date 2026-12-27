@@ -275,8 +275,7 @@ def test_a_bar_or_a_quote_inside_a_text_joins_no_words() -> None:
 
 
 def test_the_reading_of_a_turns_references_has_pythons_words() -> None:
-    """The word lists that the module names go to the engine with each request. Those that a function writes in place are
-    written again in the engine."""
+    """The module sends its word classes in each request. The inline punctuation and inflection rules agree."""
     python, lists = _inline(PYTHON / "working_set_anaphora.py")
     path = RUST / "recall/anaphora.rs"
     texts, characters = _alternatives(path, path.read_text(encoding="utf-8"))
