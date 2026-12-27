@@ -93,8 +93,8 @@ _NO_TIME = frozenset({  # nosemgrep: ep-word-set -- the product's own error code
     "LINK_INDEX_WARMING", "QUERY_BUSY", "QUERY_TIMEOUT", "RETRIEVAL_INDEX_WARMING",
 })
 
-#: The refusal of a caller's statement at Python's time limit, and also past a bound such as the number of rows. The parity
-#: tests hold the engine to those bounds, so here one that answered had the time. Two refusals are compared like any reply.
+#: The refusal of a caller's statement at Python's time limit, and also past its bound on the rows that a read may visit.
+#: The engine has no such bound, so it may answer there. Nothing is compared then. Two refusals are compared like any reply.
 _STOPPED = "QUERY_COST_LIMIT"
 
 #: The refusal of a worker whose store has an unfinished change, such as the create of a collection. It counts apart: an
@@ -468,9 +468,10 @@ class Compared:
     unjudged: bool = field(default=False, compare=False)
 
 
-def _unavailable(ours: Answer, theirs: Answer) -> Compared | None:
-    """The verdict on a worker that could not read now: its refusal says nothing to compare with."""
-    no_time = ours.refused in _NO_TIME or ours.refused == _STOPPED and theirs.refused is None
+def _unavailable(ours: Answer, refused: str | None = None) -> Compared | None:
+    """The verdict on a worker that could not read now: its refusal says nothing to compare with. ``refused`` is the
+    engine's own refusal, if it did not answer."""
+    no_time = ours.refused in _NO_TIME or ours.refused == _STOPPED and refused is None
     verdict = "worker_busy" if ours.refused == _BUSY else "worker_unavailable" if no_time else None
     return verdict and Compared(verdict, (f"$.refused.{ours.refused}",))
 
@@ -633,7 +634,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     events_differ = json.dumps(ours.events) != json.dumps(theirs.events)
     extra_pages = (_beyond([event for _, event in theirs.events], [event for _, event in ours.events], None)
                    if events_differ else [])
-    if unavailable := _unavailable(ours, theirs):
+    if unavailable := _unavailable(ours, theirs.refused):
         if not events_differ:
             return unavailable
         # A busy worker gives no oracle for the result, but it does not explain another message.
