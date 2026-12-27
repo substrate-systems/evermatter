@@ -15,7 +15,7 @@ from test_cell_store import CELL_RELEASED, FIRST, SECOND, cell, step  # noqa: F4
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 
-from evermatter import cell_backup_store, cell_lease, cell_store, lexstore, state_migration
+from evermatter import cell_backup_store, cell_lease, cell_store, state_migration
 from evermatter.collection_store import authority, capability, connection
 from evermatter.vault_store import availability, marker, migrate, mode, rollback
 
@@ -38,7 +38,6 @@ def placed(cell, tmp_path, monkeypatch):  # noqa: F811
     Path(os.environ["EVERMATTER_STATE_ROOT"]).rename(state)
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
     monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
-    lexstore.clear_stores()  # a cell starts in a new process, which knows no earlier place of the word index
     return root, host
 
 

@@ -824,8 +824,9 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
     # Only the word index holds the unit revisions, so staging copies its rows. The proof below refuses a vault whose
     # index is behind the files, as a stop right after a save leaves it, or holds rows of an earlier release without
     # their body offset. No operator repairs a hosted cell by hand, so both go in first. An absent index is built cold.
+    # The index is opened anew: a handle that this process already holds can name the place of an earlier state root.
     if lexstore.lexical_path(root).is_file():
-        lexstore.refresh(root, repair_legacy_structure=True)
+        lexstore.LexicalStore(root).refresh(repair_legacy_structure=True)
     revision = _next_revision(writer.connection)
     # An activation that died before its commit left the id and no mode row; this run records the id again and goes on.
     resumed = state_migration.VAULT_STORE_COMPATIBILITY_ID in (
