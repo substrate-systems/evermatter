@@ -13,14 +13,19 @@ vault state, and say so on screen.
 
 from __future__ import annotations
 
+import re
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 
+from rich.segment import Segment
 from textual.app import App
 from textual.binding import Binding
+from textual.color import Color
 from textual.command import DiscoveryHit, Hit, Hits, Provider
+from textual.filter import LineFilter
 from textual.reactive import reactive
 
 from . import theme as theme_module
@@ -84,6 +89,31 @@ class GotoCommands(Provider):
                 )
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+class PlainText(LineFilter):
+    """Drops the control characters of a drawn line, which a terminal would obey instead of showing them.
+
+    Every widget draws through the filters of the app, so this holds for each saved title, path and text. The line
+    was laid out with no width for them, so it keeps its width. The address of a link is no drawn text, so a link
+    whose address holds one is drawn without it.
+    """
+
+    def apply(self, segments: list[Segment], background: Color) -> list[Segment]:
+        return [
+            Segment(
+                text if control else _CONTROL.sub("", text),
+                style.update_link(None) if style and style.link and _CONTROL.search(style.link) else style,
+                control,
+            )
+            for text, style, control in segments
+        ]
+
+
+_PLAIN_TEXT = PlainText()  # one for the app, because drawn lines are cached for each filter
+
+
 class EvermatterTuiApp(App):
     TITLE = "evermatter"
     CSS = theme_module.APP_CSS
@@ -110,6 +140,9 @@ class EvermatterTuiApp(App):
         "settings": SettingsScreen,
         "voice": VoiceScreen,
     }
+
+    def get_line_filters(self) -> Sequence[LineFilter]:
+        return [*super().get_line_filters(), _PLAIN_TEXT]
 
     def __init__(
         self,
