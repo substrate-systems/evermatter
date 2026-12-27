@@ -1,0 +1,3792 @@
+# The reads of public pages that one supplier offers, and which of them are open. scripts/public_page_reads.py writes
+# this file from the supplier's published description and keeps every reviewed value; a review changes values, never
+# the layout or this comment. A read or an option is open only when this file says so.
+#
+# `sites`: the hosts that a site's links use. A link to one of them, or to a subdomain, belongs to the site.
+# `leave_out`: fields of the supplier's own envelope, which are no part of a page.
+# `media`: fields, at any depth, whose links lead to a picture, a sound or a player and to no page.
+# An entry's key is the supplier's name for the read. Its attributes:
+#   state, reason  `open` or `closed`, and for a closed read why, in words that follow "This read is closed: ".
+#   price          the most credits that one read costs without its closed options.
+#   amounts        amounts above one credit that the supplier's text names, on a read or an option. Another amount
+#                  in a later description closes the read or the option.
+#   options        `required`, `type`, the allowed `values`, and `closed` with the reason when nobody may use it.
+#   always         options that every request sends.
+#   items          where the reply holds its list. A path passes through a list to each of its members. Several paths
+#                  make one list.
+#   fields         what the list view shows of an item, its text first. Paths start at the item.
+#   replies        where an item holds the replies to it. They show the same `fields`, so a reply's own text is one.
+#   gives          a field of an item, or of the reply outside the list, that fills an option of other reads:
+#                  of `reads`, or without it of every read of the site that has the option.
+#   next           how the next page is asked for: `take` fills options from fields of the reply, `count` names an
+#                  option whose number goes up by one. There is no next page when a field of `take` is empty, `while`
+#                  is false or `until` is true. `drop` names options that the next request leaves out.
+#   total          where the reply says how many items there are in all.
+schema_version: 1
+registry: public-page-reads
+leave_out: [success, credits_remaining, credits_charged]
+media: [avatar, avatarUrl, avatar_url, banner, caption_url, captions_url, contentUrl, coverImage, cover_image_url, cover_img, image, imageUrl, image_url, images, img_urls, logo, mediaUrl, organicVideo, profilePictureUrl, profile_banner_url, profile_pic_url, responsive, squareCoverImg, squareHeroImageUrl, thumb, thumbnail, thumbnailSources, thumbnailUrl, url_list, video_hd_handle, video_hd_url, waveform_url]
+sites:
+  tiktok:
+    label: TikTok
+    hosts: [tiktok.com]
+  instagram:
+    label: Instagram
+    hosts: [instagram.com, instagr.am]
+  youtube:
+    label: YouTube
+    hosts: [youtube.com, youtu.be, youtube-nocookie.com]
+  rumble:
+    label: Rumble
+    hosts: [rumble.com]
+  linkedin:
+    label: LinkedIn
+    hosts: [linkedin.com, lnkd.in]
+  facebook:
+    label: Facebook
+    hosts: [facebook.com, fb.com, fb.me, fb.watch]
+  github:
+    label: GitHub
+    hosts: [github.com]
+  google:
+    label: Google
+    hosts: [adstransparency.google.com]
+  twitter:
+    label: X (Twitter)
+    hosts: [x.com, twitter.com]
+  reddit:
+    label: Reddit
+    hosts: [reddit.com, redd.it]
+  truthsocial:
+    label: Truth Social
+    hosts: [truthsocial.com]
+  threads:
+    label: Threads
+    hosts: [threads.com, threads.net]
+  bluesky:
+    label: Bluesky
+    hosts: [bsky.app]
+  pinterest:
+    label: Pinterest
+    hosts: [pinterest.com, pin.it, pinterest.ca, pinterest.co.uk, pinterest.de, pinterest.es, pinterest.fr]
+  twitch:
+    label: Twitch
+    hosts: [twitch.tv]
+  apple-music:
+    label: Apple Music
+    hosts: [music.apple.com]
+  spotify:
+    label: Spotify
+    hosts: [open.spotify.com, spotify.link]
+  soundcloud:
+    label: SoundCloud
+    hosts: [soundcloud.com]
+  kwai:
+    label: Kwai
+    hosts: [kwai.com]
+  flickr:
+    label: Flickr
+    hosts: [flickr.com, flic.kr]
+  kick:
+    label: Kick
+    hosts: [kick.com]
+  snapchat:
+    label: Snapchat
+    hosts: [snapchat.com]
+  telegram:
+    label: Telegram
+    hosts: [t.me, telegram.me]
+  cosmos:
+    label: Cosmos
+    hosts: [cosmos.so]
+  find-social-profiles:
+    label: Creator Tools
+    hosts: []
+  find-creator-emails:
+    label: Creator Tools
+    hosts: []
+  detect-age-gender:
+    label: Creator Tools
+    hosts: []
+  linktree:
+    label: Linktree
+    hosts: [linktr.ee]
+  komi:
+    label: Komi
+    hosts: [komi.io]
+  pillar:
+    label: Pillar
+    hosts: [pillar.io]
+  linkbio:
+    label: Linkbio
+    hosts: [lnk.bio]
+  amazon:
+    label: Amazon Shop
+    hosts: [amazon.com, amzn.to]
+  account:
+    label: Scrape Creators
+    hosts: []
+  linkme:
+    label: Linkme
+    hosts: [link.me]
+entries:
+  /v1/tiktok/profile:
+    label: 'TikTok: Profile'
+    description: Fetches public profile data for a TikTok user by their handle or user_id — useful for looking up a creator's identity, bio, and account stats.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        handle: {text: TikTok handle. You can pass handle or user_id.}
+        user_id: {text: TikTok user id.}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        user.uniqueId: &id001 {option: handle}
+        user.id: {option: user_id}
+  /v1/tiktok/profile/region:
+    label: 'TikTok: Profile Region'
+    description: Returns the TikTok region code for a public profile, like `US` for United States or `MX` for Mexico.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        handle: {text: TikTok handle, required: true}
+  /v1/tiktok/user/audience:
+    label: 'TikTok: User''s Audience Demographics'
+    description: Retrieves audience demographic data for a TikTok user, showing where their followers are located by country. Returns `audienceLocations`, an array of objects each containing `country`, `countryCode`, `count`, and `percentage`. Get the audience demographics of a TikTok user.
+    attributes:
+      site: tiktok
+      state: closed
+      reason: it costs 26 credits
+      price: 26
+      amounts: [26]
+      options:
+        handle: {text: TikTok handle, required: true}
+      items: [audienceLocations]
+      fields: [count]
+  /v1/tiktok/collection/videos:
+    label: 'TikTok: Collection Videos'
+    description: Fetches the videos saved in a public TikTok collection, which TikTok also calls a playlist. Pass the collection URL. Returns `videos` using TikTok's native web video object format, including `id`, `desc`, `author`, `stats`, and `video`.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        url: {text: Public TikTok collection URL, required: true}
+        cursor: {text: Cursor to get more videos. Use max_cursor from the previous response.}
+      items: [videos]
+      fields: [desc, author.nickname, author.uniqueId, createTime, stats.playCount, stats.diggCount, stats.commentCount]
+      gives:
+        author.uniqueId: *id001
+      next:
+        take: {cursor: max_cursor}
+        while: has_more
+  /v3/tiktok/profile/videos:
+    label: 'TikTok: Profile Videos'
+    description: Fetches videos posted by a TikTok user, sortable by latest or most popular — use this to get a creator's video feed or TikToks.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        handle: {text: TikTok handle, required: true}
+        user_id: {text: TikTok user id. Use this for faster responses.}
+        sort_by:
+          text: What to sort by
+          values: [latest, popular]
+        region: {text: 'Country code passed to the profile-feed source. Defaults to US. If a profile should have videos but returns none, try another relevant two-letter country code.'}
+        include_pinned: {text: 'Whether to include pinned posts. Defaults to true. Set to false to exclude posts marked as pinned, including with trim=true.', type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        max_cursor: {text: Cursor to get more videos. Get 'max_cursor' from previous response.}
+      items: [aweme_list]
+      fields: [desc, author.nickname, author.unique_id, create_time, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
+      gives: &id002
+        author.unique_id: *id001
+        url:
+          option: url
+          reads: [/v2/tiktok/video, /v1/tiktok/video/transcript, /v1/tiktok/video/comments, /v1/tiktok/video/comment/replies]
+      next:
+        take: {max_cursor: max_cursor}
+  /v2/tiktok/video:
+    label: 'TikTok: Video Info'
+    description: Fetches detailed data for a single TikTok video by URL, including its metadata, engagement stats, and optionally its transcript/captions.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        url: {text: TikTok video or photo/slideshow URL, required: true}
+        region: {text: Two-letter country code passed to the primary post source. Defaults to US. Try the creator's country if a post is unavailable.}
+        get_transcript: {text: 'This detail endpoint does not use AI transcription or an AI fallback; missing captions return no transcript. For AI fallback, use /v1/tiktok/video/transcript.', type: boolean}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        download_media:
+          text: Set `download_media=true` to get permanent Supabase `cdn_url` links in `download_media_urls` for available assets.
+          type: boolean
+          amounts: [10]
+          closed: it costs 10 credits
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      always: {trim: 'true'}
+      gives:
+        aweme_detail.author.unique_id: *id001
+        aweme_detail.url:
+          option: url
+          reads: [/v1/tiktok/video/transcript, /v1/tiktok/video/comments, /v1/tiktok/video/comment/replies]
+  /v1/tiktok/video/transcript:
+    label: 'TikTok: Transcript'
+    description: 'Extracts existing transcripts, captions, or subtitles from a TikTok video by URL. Returns id, url, and transcript (native captions are WEBVTT-formatted; AI fallback returns text). Also includes top-level transcript_with_timestamp: an array of {start: number, end: number, text:'
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        url: {text: TikTok video URL, required: true}
+        language: {text: 'Language of the transcript. 2 letter language code, ie ''en'', ''es'', ''fr'', ''de'', ''it'', ''ja'', ''ko'', ''zh'''}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        use_ai_as_fallback:
+          text: Set to 'true' to use paid AI only when existing captions are unavailable. Defaults to false. Over 120 seconds, videos cannot be AI-transcribed by default.
+          amounts: [10, 30, per minute]
+      items: [transcript_with_timestamp]
+      fields: [text, start, end]
+      gives:
+        url:
+          option: url
+          reads: [/v2/tiktok/video, /v1/tiktok/video/comments, /v1/tiktok/video/comment/replies]
+  /v1/tiktok/user/live:
+    label: 'TikTok: Live'
+    description: 'Checks a TikTok user''s live status and retrieves available live room details. Active streams return HTTP 200 with is_live: true; an existing account that is offline or has no current stream returns HTTP 200 with is_live: false. Unavailable accounts:'
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        handle: {text: TikTok handle, required: true}
+      gives:
+        liveRoomUserInfo.uniqueId: *id001
+        liveRoomUserInfo.roomId: {option: room_id}
+        liveRoomUserInfo.id:
+          option: user_id
+          reads: [/v1/tiktok/live]
+  /v1/tiktok/live:
+    label: 'TikTok: Live Info'
+    description: Gets curated room-level info for a TikTok live from TikTok's public live-room source. Use `/v1/tiktok/user/live` first to find the `room_id`. If you only have a TikTok handle and need the user's numeric id, use `/v1/tiktok/profile` first to get `user.id`.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        room_id: {text: TikTok live room id. Get this from `/v1/tiktok/user/live` in `liveRoomUserInfo.roomId` or `liveRoom.id` when the user is live., required: true}
+        user_id: {text: TikTok numeric user id for the live owner. Get this from `/v1/tiktok/profile` in `user.id`., required: true}
+      gives:
+        owner.username: *id001
+  /v1/tiktok/video/comments:
+    label: 'TikTok: Comments'
+    description: Fetches comments on a TikTok video by URL — useful for reading audience reactions, replies, and engagement.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        url: {text: TikTok video URL, required: true}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        cursor: {text: Cursor to get more comments. Get 'cursor' from previous response., type: number}
+      items: [comments]
+      fields: [text, user.nickname, user.unique_id, create_time, digg_count, reply_comment_total]
+      gives:
+        cid: {option: comment_id}
+        user.unique_id: *id001
+      next:
+        take: {cursor: cursor}
+        while: has_more
+      total: total
+  /v1/tiktok/video/comment/replies:
+    label: 'TikTok: Comment Replies'
+    description: Fetches replies to a specific TikTok comment by its ID. Returns `comments`, an array of comment objects each with `text`, `user` info, and `create_time`. Paginate with `cursor` from the previous response.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        comment_id: {text: TikTok comment ID. This is the cid from the comments endpoint., required: true}
+        url: {text: TikTok video URL. This is the url from the comments endpoint., required: true}
+        cursor: {text: Cursor to get more replies. Get 'cursor' from previous response., type: number}
+      items: [comments]
+      fields: [text, user.nickname, user.unique_id, create_time, digg_count]
+      gives:
+        user.unique_id: *id001
+      next:
+        take: {cursor: cursor}
+        while: has_more
+      total: total
+  /v1/tiktok/user/following:
+    label: 'TikTok: Following'
+    description: Retrieves the following list — accounts that a TikTok user follows — by their handle. Returns `followings`, an array of user objects each with `nickname`, `unique_id`, `uid`, `follower_count`, `following_count`, `signature`, and avatar URLs; also returns `total` count.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        handle: {text: TikTok handle, required: true}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        min_time: {text: Used to paginate. Get 'min_time' from previous response., type: number}
+      items: [followings]
+      fields: [nickname, signature, unique_id, follower_count]
+      gives:
+        unique_id: *id001
+      next:
+        take: {min_time: min_time}
+      total: total
+  /v1/tiktok/user/followers:
+    label: 'TikTok: Followers'
+    description: Retrieves the follower list of a TikTok account by handle or user_id — useful for seeing who follows a creator or getting subscriber data.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        handle: {text: TikTok handle}
+        user_id: {text: User id. Use this for faster response times.}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        min_time: {text: Used to paginate. Get 'min_time' from previous response., type: number}
+      items: [followers]
+      fields: [nickname, unique_id, follower_count]
+      gives:
+        unique_id: *id001
+      next:
+        take: {min_time: min_time}
+      total: total
+  /v1/tiktok/search/users:
+    label: 'TikTok: Search Users'
+    description: Searches for TikTok users by keyword or name — useful for finding creators or accounts matching a query. Returns `users`, an array of objects each containing `user_info` (nickname, unique_id, signature/bio, follower_count, following_count, avatar) and associated `items`.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        query: {text: Search query for users, required: true}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        cursor: {text: Cursor to get more users. Get 'cursor' from previous response., type: number}
+      items: [users]
+      fields: [nickname, unique_id, follower_count]
+      gives:
+        unique_id: *id001
+      next:
+        take: {cursor: cursor}
+  /v1/tiktok/search/suggestions:
+    label: 'TikTok: Search Suggestions'
+    description: Gets the autocomplete suggestions TikTok shows while someone is typing in search. Returns `suggestions`, a clean array of suggested search terms and the most useful metadata for each suggestion.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        query: {text: Search query to get suggestions for, required: true}
+        region: {text: Region code for suggestions}
+      items: [suggestions]
+      fields: [text]
+  /v1/tiktok/search/hashtag:
+    label: 'TikTok: Search by Hashtag'
+    description: Searches for TikTok videos under a specific hashtag — useful for finding content by topic or trend.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        hashtag: {text: 'Hashtag to search for (without #)', required: true}
+        region: {text: 'Region the proxy will be set to. Note: this isn''t going to grab you all tiktoks from this region, you''re just setting the proxy there.'}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        cursor: {text: Cursor to get more videos. Get 'cursor' from previous response., type: number}
+      items: [aweme_list]
+      fields: [desc, author.nickname, author.unique_id, create_time_utc, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
+      gives: *id002
+      next:
+        take: {cursor: cursor}
+  /v1/tiktok/search/keyword:
+    label: 'TikTok: Search by Keyword'
+    description: Searches for TikTok videos by keyword or phrase — the general video search across all of TikTok.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        query: {text: Keyword to search for, required: true}
+        date_posted:
+          text: Time Frame
+          values: [yesterday, this-week, this-month, last-3-months, last-6-months, all-time]
+        sort_by:
+          text: Sort by
+          values: [relevance, most-liked, date-posted]
+        region: {text: 'Note, this doesn''t filter the tiktoks only in a specfic region, it puts the proxy there.'}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        cursor: {text: 'Pass the cursor from the previous response unchanged with the same query, region, and filters. It can be a string or a legacy number.'}
+      always: {trim: 'true'}
+      items: [search_item_list.aweme_info, search_item_list]
+      fields: [desc, author.nickname, author.unique_id, create_time, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
+      gives: *id002
+      next:
+        take: {cursor: cursor}
+  /v1/tiktok/search/top:
+    label: 'TikTok: Top Search'
+    description: Searches TikTok's 'Top' results by query — returns both videos and photo carousels, unlike keyword search which only returns videos.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        query: {text: Keyword to search for, required: true}
+        publish_time:
+          text: Time Frame TikTok was posted
+          values: [yesterday, this-week, this-month, last-3-months, last-6-months, all-time]
+        sort_by:
+          text: Sort by
+          values: [relevance, most-liked, date-posted]
+        region: {text: 'Note, this doesn''t filter the tiktoks only in a specfic region, it puts the proxy there.'}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        cursor: {text: Cursor to get more videos. Get 'cursor' from previous response., type: number}
+      items: [items]
+      fields: [desc, author.nickname, author.unique_id, create_time, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
+      gives: *id002
+      next:
+        take: {cursor: cursor}
+  /v1/tiktok/song:
+    label: 'TikTok: Get Song Details'
+    description: Fetches detailed metadata for a specific TikTok sound or song by its clipId. Returns `music_info` with `title`, `author`, `album`, `duration`, `user_count`, `play_url`, cover art, and artist details. Use the `clipId` from a sound URL or from the popular songs endpoint.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        clipId: {text: This is a little confusing because this isn't songId like you'd think. It is the clipId. I guess because you can clip different portions of a song 🤷‍♂️, required: true}
+      gives:
+        music_info.id: {option: clipId}
+        music_info.artists.handle: *id001
+  /v1/tiktok/song/videos:
+    label: TikToks using Song
+    description: Fetches TikTok videos that use a specific sound or song, identified by its clipId. Returns `aweme_list`, an array of video objects each with `aweme_id`, `desc` (caption), `statistics` (play_count, digg_count/likes, comment_count, share_count), `video` info, and `author` details.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        clipId: {text: 'This is clipId. Can be found on a url, where 7370375686554782506 is the clipId'}
+        cursor: {text: The cursor to get the next page of results., type: number}
+      items: [aweme_list]
+      fields: [desc, author.nickname, author.unique_id, create_time, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, share_url]
+      gives:
+        author.unique_id: *id001
+        share_url:
+          option: url
+          reads: [/v2/tiktok/video, /v1/tiktok/video/transcript, /v1/tiktok/video/comments, /v1/tiktok/video/comment/replies]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/tiktok/get-trending-feed:
+    label: 'TikTok: Trending Feed'
+    description: Fetches TikTok's trending/For You feed for a given region — useful for discovering viral content and what's currently popular.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        region: {text: Where you want the proxy to be., required: true}
+        trim: {text: Set to true to get a trimmed response., type: boolean}
+      items: [aweme_list]
+      fields: [desc, author.nickname, create_time, statistics.play_count, statistics.digg_count, statistics.comment_count, statistics.share_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v2/tiktok/video, /v1/tiktok/video/transcript, /v1/tiktok/video/comments, /v1/tiktok/video/comment/replies]
+        author.uid: {option: user_id}
+  /v1/tiktok/shop/search:
+    label: 'TikTok Shop: Shop Search'
+    description: Searches TikTok Shop for products matching a keyword query. Paginate with `page`; filter by region. Scrape TikTok Shop Products from a search!
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        query: {text: Term you want to search for, required: true}
+        region:
+          text: Region to search shop products in. Non-US TikTok Shop regions are not reliable right now and may return limited or inconsistent results.
+          values: [US, GB, DE, FR, IT, ID, MY, MX, PH, SG, ES, TH, VN, BR, JP, IE]
+        page: {text: Page number to retrieve, type: number}
+      items: [products]
+      fields: [title, product_price_info.sale_price_format, sold_info.sold_count, rate_info.score, rate_info.review_count, seller_info.shop_name, seo_url.canonical_url]
+      gives:
+        seo_url.canonical_url:
+          option: url
+          reads: [/v1/tiktok/product, /v1/tiktok/shop/product/reviews]
+        product_id: {option: product_id}
+      next: {count: page}
+      total: total_products
+  /v1/tiktok/shop/products:
+    label: 'TikTok Shop: Shop Products'
+    description: Lists all products from a specific TikTok Shop store by its URL. Paginate with `cursor` from the previous response; filter by region; use `sort_by=top` for best-selling products or `sort_by=new_releases` for newest products.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        url: {text: The TikTok Shop store URL., required: true}
+        sort_by:
+          text: Sort products by best-selling items (`top`) or newest products (`new_releases`). Defaults to `top`.
+          values: [top, new_releases]
+        region:
+          text: Region to get shop products from. Defaults to US if not provided.
+          values: [US, GB, DE, FR, IT, ID, MY, MX, PH, SG, ES, TH, VN, BR, JP, IE]
+        cursor: {text: Cursor parameter from the previous response to retrieve the next page of products. Omit for the first page.}
+      items: [products]
+      fields: [title, product_price_info.sale_price_format, sold_info.sold_count, rate_info.score, rate_info.review_count, seo_url.canonical_url]
+      gives:
+        seo_url.canonical_url:
+          option: url
+          reads: [/v1/tiktok/product, /v1/tiktok/shop/product/reviews]
+        product_id: {option: product_id}
+        shopInfo.shop_link:
+          option: url
+          reads: [/v1/tiktok/shop/products]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/tiktok/product:
+    label: 'TikTok Shop: Product Details'
+    description: Fetches full details for a specific US TikTok Shop product by its URL, including stock levels and affiliate videos. `gtin` contains `gtin_type` and `gtin_code`, or is null when TikTok does not provide a barcode.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the product to get details for., required: true}
+        region: {text: Region for the product details request.}
+      gives:
+        product_info.product_id: {option: product_id}
+  /v1/tiktok/shop/product/reviews:
+    label: 'TikTok Shop: Product Reviews'
+    description: Fetches customer reviews for a TikTok Shop product by URL or product_id.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the product (required if product_id is not provided)}
+        product_id: {text: The ID of the product (required if url is not provided)}
+        region: {text: The region of the product.}
+        page: {text: The page number of the reviews, type: number}
+      items: [product_reviews]
+      fields: [review_text, reviewer_name, review_rating, review_time, sku_specification, is_verified_purchase]
+      next: {count: page, while: has_more}
+      total: total_reviews
+  /v1/tiktok/user/showcase:
+    label: 'TikTok Shop: User Showcase'
+    description: Fetches products featured in a TikTok user's public showcase — the products a creator promotes on their profile. Use POST request if pagination is cutting off too early. Just send the query params in the body. Gets public user's showcase products
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        handle: {text: The handle of the user, required: true}
+        region: {text: Region to put the proxy in. Non-US TikTok Shop regions are not reliable right now and may return limited or inconsistent showcase data.}
+        cursor: {text: The cursor to the next page of products}
+      items: [products]
+      fields: [title, product_price_info.sale_price_format, sold_info.sold_count, rate_info.score, rate_info.review_count, seo_url.canonical_url]
+      gives:
+        seo_url.canonical_url:
+          option: url
+          reads: [/v1/tiktok/product, /v1/tiktok/shop/product/reviews]
+        product_id: {option: product_id}
+      next:
+        take: {cursor: cursor}
+  /v1/instagram/profile:
+    label: 'Instagram: Profile'
+    description: After recent Instagram changes, fetching creator metadata and posts requires several requests to Instagram, so this endpoint can be slower. If you only need profile details without posts, use Basic Profile with the numeric userId for a usually faster lookup.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        handle: {text: Instagram handle, required: true}
+        region: {text: 'Two-letter country code (ASCII letters, case-insensitive), for example TH.'}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      always: {trim: 'true'}
+      gives:
+        data.user.username: *id001
+        data.user.id: {option: user_id}
+  /v1/instagram/basic-profile:
+    label: 'Instagram: Basic Profile'
+    description: Fetches a lightweight Instagram profile summary by user ID, returning username, full name, biography, profile picture URL, verification status, follower count, following count, media count, and account privacy and type.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        userId: {text: Instagram user id}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        username: *id001
+        id: {option: user_id}
+  /v2/instagram/user/posts:
+    label: 'Instagram: Posts'
+    description: Returns a paginated feed of a user's public Instagram posts, including reels, photos, videos, and carousels.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        handle: {text: Instagram handle, required: true}
+        region: {text: 'Two-letter country code (ASCII letters, case-insensitive), for example TH.'}
+        require_play_counts: {text: Only the literal query value 'true' enables this check. It requires play_count on each returned video post; a real 0 is valid., type: boolean}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        next_max_id: {text: Cursor to get next page of results.}
+      always: {trim: 'true'}
+      items: [items]
+      fields: [caption.text, user.username, taken_at, play_count, like_count, comment_count, url]
+      gives:
+        user.username: *id001
+        user.id: {option: user_id}
+        url:
+          option: url
+          reads: [/v1/instagram/post, /v2/instagram/media/transcript, /v2/instagram/post/comments, /v1/instagram/post/comment/replies]
+      next:
+        take: {next_max_id: next_max_id}
+        while: more_available
+  /v1/instagram/user/tagged-posts:
+    label: 'Instagram: User Tagged Posts'
+    description: Finds up to 10 verified, search-indexed public posts per page where the user is tagged in the media. Caption mentions alone do not count. Image URLs are returned when available, but individual image sizes may be null.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        user_id: {text: Numeric Instagram user ID., required: true}
+        cursor: {text: Cursor returned by the previous response.}
+      items: [posts]
+      fields: [caption.text, user.username, like_count, comment_count, url]
+      gives:
+        user.username: *id001
+        user.id: {option: user_id}
+        url:
+          option: url
+          reads: [/v1/instagram/post, /v2/instagram/media/transcript, /v2/instagram/post/comments, /v1/instagram/post/comment/replies]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/instagram/user/reels:
+    label: 'Instagram: Reels'
+    description: Returns a paginated list of a user's public Instagram reels (short-form videos).
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        user_id: {text: Instagram user id. Use this for faster response times.}
+        handle: {text: Instagram handle. Use user_id for faster response times.}
+        region: {text: 'Two-letter country code (ASCII letters, case-insensitive), for example TH.'}
+        require_play_counts: {text: Only the literal query value 'true' enables this check., type: boolean}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        max_id: {text: Max id to get more reels. Get 'max_id' from previous response.}
+      items: [items]
+      fields: [caption.text, user.username, taken_at, play_count, like_count, comment_count, url]
+      gives:
+        user.username: *id001
+        user.id: {option: user_id}
+        url:
+          option: url
+          reads: [/v1/instagram/post, /v2/instagram/media/transcript, /v2/instagram/post/comments, /v1/instagram/post/comment/replies]
+      next:
+        take: {max_id: max_id}
+  /v1/instagram/post:
+    label: 'Instagram: Post/Reel Info'
+    description: Fetches detailed metadata for a single Instagram post or reel by shortcode or URL.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        url: {text: Instagram post or reel URL, required: true}
+        region: {text: 2 letter country code to set the proxy in}
+        trim: {text: Set to true to get a trimmed response, type: boolean}
+        download_media:
+          text: Set to true to download the video/images and get back permanent Supabase URLs.
+          type: boolean
+          amounts: [10]
+          closed: it costs 10 credits
+        include_play_count: {text: Set to false to omit `video_play_count` and skip its additional fetch for a faster response. Defaults to true., type: boolean}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      always: {trim: 'true'}
+      gives:
+        data.xdt_shortcode_media.owner.username: *id001
+        xdt_shortcode_media.owner.username: *id001
+        data.xdt_shortcode_media.owner.id: {option: user_id}
+        xdt_shortcode_media.owner.id: {option: user_id}
+        data.xdt_shortcode_media.clips_music_attribution_info.audio_id: {option: audio_id}
+        xdt_shortcode_media.clips_music_attribution_info.audio_id: {option: audio_id}
+  /v2/instagram/media/transcript:
+    label: 'Instagram: Transcript'
+    description: 'Generates AI speech-to-text for an Instagram video post or reel. Returns a transcripts array containing each video''s id, shortcode, and text; no speech can produce null entries. Each result also includes transcripts[].transcript_with_timestamp: an array of {start: number, end:'
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        url: {text: Instagram post or reel URL, required: true}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+          amounts: [10, per minute]
+  /v1/instagram/search:
+    label: Search Instagram
+    description: 'This route first tries Instagram''s anonymous native search. If that fails, it uses Google-indexed public results and returns source: google. Users, hashtags, places, and keyword suggestions depend on the query and available source; any of these arrays can be empty.'
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        query: {text: 'The username, hashtag, place, or keyword to search for.', required: true}
+      items: [users, hashtags, places, keywords]
+      fields: [full_name, username, name, title, url]
+      gives:
+        username: *id001
+  /v1/instagram/search/popular:
+    label: 'Instagram: Popular Search'
+    description: Use this to explore an Instagram topic and the posts Instagram curates for it. It scrapes the public /popular/{query} page without requiring an Instagram login.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        query: {text: The Popular topic to search for., required: true}
+        cursor: {text: The opaque cursor returned by the previous response. Use it with the same query to fetch the next page of posts.}
+      items: [posts]
+      fields: [caption, owner.username, play_count, url]
+      gives:
+        owner.username: *id001
+        owner.id: {option: user_id}
+        url:
+          option: url
+          reads: [/v1/instagram/post, /v2/instagram/media/transcript, /v2/instagram/post/comments, /v1/instagram/post/comment/replies]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+      total: total_media_count
+  /v1/instagram/search/hashtag:
+    label: 'Instagram: Search Hashtag Posts'
+    description: Use this when you know the exact hashtag and want Google-indexed public Instagram posts or reels, optional date filters, and pagination. It returns post details such as caption, engagement, owner, and post time.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        hashtag: {text: 'The hashtag to search for. Include or omit the #.', required: true}
+        language: {text: 'Supported two-letter language code, like es for Spanish, en for English, or fr for French. Case-insensitive.'}
+        region: {text: 'Two-letter country code, like MX for Mexico. Case-insensitive and defaults to US. Favors results for that country without restricting results to it.'}
+        date_posted:
+          text: Only return Google-indexed posts found in this relative window.
+          values: [last-hour, last-day, last-week, last-month, last-year]
+        media_type:
+          text: Use all to search public posts and reels, or reels to only return reels. Defaults to all.
+          values: [all, reels]
+        cursor: {text: The cursor returned by the previous response. Keep the same hashtag and filters.}
+      items: [posts]
+      fields: [caption, text, owner.username, taken_at, like_count, comment_count, url]
+      replies: comments
+      gives:
+        owner.username: *id001
+        owner.id: {option: user_id}
+        url:
+          option: url
+          reads: [/v1/instagram/post, /v2/instagram/media/transcript, /v2/instagram/post/comments, /v1/instagram/post/comment/replies]
+      next:
+        take: {cursor: cursor}
+  /v1/instagram/search/profiles:
+    label: Search Instagram Profiles
+    description: Use this for Instagram-native profile lookup.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        query: {text: The profile name or username to search for., required: true}
+      items: [profiles]
+      fields: [full_name, username, url]
+      gives:
+        username: *id001
+  /v2/instagram/reels/search:
+    label: 'Instagram: Search Reels'
+    description: Find Google-indexed Instagram reels by keyword or phrase. Results are best-effort, not a complete Instagram search. For a custom date range, send both start_date and end_date in the same request. Reels must have an Instagram publication date within the range, inclusive in UTC.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        query: {text: 'Keyword or Google-style query. You can use AND, OR, double quotes for a phrase, and - to exclude a word.', required: true}
+        language: {text: 'Two-letter language code, like es for Spanish, en for English, or fr for French. Case-insensitive.'}
+        region: {text: 'Two-letter country code, like MX for Mexico. Case-insensitive and defaults to US. Favors results for that country without restricting results to it.'}
+        date_posted:
+          text: Google-indexed date window. Recent hour/day filters are not supported because Google does not index Instagram reels reliably enough in those windows.
+          values: [last-week, last-month, last-year]
+        start_date: {text: 'First publication day (YYYY-MM-DD, inclusive UTC). Requires end_date. Do not combine with date_posted.'}
+        end_date: {text: 'Last publication day (YYYY-MM-DD, inclusive UTC). Requires start_date. Do not combine with date_posted.'}
+        page: {text: The page number to return. Must be between 1 and 11; page 12 or greater returns a 400 response., type: number}
+      items: [reels]
+      fields: [caption, text, owner.username, taken_at, video_view_count, like_count, comment_count, video_duration, url]
+      replies: comments
+      gives:
+        owner.username: *id001
+        owner.id: {option: user_id}
+        url:
+          option: url
+          reads: [/v1/instagram/post, /v2/instagram/media/transcript, /v2/instagram/post/comments, /v1/instagram/post/comment/replies]
+      next: {count: page}
+  /v1/instagram/audio/reels:
+    label: 'Instagram: Get Reels By Audio Id'
+    description: Fetches the reels Instagram exposes for an audio page like instagram.com/reels/audio/{audio_id}/. Pass the audio_id from that URL. Use cursor from the previous response to request the next page when Instagram returns one.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        audio_id: {text: The audio id from the Instagram audio page URL., required: true}
+        cursor: {text: Pagination cursor returned by Instagram from the previous response.}
+      items: [reels]
+      fields: [caption.text, user.username, taken_at, play_count, like_count, comment_count]
+      gives:
+        user.username: *id001
+        user.id: {option: user_id}
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/instagram/reels/trending:
+    label: 'Instagram: Trending Reels'
+    description: 'Discovers reels through Instagram''s public Popular pages and current featured topics, with pagination handled internally. Each reel''s actual publication timestamp is checked: posts older than seven days, posts with unavailable dates, and unavailable posts are excluded.'
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options: {}
+      items: [reels]
+      fields: [caption, user.username, taken_at, play_count, like_count, comment_count, url]
+      gives:
+        user.username: *id001
+        user.id: {option: user_id}
+        url:
+          option: url
+          reads: [/v1/instagram/post, /v2/instagram/media/transcript, /v2/instagram/post/comments, /v1/instagram/post/comment/replies]
+  /v2/instagram/post/comments:
+    label: 'Instagram: Comments'
+    description: Retrieves comments on a public Instagram post or reel. Each comment includes the comment text, creation timestamp, reply count when Instagram provides it, and commenter details such as username, user ID, verification status, and profile picture URL.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      amounts: [15]
+      options:
+        url: {text: The URL of the post or reel to get comments from, required: true}
+        include_replies:
+          text: Set to true to include replies for every returned comment. This is much slower and may time out at 29 seconds.
+          type: boolean
+          amounts: [15]
+          closed: it costs 15 credits
+        cursor: {text: The cursor to get more comments. Get 'cursor' from previous response.}
+      items: [comments]
+      fields: [text, user.username, created_at, comment_like_count, child_comment_count]
+      replies: replies
+      gives:
+        id: {option: comment_id}
+        user.username: *id001
+      next:
+        take: {cursor: cursor}
+      total: comment_count
+  /v1/instagram/post/comment/replies:
+    label: 'Instagram: Comment Replies'
+    description: Retrieves the public replies to a specific Instagram comment. Pass the post or reel URL and the parent comment's `id` from the Comments endpoint. Returns reply text, timestamps, engagement counts, parent comment ID, and user details.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        url: {text: The Instagram post or reel URL, required: true}
+        comment_id: {text: The parent comment ID from the Comments endpoint, required: true}
+        cursor: {text: The cursor to get more replies. Get `cursor` from the previous response.}
+      items: [comments]
+      fields: [text, user.username, created_at]
+      gives:
+        user.username: *id001
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/instagram/user/highlights:
+    label: 'Instagram: Story Highlights'
+    description: Returns up to 10 story highlight albums visible on Instagram without signing in. This is the available logged-out list, not a guarantee of every highlight on the account. Pagination is not available.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        user_id: {text: Instagram user id. Use for faster response times.}
+        handle: {text: Instagram handle. Use user_id for faster response times.}
+      items: [highlights]
+      fields: [title]
+      gives:
+        id: {option: id}
+  /v1/instagram/user/highlight/detail:
+    label: 'Instagram: Highlights Details'
+    description: Returns a highlight's title, cover URL, user info and available stories from Instagram's public web source. Legacy metadata including created_at, media_count and media_ids is omitted; cover details, owner details, video dimensions and some flags may also be missing.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        id: {text: The ID of the highlight to get details for}
+      items: [items]
+      fields: [user.username, taken_at, media_type, video_duration]
+      gives:
+        user.username: *id001
+        user.id: {option: user_id}
+  /v1/instagram/profile/post-count:
+    label: 'Instagram: Profile Post Count'
+    description: Returns the post count shown on a public Instagram profile. Use this endpoint when Profile returns media_count as null or edge_owner_to_timeline_media.count contains only the current batch size.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        handle: {text: Instagram handle, required: true}
+        allow_estimated: {text: 'Set to true to return scaled estimates when Instagram abbreviates counts for profiles with more than 10,000 posts.', type: boolean}
+  /v1/instagram/user/embed:
+    label: 'Instagram: Embed HTML'
+    description: Returns the raw HTML embed snippet for an Instagram user's profile widget. The response contains a single html string that can be inserted into a webpage to render an embeddable Instagram profile card. Requires the user's handle as input.
+    attributes:
+      site: instagram
+      state: open
+      price: 1
+      options:
+        handle: {text: Instagram handle, required: true}
+  /v1/youtube/channel:
+    label: 'YouTube: Channel Details'
+    description: Retrieves comprehensive YouTube channel profile data including name, avatar images, subscriber count (subscribers), total video and view counts, join date, tags, and linked social accounts like Twitter and Instagram. Accepts a channelId, handle, or full channel URL as input.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        channelId: {text: 'YouTube channel ID. Can pass a channelId, handle or url'}
+        handle: {text: 'YouTube channel handle. Can pass a channelId, handle or url'}
+        url: {text: 'YouTube channel URL. Can pass a channelId, handle or url'}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        channelId: {option: channelId}
+  /v1/youtube/channel-videos:
+    label: 'YouTube: Channel Videos'
+    description: Fetches a paginated list of videos uploaded by a YouTube channel, including each video's title, URL, thumbnail, view count (views), publish date, duration, and description. Supports sorting by latest or popular, and use the continuationToken to page through all results.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        channelId: {text: YouTube channel ID}
+        handle: {text: YouTube channel handle}
+        sort:
+          text: Sort by latest or popular
+          values: [latest, popular]
+        includeExtras: {text: 'This will get you the like + comment count and the description. To get the full details of the video, use the /v1/youtube/video endpoint.'}
+        continuationToken: {text: Continuation token to get more videos. Get 'continuationToken' from previous response.}
+      items: [videos]
+      fields: [title, description, publishedTimeText, viewCountInt, lengthText, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/transcript, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/channel/search:
+    label: 'YouTube: Channel Search'
+    description: Search within one YouTube channel using YouTube's native channel search, not global search or local filtering of the channel's latest videos. Pass a handle with or without @ and a keyword query.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        handle: {text: 'YouTube channel handle, with or without @.', required: true}
+        query: {text: Keywords to search within this channel., required: true}
+        continuationToken: {text: Token from the previous response. Keep the same handle and query; stop when the token is null.}
+      items: [videos, shorts, lives, playlists]
+      fields: [title, channel.title, publishedTimeText, viewCountInt, lengthText, url]
+      gives: &id004
+        channel.handle: *id001
+        url: &id003
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/transcript, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/channel/playlists:
+    label: 'YouTube: Channel Playlists'
+    description: Fetches playlists from a YouTube channel's Playlists tab, including playlist ID, title, thumbnail, video count, channel info, playlist URL, and a continuationToken when YouTube has more results.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        channelId: {text: YouTube channel ID}
+        handle: {text: YouTube channel handle}
+        continuationToken: {text: Continuation token to get more playlists. Get 'continuationToken' from previous response.}
+      items: [playlists]
+      fields: [title, videoCount, playlistUrl]
+      gives:
+        id: {option: playlist_id}
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/channel/lives:
+    label: 'YouTube: Channel Lives'
+    description: Fetches live streams and past streams from a YouTube channel's Live tab, including title, URL, thumbnail, view count, publish time, duration, and a continuationToken when YouTube has more results.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        channelId: {text: YouTube channel ID}
+        handle: {text: YouTube channel handle}
+        continuationToken: {text: Continuation token to get more lives. Get 'continuationToken' from previous response.}
+      items: [lives]
+      fields: [title, publishedTimeText, viewCountInt, lengthText, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/transcript, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/channel/community-posts:
+    label: 'YouTube: Channel Community Posts'
+    description: Fetches community posts from a YouTube channel's Posts tab, including post ID, URL, content, images, attached video, like count, publish time, channel info, and a continuationToken when YouTube has more results.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        channelId: {text: YouTube channel ID}
+        handle: {text: YouTube channel handle}
+        continuationToken: {text: Continuation token to get more community posts. Get 'continuationToken' from previous response.}
+      items: [posts]
+      fields: [content, publishedTimeText, likeCount, video.title, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/youtube/community-post]
+        video.url:
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/transcript, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/channel/shorts:
+    label: 'YouTube: Channel Shorts'
+    description: Retrieves a paginated list of short-form videos (Shorts) from a YouTube channel, including each short's title, URL, view count (views), likes, comments, description, and publish date.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        handle: {text: Can pass channelId or handle}
+        channelId: {text: Can pass channelId or handle}
+        sort:
+          text: Sort by newest or popular
+          values: [newest, popular]
+        continuationToken: {text: Continuation token to get more videos. Get 'continuationToken' from previous response.}
+      items: [shorts]
+      fields: [title, description, publishDate, viewCountInt, commentCountInt, likeCountInt, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/transcript, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/video:
+    label: 'YouTube: Video/Short Details'
+    description: Fetches full details for a YouTube video or short, including title, description, thumbnail, view count (views), like count (likes), comment count, publish date, duration, genre, keywords, chapters, collaborators, and available caption tracks (subtitles/captions).
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        url: {text: YouTube video or short URL, required: true}
+        language: {text: Preferred response language (mapped to Accept-Language header; not guaranteed due to YouTube localization behavior).}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        channel.handle: *id001
+        channel.id: {option: channelId}
+        url:
+          option: url
+          reads: [/v1/youtube/video/transcript, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+  /v1/youtube/video/transcript:
+    label: 'YouTube: Transcript'
+    description: Retrieves publicly available captions, subtitles, or transcripts from a YouTube video or Short. Returns both a timestamped transcript array with start/end times and a plain-text version in transcript_only_text. Supports specifying a language code.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        url: {text: YouTube video or short URL, required: true}
+        language: {text: 'Language code, ie ''en'', ''es'', ''fr'' or ''en-US''. Overrides the default track selection unless original_audio=true.'}
+        original_audio: {text: Set to true to return captions only in the original spoken language identified by YouTube. Takes precedence over language., type: boolean}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      items: [transcript]
+      fields: [text, startTimeText]
+      gives:
+        url:
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+  /v1/youtube/video/sponsors:
+    label: 'YouTube: Video Sponsors'
+    description: Experimental endpoint. Checks a YouTube video for the paid-promotion disclosure and infers likely sponsors/promoted brands from the public description, description links, promo-code text, and transcript.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        url: {text: YouTube video or short URL, required: true}
+        language: {text: '2 letter language code used for transcript lookup, ie ''en'', ''es'', ''fr'' etc.'}
+      items: [suspectedSponsors]
+      fields: [name, evidence.text, website, confidence]
+      gives:
+        video.channel.handle: *id001
+        video.url:
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/transcript, /v1/youtube/video/comments]
+  /v1/youtube/search:
+    label: 'YouTube: Search'
+    description: Searches YouTube by keyword query and returns matching videos, channels, playlists, shorts, shelves, and live streams. Each video result includes title, URL, thumbnail, view count (views), publish date, duration, channel info, and badges.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        query: {text: 'Search query. For stricter title matching, use YouTube''s intitle: operator, for example intitle:"Foursquare Swarm".', required: true}
+        uploadDate:
+          text: Upload date
+          values: [today, this_week, this_month, this_year]
+        sortBy:
+          text: Sort by
+          values: [relevance, popular]
+        type:
+          text: Type of content to search for
+          values: [videos, shorts, channels, playlists]
+        duration:
+          text: Duration of the video. Only applies to videos (not shorts).
+          values: [under_3_min, between_3_and_20_min, over_20_min]
+        region: {text: 2 letter country code of the country to put the proxy in.}
+        includeExtras: {text: 'Set to true to request public detail metadata for every returned item, including description, like and comment counts, and channel information for Shorts when ...'}
+        continuationToken: {text: Continuation token to get more videos. Get 'continuationToken' from previous response.}
+      items: [videos, shorts, lives, channels, playlists, shelves.items]
+      fields: [title, channel.title, publishedTimeText, viewCountInt, lengthText, url]
+      gives:
+        channel.handle: *id001
+        url: *id003
+        channel.id: {option: channelId}
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/search/typeahead:
+    label: 'YouTube: Search Typeahead'
+    description: Returns the live search suggestions YouTube displays while a user types. Each result includes the suggested text and whether it is a normal query or a channel.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        query: {text: Partial or complete YouTube search query, required: true}
+      items: [data.suggestions]
+      fields: [text, channel.name, channel.handle]
+      gives:
+        channel.handle: *id001
+  /v1/youtube/search/hashtag:
+    label: 'YouTube: Search by Hashtag'
+    description: Searches YouTube for content matching a specific hashtag and returns matching videos with title, URL, thumbnail, view count (views), publish date, duration, and channel info.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        hashtag: {text: Hashtag to search for, required: true}
+        type:
+          text: Search for all types of content or only shorts
+          values: [all, shorts]
+        continuationToken: {text: Continuation token to get more videos. Get 'continuationToken' from previous response.}
+      items: [videos]
+      fields: [title, channel.title, publishedTimeText, viewCountInt, lengthText, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/transcript, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/video/comments:
+    label: 'YouTube: Comments'
+    description: Fetches comments and replies from a YouTube video, including each comment's text content, author details, like count, reply count, and publish date. `publishedTime` is a best-effort ISO timestamp calculated from YouTube's relative label, not an exact source timestamp.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        url: {text: YouTube video URL, required: true}
+        order:
+          text: Order of comments
+          values: [top, newest]
+        continuationToken: {text: Continuation token to get more comments. Get 'continuationToken' from previous response.}
+      items: [comments]
+      fields: [content, author.name, publishedTimeText, engagement.likes, engagement.replies]
+      gives:
+        repliesContinuationToken:
+          option: continuationToken
+          reads: [/v1/youtube/video/comment/replies]
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/video/comment/replies:
+    label: 'YouTube: Comment Replies'
+    description: Fetches replies to a specific comment on a YouTube video, including each reply's text content, author details (name, channel ID, avatar, verified/creator status), like count, and publish date.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        continuationToken: {text: Continuation token for the comment replies., required: true}
+      items: [comments]
+      fields: [content, author.name, publishedTimeText, engagement.likes]
+      next:
+        take: {continuationToken: continuationToken}
+  /v1/youtube/shorts/trending:
+    label: 'YouTube: Trending Shorts'
+    description: Fetches approximately 48 currently trending YouTube Shorts (viral/popular short-form videos) per call, returning each short's title, URL, thumbnail, view count (views), like count (likes), comment count, publish date, channel info, keywords, and duration.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options: {}
+      items: [shorts]
+      fields: [title, channel.handle, channel.title, publishDate, commentCountInt, likeCountInt, viewCountInt, url]
+      gives: *id004
+  /v1/youtube/playlist:
+    label: 'YouTube: Playlist'
+    description: Retrieves a page of videos in a YouTube playlist, including each video's title, URL, thumbnail, duration, and channel. Accepts the playlist ID found in the 'list' URL parameter. The first page includes title, owner, and totalVideos.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        playlist_id: {text: The ID of the YouTube playlist. In the YouTube URL it will be the 'list' parameter., required: true}
+        continuationToken: {text: Token from the previous response to get the next page. Omit for the first page. Stop when the returned continuationToken is null.}
+      items: [videos]
+      fields: [title, channel.title, lengthText, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/youtube/video, /v1/youtube/video/transcript, /v1/youtube/video/sponsors, /v1/youtube/video/comments]
+        owner.id: {option: channelId}
+      next:
+        take: {continuationToken: continuationToken}
+      total: totalVideos
+  /v1/youtube/community-post:
+    label: 'YouTube: Community Post Details'
+    description: Retrieves the full details of a YouTube community post, including its text content, attached images, like count, publish date, and associated channel info. Also returns a linked video if the post includes one.
+    attributes:
+      site: youtube
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the YouTube community post to get, required: true}
+      gives:
+        channel.handle: *id001
+  /v1/rumble/search:
+    label: 'Rumble: Search'
+    description: Searches Rumble videos by keyword. Returns matching videos and shorts with title, URL, thumbnail, channel, published date, viewCountText, viewCountInt, and a numeric cursor for the next page.
+    attributes:
+      site: rumble
+      state: open
+      price: 1
+      options:
+        query: {text: Search query., required: true}
+        cursor: {text: 'Cursor from the previous response. This is the next page number, like 2 or 3.'}
+      items: [videos, shorts]
+      fields: [title, channel.name, channel.handle, publishedAt, viewCountInt, duration, url]
+      gives:
+        channel.handle: *id001
+        url:
+          option: url
+          reads: [/v1/rumble/video, /v1/rumble/video/transcript, /v1/rumble/video/comments]
+      next:
+        take: {cursor: cursor}
+  /v1/rumble/channel/videos:
+    label: 'Rumble: Channel Videos'
+    description: Gets videos from a Rumble channel by handle or URL. Returns channel metadata, videos, shorts, and a numeric cursor for the next page.
+    attributes:
+      site: rumble
+      state: open
+      price: 1
+      options:
+        handle: {text: 'Rumble channel handle. If you''d prefer to use the URL instead, use the url parameter.'}
+        url: {text: 'Rumble channel URL. If you''d prefer to use the handle instead, use the handle parameter.'}
+        cursor: {text: 'Cursor from the previous response. This is the next page number, like 2 or 3.'}
+      items: [videos]
+      fields: [title, publishedAt, duration, viewCountInt, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/rumble/video, /v1/rumble/video/transcript, /v1/rumble/video/comments]
+      next:
+        take: {cursor: cursor}
+  /v1/rumble/video:
+    label: 'Rumble: Video'
+    description: Gets Rumble video details by URL. Returns title, description, thumbnail, channel, publish date, view count, likes, dislikes, captions, and media metadata when available.
+    attributes:
+      site: rumble
+      state: open
+      price: 1
+      options:
+        url: {text: Rumble video URL., required: true}
+      gives:
+        channel.handle: *id001
+        url:
+          option: url
+          reads: [/v1/rumble/video/transcript, /v1/rumble/video/comments]
+  /v1/rumble/video/transcript:
+    label: 'Rumble: Transcript'
+    description: Gets a Rumble video's transcript when captions are available. This endpoint does not use AI transcription.
+    attributes:
+      site: rumble
+      state: open
+      price: 1
+      options:
+        url: {text: Rumble video URL., required: true}
+  /v1/rumble/video/comments:
+    label: 'Rumble: Comments'
+    description: Gets all top level comments for a Rumble video by URL. Returns comment text, author, createdAt, createdAtText, likeCount, dislikeCount, and replyCount when comment bodies are public.
+    attributes:
+      site: rumble
+      state: open
+      price: 1
+      options:
+        url: {text: Rumble video URL., required: true}
+      items: [comments]
+      fields: [text, author.name, author.handle, createdAt, likeCount, replyCount]
+      gives:
+        author.handle: *id001
+  /v1/linkedin/profile:
+    label: 'LinkedIn: Person''s Profile'
+    description: Retrieves a person's public LinkedIn profile data, including their name, photo, location, follower count (followers), about/bio summary, recent posts, work experience, education, articles, activity feed, publications, projects, recommendations, and similar profiles.
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the LinkedIn profile to get, required: true}
+      gives:
+        recentPosts.link:
+          option: url
+          reads: [/v1/linkedin/post, /v1/linkedin/post/transcript]
+        activity.link:
+          option: url
+          reads: [/v1/linkedin/post, /v1/linkedin/post/transcript]
+        experience.url:
+          option: url
+          reads: [/v1/linkedin/company, /v1/linkedin/company/posts]
+  /v1/linkedin/company:
+    label: 'LinkedIn: Company Page'
+    description: Fetches a LinkedIn company page with details including name, description, logo, cover image, slogan, location, headquarters, employee count (headcount/staff size), website, industry, company type, founded year, specialties, funding rounds with investors, featured employees, ...
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the LinkedIn company page to get, required: true}
+      items: [posts]
+      fields: [text, datePublished, url]
+      gives:
+        posts.url:
+          option: url
+          reads: [/v1/linkedin/post, /v1/linkedin/post/transcript]
+        employees.link:
+          option: url
+          reads: [/v1/linkedin/profile]
+  /v1/linkedin/company/posts:
+    label: 'LinkedIn: Company Posts'
+    description: Retrieves paginated posts from a LinkedIn company or school page, including each post's URL, ID, publication date, and full text content. Accepts /company/ and /school/ URLs. Supports page-based pagination up to a maximum of 7 pages due to a LinkedIn platform limitation.
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        url: {text: The LinkedIn company (/company/) or school (/school/) page URL, required: true}
+        page: {text: The page number to get, type: number}
+      items: [posts]
+      fields: [text, datePublished, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/linkedin/post, /v1/linkedin/post/transcript]
+      next: {count: page}
+  /v1/linkedin/search/jobs:
+    label: 'LinkedIn: Search Jobs'
+    description: Searches LinkedIn's native public guest jobs listings without login. Returns job cards, not full descriptions or application details.
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        query: {text: Job search keyword or phrase., required: true}
+        location: {text: 'City, region or country. Omit to use LinkedIn’s default location.'}
+        date_posted:
+          text: Jobs posted in the last 24 hours or week. Omit for any time.
+          values: [last-24-hours, last-week]
+        company_id: {text: 'Numeric LinkedIn company ID, not a company name or URL.'}
+        cursor: {text: Next offset returned by the previous response. Keep the same search and filters; maximum 990.}
+      items: [jobs]
+      fields: [title, company.name, location, date_posted, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/linkedin/job]
+        company.url:
+          option: url
+          reads: [/v1/linkedin/company, /v1/linkedin/company/posts]
+      next:
+        take: {cursor: cursor}
+  /v1/linkedin/search/posts:
+    label: 'LinkedIn: Search Posts'
+    description: Finds public LinkedIn posts, feed updates, and Pulse articles by keyword using Google Search, then returns post details such as description, author, media, images, like count, comment count, and published date when LinkedIn exposes them publicly.
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        query: {text: Keyword or phrase to search for in public LinkedIn posts, required: true}
+        date_posted:
+          text: Date posted filter based on Google-indexed results
+          values: [last-hour, last-day, last-week, last-month, last-year]
+        cursor: {text: The cursor returned from the previous response. The maximum cursor is 11; cursor 12 or greater returns a 400 response.}
+      items: [posts]
+      fields: [description, text, author.name, author, datePublished, likeCount, commentCount, url]
+      replies: comments
+      gives:
+        url:
+          option: url
+          reads: [/v1/linkedin/post, /v1/linkedin/post/transcript]
+        author.url:
+          option: url
+          reads: [/v1/linkedin/profile, /v1/linkedin/company, /v1/linkedin/company/posts]
+      next:
+        take: {cursor: cursor}
+  /v1/linkedin/post:
+    label: 'LinkedIn: Post'
+    description: Fetches a single LinkedIn post or article, returning the title, headline, full description text, author info with follower count, publication date, like count (reactions), comment count, and individual comments.
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the LinkedIn post to get, required: true}
+      items: [comments]
+      fields: [text, author, publishedTimeAgo, linkedinUrl]
+      gives:
+        author.url:
+          option: url
+          reads: [/v1/linkedin/profile, /v1/linkedin/company, /v1/linkedin/company/posts]
+        linkedinUrl:
+          option: url
+          reads: [/v1/linkedin/profile]
+      total: commentCount
+  /v1/linkedin/job:
+    label: 'LinkedIn: Job Details'
+    description: Fetches one job from LinkedIn's public guest listings. Pass the job URL returned by LinkedIn Jobs Search or a LinkedIn /jobs/view/ permalink. The response includes the full public description as plain text (the example below is shortened).
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        url: {text: HTTPS LinkedIn job URL. Use the URL from search or a /jobs/view/ link ending in the numeric job ID., required: true}
+      gives:
+        company.url:
+          option: url
+          reads: [/v1/linkedin/company, /v1/linkedin/company/posts]
+  /v1/linkedin/post/transcript:
+    label: 'LinkedIn: Post Transcript'
+    description: Fetches the transcript from a LinkedIn post video when LinkedIn exposes one publicly. This endpoint does not use AI transcription.
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the LinkedIn post to get the transcript from, required: true}
+  /v1/facebook/profile:
+    label: 'Facebook: Profile'
+    description: talkingAboutCount is nullable and only returned when Facebook exposes it publicly. Also returns adLibrary status with the page's ad activity and pageId. Optionally includes businessHours when get_business_hours is set to true.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: Facebook profile URL, required: true}
+        get_business_hours: {text: Get the business's hours}
+        include_gated_profile: {text: 'When true, returns limited public fields for gated or age-restricted profiles. Ignored for normal public profiles — those still return the full response.'}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/profile/reels, /v1/facebook/profile/videos, /v1/facebook/profile/photos, /v1/facebook/profile/posts, /v1/facebook/profile/events]
+        adLibrary.pageId: {option: pageId}
+  /v1/facebook/profile/reels:
+    label: 'Facebook: Profile Reels'
+    description: Fetches up to 10 reels per request from a public Facebook page. Each reel includes id, post_id, url, view_count, description, creation_time, video_url, thumbnail, play_time_in_ms, and music details.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: Facebook page URL, required: true}
+        next_page_id: {text: Opaque token from the previous response to paginate through to the next page}
+        cursor: {text: Opaque cursor from the previous response to paginate through to the next page. Returned as null when there are no more pages.}
+      items: [reels]
+      fields: [description, author.name, creation_time, view_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/post, /v1/facebook/post/transcript, /v1/facebook/post/comments]
+        feedback_id:
+          option: feedback_id
+          reads: [/v1/facebook/post/comments]
+      next:
+        take: {next_page_id: next_page_id, cursor: cursor}
+  /v1/facebook/profile/videos:
+    label: 'Facebook: Profile Videos'
+    description: Lists videos Facebook shows in the Page or profile's Videos tab while signed out. This is separate from the Reels tab and keyword video search, though some of the same videos may appear. Send exactly one of url or cursor.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: Facebook Page or profile URL. Replace YOUR_PAGE with the Page or profile you want to query. Required for the first request; omit on subsequent requests.}
+        cursor: {text: Opaque cursor from the previous response. Send it unchanged without url. Stop when the response cursor is null.}
+      items: [videos]
+      fields: [caption, created_at, view_count, reaction_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/post, /v1/facebook/post/transcript, /v1/facebook/post/comments]
+      next:
+        take: {cursor: cursor}
+        drop: [url]
+  /v1/facebook/search/videos:
+    label: 'Facebook: Search Videos'
+    description: Searches Facebook's native public video search without a logged-in account and returns matching videos and Reels. This is not Google-indexed discovery or general Facebook text/photo-post search.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        query: {text: The keyword or phrase to search for, required: true}
+        cursor: {text: The opaque cursor returned by the previous response. Keep the query unchanged when paginating. Stop when cursor is null or has_more is false.}
+      items: [videos]
+      fields: [title, description, author.name, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/post, /v1/facebook/post/transcript, /v1/facebook/post/comments]
+        author.url:
+          option: url
+          reads: [/v1/facebook/profile, /v1/facebook/profile/reels, /v1/facebook/profile/videos, /v1/facebook/profile/photos, /v1/facebook/profile/posts, /v1/facebook/profile/events]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/facebook/profile/photos:
+    label: 'Facebook: Profile Photos'
+    description: Fetches photos from a public Facebook page with pagination support. Each photo includes photo_id, accessibility_caption, viewer_image with uri, height, and width, plus a thumbnail and direct url. Pagination requires passing both next_page_id and cursor from the previous response.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: Facebook page URL, required: true}
+        next_page_id: {text: To paginate through to the next page}
+        cursor: {text: To paginate through to the next page}
+      items: [photos]
+      fields: [accessibility_caption, url]
+      next:
+        take: {next_page_id: next_page_id, cursor: cursor}
+  /v1/facebook/profile/posts:
+    label: 'Facebook: Profile Posts'
+    description: Returns publicly visible Facebook profile posts, limited to 3 posts per page due to API limitations. Each post includes id, text, url, reactionCount, commentCount, publishTime, videoDetails with sdUrl, hdUrl, and thumbnailUrl, plus topComments.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: Facebook profile URL}
+        pageId: {text: Facebook profile page id}
+        cursor: {text: To paginate through the posts}
+      items: [posts]
+      fields: [text, author.name, publishTime, reactionCount, commentCount, videoViewCount, url]
+      replies: topComments
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/post, /v1/facebook/post/transcript, /v1/facebook/post/comments]
+      next:
+        take: {cursor: cursor}
+  /v1/facebook/profile/events:
+    label: 'Facebook: Profile Events'
+    description: Get the events of a public Facebook page
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the public Facebook page, required: true}
+        cursor: {text: The cursor to paginate to get more events}
+      items: [events]
+      fields: [name, day_time_sentence, event_place.contextual_name, event_creator.name, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/event/details]
+      next:
+        take: {cursor: cursor}
+        while: has_next_page
+      total: total_count
+  /v1/facebook/post:
+    label: 'Facebook: Post'
+    description: Retrieves a single public Facebook post or reel by URL.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        url: {text: The URL of the post to get, required: true}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        get_transcript:
+          text: Transcription is opt-in via get_transcript=true. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+          amounts: [10, per minute]
+      gives:
+        author.url:
+          option: url
+          reads: [/v1/facebook/profile, /v1/facebook/profile/reels, /v1/facebook/profile/videos, /v1/facebook/profile/photos, /v1/facebook/profile/posts, /v1/facebook/profile/events]
+        feedback_id:
+          option: feedback_id
+          reads: [/v1/facebook/post/comments]
+        url:
+          option: url
+          reads: [/v1/facebook/post/transcript, /v1/facebook/post/comments]
+  /v1/facebook/post/transcript:
+    label: 'Facebook: Transcript'
+    description: 'Returns the transcript text for a Facebook video post or reel. Otherwise the public video is transcribed using AI. Over 120 seconds, videos cannot be AI-transcribed by default. Set allow_long_transcription=true to opt into paid AI with no fixed duration cap:'
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        url: {text: Facebook post URL, required: true}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+          amounts: [10, per minute]
+  /v1/facebook/post/comments:
+    label: 'Facebook: Comments'
+    description: Fetches comments from a Facebook post or reel with cursor-based pagination. Each comment includes id, text, created_at, reply_count, reaction_count, and author details with name and profile_picture.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: Facebook post URL (or reel URL)}
+        feedback_id: {text: Using feedback_id (instead of url) will *really* speed up the request. You can get the feedback_id when you make a request to /v1/facebook/post.}
+        sort:
+          text: Defaults to most_relevant, which can filter comments.
+          values: [most_relevant, all]
+        cursor: {text: Cursor from the previous response to get more comments. Keep the same sort on every cursor page.}
+      items: [comments]
+      fields: [text, author.name, created_at, reaction_count, reply_count]
+      gives:
+        feedback_id:
+          option: feedback_id
+          reads: [/v1/facebook/post/comment/replies]
+        expansion_token: {option: expansion_token}
+      next:
+        take: {cursor: cursor}
+        while: has_next_page
+  /v1/facebook/post/comment/replies:
+    label: 'Facebook: Comment Replies'
+    description: Get the replies to a comment with cursor-based pagination. Each reply includes an attachments array for image, GIF, video and sticker media that Facebook returns, with type, id, url, preview_url, width and height. Text-only replies have an empty attachments array.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        feedback_id: {text: 'The *feedback_id* of the comment. Be careful, this is not the comment id. You can get the feedback_id from the /v1/facebook/post/comments endpoint.', required: true}
+        expansion_token: {text: 'Pass the comment''s complete, fresh expansion_token from /v1/facebook/post/comments with sort=all for unfiltered replies.', required: true}
+        cursor: {text: The cursor to paginate to the next page}
+      items: [replies]
+      fields: [text, author.name, created_at, reaction_count, reply_count]
+      gives:
+        feedback_id:
+          option: feedback_id
+          reads: [/v1/facebook/post/comment/replies]
+        expansion_token: {option: expansion_token}
+      next:
+        take: {cursor: cursor}
+        while: has_next_page
+  /v1/facebook/group:
+    label: Facebook Group Info
+    description: Fetches the public information shown on a Facebook group's About page, including its description, privacy and visibility, member and activity counts, categories, administrators and moderators when Facebook exposes them, group history, and rules. Provide either url or group_id.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: The Facebook group URL. Group sub-page URLs such as /about work too.}
+        group_id: {text: The numeric Facebook group ID. Provide this instead of url if you already have it.}
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/group/posts]
+        id: {option: group_id}
+  /v1/facebook/group/posts:
+    label: Facebook Group Posts
+    description: Fetches posts from a public Facebook group, limited to 3 posts per page due to API limitations. Each post includes id, text, url, reactionCount, commentCount, publishTime, videoDetails, and topComments. Results are chronological by default.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the group}
+        group_id: {text: The ID of the group}
+        sort_by:
+          text: How to sort the posts. Defaults to CHRONOLOGICAL.
+          values: [TOP_POSTS, RECENT_ACTIVITY, CHRONOLOGICAL, CHRONOLOGICAL_LISTINGS]
+        cursor: {text: The cursor to paginate to the next page}
+      items: [posts]
+      fields: [text, author.name, publishTime, reactionCount, commentCount, url]
+      replies: topComments
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/post, /v1/facebook/post/transcript, /v1/facebook/post/comments]
+      next:
+        take: {cursor: cursor}
+  /v1/facebook/answers:
+    label: Facebook Answers
+    description: Pass a public Facebook Answers topic URL to get the title, Meta AI summary, topic sections, cited post or comment excerpts and links, and related topics. The endpoint does not fetch full posts or comments. The response example is shortened.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: The Facebook Answers topic page URL., required: true}
+  /v1/github/user:
+    label: 'GitHub: User'
+    description: Retrieves public GitHub user details including name, bio, avatar, company, location, blog, follower counts, public repo counts, and account timestamps. Pass username, handle, or a full GitHub user url.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        handle: {text: GitHub username/handle of the user you want the details for}
+        url: {text: GitHub user URL}
+      gives:
+        login: {option: handle}
+  /v1/github/user/repositories:
+    label: 'GitHub: Repositories'
+    description: Retrieves a user's public repositories with repo metadata like description, language, stars, forks, topics, license, visibility, default branch, and timestamps. Pass username, handle, or url. Supports pagination with cursor, plus GitHub's type, sort, and direction parameters.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        handle: {text: GitHub username/handle of the user you want the repositories for}
+        url: {text: GitHub user URL}
+        type:
+          text: Repository type. Defaults to owner. GitHub also supports all and member.
+          values: [owner, all, member]
+        sort:
+          text: Sort by created, updated, pushed, or full_name. Defaults to updated.
+          values: [created, updated, pushed, full_name]
+        direction:
+          text: 'Sort direction: ascending or descending.'
+          values: [asc, desc]
+        cursor: {text: Cursor from the previous response. Defaults to 1., type: number}
+      items: [repositories]
+      fields: [full_name, description, language, stars_count, forks_count, pushed_at, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/github/repository]
+      next:
+        take: {cursor: cursor}
+  /v1/github/user/pull-requests:
+    label: 'GitHub: Pull Requests'
+    description: Searches public GitHub pull requests authored by a user using GitHub's public search index. Pass username, handle, or url. Optional since and until filters use YYYY-MM-DD created dates.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        handle: {text: GitHub username/handle of the user you want pull requests for, required: true}
+        since: {text: Only return pull requests created on or after this date. Use YYYY-MM-DD.}
+        until: {text: Only return pull requests created on or before this date. Use YYYY-MM-DD.}
+        cursor: {text: Cursor from the previous response. Defaults to 1., type: number}
+      items: [pull_requests]
+      fields: [title, repo, state, created_at, url]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/github/user/activity:
+    label: 'GitHub: Activity'
+    description: Retrieves GitHub profile contribution activity for a user from the public profile activity timeline. Defaults to the current year when year is not provided. Results come back one month at a time in the activity array.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        handle: {text: GitHub handle}
+        url: {text: GitHub user URL}
+        year: {text: 'When provided, returns profile contribution activity for that year. Defaults to the current year.', type: number}
+        cursor: {text: Cursor from the previous response. Pages backward by month through the selected year., type: number}
+      items: [activity]
+      fields: [summary, details.text]
+      gives:
+        details.repository.url:
+          option: url
+          reads: [/v1/github/repository]
+      next:
+        take: {cursor: cursor}
+  /v1/github/user/followers:
+    label: 'GitHub: Followers'
+    description: Retrieves public GitHub followers for a user. Each follower includes login, avatar, user URL, type, and GitHub IDs. Pass username, handle, or a full GitHub user url. Supports cursor pagination.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        handle: {text: GitHub username/handle of the user you want the followers for}
+        url: {text: GitHub user URL}
+        cursor: {text: Cursor from the previous response. Defaults to 1., type: number}
+      items: [followers]
+      fields: [login, url]
+      gives:
+        login: *id001
+      next:
+        take: {cursor: cursor}
+  /v1/github/user/following:
+    label: 'GitHub: Following'
+    description: Retrieves public accounts followed by a GitHub user. Each account includes login, avatar, profile URL, type, and GitHub IDs. Pass username, handle, or a full GitHub profile url. Supports cursor pagination.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        handle: {text: GitHub handle}
+        url: {text: GitHub profile URL}
+        cursor: {text: Cursor from the previous response. Defaults to 1., type: number}
+      items: [following]
+      fields: [login, url]
+      gives:
+        login: *id001
+      next:
+        take: {cursor: cursor}
+  /v1/github/user/contributions:
+    label: 'GitHub: Contributions'
+    description: Retrieves the public GitHub contribution graph for a user and year, including total contributions and daily contribution counts/intensity. Pass github handle, or a full GitHub profile url. Defaults to the current year when year is not provided.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        handle: {text: GitHub handle}
+        url: {text: GitHub profile URL}
+        year: {text: Contribution graph year. Defaults to the current year., type: number}
+      gives:
+        contributions.username: {option: handle}
+  /v1/github/repository:
+    label: 'GitHub: Repository'
+    description: Retrieves public metadata for one GitHub repository, including owner, description, language, stars, forks, topics, license, visibility, default branch, open issues, and timestamps. Pass a full GitHub repository url.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        url: {text: GitHub repository URL, required: true}
+      gives:
+        repository.owner.login: {option: handle}
+  /v1/github/trending/repositories:
+    label: 'GitHub: Trending Repositories'
+    description: Scrapes GitHub's public Trending repositories page. Returns ranked repositories with public URLs, descriptions, language, star/fork counts, stars for the selected range, and built-by users when GitHub shows them.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        language: {text: 'Optional coding language, e.g. javascript, python, or go.'}
+        since:
+          text: 'Trending range: daily, weekly, or monthly. Defaults to daily.'
+          values: [daily, weekly, monthly]
+        spoken_language_code: {text: 'Optional spoken language code filter, e.g. en.'}
+      items: [repositories]
+      fields: [full_name, description, language, stars_count, stars_today, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/github/repository]
+  /v1/github/trending/developers:
+    label: 'GitHub: Trending Developers'
+    description: Scrapes GitHub's public Trending developers page. Returns ranked developers with username, name, public profile URL, avatar, and the popular repository GitHub shows for that developer when available.
+    attributes:
+      site: github
+      state: open
+      price: 1
+      options:
+        language: {text: 'Optional trending coding language, e.g. javascript, python, or go.'}
+        since:
+          text: 'Trending range: daily, weekly, or monthly. Defaults to daily.'
+          values: [daily, weekly, monthly]
+      items: [developers]
+      fields: [name, username, popular_repository.full_name, popular_repository.description, url]
+      gives:
+        username: *id001
+        popular_repository.url:
+          option: url
+          reads: [/v1/github/repository]
+  /v1/facebook/marketplace/location/search:
+    label: 'Facebook Marketplace: Marketplace Location Search'
+    description: Searches Facebook Marketplace locations/cities and returns coordinates you can use with the Marketplace Search endpoint.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        query: {text: Location search query, required: true}
+      items: [locations]
+      fields: [name, city, latitude, longitude]
+      gives:
+        latitude: {option: lat}
+        longitude: {option: lng}
+  /v1/facebook/marketplace/search:
+    label: 'Facebook Marketplace: Marketplace Search'
+    description: Search Facebook Marketplace by keyword or browse a supported category without query. lat and lng are required. See category_id for allowed IDs.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        query: {text: Search keyword. Required unless category_id is provided.}
+        lat: {text: Latitude for the search location, required: true, type: number}
+        lng: {text: Longitude for the search location, required: true, type: number}
+        category_id: {text: 'Category ID from listing results. Omit query to browse a category below. Allowed IDs for keyword-free browsing: - Antiques: 393860164117441 - Appliances:'}
+        radius_km: {text: Search radius in kilometers, type: number}
+        min_price: {text: '', type: number}
+        max_price: {text: '', type: number}
+        sort_by:
+          text: Facebook Marketplace sort option.
+          values: [suggested, distance_ascend, creation_time_descend, price_ascend, price_descend]
+        delivery_method:
+          text: Delivery filter
+          values: [all, local_pickup, shipping]
+        condition:
+          text: Condition filter
+          values: [new, used_like_new, used_good, used_fair]
+        date_listed:
+          text: Facebook Marketplace date filter. Uses the same calendar-day buckets as the UI, so last_24_hours can include listings from the prior calendar day.
+          values: [all, '1', '7', '30', last_24_hours, last_7_days, last_30_days]
+        availability:
+          text: Availability filter
+          values: [available, sold, all]
+        cursor: {text: Opaque pagination cursor returned from the previous response. Pass it back as-is.}
+      items: [listings]
+      fields: [title, price.formatted_amount, location.display_name, url]
+      gives:
+        id:
+          option: id
+          reads: [/v1/facebook/marketplace/item]
+      next:
+        take: {cursor: cursor}
+        while: has_next_page
+  /v1/facebook/marketplace/item:
+    label: 'Facebook Marketplace: Marketplace Item'
+    description: Rental listings can include listing_date_text and availability_text from Facebook's Marketplace GraphQL response, for example 'Listed over a week ago' and 'Available now'. creation_time can still be null when Facebook does not expose an exact timestamp.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        id: {text: Facebook Marketplace item id}
+        url: {text: Facebook Marketplace item URL}
+  /v1/facebook/events/search:
+    label: 'Facebook Events: Search Events'
+    description: Search for events by name. You can take a look at the page from Facebook we are getting the data from here
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        query: {text: The query to search for, required: true}
+        cursor: {text: The cursor to paginate to the next page}
+      items: [events]
+      fields: [name, day_time_sentence, event_place.contextual_name, social_context.text, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/facebook/event/details]
+      next:
+        take: {cursor: cursor}
+  /v1/facebook/events:
+    label: 'Facebook Events: Events'
+    description: Get the events of a city. Check out this link for an example of where we are getting the data from.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the city's Facebook Events page, required: true}
+        time:
+          text: The time frame to search for. Defaults to all time
+          values: [today, this_week, next_week]
+        cursor: {text: The cursor to paginate to the next page}
+      items: [events]
+      fields: [name, day_time_sentence, event_place.contextual_name, social_context.text, eventUrl]
+      gives:
+        eventUrl:
+          option: url
+          reads: [/v1/facebook/event/details]
+      next:
+        take: {cursor: cursor}
+  /v1/facebook/event/details:
+    label: 'Facebook Events: Event Details'
+    description: Get a specific event by its URL or id
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        id: {text: The ID of the event}
+        url: {text: The URL of the event}
+  /v1/facebook/adLibrary/ad:
+    label: 'Facebook Ad Library: Ad Details'
+    description: Retrieves detailed information about a specific Facebook ad by its ID or URL. Returns adArchiveID, pageName, isActive, startDate, endDate, and a snapshot containing body, images, videos, display_format, link_url, and cta_text.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        id: {text: Facebook Ad Id}
+        url: {text: Facebook Ad URL}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        get_transcript:
+          text: Transcription is opt-in via get_transcript=true. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+          amounts: [10, per minute]
+      gives:
+        snapshot.page_id: {option: pageId}
+        snapshot.page_profile_uri:
+          option: url
+          reads: [/v1/facebook/profile, /v1/facebook/profile/reels, /v1/facebook/profile/videos, /v1/facebook/profile/photos, /v1/facebook/profile/posts, /v1/facebook/profile/events]
+  /v1/facebook/adLibrary/ad/transcript:
+    label: 'Facebook Ad Library: Ad Transcript'
+    description: 'Retrieves a transcript for a Facebook Ad Library video ad by ID or URL. Otherwise the public video URL is transcribed with AI. Over 120 seconds, videos cannot be AI-transcribed by default. Set allow_long_transcription=true to opt into paid AI with no fixed duration cap:'
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        id: {text: Facebook Ad Id}
+        url: {text: Facebook Ad URL}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+          amounts: [10, per minute]
+  /v1/facebook/adLibrary/search/ads:
+    label: 'Facebook Ad Library: Search'
+    description: Searches the Meta Ad Library by keyword and returns matching ads. Supports filtering by language with a 2-letter code such as EN or ES. Each result includes ad_archive_id, page_name, is_active, publisher_platform, and a snapshot with body text, images, videos, and cta_text.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        query: {text: Keyword to search for, required: true}
+        sort_by:
+          text: Sort by impressions (high to low), or Most Recent (relevancy_monthly_grouped). Defaults to impressions.
+          values: [total_impressions, relevancy_monthly_grouped]
+        search_type:
+          text: If you want to search by exact phrase or not
+          values: [keyword_unordered, keyword_exact_phrase]
+        ad_type:
+          text: Search for all ads or only political and issue ads
+          values: [all, political_and_issue_ads]
+        country: {text: This can only be one country. It has to be the 2 letter code for the country. It defaults to ALL.}
+        language: {text: 'Language to filter ads on. Needs to be a 2 letter language code, such as EN, ES, or FR.'}
+        status:
+          text: Status of the ad. Defaults to ACTIVE.
+          values: [ALL, ACTIVE, INACTIVE]
+        media_type:
+          text: Media type of the ad. Defaults to ALL. Meme just means the ad has text and an image. No clue why they call it meme.
+          values: [ALL, IMAGE, VIDEO, MEME, IMAGE_AND_MEME, NONE]
+        start_date: {text: Impressions start date. Needs to be in YYYY-MM-DD format.}
+        end_date: {text: Impressions end date. Needs to be in YYYY-MM-DD format.}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cursor: {text: Cursor to paginate through results}
+      items: [searchResults]
+      fields: [snapshot.body.text, snapshot.title, page_name, start_date, end_date, is_active, url]
+      gives:
+        ad_archive_id:
+          option: id
+          reads: [/v1/facebook/adLibrary/ad, /v1/facebook/adLibrary/ad/transcript]
+        page_id: {option: pageId}
+        snapshot.page_profile_uri:
+          option: url
+          reads: [/v1/facebook/profile, /v1/facebook/profile/reels, /v1/facebook/profile/videos, /v1/facebook/profile/photos, /v1/facebook/profile/posts, /v1/facebook/profile/events]
+      next:
+        take: {cursor: cursor}
+  /v1/facebook/adLibrary/company/ads:
+    label: 'Facebook Ad Library: Company Ads'
+    description: 'Fetches all ads currently running for a specific company from the Meta Ad Library. Use pageId to target the correct company. companyName is only a convenience: we look up the Page for you, which can select the wrong company and lead to inaccurate results.'
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        pageId: {text: The intended company's Facebook Page ID. Use pageId for accurate Page selection instead of relying on the companyName lookup.}
+        companyName: {text: 'Company name for a convenience lookup. We look up the Page for you, but the match may not be the company you intended and can lead to inaccurate results.'}
+        country: {text: This can only be one country. It has to be the 2 letter code for the country. It defaults to ALL.}
+        status:
+          text: Status of the ad. Defaults to ACTIVE.
+          values: [ALL, ACTIVE, INACTIVE]
+        media_type:
+          text: Media type of the ad. Defaults to ALL. Meme refers to ads with image and text. Not sure why they call it meme.
+          values: [ALL, IMAGE, VIDEO, MEME, IMAGE_AND_MEME, NONE]
+        language: {text: 'Language to filter ads on. Needs to be 2 letter language code, ie EN, ES, FR, etc'}
+        sort_by:
+          text: Sort by impressions (high to low), or Most Recent (relevancy_monthly_grouped). Defaults to impressions.
+          values: [total_impressions, relevancy_monthly_grouped]
+        start_date: {text: 'Start date to search for. Format: YYYY-MM-DD'}
+        end_date: {text: 'End date to search for. Format: YYYY-MM-DD'}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cursor: {text: Cursor to paginate through results}
+      items: [results]
+      fields: [snapshot.body.text, snapshot.title, page_name, start_date, end_date, is_active, url]
+      gives:
+        ad_archive_id:
+          option: id
+          reads: [/v1/facebook/adLibrary/ad, /v1/facebook/adLibrary/ad/transcript]
+      next:
+        take: {cursor: cursor}
+  /v1/facebook/adLibrary/search/companies:
+    label: 'Facebook Ad Library: Search for Companies'
+    description: Searches for companies by name in the Meta Ad Library and returns their page IDs for use with other ad library endpoints. Each result includes page_id, name, category, likes, verification status, and Instagram details like ig_username and ig_followers.
+    attributes:
+      site: facebook
+      state: open
+      price: 1
+      options:
+        query: {text: Keyword to search for, required: true}
+      items: [searchResults]
+      fields: [name, category, likes, ig_username, ig_followers]
+      gives:
+        page_id: {option: pageId}
+  /v1/tiktok/ad-library/search:
+    label: 'TikTok Ad Library: Ad Library Search'
+    description: Searches TikTok's public Ads Library using either query for a general search or advertiser_name for advertiser-specific results.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        query: {text: 'General ad search. Provide either query or advertiser_name, not both.'}
+        advertiser_name: {text: Advertiser name to resolve through TikTok's typeahead and search by advertiser entity. Falls back to TikTok's name search when no entity matches.}
+        adv_biz_ids: {text: 'TikTok advertiser business ID from a See all ads link. Use it with advertiser_name to pin the exact advertiser. Required companion:'}
+        start_time: {text: Inclusive lower bound for the ad's last shown date; end_time is the inclusive upper bound., type: integer}
+        end_time: {text: Inclusive upper bound for the ad's last shown date; start_time is the inclusive lower bound., type: integer}
+        region: {text: 'Filter by the ad''s targeting/delivery country, not the advertiser''s registration country.'}
+        sort:
+          text: Sort the ads. An omitted sort is sent as create_time,desc, newest publish time first. last_shown_date,desc is newest last-shown date first.
+          values: ['last_shown_date,desc', 'last_shown_date,asc', 'create_time,desc', 'create_time,asc', 'impression,desc', 'impression,asc']
+        keyword_only: {text: 'Set true with query to match ad keywords rather than advertiser names. For newest last-shown ads first, also set sort=last_shown_date,desc.', type: boolean}
+        ad_type:
+          text: Ad format. An omitted ad_type is sent as all, every format. video, image, and text match TikTok's format filter.
+          values: [all, video, image, text]
+        ad_status:
+          text: Delivery status. An omitted ad_status is sent as active, ads TikTok marks as currently delivering. all includes active and inactive.
+          values: [active, inactive, all]
+        ages: {text: 'Target age ranges. An omitted ages is sent as all. Otherwise pass one or more of 13-17, 18-24, 25-34, 35-44, 45-54, and 55+, separated by commas.'}
+        ad_reach: {text: 'Estimated audience size. An omitted ad_reach is sent as all. Otherwise pass one or more of 0-10K, 10K-100K, and 100K+, separated by commas.'}
+        gender:
+          text: Target gender. An omitted gender is sent as all. Otherwise female or male. Case-insensitive. Any other value returns 400 bad_request.
+          values: [all, female, male]
+        cursor: {text: Opaque cursor returned from the previous response.}
+      items: [ads]
+      fields: [name, first_shown_date, last_shown_date, estimated_audience, url]
+      gives:
+        id: {option: ad_id}
+      next:
+        take: {cursor: cursor}
+        while: has_more
+      total: total
+  /v1/tiktok/ad-library/ad:
+    label: 'TikTok Ad Library: Ad Library Ad'
+    description: Fetches one TikTok ad by ID or URL. It first checks Creative Center Top Ads (ads.tiktok.com), then TikTok's public transparency Ads Library (library.tiktok.com) when the ID is not a Top Ads material. Both sources return the same response shape.
+    attributes:
+      site: tiktok
+      state: open
+      price: 1
+      options:
+        ad_id: {text: 'Creative Center Top Ads material ID or URL, or a public Ads Library ad ID or library.tiktok.com detail URL.', required: true}
+  /v1/google/company/ads:
+    label: 'Google Ad Library: Company Ads'
+    description: Fetches public company ads by domain or advertiser_id. firstShown can be null in /v1/google/ad for the same ad, so keep the list date rather than overwriting it with a null detail date. Login-only ads are unavailable.
+    attributes:
+      site: google
+      state: open
+      price: 1
+      amounts: [25]
+      options:
+        domain: {text: The domain of the company}
+        advertiser_id: {text: The advertiser id of the company}
+        topic:
+          text: The topic to search for. If you search for 'political', you will also need to pass a 'region', like 'US' or 'AU'
+          values: [all, political]
+        region: {text: The region to search for. Defaults to anywhere}
+        start_date: {text: 'Start date to search for. Format: YYYY-MM-DD'}
+        end_date: {text: 'End date to search for. Format: YYYY-MM-DD'}
+        platform:
+          text: Platform to search for.
+          values: [google_maps, google_play, google_search, google_shopping, youtube]
+        format:
+          text: Ad format to search for.
+          values: [text, image, video]
+        get_ad_details:
+          text: Set to true to get the ad details.
+          amounts: [25]
+          closed: it costs 25 credits
+        cursor: {text: 'Leave empty for the first request. For the next page, use the cursor from your previous response and keep the same filters.'}
+      items: [ads]
+      fields: [advertiserName, format, firstShown, lastShown, adUrl]
+      gives:
+        adUrl:
+          option: url
+          reads: [/v1/google/ad]
+        advertiserId: {option: advertiser_id}
+      next:
+        take: {cursor: cursor}
+  /v1/google/ad:
+    label: 'Google Ad Library: Ad Details'
+    description: Retrieves detailed information about a specific Google ad including advertiserId, creativeId, format, firstShown, lastShown, and overallImpressions.
+    attributes:
+      site: google
+      state: open
+      price: 1
+      options:
+        url: {text: The url of the ad, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+  /v1/google/adLibrary/advertisers/search:
+    label: 'Google Ad Library: Advertiser Search'
+    description: Searches the Google Ad Transparency Library for advertisers by name. Returns a list of matching advertisers with their name, advertiser_id, and region, plus a list of associated website domains. Use the returned advertiser_id to look up a company's ads.
+    attributes:
+      site: google
+      state: open
+      price: 1
+      options:
+        query: {text: The query to search for, required: true}
+        region: {text: 2-letter country code to search in. Defaults to US when omitted.}
+      items: [advertisers]
+      fields: [name, region, number_of_ads_estimate]
+      gives:
+        advertiser_id: {option: advertiser_id}
+  /v1/linkedin/ads/search:
+    label: 'LinkedIn Ad Library: Search Ads'
+    description: Searches the LinkedIn Ad Library by company name, keyword, or companyId with optional country and date filters. Custom date filtering requires both startDate and endDate. LinkedIn accepts dates from the date one year ago through yesterday.
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        company: {text: The company name to search for. 'Microsoft' for example}
+        keyword: {text: The keyword to search for}
+        companyId: {text: The company id to search for}
+        countries: {text: 'Comma separated list of countries. Example: US,CA,MX'}
+        startDate: {text: Start date in YYYY-MM-DD format. Must be used with endDate and cannot be earlier than the date one year ago.}
+        endDate: {text: End date in YYYY-MM-DD format. Must be used with startDate and cannot be today or a future date.}
+        paginationToken: {text: Pagination token to paginate through results}
+      items: [ads]
+      fields: [headline, description, advertiser, poster, adType, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/linkedin/ad]
+      next:
+        take: {paginationToken: paginationToken}
+        until: isLastPage
+      total: totalAds
+  /v1/linkedin/ad:
+    label: 'LinkedIn Ad Library: Ad Details'
+    description: Retrieves detailed information about a specific LinkedIn ad by URL. Returns id, description, headline, adType, advertiser, and targeting with language, location, and audience criteria. Also includes totalImpressions, impressionsByCountry, adDuration, startDate, and endDate.
+    attributes:
+      site: linkedin
+      state: open
+      price: 1
+      options:
+        url: {text: The url of the ad, required: true}
+  /v1/twitter/search/posts:
+    label: 'Twitter: Search Posts'
+    description: 'Finds public X/Twitter post URLs through Google Search, then returns their details using the same public post scraper as /v1/twitter/tweet. This is Google-indexed discovery, not native X search:'
+    attributes:
+      site: twitter
+      state: open
+      price: 1
+      options:
+        query: {text: Keyword or phrase to search for in Google-indexed public X/Twitter posts, required: true}
+        cursor: {text: Pass the cursor returned by the previous response. Supported page cursors are 1 through 11. A null response cursor means there are no more pages.}
+      items: [posts]
+      fields: [legacy.full_text, legacy.created_at, views.count, legacy.favorite_count, legacy.retweet_count, legacy.reply_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/twitter/tweet, /v1/twitter/tweet/transcript]
+      next:
+        take: {cursor: cursor}
+  /v1/twitter/profile:
+    label: 'Twitter: Profile'
+    description: Retrieves a Twitter user's profile by handle, including account metadata and statistics. Returns name, screen_name, description, followers_count, friends_count, statuses_count, favourites_count, location, profile_image_url_https, and is_blue_verified.
+    attributes:
+      site: twitter
+      state: open
+      price: 1
+      options:
+        handle: {text: Twitter handle, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        legacy.screen_name: *id001
+  /v1/twitter/user-tweets:
+    label: 'Twitter: User Tweets'
+    description: 'Fetches tweets from a Twitter user''s profile by handle. Note: Twitter publicly returns only ~100 of the user''s most popular tweets, not chronological or latest.'
+    attributes:
+      site: twitter
+      state: open
+      price: 1
+      options:
+        handle: {text: Twitter handle, required: true}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+      items: [tweets]
+      fields: [legacy.full_text, legacy.created_at, views.count, legacy.favorite_count, legacy.retweet_count, legacy.reply_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/twitter/tweet, /v1/twitter/tweet/transcript]
+  /v1/twitter/tweet:
+    label: 'Twitter: Tweet Details'
+    description: Retrieves detailed information about a specific tweet by URL, including the author's profile and engagement metrics. Returns rest_id, full_text, views count, favorite_count, retweet_count, reply_count, bookmark_count, quote_count, created_at, source, and media entities.
+    attributes:
+      site: twitter
+      state: open
+      price: 1
+      options:
+        url: {text: Tweet URL, required: true}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        core.user_results.result.core.screen_name: *id001
+  /v1/twitter/tweet/transcript:
+    label: 'Twitter: Transcript'
+    description: Extracts an AI transcript from a Twitter video tweet. This route uses AI transcription, not native captions. Returns a success flag and transcript text. Over 120 seconds, videos cannot be AI-transcribed by default.
+    attributes:
+      site: twitter
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        url: {text: Tweet URL, required: true}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+          amounts: [10, per minute]
+  /v1/twitter/community:
+    label: 'Twitter: Community'
+    description: Retrieves details about a Twitter/X Community by URL. Returns the community name, description, rest_id, join_policy, created_at, member_count, rules, and creator_results with the creator's profile. Also includes members_facepile_results with avatar images of recent members.
+    attributes:
+      site: twitter
+      state: open
+      price: 1
+      options:
+        url: {text: Community URL, required: true}
+      gives:
+        creator_results.result.core.screen_name: *id001
+  /v1/twitter/community/tweets:
+    label: 'Twitter: Community Tweets'
+    description: Fetches tweets posted within a Twitter/X Community by URL. Returns an array of tweets, each with id, full_text, view_count, favorite_count, retweet_count, reply_count, bookmark_count, quote_count, created_at, and source.
+    attributes:
+      site: twitter
+      state: open
+      price: 1
+      options:
+        url: {text: Community URL, required: true}
+      items: [tweets]
+      fields: [full_text, user.core.name, user.core.screen_name, created_at, view_count, favorite_count, reply_count]
+      gives:
+        user.core.screen_name: *id001
+  /v1/reddit/profile:
+    label: 'Reddit: Profile'
+    description: Get a Reddit user's account ID, profile details, creation time (Unix seconds), and karma. This endpoint does not return posts or comments. Unavailable profile details or counts are null. When Reddit returns only total karma, link_karma and comment_karma are null, not zero.
+    attributes:
+      site: reddit
+      state: open
+      price: 1
+      options:
+        url: {text: A Reddit user profile URL. Both /user/ and /u/ links are accepted., required: true}
+  /v1/reddit/subreddit/details:
+    label: Subreddit Details
+    description: Retrieves subreddit metadata by name or URL. The subreddit name must be case-sensitive. `subscribers` is the total subscriber count, or null when unavailable. `weekly_active_users` and `weekly_contributions` measure weekly activity, not total subscribers.
+    attributes:
+      site: reddit
+      state: open
+      price: 1
+      options:
+        subreddit: {text: Subreddit name. MUST be case sensitive. So 'AskReddit' not 'askreddit'.}
+        url: {text: Subreddit URL}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+  /v1/reddit/subreddit:
+    label: Subreddit Posts
+    description: Fetches posts from a subreddit with sorting and filtering options. Each post includes title, author, link_flair_text when Reddit exposes it, selftext, score, ups, upvote_ratio, num_comments, created_utc, url, permalink, subreddit_subscribers, and is_video.
+    attributes:
+      site: reddit
+      state: open
+      price: 1
+      options:
+        subreddit: {text: Subreddit name, required: true}
+        timeframe:
+          text: Timeframe to get posts from
+          values: [all, day, week, month, year]
+        sort:
+          text: Sort order
+          values: [best, hot, new, top, rising]
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+        after: {text: After to get more posts. Get 'after' from previous response.}
+      items: [posts]
+      fields: [title, selftext, author, created_utc, score, num_comments, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/reddit/post, /v1/reddit/post/comments, /v1/reddit/post/transcript]
+      next:
+        take: {after: after}
+  /v1/reddit/subreddit/search:
+    label: Subreddit Search
+    description: Searches within a specific subreddit for posts, comments, and media matching a query.
+    attributes:
+      site: reddit
+      state: open
+      price: 1
+      options:
+        subreddit: {text: 'Subreddit name (e.g. ''Fitness'', not ''r/Fitness'' or a full URL)', required: true}
+        query: {text: Search query to find matching content}
+        sort:
+          text: 'Sort order. For posts/media: relevance, hot, top, new, comments. For comments: relevance, top, new'
+          values: [relevance, hot, top, new, comments]
+        timeframe:
+          text: Timeframe to filter results
+          values: [all, year, month, week, day, hour]
+        cursor: {text: Cursor to get more results. Get 'cursor' from previous response.}
+      items: [posts, comments, media]
+      fields: [title, body, author, post.title, created_at, votes, num_comments, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/reddit/post, /v1/reddit/post/comments, /v1/reddit/post/transcript]
+        post.url:
+          option: url
+          reads: [/v1/reddit/post, /v1/reddit/post/comments, /v1/reddit/post/transcript]
+      next:
+        take: {cursor: cursor}
+  /v1/reddit/post:
+    label: 'Reddit: Post'
+    description: Retrieves public Reddit post details by URL without fetching or returning comments. Returns the text post body in selftext when present, plus the title, author, subreddit, score, upvote ratio, comment count, timestamps, permalink, and post flags.
+    attributes:
+      site: reddit
+      state: open
+      price: 1
+      options:
+        url: {text: Reddit post URL, required: true}
+      gives:
+        subreddit: {option: subreddit}
+        url:
+          option: url
+          reads: [/v1/reddit/post/comments, /v1/reddit/post/transcript]
+  /v1/reddit/post/comments:
+    label: 'Reddit: Post Comments'
+    description: Retrieves comments and post details from a Reddit post by URL.
+    attributes:
+      site: reddit
+      state: open
+      price: 1
+      options:
+        url: {text: Reddit post URL, required: true}
+        sort:
+          text: 'Comment sort for the first page: confidence (Best), top, new, old, controversial, or qa (Q&A). Use confidence, not best, for Best.'
+          values: [confidence, top, new, old, controversial, qa]
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cursor: {text: One opaque cursor returned by the previous response to get more comments or replies. Do not combine multiple cursors.}
+      always: {trim: 'true'}
+      items: [comments]
+      fields: [body, author, score, created_at_iso, url]
+      replies: replies.items
+      gives:
+        replies.more.cursor:
+          option: cursor
+          reads: [/v1/reddit/post/comments]
+        post.subreddit: {option: subreddit}
+      next:
+        take: {cursor: more.cursor}
+        while: more.has_more
+      total: post.num_comments
+  /v1/reddit/post/transcript:
+    label: 'Reddit: Post Transcript'
+    description: Gets the transcript from a Reddit video post or direct v.redd.it URL when Reddit exposes a VTT caption file. Returns the raw WebVTT in raw_vtt plus a parsed plain-text transcript.
+    attributes:
+      site: reddit
+      state: open
+      price: 1
+      options:
+        url: {text: Reddit post URL or direct v.redd.it video URL, required: true}
+        language: {text: 2 letter language code. Defaults to en.}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+  /v1/reddit/search:
+    label: 'Reddit: Search'
+    description: Searches across all of Reddit for posts or comments matching a query. Set filter to posts (the default) or comments. Post results include title, author, selftext, subreddit, score, ups, num_comments, created_utc, url, permalink, and is_video.
+    attributes:
+      site: reddit
+      state: open
+      price: 1
+      options:
+        query: {text: Search query, required: true}
+        filter:
+          text: Search posts or comments
+          values: [posts, comments]
+        sort:
+          text: Sort by. Comment search supports relevance, new, and top; comment_count is for post search only.
+          values: [relevance, new, top, comment_count]
+        timeframe:
+          text: Post search timeframe
+          values: [all, day, week, month, year]
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        after: {text: Used to paginate to next page}
+      always: {trim: 'true'}
+      items: [posts]
+      fields: [title, selftext, subreddit, author, created_utc, score, num_comments, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/reddit/post, /v1/reddit/post/comments, /v1/reddit/post/transcript]
+        subreddit: {option: subreddit}
+      next:
+        take: {after: after}
+  /v1/truthsocial/profile:
+    label: 'Truth Social: Profile'
+    description: Retrieves a Truth Social user's public profile including display_name, username, avatar, header, followers_count, following_count, statuses_count, verified status, website, and created_at.
+    attributes:
+      site: truthsocial
+      state: open
+      price: 1
+      options:
+        handle: {text: Truth Social username, required: true}
+      gives:
+        username: {option: handle}
+  /v1/truthsocial/user/posts:
+    label: 'Truth Social: User Posts'
+    description: Fetches a paginated list of posts from a Truth Social user, returning text, id, created_at, url, content, account info, media_attachments, card link previews, replies_count, reblogs_count, and favourites_count.
+    attributes:
+      site: truthsocial
+      state: open
+      price: 1
+      options:
+        handle: {text: Truth Social username}
+        user_id: {text: Truth Social user id. Use this for faster response times. Trumps is 107780257626128497. It is the 'id' field in the profile endpoint.}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        next_max_id: {text: Used to paginate to next page}
+      items: [posts]
+      fields: [text, created_at, replies_count, reblogs_count, favourites_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/truthsocial/post]
+      next:
+        take: {next_max_id: next_max_id}
+  /v1/truthsocial/post:
+    label: 'Truth Social: Post'
+    description: Fetches a single Truth Social post by URL, returning text, id, created_at, url, content, account details, media_attachments, card link previews, replies_count, reblogs_count, and favourites_count.
+    attributes:
+      site: truthsocial
+      state: open
+      price: 1
+      options:
+        url: {text: Truth Social post URL, required: true}
+        download_media:
+          text: Set to true to download the attached video/images and get back permanent Supabase URLs.
+          type: boolean
+          amounts: [10]
+          closed: it costs 10 credits
+      gives:
+        account.username: *id001
+  /v1/threads/profile:
+    label: 'Threads: Profile'
+    description: Retrieves a Threads user's public profile including username, full_name, biography, profile_pic_url, follower_count, is_verified, bio_links, and hd_profile_pic_versions. Also indicates whether the account is a threads-only user via is_threads_only_user.
+    attributes:
+      site: threads
+      state: open
+      price: 1
+      options:
+        handle: {text: Threads username, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        username: {option: handle}
+  /v1/threads/user/posts:
+    label: 'Threads: Posts'
+    description: Fetches the most recent posts from a Threads user, returning id, caption text, code, like_count, reshare_count, direct_reply_count, repost_count, image_versions2, video_versions, and taken_at. Only the last 20-30 posts are publicly visible.
+    attributes:
+      site: threads
+      state: open
+      price: 1
+      options:
+        handle: {text: Threads username, required: true}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+      items: [posts]
+      fields: [caption.text, user.username, taken_at, like_count, url]
+      gives:
+        user.username: *id001
+        url:
+          option: url
+          reads: [/v1/threads/post]
+  /v1/threads/post:
+    label: 'Threads: Post'
+    description: Fetches a single Threads post by URL, returning the post's caption, like_count, view_counts, reshare_count, direct_reply_count, image_versions2, text_post_app_info, and taken_at. Also includes comments, threadItems, and relatedPosts arrays.
+    attributes:
+      site: threads
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the post to get, required: true}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      items: [comments]
+      fields: [caption.text, user.username, taken_at, like_count]
+      gives:
+        user.username: *id001
+        post.user.username: *id001
+  /v1/threads/search:
+    label: 'Threads: Search by Keyword'
+    description: Searches Threads for posts matching a keyword, returning up to 10 results with caption text, like_count, reshare_count, direct_reply_count, user info, and image_versions2. Supports a trim option.
+    attributes:
+      site: threads
+      state: open
+      price: 1
+      options:
+        query: {text: Keyword to search for, required: true}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+      items: [posts]
+      fields: [caption.text, user.username, taken_at, like_count]
+      gives:
+        user.username: {option: handle}
+  /v1/threads/search/users:
+    label: 'Threads: Search Users'
+    description: Searches for Threads users by username, returning matching profiles with username, full_name, profile_pic_url, is_verified, and pk. Useful for finding user accounts before fetching their profile or posts.
+    attributes:
+      site: threads
+      state: open
+      price: 1
+      options:
+        query: {text: Username to search for, required: true}
+      items: [users]
+      fields: [username, full_name]
+      gives:
+        username: {option: handle}
+  /v1/bluesky/profile:
+    label: 'Bluesky: Profile'
+    description: Retrieves a Bluesky user's public profile including handle, displayName, avatar, description, followersCount, followsCount, postsCount, createdAt, and verification status. The associated field shows counts for lists, feed generators, and starter packs.
+    attributes:
+      site: bluesky
+      state: open
+      price: 1
+      options:
+        handle: {text: Bluesky handle, required: true}
+      gives:
+        handle: *id001
+  /v1/bluesky/user/posts:
+    label: 'Bluesky: Posts'
+    description: Fetches a paginated feed of posts from a Bluesky user, returning each post's uri, record text, author info, embed content, replyCount, repostCount, likeCount, quoteCount, and indexedAt. Supports pagination via cursor.
+    attributes:
+      site: bluesky
+      state: open
+      price: 1
+      options:
+        handle: {text: Bluesky handle}
+        user_id: {text: 'Bluesky ''did''. (For some reason Bluesky calls their user ids, ''did'' for whatever reason)'}
+      items: [feed]
+      fields: [record.text, author.displayName, author.handle, record.createdAt, likeCount, repostCount, replyCount, uri]
+      gives:
+        author.handle: *id001
+  /v1/bluesky/post:
+    label: 'Bluesky: Post'
+    description: Fetches a single Bluesky post by URL, returning the post's record text, author info, embed content, replyCount, repostCount, likeCount, and quoteCount. Also includes a replies array with threaded reply posts.
+    attributes:
+      site: bluesky
+      state: open
+      price: 1
+      options:
+        url: {text: Bluesky post URL, required: true}
+      items: [replies]
+      fields: [post.record.text, post.author.displayName, post.author.handle, post.record.createdAt, post.likeCount]
+      replies: replies
+      gives:
+        post.author.handle: *id001
+  /v1/pinterest/search:
+    label: 'Pinterest: Search'
+    description: Searches Pinterest for pins matching a query, returning results with id, url, title, description, images, link, domain, board info, and pinner details. Supports pagination via cursor and a trim option for lighter responses.
+    attributes:
+      site: pinterest
+      state: open
+      price: 1
+      options:
+        query: {text: Search query, required: true}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cursor: {text: Cursor}
+      items: [pins]
+      fields: [description, pinner.full_name, pinner.username, created_at, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/pinterest/pin]
+        pinner.username: *id001
+      next:
+        take: {cursor: cursor}
+  /v1/pinterest/pin:
+    label: 'Pinterest: Pin'
+    description: Fetches detailed information about a single Pinterest pin by URL, returning title, description, link, dominantColor, originPinner, pinner, images at multiple resolutions (imageSpec_236x through imageSpec_orig), and pinJoin with visual annotations.
+    attributes:
+      site: pinterest
+      state: open
+      price: 1
+      options:
+        url: {text: Pinterest pin URL, required: true}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        originPinner.username: {option: handle}
+  /v1/pinterest/user/pins:
+    label: 'Pinterest: User Pins'
+    description: 'profile (default): Public Pins from the profile, which can include both created and saved Pins. created: Only Pins from the profile''s Created tab. There is no Saved-only option. Pins include repin_count and reaction_counts; either field is null when its value is unavailable.'
+    attributes:
+      site: pinterest
+      state: open
+      price: 1
+      options:
+        handle: {text: 'Pinterest username, not a profile URL.', required: true}
+        feed:
+          text: 'profile (default): Public Pins from the profile, which can include both created and saved Pins. created: Only Pins from the profile''s Created tab.'
+          values: [profile, created]
+        cursor: {text: Pass the cursor from the previous page with the same handle and feed.}
+      items: [pins]
+      fields: [title, description, pinner.username, created_at, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/pinterest/pin]
+        pinner.username: {option: handle}
+      next:
+        take: {cursor: cursor}
+  /v1/pinterest/user/boards:
+    label: 'Pinterest: User Boards'
+    description: Fetches a paginated list of boards for a Pinterest user, returning each board's name, url, description, pin_count, follower_count, owner info, cover_images, and created_at. Supports pagination via cursor and a trim option for lighter responses.
+    attributes:
+      site: pinterest
+      state: open
+      price: 1
+      options:
+        handle: {text: The username of the user to get boards for., required: true}
+        trim: {text: Set to true for a trimmed down version of the response, type: boolean}
+      items: [boards]
+      fields: [name, pin_count, follower_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/pinterest/board]
+  /v1/pinterest/profile:
+    label: 'Pinterest: Profile'
+    description: Looks up a public Pinterest profile by URL, including regional pinterest.com links such as ph.pinterest.com. Returns its ID, username, canonical profile URL, display name, bio, profile image, website, and public counts. Counts are for the profile, not an individual board.
+    attributes:
+      site: pinterest
+      state: open
+      price: 1
+      options:
+        url: {text: A Pinterest profile URL (not a board or Pin URL)., required: true}
+      gives:
+        username: {option: handle}
+  /v1/pinterest/topic:
+    label: 'Pinterest: Topic'
+    description: Retrieves a public Pinterest topic by its ideas URL, returning id, name, url, search_count, updated_at, and refinements in the normal success envelope.
+    attributes:
+      site: pinterest
+      state: open
+      price: 1
+      options:
+        url: {text: The Pinterest ideas URL of the topic to get., required: true}
+      gives:
+        refinements.url:
+          option: url
+          reads: [/v1/pinterest/topic]
+  /v1/pinterest/board:
+    label: 'Pinterest: Board'
+    description: Fetches a paginated list of pins from a Pinterest board by URL, returning each pin's id, description, title, images, board info, pin_join annotations, and aggregated_pin_data. Board Pins include created_at when available, including with trim=true.
+    attributes:
+      site: pinterest
+      state: open
+      price: 1
+      options:
+        url: {text: The URL of the board to get, required: true}
+        trim: {text: Set to true for a trimmed down version of the response., type: boolean}
+        cursor: {text: The cursor to get the next page of results}
+      items: [pins]
+      fields: [title, description, pinner.username, link]
+      gives:
+        pinner.username: *id001
+      next:
+        take: {cursor: cursor}
+  /v1/google/search:
+    label: 'Google: Search'
+    description: Performs a Google search and returns organic results with url, title, and description for each result. Supports an optional region parameter (2-letter country code) to get localized results from a specific country.
+    attributes:
+      site: google
+      state: open
+      price: 1
+      options:
+        query: {text: Search query, required: true}
+        region: {text: '2 letter country code, ie US, UK, CA, etc This will show results from that country'}
+        date_posted:
+          text: Date posted
+          values: [last-hour, last-day, last-week, last-month, last-year]
+        page: {text: Page number to retrieve. Must be between 1 and 11; page 12 or greater returns a 400 response., type: number}
+      items: [results]
+      fields: [title, description, url]
+      next: {count: page}
+  /v1/twitch/profile:
+    label: 'Twitch: Profile'
+    description: Retrieves a Twitch user's public profile by handle, including identity, social links, and content. Returns id, handle, displayName, description, followers count, and linked social accounts (instagram, x, tiktok).
+    attributes:
+      site: twitch
+      state: open
+      price: 1
+      options:
+        handle: {text: Twitch handle, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        handle: {option: handle}
+  /v1/twitch/user/videos:
+    label: 'Twitch: User Videos'
+    description: Fetches a list of videos (100 max) for a Twitch user, returning each video's id, slug, url, embedURL, title, viewCount, language, durationSeconds, game info, broadcaster details with follower count, thumbnailURL, and videoQualities at multiple resolutions with a signed videoURL ...
+    attributes:
+      site: twitch
+      state: open
+      price: 1
+      options:
+        handle: {text: Twitch handle, required: true}
+        filter_by:
+          text: Filter by
+          values: [HIGHLIGHT, ARCHIVE, UPLOAD]
+        sort_by:
+          text: Sort by
+          values: [TIME, VIEWS]
+      items: [allVideos, featuredClips]
+      fields: [title, clipTitle, publishedAt, viewCount, clipViewCount, game.displayName, lengthSeconds]
+      gives:
+        handle: {option: handle}
+  /v1/twitch/user/schedule:
+    label: 'Twitch: User Schedule'
+    description: Fetches a user's schedule by handle, returning a list of scheduled events with start time, end time, title, description, and thumbnail URL. Supports pagination via cursor and a trim option for lighter responses.
+    attributes:
+      site: twitch
+      state: open
+      price: 1
+      options:
+        handle: {text: Twitch handle, required: true}
+  /v1/twitch/clip/transcript:
+    label: 'Twitch: Clip Transcript'
+    description: Gets a transcript from a public Twitch clip. Set use_ai_as_fallback=true to opt into paid AI only when captions are unavailable. transcript_source is native, ai, or null. Over 120 seconds, videos cannot be AI-transcribed by default.
+    attributes:
+      site: twitch
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        url: {text: Twitch clip URL, required: true}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        use_ai_as_fallback:
+          text: Use paid AI only when native captions are unavailable. Defaults to false. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+  /v1/twitch/clip:
+    label: 'Twitch: Clip'
+    description: Fetches detailed data for a Twitch clip by URL, including metadata and direct video URLs.
+    attributes:
+      site: twitch
+      state: open
+      price: 1
+      options:
+        url: {text: Twitch clip URL, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+  /v1/apple-music/artist:
+    label: 'Apple Music: Artist'
+    description: Retrieves public Apple Music artist details, including artwork, editorial notes, top songs, albums, music videos, playlists, and related sections.
+    attributes:
+      site: apple-music
+      state: open
+      price: 1
+      options:
+        id: {text: 'Apple Music artist id. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'Apple Music artist URL. If you''d prefer to use the id instead, you can use the id parameter instead.'}
+      gives:
+        data.albums.url:
+          option: url
+          reads: [/v1/apple-music/album]
+        data.top_songs.url:
+          option: url
+          reads: [/v1/apple-music/track]
+  /v1/apple-music/album:
+    label: 'Apple Music: Album'
+    description: Retrieves public Apple Music album details, including title, artist, artwork, release info, tracks, and more by the artist.
+    attributes:
+      site: apple-music
+      state: open
+      price: 1
+      options:
+        id: {text: 'Apple Music album id. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'Apple Music album URL. If you''d prefer to use the id instead, you can use the id parameter instead.'}
+      items: [data.tracks]
+      fields: [title, track_number, duration_ms]
+      gives:
+        id:
+          option: id
+          reads: [/v1/apple-music/track]
+        data.artist_url:
+          option: url
+          reads: [/v1/apple-music/artist]
+  /v1/apple-music/track:
+    label: 'Apple Music: Track'
+    description: Retrieves public Apple Music song details by id or URL. Album track URLs with an i= song id are supported.
+    attributes:
+      site: apple-music
+      state: open
+      price: 1
+      options:
+        id: {text: 'Apple Music song id. Some songs have standalone song URLs; for album tracks, use the url parameter.'}
+        url: {text: Apple Music song URL or album track URL.}
+  /v1/apple-music/search:
+    label: 'Apple Music: Search'
+    description: Searches Apple Music and returns public result sections for artists, albums, songs, playlists, stations, and music videos. Use type=song, album, artist, playlist, or all.
+    attributes:
+      site: apple-music
+      state: open
+      price: 1
+      options:
+        query: {text: Search query, required: true}
+        type: {text: 'Result type to return. Use all, song, album, artist, playlist, station, music_video, or radio_episode.'}
+      items: [data.results]
+      fields: [title, artist_name, kind, duration_ms, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/apple-music/artist, /v1/apple-music/album, /v1/apple-music/track]
+  /v1/spotify/profile:
+    label: 'Spotify: Profile'
+    description: Get a public Spotify user profile by URL. If Spotify hides follow counts, both are null. The following count is also null if unavailable. Public playlists are a preview, not a complete or paginated list.
+    attributes:
+      site: spotify
+      state: open
+      price: 1
+      options:
+        url: {text: Public Spotify user profile URL., required: true}
+  /v1/spotify/artist:
+    label: 'Spotify: Artist'
+    description: Retrieves detailed information about a Spotify artist by their handle, including name, followers count, genres, and related artists. Accepts a handle as input and returns artist metadata such as id, name, followers, genres, and related artists.
+    attributes:
+      site: spotify
+      state: open
+      price: 1
+      options:
+        id: {text: 'Spotify artist id. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'Spotify artist URL. If you''d prefer to use the id instead, you can use the id parameter instead.'}
+      gives:
+        discography.albums.id:
+          option: id
+          reads: [/v1/spotify/album]
+  /v1/spotify/track:
+    label: 'Spotify: Track'
+    description: Retrieves detailed information about a Spotify track by its id or URL, including track metadata, artists, album info, duration, playability, and sharing details.
+    attributes:
+      site: spotify
+      state: open
+      price: 1
+      options:
+        id: {text: 'Spotify track id. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'Spotify song URL. If you''d prefer to use the id instead, you can use the id parameter instead.'}
+      gives:
+        albumOfTrack.id:
+          option: id
+          reads: [/v1/spotify/album]
+  /v1/spotify/album:
+    label: 'Spotify: Album'
+    description: Retrieves detailed information about a Spotify album by its id or URL, including album metadata, artists, release date, cover art, copyright info, tracks, and sharing details.
+    attributes:
+      site: spotify
+      state: open
+      price: 1
+      options:
+        id: {text: 'Spotify album id. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'Spotify album URL. If you''d prefer to use the id instead, you can use the id parameter instead.'}
+      items: [tracksV2.track, tracksV2]
+      fields: [name, artists.profile.name, duration.totalMilliseconds, playcount, trackNumber]
+      gives:
+        artists.id:
+          option: id
+          reads: [/v1/spotify/artist]
+  /v1/spotify/playlist:
+    label: 'Spotify: Playlist'
+    description: Retrieves public Spotify playlist metadata and up to 50 tracks by playlist id or URL. For playlists with more tracks, pass the returned cursor into the next request until cursor is null.
+    attributes:
+      site: spotify
+      state: open
+      price: 1
+      options:
+        id: {text: 'Spotify playlist id. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'Spotify playlist URL. If you''d prefer to use the id instead, you can use the id parameter instead.'}
+        cursor: {text: Cursor returned by the previous response. Omit it for the first page.}
+      items: [tracks]
+      fields: [name, artists.profile.name, albumOfTrack.name, duration.totalMilliseconds, playcount]
+      gives:
+        id:
+          option: id
+          reads: [/v1/spotify/track]
+      next:
+        take: {cursor: cursor}
+      total: totalCount
+  /v1/spotify/search:
+    label: 'Spotify: Search'
+    description: Search Spotify for tracks, artists, albums, episodes, podcasts, and audiobooks. Use type=podcasts when you need podcast ids for the podcast endpoints.
+    attributes:
+      site: spotify
+      state: open
+      price: 1
+      options:
+        query: {text: Search query, required: true}
+      items: [tracks, artists, albumsV2, playlists, podcasts, episodes, audiobooks, users, genres]
+      fields: [name, profile.name, artists.profile.name, description, __typename, uri]
+      gives:
+        id: {option: id}
+  /v1/spotify/podcast:
+    label: 'Spotify: Podcast'
+    description: Retrieves detailed information about a Spotify podcast by its id or URL. Spotify calls podcasts shows internally, so Spotify podcast URLs use /show/.
+    attributes:
+      site: spotify
+      state: open
+      price: 1
+      options:
+        id: {text: 'Spotify podcast id. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'Spotify podcast URL. If you''d prefer to use the id instead, you can use the id parameter instead.'}
+      gives:
+        id:
+          option: id
+          reads: [/v1/spotify/podcast/episodes]
+  /v1/spotify/podcast/episodes:
+    label: 'Spotify: Podcast Episodes'
+    description: Returns episodes for a Spotify podcast. Pass the cursor returned by a response to get the next page.
+    attributes:
+      site: spotify
+      state: open
+      price: 1
+      options:
+        id: {text: 'Spotify podcast id. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'Spotify podcast URL. If you''d prefer to use the id instead, you can use the id parameter instead.'}
+        cursor: {text: Cursor returned by the previous response. Omit for the first page., type: number}
+      items: [episodes]
+      fields: [name, description, releaseDate.isoString, duration.totalMilliseconds, sharingInfo.shareUrl]
+      next:
+        take: {cursor: cursor}
+      total: totalCount
+  /v1/soundcloud/artist:
+    label: 'SoundCloud: Artist'
+    description: Fetches detailed information about a SoundCloud artist by its handle or URL. Returns artist metadata including id, name, followers, etc
+    attributes:
+      site: soundcloud
+      state: open
+      price: 1
+      options:
+        handle: {text: 'SoundCloud artist handle. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'SoundCloud artist URL. If you''d prefer to use the handle instead, you can use the handle parameter instead.'}
+      gives:
+        permalink_url:
+          option: url
+          reads: [/v1/soundcloud/artist/tracks]
+  /v1/soundcloud/artist/tracks:
+    label: 'SoundCloud: Artist Tracks'
+    description: Fetches tracks/songs for a SoundCloud artist by handle or URL. Returns the artist profile, track list, and pagination info from SoundCloud.
+    attributes:
+      site: soundcloud
+      state: open
+      price: 1
+      options:
+        handle: {text: 'SoundCloud artist handle. If you''d prefer to use the URL instead, you can use the url parameter instead.'}
+        url: {text: 'SoundCloud artist tracks URL. If you''d prefer to use the handle instead, you can use the handle parameter instead.'}
+        cursor: {text: Cursor to get more tracks. Get 'cursor' from previous response.}
+      items: [tracks]
+      fields: [title, user.username, created_at, playback_count, likes_count, comment_count, duration, permalink_url]
+      gives:
+        permalink_url:
+          option: url
+          reads: [/v1/soundcloud/track]
+      next:
+        take: {cursor: cursor}
+  /v1/soundcloud/track:
+    label: 'SoundCloud: Track'
+    description: Fetches detailed information about a SoundCloud track/song by URL. Returns track title, plays, likes, reposts, comments, artwork, artist, and other SoundCloud metadata.
+    attributes:
+      site: soundcloud
+      state: open
+      price: 1
+      options:
+        url: {text: SoundCloud track URL., required: true}
+      gives:
+        user.permalink_url:
+          option: url
+          reads: [/v1/soundcloud/artist, /v1/soundcloud/artist/tracks]
+  /v1/kwai/profile:
+    label: 'Kwai: Profile'
+    description: Fetches public Kwai profile data including username, bio, avatar, verification status, gender, and public counts. Uses Kwai's public web API endpoint, not HTML scraping.
+    attributes:
+      site: kwai
+      state: open
+      price: 1
+      options:
+        handle: {text: Kwai profile handle. Use this or url.}
+        url: {text: Kwai profile URL. Use this or handle.}
+      gives:
+        data.handle: {option: handle}
+  /v1/kwai/user/posts:
+    label: 'Kwai: User Posts'
+    description: Fetches a paginated list of public Kwai posts for a user, including captions, media URLs, covers, counts, author info, and the next cursor when more results are available. Uses Kwai's public web API endpoint, not HTML scraping.
+    attributes:
+      site: kwai
+      state: open
+      price: 1
+      options:
+        handle: {text: Kwai profile handle. Use this or url.}
+        url: {text: Kwai profile URL. Use this or handle.}
+        count: {text: 'Number of posts to return, max 50', type: number}
+        cursor: {text: Cursor from the previous response for the next page}
+      items: [data.posts]
+      fields: [caption, author.username, author.handle, created_at, view_count, like_count, comment_count, url]
+      gives:
+        author.handle: {option: handle}
+        url:
+          option: url
+          reads: [/v1/kwai/post]
+      next:
+        take: {cursor: data.cursor}
+        while: data.has_more
+  /v1/kwai/post:
+    label: 'Kwai: Post'
+    description: Fetches public Kwai post details including caption, media URLs, cover images, counts, author info, and music metadata. Uses Kwai's public web API endpoint, not HTML scraping.
+    attributes:
+      site: kwai
+      state: open
+      price: 1
+      options:
+        url: {text: Kwai post URL}
+      gives:
+        data.author.handle: {option: handle}
+  /v1/flickr/search:
+    label: 'Flickr: Search'
+    description: Searches the public Flickr website. Use cursor to fetch the next page with the same query. Search ranking can shift between requests, so some results can repeat. List results can omit fields available in Post. The example shows one result from the page.
+    attributes:
+      site: flickr
+      state: open
+      price: 1
+      options:
+        query: {text: Keyword or phrase to search for., required: true}
+        cursor: {text: Cursor from the previous response. Reuse the original query or profile URL.}
+      items: [posts]
+      fields: [title, description, author.handle, author.name, favorite_count, comment_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/flickr/post]
+        author.url:
+          option: url
+          reads: [/v1/flickr/profile, /v1/flickr/user/posts]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/flickr/post:
+    label: 'Flickr: Post'
+    description: Returns the post title, description, author, license, tags, dates, engagement counts, and image URLs when Flickr exposes them. This endpoint returns image links and does not download or rehost original files.
+    attributes:
+      site: flickr
+      state: open
+      price: 1
+      options:
+        url: {text: Full public Flickr post URL., required: true}
+      gives:
+        author.url:
+          option: url
+          reads: [/v1/flickr/profile, /v1/flickr/user/posts]
+  /v1/flickr/profile:
+    label: 'Flickr: Profile'
+    description: Returns the profile name, bio, avatar, website, and public counts when available. Accepts a Flickr profile or photostream URL.
+    attributes:
+      site: flickr
+      state: open
+      price: 1
+      options:
+        url: {text: Flickr profile or photostream URL., required: true}
+      gives:
+        url:
+          option: url
+          reads: [/v1/flickr/user/posts]
+  /v1/flickr/user/posts:
+    label: 'Flickr: User Posts'
+    description: Uses Flickr’s public search filtered to the profile owner. For large accounts, Flickr exposes up to 4,000 results through this surface, so this is not a full archive export. Use cursor with the same profile URL. The example shows one result from the page.
+    attributes:
+      site: flickr
+      state: open
+      price: 1
+      options:
+        url: {text: Flickr profile or photostream URL., required: true}
+        cursor: {text: Cursor from the previous response. Reuse the original query or profile URL.}
+      items: [posts]
+      fields: [title, description, author.handle, author.name, favorite_count, comment_count, url]
+      gives:
+        url:
+          option: url
+          reads: [/v1/flickr/post]
+        author.url:
+          option: url
+          reads: [/v1/flickr/profile]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/kick/channel/follower-count:
+    label: 'Kick: Channel Follower Count'
+    description: Returns Kick's exact integer `followers_count`, not a rounded display value or a subscriber count.
+    attributes:
+      site: kick
+      state: open
+      price: 1
+      options:
+        url: {text: Public Kick channel URL, required: true}
+  /v1/kick/livestream:
+    label: 'Kick: Livestream'
+    description: Checks whether a public Kick channel is live. When live, `is_live` is `true` and `livestream` contains the stream ID, title (`session_title`), viewer count (`viewers`), category, thumbnail, and a temporary `playback_url` when available.
+    attributes:
+      site: kick
+      state: open
+      price: 1
+      options:
+        url: {text: 'Public Kick channel URL, not a clip or replay URL.', required: true}
+  /v1/kick/video:
+    label: 'Kick: Video (VOD)'
+    description: Gets details for a public Kick replay (VOD). `video.video_url` is a Kick-hosted HLS (`.m3u8`) playlist for streaming the full replay, not an MP4 download. `video.expires_at` is the replay expiration time reported by Kick, when available.
+    attributes:
+      site: kick
+      state: open
+      price: 1
+      options:
+        url: {text: 'Public Kick replay URL, not a channel or clip URL.', required: true}
+  /v1/kick/clip/transcript:
+    label: 'Kick: Clip Transcript'
+    description: Gets a transcript from a public Kick clip. Set use_ai_as_fallback=true to opt into paid AI only when captions are unavailable. transcript_source is native, ai, or null. Over 120 seconds, videos cannot be AI-transcribed by default.
+    attributes:
+      site: kick
+      state: open
+      price: 1
+      amounts: [10, 30, per minute]
+      options:
+        url: {text: Kick clip URL, required: true}
+        allow_long_transcription:
+          text: Defaults to false when omitted; other values do not enable paid mode. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+          closed: 'it has no upper limit: 10 credits for each started minute'
+        use_ai_as_fallback:
+          text: Use paid AI only when native captions are unavailable. Defaults to false. Over 120 seconds, videos cannot be AI-transcribed by default.
+          type: boolean
+          amounts: [10, 30, per minute]
+  /v1/kick/clip:
+    label: 'Kick: Clip'
+    description: Fetches detailed data for a Kick clip by URL, including video, metadata, and channel info. Returns clip id, title, clip_url, thumbnail_url, video_url, view_count, likes_count, duration, privacy status, and is_mature flag.
+    attributes:
+      site: kick
+      state: open
+      price: 1
+      options:
+        url: {text: Kick clip URL, required: true}
+  /v1/snapchat/profile:
+    label: 'Snapchat: User Profile'
+    description: Retrieves a Snapchat user's public profile, available story snaps, curated highlights, and Spotlight content by handle. Existing field names and types are retained where the public page supplies the data.
+    attributes:
+      site: snapchat
+      state: open
+      price: 1
+      options:
+        handle: {text: Snapchat username, required: true}
+  /v1/snapchat/spotlight:
+    label: 'Snapchat: Spotlight by Link'
+    description: Fetches public data for a Snapchat Spotlight video by URL. Returns the snap id, description, creator, engagement counts, thumbnail, and content URL when Snapchat exposes them publicly.
+    attributes:
+      site: snapchat
+      state: open
+      price: 1
+      options:
+        url: {text: Snapchat Spotlight URL., required: true}
+      gives:
+        spotlight.creator.personCreator.username: {option: handle}
+  /v1/snapchat/spotlight/comments:
+    label: 'Snapchat: Spotlight Comments by Link'
+    description: Fetches public comments from Snapchat's Spotlight comments API by URL. Returns the snap id, comments, a cursor for the next page, and hasMore. Pass the returned cursor back as the cursor param to load more comments.
+    attributes:
+      site: snapchat
+      state: open
+      price: 1
+      options:
+        url: {text: Snapchat Spotlight URL., required: true}
+        cursor: {text: Pagination cursor from the previous response.}
+      items: [comments]
+      fields: [replyText, replyPosterDisplayName, replyTimestampMs, threadedReplyCount]
+      next:
+        take: {cursor: cursor}
+        while: hasMore
+  /v1/telegram/channel:
+    label: 'Telegram: Channel Details'
+    description: Retrieves public Telegram channel or group metadata including its name, description, avatar, verification status, subscriber or member count, and public media counters. This endpoint uses Telegram's public web preview and does not use a logged-in Telegram account.
+    attributes:
+      site: telegram
+      state: open
+      price: 1
+      options:
+        handle: {text: 'Public Telegram handle, @handle, or t.me channel URL.', required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        handle: *id001
+  /v1/telegram/channel/posts:
+    label: 'Telegram: Channel Posts'
+    description: Retrieves one public web-preview page of Telegram posts with text, publish date, views, reactions when exposed, forwards, media previews, and link previews. Pass the returned cursor to fetch the previous page.
+    attributes:
+      site: telegram
+      state: open
+      price: 1
+      options:
+        handle: {text: 'Public Telegram handle, @handle, or t.me channel URL.', required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+        cursor: {text: Numeric cursor returned by the previous page. Omit it for the latest posts.}
+      items: [posts]
+      fields: [text, published_at, view_count, reaction_count, url]
+      gives:
+        channel.handle: {option: handle}
+        url:
+          option: url
+          reads: [/v1/telegram/post]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/telegram/post:
+    label: 'Telegram: Post Details'
+    description: Retrieves one public Telegram post with its text, publish date, views, reactions when exposed, forward source, media previews, and link preview. This endpoint uses Telegram's public post widget without a logged-in account. Private and invite-only posts are not supported.
+    attributes:
+      site: telegram
+      state: open
+      price: 1
+      options:
+        url: {text: Public Telegram post URL., required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+      gives:
+        channel_handle: *id001
+  /v1/cosmos/profile:
+    label: 'Cosmos: Profile'
+    description: Get a public Cosmos profile with bio, links, and follower counts. Public data only.
+    attributes:
+      site: cosmos
+      state: open
+      price: 1
+      options:
+        handle: {text: Cosmos username without a profile URL., required: true}
+      gives:
+        username: {option: handle}
+  /v1/cosmos/user/posts:
+    label: 'Cosmos: User Posts'
+    description: 'Get the public posts saved to a Cosmos user profile. Public data only. Keep the cursor unchanged and stop when has_more is false. Sending cursor=null returns end_of_pagination:'
+    attributes:
+      site: cosmos
+      state: open
+      price: 1
+      options:
+        handle: {text: Cosmos username without a profile URL., required: true}
+        cursor: {text: Pass the previous response cursor unchanged.}
+      items: [items]
+      fields: [owner.username, created_at, url]
+      gives:
+        owner.username: {option: handle}
+        url:
+          option: url
+          reads: [/v1/cosmos/post]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+      total: total_count
+  /v1/cosmos/user/clusters:
+    label: 'Cosmos: User Collections'
+    description: 'Get the public collections owned by a Cosmos user. Public data only. Keep the cursor unchanged and stop when has_more is false. Sending cursor=null returns end_of_pagination:'
+    attributes:
+      site: cosmos
+      state: open
+      price: 1
+      options:
+        handle: {text: Cosmos username without a profile URL., required: true}
+        cursor: {text: Pass the previous response cursor unchanged.}
+      items: [items]
+      fields: [name, description, owner.username, owner.full_name, url]
+      gives:
+        owner.username: {option: handle}
+        url:
+          option: url
+          reads: [/v1/cosmos/cluster, /v1/cosmos/cluster/posts]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+      total: total_count
+  /v1/cosmos/post:
+    label: 'Cosmos: Post'
+    description: Get a public Cosmos post with media URLs, captions, source links, and save count. Uses public Cosmos data. Private or login-restricted content is not available.
+    attributes:
+      site: cosmos
+      state: open
+      price: 1
+      options:
+        url: {text: Public Cosmos post URL., required: true}
+      gives:
+        owner.username: {option: handle}
+  /v1/cosmos/cluster:
+    label: 'Cosmos: Collection'
+    description: Get a public Cosmos collection with its owner, description, cover, counts, and public subcollections. Uses public Cosmos data. Private or login-restricted content is not available.
+    attributes:
+      site: cosmos
+      state: open
+      price: 1
+      options:
+        url: {text: Public Cosmos collection URL., required: true}
+      gives:
+        owner.username: {option: handle}
+        url:
+          option: url
+          reads: [/v1/cosmos/cluster/posts]
+  /v1/cosmos/cluster/posts:
+    label: 'Cosmos: Collection Posts'
+    description: 'Get public posts saved to a Cosmos collection. Supports cursor pagination. Uses public Cosmos data. Private or login-restricted content is not available. Sending cursor=null returns end_of_pagination:'
+    attributes:
+      site: cosmos
+      state: open
+      price: 1
+      options:
+        url: {text: Public Cosmos collection URL., required: true}
+        cursor: {text: Pass the previous response cursor unchanged.}
+      items: [items]
+      fields: [caption, owner.username, source_author.username, created_at, url]
+      gives:
+        owner.username: {option: handle}
+        url:
+          option: url
+          reads: [/v1/cosmos/post]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+      total: total_count
+  /v1/cosmos/search:
+    label: 'Cosmos: Search'
+    description: Search public Cosmos posts by keyword. Cosmos may return related posts even when there is no exact keyword match. Public data only. Keep the cursor unchanged and stop when has_more is false.
+    attributes:
+      site: cosmos
+      state: open
+      price: 1
+      options:
+        query: {text: Search text., required: true}
+        cursor: {text: Pass the previous response cursor unchanged.}
+      items: [items]
+      fields: [caption, owner.username, source_author.username, created_at, url]
+      gives:
+        owner.username: {option: handle}
+        url:
+          option: url
+          reads: [/v1/cosmos/post]
+      next:
+        take: {cursor: cursor}
+        while: has_more
+  /v1/find-social-profiles:
+    label: 'Creator Tools: Find Social Profiles'
+    description: Accepts a supported platform and creator handle, validates both using platform-specific rules, and constructs the canonical source profile URL internally. URLs are not accepted as handles.
+    attributes:
+      site: find-social-profiles
+      state: closed
+      reason: it costs 10 credits
+      price: 10
+      amounts: [10]
+      options:
+        platform:
+          text: Source social platform
+          required: true
+          values: [instagram, tiktok, youtube, x, twitter, facebook]
+        handle: {text: Creator handle without a profile URL. A leading @ is optional., required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+          amounts: [10]
+      items: [profiles]
+      fields: [handle, url]
+  /v1/find-creator-emails:
+    label: 'Creator Tools: Find Creator Emails'
+    description: Accepts a supported platform and creator handle, using the same verified social-profile discovery flow as Find Social Profiles. Supported starting platforms are Instagram, TikTok, YouTube, X/Twitter, and Facebook. A leading @ is optional; YouTube also accepts channel IDs.
+    attributes:
+      site: find-creator-emails
+      state: closed
+      reason: it looks for e-mail addresses of people
+      price: 10
+      amounts: [10]
+      options:
+        platform:
+          text: Source social platform
+          required: true
+          values: [instagram, tiktok, youtube, x, twitter, facebook]
+        handle: {text: Creator handle without a profile URL. A leading @ is optional., required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+          amounts: [10]
+      items: [emails]
+      fields: []
+  /v1/detect-age-gender:
+    label: 'Creator Tools: Get Age and Gender'
+    description: Uses AI to analyze a creator's profile photo and estimate their age and gender. Returns ageRange with low and high bounds, gender, and a confidence score for the gender prediction. The profile photo must contain a clear, visible face for accurate results.
+    attributes:
+      site: detect-age-gender
+      state: closed
+      reason: it guesses the age and gender of a person
+      price: 1
+      options:
+        url: {text: URL to users social profile, required: true}
+  /v1/linktree:
+    label: Linktree page
+    description: Scrapes a Linktree page by URL, extracting the creator's profile and all their links. Returns id, username, profilePictureUrl, description, verticals, timezone, and links — an array of link objects each with id, type, title, and url.
+    attributes:
+      site: linktree
+      state: open
+      price: 1
+      options:
+        url: {text: URL to Linktree page, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+  /v1/komi:
+    label: Komi page
+    description: Scrapes a Komi page by URL, extracting the creator's profile, social links, and featured content. Returns id, username, avatar, displayName, bio, and social accounts (instagram, tiktok, youtube, twitter, facebook, snapchat).
+    attributes:
+      site: komi
+      state: open
+      price: 1
+      options:
+        url: {text: URL to Komi page, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+  /v1/pillar:
+    label: Pillar page
+    description: Scrapes a Pillar page by URL, extracting the creator's profile, social links, and products. Returns id, first_name, last_name, email, location, and social accounts (tiktok, spotify, twitter, youtube, facebook, linkedin, instagram, and more).
+    attributes:
+      site: pillar
+      state: open
+      price: 1
+      options:
+        url: {text: URL to Pillar page, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+  /v1/linkbio:
+    label: Linkbio page
+    description: Scrapes a Linkbio (lnk.bio) page by URL, extracting the creator's profile and all their links. Returns handle, id, social accounts (instagram, tiktok, youtube, twitter, whatsapp), email, website, and links — an array of link objects each with url and text.
+    attributes:
+      site: linkbio
+      state: open
+      price: 1
+      options:
+        url: {text: URL to Linkbio (lnk.bio) page, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
+  /v1/amazon/shop:
+    label: Amazon Shop page
+    description: Scrapes a creator's Amazon Shop page by URL, returning their storefront profile and product collections. The initial request also returns videos already embedded on the storefront page without requiring a pageToken. Videos include an id, title, thumbnail, and attached ASINs.
+    attributes:
+      site: amazon
+      state: open
+      price: 1
+      options:
+        url: {text: URL to Amazon Shop page, required: true}
+        pageToken: {text: Opaque page token returned by a previous response for the same shop URL. Pass it back unchanged and do not infer the response type from its prefix.}
+      items: [lists, curations, trendingPicks, videos]
+      fields: [title, price, discount, itemCount, postCount, url]
+      next:
+        take: {pageToken: pageToken}
+  /v1/account/credit-balance:
+    label: 'Scrape Creators: Get credit balance'
+    description: ''
+    attributes:
+      site: account
+      state: closed
+      reason: it is about the supplier's own account, not about a public page
+      price: 1
+      options: {}
+  /v1/account/get-api-usage:
+    label: 'Scrape Creators: Get request history'
+    description: Useful for debugging and monitoring your API usage. Supports filtering by endpoint name and status code.
+    attributes:
+      site: account
+      state: closed
+      reason: it is about the supplier's own account, not about a public page
+      price: 1
+      options:
+        endpoint: {text: Filter by endpoint name (partial match)}
+        statusCode: {text: Filter by HTTP status code}
+        page: {text: Page number for pagination (max 100)}
+  /v1/account/get-daily-usage-count:
+    label: 'Scrape Creators: Get daily usage'
+    description: ''
+    attributes:
+      site: account
+      state: closed
+      reason: it is about the supplier's own account, not about a public page
+      price: 1
+      options: {}
+  /v1/account/get-most-used-routes:
+    label: 'Scrape Creators: Get most used routes'
+    description: Defaults to the last 24 hours. Supports custom time ranges up to 1 year.
+    attributes:
+      site: account
+      state: closed
+      reason: it is about the supplier's own account, not about a public page
+      price: 1
+      options:
+        start_time: {text: Start of time range (ISO 8601 format)}
+        end_time: {text: End of time range (ISO 8601 format)}
+  /v1/linkme:
+    label: 'Linkme: Profile'
+    description: Retrieves a Linkme profile by URL, including identity, social links, and contact details. Returns profile with id, firstName, username, bio, profileVisitCount, profileImage, verifiedAccount, and isAmbassador flag.
+    attributes:
+      site: linkme
+      state: open
+      price: 1
+      options:
+        url: {text: Linkme profile URL, required: true}
+        cache_max_age:
+          text: If we have a response in the cache that is this many days old or newer, return the cached response. Otherwise, scrape a live result.
+          values: [1d, 3d, 7d, 14d, 30d]
