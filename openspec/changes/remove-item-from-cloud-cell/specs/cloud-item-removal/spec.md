@@ -48,7 +48,7 @@ A searched phrase SHALL be a run of eight words of the item's text after normali
 
 ### Requirement: The owner answers for every place that shares text with the item
 
-The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies and served context, which are removed. The owner SHALL answer for each: it goes, it is their own text and stays, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers.
+The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies and served context, which are removed. The owner SHALL answer for each: it goes, it may stay as their own text or as a separate filing, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers.
 
 #### Scenario: The item quotes an older page of the owner
 
@@ -72,7 +72,7 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 
 ### Requirement: The owner can free an item that a page cites
 
-The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner says that the words are their own.
+The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner answers that it may stay.
 
 #### Scenario: An old Source has provenance and a plain link
 
@@ -81,8 +81,9 @@ The plan SHALL list every blocking citation and the edit that frees the item. A 
 
 #### Scenario: The item replaced another Source
 
-- **WHEN** the item is the successor of a replaced Source that stays
-- **THEN** the plan refuses and names that Source, which no reply starts to use again
+- **WHEN** the owner removes the successor of a replaced Source
+- **THEN** the replaced Source stays out of every reply, and the plan names it
+- **AND** the owner can have it removed next, in either order
 
 #### Scenario: The owner deletes the page that quotes the item
 
@@ -97,7 +98,7 @@ The plan SHALL list every blocking citation and the edit that frees the item. A 
 
 ### Requirement: A record that only refers to the item stays
 
-A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds a searched phrase SHALL block the plan, unless the owner says that the words are their own.
+A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds a searched phrase SHALL block the plan, unless the owner answers that it may stay.
 
 #### Scenario: A record names the Source it came from
 
@@ -106,7 +107,7 @@ A record version or receipt that only refers to the item SHALL stay. The plan SH
 
 #### Scenario: A record holds a sentence of the Source
 
-- **WHEN** an earlier version of a record holds a searched phrase of the Source's text, and the owner does not claim the words
+- **WHEN** an earlier version of a record holds a searched phrase of the Source's text, and the owner does not let it stay
 - **THEN** the plan refuses and names the record and the version
 
 ### Requirement: Live removal preserves all other items
@@ -120,7 +121,7 @@ The Job SHALL refuse a busy cell, pause an idle one and verify a fresh rollback 
 
 ### Requirement: The state registry decides what is carried
 
-The Job SHALL carry every canonical family and every family that the state registry marks as not rebuildable, without the item. It SHALL drop only rebuildable or temporary state. It SHALL carry every table of the canonical store that its owner did not mark as derived. State that neither the registry nor the store schema knows SHALL stop the plan. A setting or consent of the account SHALL survive the run.
+The Job SHALL carry every canonical family and every family that the state registry marks as not rebuildable, without the item. It SHALL drop only rebuildable or temporary state. It SHALL carry every table of the canonical store that its owner did not mark as derived. State that neither the registry, the store schema nor the module that owns a table knows SHALL stop the plan. A setting or consent of the account SHALL survive the run.
 
 #### Scenario: The account has face search on
 
