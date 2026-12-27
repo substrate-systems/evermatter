@@ -1510,6 +1510,13 @@ def test_the_read_engine_cannot_hold_up_or_fail_a_release() -> None:
     assert fetch["with"]["pattern"] == "engine-wheel-*" and "'dry-run-engine-wheel'" in built["with"]["name"]
 
 
+#: The one way a release job installs a Python package: each file is named by its hash.
+_CHECKED_INSTALLS = {
+    f"python3 -m pip install --require-hashes --only-binary :all: -r {tools}infra/scripts/release-packaging.txt"
+    for tools in ("", ".release-tools/")
+}
+
+
 def test_the_job_with_the_engine_s_pypi_identity_runs_only_code_named_by_its_hash() -> None:
     """Catches a moved tag or a new release of a tool that would run with the right to publish."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())["jobs"]
@@ -1521,7 +1528,7 @@ def test_the_job_with_the_engine_s_pypi_identity_runs_only_code_named_by_its_has
     handed = next(step for step in keep["steps"] if "upload-artifact" in step.get("uses", ""))
     assert publish["steps"][0]["with"]["name"] == handed["with"]["name"]
     [install] = [step["run"] for step in keep["steps"] if "pip install" in step.get("run", "")]
-    assert "--require-hashes" in install and re.search(r"packaging==[\d.]+ --hash=sha256:[0-9a-f]{64}", install)
+    assert install.strip() in _CHECKED_INSTALLS
 
 
 def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -> None:
@@ -1548,23 +1555,51 @@ def test_each_action_is_pinned_to_a_commit() -> None:
         for name, group in (document.get("jobs") or {"runs": document["runs"]}).items():
             for entry in (group, *group.get("steps", ())):
                 found += "uses" in entry
-                if "uses" in entry and not re.search(r"^\./|@[0-9a-f]{40}$|@sha256:[0-9a-f]{64}$", entry["uses"]):
+                # A local action outside `.github` is one that this test does not read.
+                if "uses" in entry and not re.search(r"^\./\.github/|@[0-9a-f]{40}$|@sha256:[0-9a-f]{64}$", entry["uses"]):
                     moving.add((path.name, name, entry["uses"]))
     assert found
-    assert moving == own
+    assert moving <= own
 
 
-def test_a_release_job_that_can_identify_itself_runs_only_checked_downloads() -> None:
+def test_the_release_scripts_install_the_wheel_that_the_lock_pins() -> None:
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    [packaging] = [package for package in lock["package"] if package["name"] == "packaging"]
+    [wheel] = packaging["wheels"]
+    lines = (ROOT / "infra/scripts/release-packaging.txt").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if not line.startswith("#")] == [
+        f"packaging=={packaging['version']} --hash={wheel['hash']}"]
+
+
+def test_a_release_job_that_can_identify_itself_runs_only_checked_downloads(tmp_path: Path) -> None:
     """Such a job can publish in the project's name, so a package or a tool that it fetches has a fixed checksum."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8"))["jobs"]
-    scripts = [
-        step["run"] for job in jobs.values() if (job.get("permissions") or {}).get("id-token") == "write"
+    steps = [
+        step for job in jobs.values() if (job.get("permissions") or {}).get("id-token") == "write"
         for step in job["steps"] if "run" in step
     ]
-    installs = [script for script in scripts if "pip install" in script]
-    fetches = [script for script in scripts if "curl " in script and "/releases/" in script]
-    assert installs and all("--require-hashes" in script for script in installs)
-    assert fetches and all("sha256sum --check --strict" in script and "/latest/" not in script for script in fetches)
+    assert {step["run"].strip() for step in steps if re.search(r"\bpip\b", step["run"])} <= _CHECKED_INSTALLS
+    [fetch] = [step for step in steps if re.search(r"\b(curl|wget)\b", step["run"])]
+
+    # The step itself, with a download that brings a tool other than the one that its checksum names.
+    tools, work = tmp_path / "bin", tmp_path / "work"
+    tools.mkdir()
+    work.mkdir()
+    (work / "mcp-publisher").write_text("another tool", encoding="utf-8")
+    subprocess.run(["tar", "-czf", tmp_path / "other.tar.gz", "-C", work, "mcp-publisher"], check=True)
+    (work / "mcp-publisher").unlink()
+    curl = tools / "curl"
+    curl.write_text(f"""#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cp '{tmp_path / "other.tar.gz"}' "$2"
+""", encoding="utf-8")
+    curl.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", fetch["run"]], cwd=work, capture_output=True, text=True,
+        env={**fetch["env"], "PATH": f"{tools}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)},
+    )
+    assert result.returncode != 0 and "FAILED" in result.stdout
+    assert not list(work.iterdir())
 
 
 def test_the_two_pypi_jobs_never_share_an_environment() -> None:
