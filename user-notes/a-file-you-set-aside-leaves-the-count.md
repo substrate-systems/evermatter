@@ -1,4 +1,4 @@
 ---
 title: A file you set aside leaves the count
 ---
-When you tell your assistant that a saved file needs no note, the file now leaves the waiting count at once, also when its text was read only after the save.
+Once the text of a saved file has been read, telling your assistant that the file needs no note now takes it off the waiting count.

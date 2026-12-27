@@ -2609,6 +2609,27 @@ def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite], *, count
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
 
 
+def refresh_rewritten_pages(vault_root: Path, paths: Iterable[Path]) -> None:
+    """Refresh what is due for pages that a machine-owned write changed after their save, best effort.
+
+    The save's delta described the text before, so without this the page's due item and its
+    artifact-role row name a text that is gone, and a dismissal of the page as it now reads
+    matches no item. No person made the write, so it counts no save.
+
+    Only where a projection queue serves the vault: there the item applies in commit order and
+    shares the queue's next save. Elsewhere a refresh would save the whole projection for each
+    page, so the rows wait for the next reconcile.
+    """
+    from . import due_state_queue
+
+    if not due_state_queue.serves(vault_root):
+        return
+    base = Path(vault_root).absolute()
+    written = (path.absolute() for path in paths if path.suffix.lower() == ".md")
+    pages = [path.relative_to(base).as_posix() for path in written if path.is_relative_to(base)]
+    refresh_after_writes(vault_root, [PageWrite(page) for page in pages], count_write=False)
+
+
 class _ResolverUnavailable(Exception):
     """The Source half needs the vault resolver and only a walk of the vault can supply it."""
 
@@ -2820,7 +2841,7 @@ def apply_write_deltas(
     bulk import pays for the projection once per batch rather than once per page.
 
     `count_write` is False for a machine-owned rewrite of pages that a save already
-    counted (`due_state_rewrites`): it refreshes the same entries and artifact roles and
+    counted (`refresh_rewritten_pages`): it refreshes the same entries and artifact roles and
     leaves the ledger alone. A hidden part page of a long extraction gets no entries: the
     full pass reads none either.
 

@@ -2983,9 +2983,9 @@ def commit_media_sidecar_writes(
             "GOVERNANCE_CATALOG_PUBLICATION_UNCERTAIN",
             str(error),
         ) from error
-    from . import due_state_rewrites
+    from . import due_state
 
-    due_state_rewrites.refresh(vault_root, [write.path for write in writes])
+    due_state.refresh_rewritten_pages(vault_root, [write.path for write in writes])
     return written
 
 

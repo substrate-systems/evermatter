@@ -7,28 +7,18 @@ items lowers what is visible but never what is outstanding.
 
 from __future__ import annotations
 
-import subprocess
-import sys
 import threading
 from pathlib import Path
 
 import pytest
 
-from evermatter import (
-    commands,
-    due_state_queue,
-    due_state_rewrites,
-    extraction_parts,
-    freshness,
-    preserve,
-    set_frontmatter_field,
-)
+from evermatter import commands, extraction_parts, freshness, set_frontmatter_field
 from evermatter import delete_file as delete_file_module
 from evermatter import due_state as due_state_module
 from evermatter import find as find_module
 from evermatter import note as note_module
 from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
-from evermatter.vault import PlannedWrite, WikilinkResolver
+from evermatter.vault import WikilinkResolver
 
 pytestmark = pytest.mark.usefixtures("obligations_only")
 
@@ -412,78 +402,6 @@ def test_a_deferred_source_half_does_not_overwrite_a_later_write_of_the_same_pag
     assert _outstanding_sources(vault) == _recomputed_sources(vault) == 2
 
 
-def _written_again(vault: Path, source: str, text: str) -> None:
-    """The page of a kept file after its media step or its extraction, through the writer that both use."""
-    path = vault / source
-    preserve.commit_media_sidecar_writes(vault, (PlannedWrite(path, path.read_text(encoding="utf-8") + text),))
-
-
-def test_a_burst_of_rewritten_pages_never_waits_for_the_projection_and_shares_its_saves(
-    imported: tuple[Path, list[str]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Where no queue serves the vault a delta saves the whole projection file, so a pass over many files must not
-    pay for one save per file, and no writer may wait for one."""
-    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
-    monkeypatch.setattr(due_state_queue, "SAVE_INTERVAL_SECONDS", 0.05)
-    vault, sources = imported
-    counted = due_state_module.emission_ledger(vault)["writes"]
-    first, resume, saves = threading.Event(), threading.Event(), []
-    save = due_state_module._save_unless_unchanged
-
-    def gated(*args, **kwargs):
-        first.set()
-        assert resume.wait(timeout=60)
-        saves.append(threading.current_thread())
-        return save(*args, **kwargs)
-
-    monkeypatch.setattr(due_state_module, "_save_unless_unchanged", gated)
-    try:
-        _written_again(vault, sources[0], "\nText of the media step.\n")
-        assert first.wait(timeout=60)
-        for source in sources:
-            _written_again(vault, source, "\nText of the extraction.\n")
-    finally:
-        resume.set()
-    for worker in set(threading.enumerate()):
-        if worker.name == "exomem-due-state-rewrites":
-            worker.join(timeout=60)
-
-    assert len(saves) == 2 and threading.current_thread() not in saves
-    held = due_state_module.load(vault)
-    assert _rows_of_writes(held["categories"]) == _rows_of_writes(_RECOMPUTE(vault)["categories"])
-    assert due_state_module.emission_ledger(vault)["writes"] == counted
-    assert due_state_rewrites._WAITING == {}
-
-
-def test_a_process_that_ends_refreshes_its_last_rewritten_pages_and_does_not_sit_out_the_interval(tmp_path: Path) -> None:
-    """Nothing repeats a refresh that a one-shot process loses, and nobody should wait for its next interval."""
-    script = """
-import sys, threading
-from pathlib import Path
-from evermatter import due_state_queue, due_state_rewrites
-
-due_state_queue.SAVE_INTERVAL_SECONDS = 300.0
-first = threading.Event()
-
-def shown(root, pages):
-    print(*pages, flush=True)
-    first.set()
-
-due_state_rewrites._apply = shown
-root = Path(sys.argv[1])
-due_state_rewrites.refresh(root, [root / "first.md", root / "first.txt"])
-assert first.wait(60)
-due_state_rewrites.refresh(root, [root / "last.md"])
-"""
-    done = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", script, str(tmp_path)],
-        capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
-    )
-
-    assert (done.returncode, done.stdout.split()) == (0, ["first.md", "last.md"]), done.stderr
-
-
 def test_a_rewritten_part_of_a_long_extraction_gets_no_row_of_its_own(imported: tuple[Path, list[str]]) -> None:
     """The full pass reads no hidden part, so a delta that gave one a row would count a file twice until the next pass."""
     vault, sources = imported
@@ -496,7 +414,8 @@ def test_a_rewritten_part_of_a_long_extraction_gets_no_row_of_its_own(imported: 
         encoding="utf-8",
     )
 
-    _written_again(vault, part.relative_to(vault).as_posix(), "\nMore of it.\n")
+    written = due_state_module.PageWrite(part.relative_to(vault).as_posix())
+    due_state_module.refresh_after_writes(vault, [written], count_write=False)
 
     held = due_state_module.load(vault)["categories"]
     assert _rows_of_writes(held) == _rows_of_writes(_RECOMPUTE(vault)["categories"])
