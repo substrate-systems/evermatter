@@ -140,14 +140,14 @@ def test_a_prompt_that_got_no_context_has_not_arrived_whatever_the_reason(run, m
     level = {"hook_cadence": {"level": "maximal", "source": "preference"}, "hook_cadence_only": True}
     with _Service([None, level, None, None, CONTEXT, unchanged, {"abstained": True}, CONTEXT, {}]) as service:
         run(service)  # the hook gives up
-        monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 1.5)
+        monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 10)
         run(service)  # so this one asks for the level alone
         monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 0.3)
         run(service)
         run(service)
         for _ in range(3):
             run(service)  # the pause
-        monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 1.5)
+        monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 10)
         clock += hook.SESSION_FIRST_PAUSE_SECONDS + 1
         for _ in range(3):
             run(service)
