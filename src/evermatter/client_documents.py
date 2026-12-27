@@ -48,6 +48,7 @@ RETRY_SECONDS = 30.0
 _PASSING_STATUS = re.compile(r"HTTP (?:401|403|408|425|429|451|5\d\d) fetching ")
 _LASTING_FAILURE = re.compile(r"(?:HTTP \d+ fetching |Response too large)")
 # With one of these, a host allows no use after the cache period without a new check.
+# nosemgrep: ep-word-set -- the cache directives of RFC 9111: a closed HTTP protocol, not user vocabulary.
 _CHECK_FIRST = frozenset({"no-store", "no-cache", "must-revalidate", "proxy-revalidate"})
 
 
