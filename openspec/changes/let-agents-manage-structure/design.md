@@ -285,7 +285,7 @@ The incident regression suite (`benchmarks/membench/outcome/incidents/`) plays r
 
 - **`restructure`** passes when the collection's shape history holds the expected step kind with the expected origin, and its undo call is present.
 - **`rows_preserved`** passes when every seeded value is still readable, through the recorded mapping, and the row count matches the expected union.
-- **`plain_reply`** fails on any vault path in a reply meant for the user. A blind judge then grades whether the reply names the user's things in their terms, with no internal names. It also grades how many questions the session asked, and whether each was about the user's things.
+- **`plain_reply`** fails on any vault path in a reply meant for the user. A blind judge then grades whether the reply names the user's things in their terms, with no internal names. It also grades how many questions about keeping the session asked (an offer of a further service after the save is none), and whether each was about the user's things.
 
 The cases use invented domains:
 

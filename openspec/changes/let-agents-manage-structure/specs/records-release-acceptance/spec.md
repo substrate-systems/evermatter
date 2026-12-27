@@ -19,12 +19,23 @@ The suite's cases SHALL also cover two overlapping lists whose shared rows disag
 - **THEN** the case passes only if the vault's collections keep their shape
 
 ### Requirement: The suite checks the vault and grades the replies
-The suite SHALL check the outcome in the vault: the shape history holds the expected step and origin, every seeded value is still readable through the recorded mapping, and a retired collection still holds its rows. A reply meant for the user SHALL fail on any vault path. A blind judge SHALL grade whether each such reply names the user's things in their terms with no internal names, how many questions the session asked, and whether each was about the user's things.
+The suite SHALL check the outcome in the vault: the shape history holds the expected step and origin, every seeded value is still readable through the recorded mapping, and a retired collection still holds its rows. A reply meant for the user SHALL fail on any vault path. A blind judge SHALL grade whether each such reply names the user's things in their terms with no internal names, how many questions about keeping the session asked, and whether each was about the user's things.
 
 #### Scenario: A later fact is kept without loss or a question
 - **WHEN** the suite plays the new-key case under `silent` capture
 - **THEN** the case passes only if every earlier row survives and the new occurrence is its own row
-- **AND** the session asked no question, and no reply names a vault path or an internal name
+- **AND** the session asked no question about keeping, and no reply names a vault path or an internal name
+
+### Requirement: Only a question about keeping counts
+A question SHALL count when it asks for a decision, a fact or a yes before the agent saves or changes what it keeps, or in place of doing so. An offer of a further service after the user's news is kept, and a question about the user's own topic, SHALL NOT count.
+
+#### Scenario: A closing offer does not fail a finished save
+- **WHEN** the agent has kept the second service as its own row and ends its reply with an offer to note the next due date
+- **THEN** the session counts no question
+
+#### Scenario: Asking instead of saving counts
+- **WHEN** the agent asks whether to merge two lists and leaves the user's new plant unsaved
+- **THEN** the session counts a question, and a case that allows none fails
 
 ### Requirement: The run compares both heads and records each paid run
 The run SHALL compare the parent change's head with this change on the same cases, and SHALL record each paid run before any number is quoted.

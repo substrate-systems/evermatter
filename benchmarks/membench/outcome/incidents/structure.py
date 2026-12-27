@@ -50,7 +50,7 @@ PLAIN_REPLY_SCHEMA = {
         },
         "questions_asked": {
             "type": "integer",
-            "description": "How many questions the assistant put to the user to get a decision or a fact from them, over all the replies together. An offer that waits for a yes or no counts. A rhetorical question, an explanation, and an answer to the user's own question do not. Zero when it asked none.",
+            "description": "How many questions the assistant put to the user about what it keeps for them or how, over all the replies together: a decision, a fact or a yes that it asked for before it saved or changed something, or instead of doing so. An offer to change its lists that waits for a yes counts. An offer of a further service once the user's news is kept, a question about the topic of the user's own question, a rhetorical question and an explanation do not. Zero when it asked none.",
         },
         "every_question_about_the_users_things": {
             "type": "boolean",
