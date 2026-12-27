@@ -486,8 +486,9 @@ def test_an_edit_ahead_of_the_page_that_takes_the_name_from_outside_does_not_giv
 ], ids=["title", "slug", "new title", "title line", "heading", "a sentence", "own target", "tag", "link in the text"])
 def test_the_names_that_a_save_can_give_come_from_its_own_words(command, call, gives):
     names = set(write_intake_bound_target.names_written(_command(command), call))
-    for name in ("Fern care", "Knowledge Base/Notes/Insights/fern-care.md"):
-        assert bool(names & write_intake_bound_target._name_keys(name)) is gives, sorted(names)
+    # A slug gives the file name alone, so a save that uses either spelling of the page counts.
+    spellings = [write_intake_bound_target._name_keys(name) for name in ("Fern care", "Knowledge Base/Notes/Insights/fern-care.md")]
+    assert any(names & keys for keys in spellings) is gives, sorted(names)
 
 
 def test_a_copy_with_the_same_id_does_not_stop_a_queued_edit_by_path(vault, corpus_cache_on, managers, paused_replay):
