@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.263.0](https://github.com/substrate-systems/evermatter/compare/v0.262.0...v0.263.0) (2026-12-27)
+
+
+### Features
+
+* **cloud:** move one named cell into the vault store ([#4515](https://github.com/substrate-systems/evermatter/issues/4515)) ([1890e48](https://github.com/substrate-systems/evermatter/commit/1890e4854a0986aee4a288be5d2250865dd69de8))
+* **cloud:** release the store move of a Cloud cell that the operator names ([#4505](https://github.com/substrate-systems/evermatter/issues/4505)) ([30c1f3e](https://github.com/substrate-systems/evermatter/commit/30c1f3e3b9c38624f208d2b1da0619163d47636d))
+* **media:** preview a stored PDF, play recordings in a page, and filter by a Source's kind ([#4487](https://github.com/substrate-systems/evermatter/issues/4487)) ([47fa474](https://github.com/substrate-systems/evermatter/commit/47fa474a60eee6112c79389dc2a6ecff017e85e7))
+* **read:** answer more recalls and record reads in the engine, and say when a recall may be behind ([#4506](https://github.com/substrate-systems/evermatter/issues/4506)) ([c25059d](https://github.com/substrate-systems/evermatter/commit/c25059d80aeb57c260ae56ddee23173d183278e7))
+* **records:** report links between rows that lead nowhere ([#4503](https://github.com/substrate-systems/evermatter/issues/4503)) ([35f4ca1](https://github.com/substrate-systems/evermatter/commit/35f4ca13ebc5d1bf26e2231f575cbbccb32c4b7a))
+* show the goals that stand there, ask to keep pasted pictures, and end held turns in one line ([#4518](https://github.com/substrate-systems/evermatter/issues/4518)) ([f2371a9](https://github.com/substrate-systems/evermatter/commit/f2371a918c32beadcba07084defe854a8e0a59f6))
+
+
+### Bug Fixes
+
+* **access:** a decision on a set of pages asks each page's name too ([#4517](https://github.com/substrate-systems/evermatter/issues/4517)) ([8da77d1](https://github.com/substrate-systems/evermatter/commit/8da77d133b462ba809a43caf28c5554a89960b06))
+* **access:** give a stored file and its page one decision ([#4501](https://github.com/substrate-systems/evermatter/issues/4501)) ([c777295](https://github.com/substrate-systems/evermatter/commit/c777295b02a8f289f3ec1bcba20603d173f047a8))
+* **access:** leave a closed folder out of every reply ([#4485](https://github.com/substrate-systems/evermatter/issues/4485)) ([41efb87](https://github.com/substrate-systems/evermatter/commit/41efb871c88fc2cc915f06d2c3b35e265db7140f))
+* **access:** one answer for a withheld page, and the owner's own reads and moves stay whole ([#4526](https://github.com/substrate-systems/evermatter/issues/4526)) ([d1d483b](https://github.com/substrate-systems/evermatter/commit/d1d483b556d063af95c82c1c5c5f914ee250a6cd))
+* **access:** the owner alone opens a folder, and a read-only sign-in only reads ([#4494](https://github.com/substrate-systems/evermatter/issues/4494)) ([b27cf87](https://github.com/substrate-systems/evermatter/commit/b27cf8766464669ad28321083aff239d857ffb31))
+* **adoption:** import large folders within the open-file limit ([#4502](https://github.com/substrate-systems/evermatter/issues/4502)) ([06646de](https://github.com/substrate-systems/evermatter/commit/06646de32663f8370360e538ac91581aa005b184))
+* **cloud:** check the store in every cell backup, and make a failed store attempt safe to repeat ([#4507](https://github.com/substrate-systems/evermatter/issues/4507)) ([d1ab5e8](https://github.com/substrate-systems/evermatter/commit/d1ab5e81a8133188429908c4285c19e8401386df))
+* **cloud:** refuse the default-route interface for the K3s API firewall rule ([#4513](https://github.com/substrate-systems/evermatter/issues/4513)) ([fcd01b6](https://github.com/substrate-systems/evermatter/commit/fcd01b6a45c2f46469a6ca17fbdf2b2e7b700f18))
+* **hooks:** keep longer saving instructions available to assistants ([#4486](https://github.com/substrate-systems/evermatter/issues/4486)) ([decbcb9](https://github.com/substrate-systems/evermatter/commit/decbcb95b42aa6ce87154252e8380934ac4e4153))
+* keep saves and due lists quick and safe while the service starts ([#4511](https://github.com/substrate-systems/evermatter/issues/4511)) ([07bfcfa](https://github.com/substrate-systems/evermatter/commit/07bfcfaf633bb1ac176056912bfa0730629f7d9b))
+* **read:** open a page by its short id without the title index ([#4490](https://github.com/substrate-systems/evermatter/issues/4490)) ([b172298](https://github.com/substrate-systems/evermatter/commit/b172298ba1cefe9ae4e31109fc91b410ae8be5fa))
+* **recall:** count a word and its ending as one word of a title ([#4516](https://github.com/substrate-systems/evermatter/issues/4516)) ([57adcd4](https://github.com/substrate-systems/evermatter/commit/57adcd467548cded895f5f48d814fe0a532fca1d))
+* **recall:** keep release decisions while a background page pass runs ([#4500](https://github.com/substrate-systems/evermatter/issues/4500)) ([620e140](https://github.com/substrate-systems/evermatter/commit/620e140f7f7d30df128f535ba4bc09caefe437d8))
+* **recall:** stop repeating three filesystem checks in a warm request ([#4497](https://github.com/substrate-systems/evermatter/issues/4497)) ([0735ea5](https://github.com/substrate-systems/evermatter/commit/0735ea5c3a85b886c11b533601169bb8690c1f17))
+* **records:** link a new collection to a parent with several key fields ([#4535](https://github.com/substrate-systems/evermatter/issues/4535)) ([021fce9](https://github.com/substrate-systems/evermatter/commit/021fce9494b5572b186c3099732de4c28e953c3a))
+* **saves:** keep saves moving while the page index is behind ([#4489](https://github.com/substrate-systems/evermatter/issues/4489)) ([782115d](https://github.com/substrate-systems/evermatter/commit/782115def9be0aa8718acbc874964f2078e0c324))
+* **saves:** let a new user's ordinary first saves land in one call ([#4480](https://github.com/substrate-systems/evermatter/issues/4480)) ([76e0644](https://github.com/substrate-systems/evermatter/commit/76e064411d4b1d3e6b98e2dceed745e94b38d8b9))
+* **search:** a list by category never counts a navigation page ([#4488](https://github.com/substrate-systems/evermatter/issues/4488)) ([fa50d87](https://github.com/substrate-systems/evermatter/commit/fa50d87be56fc07e7d97c12c21b7a7a671e7220a))
+* **server:** answer only this machine when sign-in is off ([#4484](https://github.com/substrate-systems/evermatter/issues/4484)) ([1ae00bf](https://github.com/substrate-systems/evermatter/commit/1ae00bffabf9b6e8c29c56114eea4396b9abbe20))
+* **sources:** read saved links, archives and media files in one defined way ([#4482](https://github.com/substrate-systems/evermatter/issues/4482)) ([7481ef3](https://github.com/substrate-systems/evermatter/commit/7481ef3520c5821ce74e1692af515c2298556174))
+* **store:** start a vault restored from a copy taken during a publication ([#4540](https://github.com/substrate-systems/evermatter/issues/4540)) ([f70bcfa](https://github.com/substrate-systems/evermatter/commit/f70bcfa7e800c9a02b78e65b0c16a0ca4080a199))
+* **upgrade:** flush the launcher copy to disk once, not once per file ([#4499](https://github.com/substrate-systems/evermatter/issues/4499)) ([383f639](https://github.com/substrate-systems/evermatter/commit/383f6392da31a0133da548001db7b139032b47fa))
+* **windows:** setup and saving work, and an installed journey proves it ([#4481](https://github.com/substrate-systems/evermatter/issues/4481)) ([d70816a](https://github.com/substrate-systems/evermatter/commit/d70816a4838419432c83c05c0c0b2af7de8a1ba8))
+
 ## [0.262.0](https://github.com/substrate-systems/evermatter/compare/v0.261.1...v0.262.0) (2026-12-26)
 
 
