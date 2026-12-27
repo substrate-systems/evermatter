@@ -37,9 +37,18 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 - **THEN** the plan lists and marks that copy, the owner approves it, and the run removes it
 - **AND** no reply of the service names it
 
+### Requirement: One definition decides what copied text is
+
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase.
+
+#### Scenario: A short note was copied
+
+- **WHEN** the item is a note of six words and another page holds the same six words
+- **THEN** the plan lists that page
+
 ### Requirement: The owner answers for every place that shares text with the item
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A shorter text of four words or more SHALL be one phrase. The plan SHALL list every place outside the item that holds one, with the words. No rule and no date SHALL leave a place out, except saved replies and served context, which are removed. The owner SHALL answer for each: it goes, it is their own text and stays, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers.
+The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies and served context, which are removed. The owner SHALL answer for each: it goes, it is their own text and stays, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers.
 
 #### Scenario: The item quotes an older page of the owner
 
