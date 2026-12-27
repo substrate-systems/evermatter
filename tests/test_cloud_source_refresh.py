@@ -424,11 +424,27 @@ def test_an_import_that_was_pending_in_the_backup_settles_and_fetches_nothing(
     assert msids(service.root, first["collection"]) == ["m0"]
 
 
-def test_a_connection_of_another_cell_is_not_connected_here(service, cloud, origin, substrate, silent):
-    substrate.connections[LIVE_ID] = live(ACCOUNT, OTHER)  # the person moved, and this is the vault that they left
+def test_a_connection_of_another_cell_fetches_nothing_here_and_a_move_does_not_end_it(
+        service, cloud, origin, substrate, silent):
+    collection = connected_with(cloud, origin, service.root, listen(T0, "m0"))
+    substrate.connections[LIVE_ID] = live(ACCOUNT, OTHER)  # what the lookup says until a move of the person is through
+    cloud.app.sources.kept.clear()
+    origin.listens.append(listen(T0 + 60, "m1"))
+    sent = len(origin.requests)
+    due(service.root)
 
-    assert refused(refresh, service.root, provider=PROVIDER).code == "CONNECTED_SOURCE_NOT_CONNECTED"
-    assert origin.requests == []
+    source_schedule.tick(service.root)
+
+    record = saved_schedule(service.root)
+    assert (record["state"], record["failures"]) == ("on", 0) and len(origin.requests) == sent
+    assert 60 < record["next_due"] - time.time() <= 5 * 60
+    assert refresh(service.root, provider=PROVIDER)["outcome"] == "retry_later" and len(origin.requests) == sent
+
+    substrate.connections[LIVE_ID] = live(ACCOUNT, CELL)
+    cloud.app.sources.kept.clear()
+    due(service.root)
+    source_schedule.tick(service.root)
+    assert msids(service.root, collection) == ["m0", "m1"]
 
 
 def test_a_connection_that_ends_between_two_pages_keeps_the_pages_and_then_stops(

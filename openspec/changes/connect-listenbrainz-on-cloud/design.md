@@ -12,7 +12,7 @@ So the proof protects no secret of the provider. It keeps the service from colle
 
 Substrate keeps one row for each connection: a secret random identifier, the person's tenant, the provider, the account name, when it was made, when it runs out and when it ended. The person enters the token in Home. One request does everything: Substrate sends the token to `validate-token` over TLS, takes the account name from the answer, makes the row and drops the token. When Home must ask about a new account name (D3), this request makes nothing and returns the question. The answer sends the token again from the open form, and Substrate checks it again. The browser never sends an account name. The token enters no log, error, row or analytics event. It is never a tool argument, because a chat provider keeps its transcript.
 
-One tenant has at most one live connection for each provider. A new check ends the old row and makes a new identifier. A connection runs out after one year. Home and the refresh replies say so from 30 days before. The row names the tenant and not the cell, so it stays right when a person moves to a new cell.
+One tenant has at most one live connection for each provider. A new check ends the old row and makes a new identifier. A connection runs out after one year. Home and the refresh replies say so from 30 days before. The row names the tenant and not the cell, so it stays right when a person moves to a new cell. Until a move is through, an answer can name the other cell. The cell then fetches nothing, asks again after five minutes, and does not call the connection ended.
 
 ### D2: The cell holds only the identifier, and Home can end it at once
 
@@ -68,7 +68,7 @@ An import that was pending when the vault was backed up may finish after a resto
 
 ### D7: Order and switch
 
-The code that saves pages and records is under a freeze while saves move to Rust. The parts in Substrate and in the broker touch none of it and go first. The cell's part merges after the freeze. The order live is: Substrate, the broker with the provider off, the cells, the test cell, then all cells. Home shows ListenBrainz only to a person whose cell is on.
+No part changes how pages and records are saved. The cell's part calls the saving commands as they are. The order live is: Substrate, the broker with the provider off, the cells, the test cell, then all cells. Home shows ListenBrainz only to a person whose cell is on.
 
 MetaBrainz runs ListenBrainz and asks companies to support it with a monthly amount by their size. Its page names datasets and not the API, and its API page names no rule for companies. The operator settles this with MetaBrainz before the switch. The broker's `User-Agent` names Evermatter, its version and a contact address, as the API requires.
 

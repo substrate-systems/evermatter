@@ -1180,7 +1180,8 @@ def _running(row: connected_sources.Provider) -> dict[str, Any]:
 
 def _not_connected(row: connected_sources.Provider) -> OpError:
     return _refuse(NOT_CONNECTED, f"{row.label} is not connected for this vault, so nothing was fetched.",
-                   f"The person connects it in Home: {cloud_address.HOME_URL}", provider=row.key,
+                   f"The person connects it in Home: {cloud_address.HOME_URL} If Home does not offer {row.label}, it is "
+                   "not available for this account yet.", provider=row.key,
                    connect_at=cloud_address.HOME_URL)
 
 

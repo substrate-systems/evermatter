@@ -48,6 +48,8 @@ _NO_CONNECTION, _LIVE_PREFIX = "none", "v1."
 WAIT_TURN, WAIT_CHECK = "turn", "check"
 #: The wait when the broker gives no usable answer, so a broker that is away is never called a fault of the provider.
 AWAY_SECONDS = 60
+#: The wait while a live connection names another cell: as long as the broker keeps an answer from before a move.
+MOVING_SECONDS = 5 * 60
 #: What the broker's answer may take beyond the seconds that its request names.
 _GRACE_SECONDS = 5.0
 _HEAD_BYTES = 4 * 1024
@@ -98,7 +100,11 @@ def arrived() -> str | None:
 
 
 def look_up(provider: str, connection: str, *, seconds: float) -> Live:
-    """Ask the broker for the connection: its account and its end. A connection of another cell is not live here."""
+    """Ask the broker for the connection: its account and its end. A connection that names another cell waits.
+
+    A person's move is behind that: the broker's kept answer, or Substrate's own, still names the cell that served them
+    before. Calling it ended would stop the schedule for good while Home shows the connection as live.
+    """
     try:
         head, _body = _ask(provider, connection, ASK_CONNECTION, None, seconds=seconds, most=0)
         if head["result"] != "live":
@@ -109,7 +115,7 @@ def look_up(provider: str, connection: str, *, seconds: float) -> Live:
     except (artifacts.SafeFetchError, KeyError, ValueError):
         raise Waits(WAIT_CHECK, AWAY_SECONDS) from None
     if cell != os.environ.get("EVERMATTER_CLOUD_CELL_ID", ""):
-        raise NotLive
+        raise Waits(WAIT_CHECK, MOVING_SECONDS)
     return Live(account, earlier, expires_at)
 
 
