@@ -92,12 +92,12 @@ def start(origin, gateway, monkeypatch):
         app.acquisition.executor.shutdown(wait=False, cancel_futures=True)
 
 
-def post(app, grant: str | None, fields=LIST, *, cell: str = CELL, path: str = PROVIDER_PATH, **extra) -> httpx.Response:
+def post(app, grant: str | None, fields=LIST, *, cell: str = CELL, route: str = PROVIDER_PATH, **extra) -> httpx.Response:
     body = json.dumps({"cell": cell, **fields, **extra}, ensure_ascii=False).encode()
 
     async def call():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker") as client:
-            return await client.post(path, content=body, headers={"Authorization": f"Bearer {grant}"} if grant else {})
+            return await client.post(route, content=body, headers={"Authorization": f"Bearer {grant}"} if grant else {})
 
     return asyncio.run(call())
 
@@ -194,7 +194,7 @@ def test_the_grants_for_lists_have_a_table_of_their_own(start, gateway, origin):
 
 @pytest.mark.parametrize("path", [cloud_artifact_transport.FETCH_PATH, cloud_artifact_transport.ACQUIRE_PATH])
 def test_a_grant_for_a_list_opens_no_file_and_no_link(start, gateway, origin, path):
-    response = post(start(), gateway.grant(), path=path)
+    response = post(start(), gateway.grant(), route=path)
 
     assert response.status_code == 403 and origin.requests == [] and origin.posts == []
 
@@ -575,8 +575,10 @@ def test_a_list_that_the_provider_refuses_gets_the_same_refusal_without_the_prov
 
     error = refused(cloud.deliver, destination="nowhere")
 
-    assert (error.code, str(error), error.remediation) == (personal.code, str(personal), personal.remediation)
-    assert error.details["provider_message"] is None
+    # The whole refusal is the same, but for the provider's own text, which could hold a title from the list.
+    assert json.loads(str(error)) == {**json.loads(str(personal)), "provider_message": None}
+    assert (error.code, error.remediation) == (personal.code, personal.remediation)
+    assert "Sea songs" in str(personal) and "Sea songs" not in str(error)
 
 
 def test_a_cell_that_the_switch_does_not_name_refuses_as_off(cloud, start, origin):
