@@ -1536,7 +1536,7 @@ def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -
 
 def test_a_job_with_rights_pins_its_actions_to_commits() -> None:
     """A tag can move to other code, and a job that may write, reads a secret or has an environment would run it."""
-    # The project's own action. The one job with rights that uses it can only write comments.
+    # The project's own action. Its job may write to pull requests, but not to code, commit statuses or releases.
     own = {("ci.yml", "quality-report", "Artexis10/engineering-practices@v1")}
     with_rights, moving = 0, set()
     for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
@@ -1544,7 +1544,8 @@ def test_a_job_with_rights_pins_its_actions_to_commits() -> None:
         for name, job in workflow["jobs"].items():
             granted = job.get("permissions", workflow.get("permissions")) or {}
             writes = granted == "write-all" or isinstance(granted, dict) and "write" in granted.values()
-            if not (writes or "environment" in job or "secrets" in job or "secrets." in json.dumps([job, workflow.get("env")])):
+            # Each job of the release workflow counts: one without rights builds what another one publishes.
+            if not (path.name == "release-please.yml" or writes or "environment" in job or "secrets" in job or "secrets." in json.dumps([job, workflow.get("env")])):
                 continue
             with_rights += 1
             moving |= {
