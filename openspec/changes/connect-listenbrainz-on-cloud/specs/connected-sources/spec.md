@@ -24,6 +24,14 @@ On Cloud, a source row with `ownership` SHALL fetch only the account of a live c
 - **WHEN** the owner confirms in Home that the connected account is the recorded one under a new name
 - **THEN** the collection follows the new name, and its rows stay
 
+#### Scenario: The account belongs to another listener
+- **WHEN** the owner answers in Home that the account is not the recorded one under a new name
+- **THEN** Home makes no connection, and an earlier connection stays live
+
+#### Scenario: An agent tries to change the account
+- **WHEN** a tool call names another account than the connection's
+- **THEN** the call refuses and says that the account is changed in Home
+
 ### Requirement: Connecting starts the refresh
 
 When the owner connects an account in Home, the service SHALL start a refresh and its schedule without a further request. A new connection SHALL start a schedule again that stopped because its connection ended. Home SHALL say how far back the first refresh reaches.
@@ -35,6 +43,14 @@ When the owner connects an account in Home, the service SHALL start a refresh an
 #### Scenario: A connection after a disconnect
 - **WHEN** the owner connects the same account again
 - **THEN** the stopped schedule runs again on the same collection
+
+#### Scenario: The cell cannot take the call
+- **WHEN** the cell is stopped or gives no answer after the connection is made
+- **THEN** Home says that the fetch has not started and offers to start it again
+
+#### Scenario: The vault has a low engagement level
+- **WHEN** the owner connects an account and the vault refuses automatic collections
+- **THEN** the collection is made, because the owner asked for it
 
 ### Requirement: An ended connection stays ended
 
@@ -52,9 +68,9 @@ The state of a connection SHALL live outside the cell. The broker SHALL confirm 
 - **WHEN** a cell sends the identifier of a connection that a newer one replaced
 - **THEN** the broker fetches nothing
 
-#### Scenario: A cell names another account or cell
-- **WHEN** a request names an account or a cell that differs from the connection's
-- **THEN** the broker fetches nothing
+#### Scenario: A cell names an account or a cell
+- **WHEN** a request for a fetch carries an account, a cell or another unknown field
+- **THEN** the broker refuses it and fetches nothing
 
 #### Scenario: The provider no longer knows the account
 - **WHEN** the provider answers that the account does not exist

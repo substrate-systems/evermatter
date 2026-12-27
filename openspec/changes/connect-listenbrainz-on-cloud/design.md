@@ -16,11 +16,11 @@ One tenant has at most one live connection for each provider. A new check ends t
 
 ### D2: The cell holds only the identifier, and Home can end it at once
 
-When a call asks for `records.refresh_source`, the gateway looks up the tenant's live connection once, before it contacts the cell, and passes its identifier in a header of its own. No other call gets that lookup. A client that sends the header itself is refused, as for the other internal headers. When the lookup fails, the gateway says so in the header, and the cell answers `retry_later`. The person then reads no false "not connected".
+When a call asks for `records.refresh_source`, the gateway looks up the tenant's live connection once, before it contacts the cell, and passes its identifier in a header of its own. No other call gets that lookup. A client that sends the header itself is refused, as for the other internal headers. The header has a value of its own for "no connection". A missing header, or one that says that the lookup failed, means "could not check", and the cell answers `retry_later`. The person then reads no false "not connected".
 
-The cell keeps the identifier in its run state for the schedule and sends it with each fetch. The broker asks one Substrate address about it and gets the answer live or not, with the provider, the account name and the tenant's present cell. It keeps a yes for five minutes. It applies its switch, the refused cells and the limits to the cell in that answer, never to a name in the request. When Substrate cannot be reached and no answer is kept, the fetch waits: the reply is `retry_later`.
+The cell keeps the identifier in its run state for the schedule and sends it with each fetch. The broker asks one Substrate address about it and gets the answer live or not, with the provider, the account name, a confirmed earlier name, the end date and the tenant's present cell. A fetch names no account and no cell, and the broker refuses unknown fields. It keeps a yes for five minutes. It applies its switch, the refused cells and the limits to the cell in that answer. When Substrate cannot be reached and no answer is kept, the fetch waits: the reply is `retry_later`.
 
-The identifier is the only credential of that question, as a bearer is. It has 256 random bits, Substrate stores its digest beside an encrypted copy for the gateway, and the address limits unknown identifiers and not the broker's own calls. Whoever steals an identifier can learn one account name and have public listens fetched until the connection ends.
+The identifier is the only credential of that question, as a bearer is. It has 256 random bits. Substrate stores it as it is, under a unique index, because the gateway must read it and the row shows the account name anyway. The address limits unknown identifiers and not the broker's own calls. Whoever steals an identifier can learn one account name and have public listens fetched until the connection ends.
 
 A permit signed by the gateway was considered. It needs the same question to Substrate, because a signature cannot be taken back. It adds a format that two repositories share, and a permit for a year would keep an old signing key in use for a year.
 
@@ -33,11 +33,15 @@ This settles these cases:
 
 ### D3: Connecting starts the refresh
 
-After the row is made, Home sends `records.refresh_source` with a schedule through the gateway, the way in that Home already uses. The history then arrives without a word in a chat. The same call replaces the identifier in the run state and starts a schedule again that stopped because its connection ended. If the call fails, Home says that the account is connected and offers to try again.
+After the row is made, Home sends one short call through the gateway, the way in that Home already uses. The cell stores the identifier with a schedule that is due now and answers. Its schedule worker makes the collection, if there is none, and fetches. So the call is over before Home's time limit, and a slow provider cannot make it fail. The history arrives without a word in a chat. The call starts a schedule again that stopped because its connection ended.
+
+Connecting in Home is the person's own request. The collection is therefore made as asked for, and no engagement level holds it back as an automatic one.
+
+When the cell is stopped or the call fails, Home says that the account is connected and that the fetch has not started. The button "Start again" stays beside a connection at all times. It also serves a vault that was restored from before the connection.
 
 The first refresh of an empty collection fetches the newest plays only, one page. Home says this and points to the import of the ListenBrainz export for the older ones.
 
-A person may have a new account name. The collection names the old one, so the refresh refuses, as it does today for another account. Home then asks whether this is the same listener under a new name. On a yes it sends `renamed_from` with the old name. The refresh takes the new name for that collection when `renamed_from` equals the recorded name. On a no nothing changes, and Home says that this vault follows the old account.
+A person may have a new account name. Before Home ends an earlier connection for another account name, it asks whether this is the same listener under a new name. On a yes the new row keeps the old name as well. On a no, Home makes no connection: the earlier one stays, and the text says that this vault follows the old account. The broker's answer to the cell carries the confirmed old name, and the cell then takes the new name for the collection that records the old one. No tool has an argument for this, so no agent in a chat can mix two accounts.
 
 ### D4: What the proof does not promise
 
@@ -51,7 +55,7 @@ All cells share one address and one start of a request for each second, so the b
 
 - The cell names the time that its refresh has left. When a request cannot go out within it, the broker sends nothing and names the seconds to wait.
 - A refresh that stops there saves the pages that it has. The reply says that more plays will follow and when to ask again.
-- A scheduled run that the broker cut short or held back runs again after the named wait, not a whole cadence later, and counts no failure. This holds for waits that the broker names. A personal server keeps its rules, and so does the provider's own 429.
+- A scheduled run that the broker cut short or held back runs again after the named wait, not a whole cadence later, and counts no failure. A run that its own time limit ends runs again after a minute. On Cloud the cell adds no pause of its own between pages, because the broker keeps the pace. This holds for the way through the broker only. A personal server keeps its rules, and so does the provider's own 429.
 - On Cloud the default cadence is six hours and the shortest is one hour, as attributes of the row.
 
 An ordinary refresh has two requests. A full one has eleven and is rare after the first day. The provider's pace allows 21,600 requests in six hours. The broker reports the length of its queue as a metric without content. The design is opened again when a schedule waits longer than one hour.
