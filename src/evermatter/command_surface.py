@@ -2091,20 +2091,25 @@ def with_update_notice(result: typing.Any, vault_root: Path) -> typing.Any:
 
 
 def _finds(fitted: typing.Any, wishes: int) -> tuple[int, ...]:
-    """How much a fitted recall holds, to compare by: a first lead and a rule in force, then every rule in force, the
-    first two leads, and the lines among the first `wishes` of the stance, each before the next; then the blocks that the
-    turn reached, and their items and rows. A recall that did not fit holds less than any that did."""
-    from . import recall_fit
+    """How much a fitted recall holds, to compare by, each before the next: the first lead, the rules in force, the second
+    lead, the lines among the first `wishes` of the stance, the profile entries that the caller does not hold, and every
+    line of the stance; then the blocks that the turn reached, and their items and rows. The lead comes before the rule as
+    inside the cut, so a larger reply never loses the only lead for a rule. A recall that did not fit holds less than any."""
+    from . import recall_fit, recall_summary
 
     if fitted is None:
         return (-1,)
-    held = {name: len(recall_fit._items(fitted.packet.get(name), name)) for name in recall_fit._REACHED}  # noqa: SLF001
+    packet = fitted.packet
+    held = {name: len(recall_fit._items(packet.get(name), name)) for name in recall_fit._REACHED}  # noqa: SLF001
     rows = sum(len(entry.get("rows") or ()) for name in recall_fit._ROWS  # noqa: SLF001
-               for entry in (fitted.packet.get(name) or {}).get("entries") or ())
-    leads, lines = (len((fitted.packet.get(name) or {}).get(items) or ())
+               for entry in (packet.get(name) or {}).get("entries") or ())
+    leads, lines = (len((packet.get(name) or {}).get(items) or ())
                     for name, items in (("task_context", "candidates"), ("stance", "items")))
-    return (bool(held["task_context"]) + bool(held["standing_rules"]), held["standing_rules"], min(leads, 2),
-            min(lines, wishes), sum(bool(fitted.packet.get(name)) for name in held), sum(held.values()) + rows)
+    # A profile entry that the caller holds already is no gain.
+    owed = sum(bool(entry.get("lines")) and entry.get("state") != recall_summary._UNCHANGED  # noqa: SLF001
+               for entry in (packet.get("domain_profiles") or {}).get("profiles") or ())
+    return (min(leads, 1), held["standing_rules"], min(leads, 2), min(lines, wishes), owed, lines,
+            sum(bool(packet.get(name)) for name in held), sum(held.values()) + rows)
 
 
 def fitted_recall(
