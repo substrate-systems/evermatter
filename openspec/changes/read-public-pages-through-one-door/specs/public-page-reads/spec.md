@@ -55,12 +55,18 @@ Reads of the supplier account SHALL be closed, and no setting SHALL open them. G
 
 ### Requirement: A reply is complete, in order and bounded
 
-A reply SHALL come in parts of a bounded size, in the order of the site, and SHALL say when it was read. Every text, public link and value for a further read that the supplier returned SHALL be in the list view or in the free view of one item, except the supplier's own fields about the request and the account, empty values, media and signed addresses, player data and second copies of a text. A cut text SHALL be marked. The reply SHALL end with the exact next call for the next part or page, and say which of them counts as a read.
+A reply SHALL come in parts of a bounded size, in the order of the site, and SHALL say when it was read. Every text, public link and value for a further read that the supplier returned SHALL be in the list view or in the free view of one item, except the supplier's own fields about the request and the account, empty values, media and signed addresses, player data and second copies of a text. The reply SHALL end with the exact next call for the next part or page.
+
+#### Scenario: A text is cut in the list
+
+- **WHEN** the list view shows only the start of a long text
+- **THEN** the cut is marked, and the item says how to get all of it
 
 #### Scenario: The page has more comments
 
 - **WHEN** the agent makes the next call that the reply names
 - **THEN** it gets the next page, on Cloud and on a personal server alike
+- **AND** the reply had said that the next page counts as a read, and that a further part does not
 
 #### Scenario: The items of a list are large
 
@@ -103,7 +109,7 @@ Each read SHALL reserve its charge before the request and settle the stated char
 
 ### Requirement: A person sees the own allowance, never the supplier account
 
-Outside the words of the page itself, no reply, error, finding view, option text or tool description SHALL name the supplier, its hosts, the key or the balance of the supplier account. On a personal server, a message to its owner MAY name the setting that holds the key. The reply of a read SHALL say how many reads of the monthly allowance the account has used. A refusal by the supplier SHALL be told in the system's own words. The tool description SHALL say that a read goes through an outside service that the privacy page names.
+Outside the words of the page itself, no reply, error, finding view, option text or tool description SHALL name the supplier, its hosts, the key or the balance of the supplier account. The reply of a read SHALL say how many reads of the monthly allowance the account has used. A refusal by the supplier SHALL be told in the system's own words.
 
 #### Scenario: A person has used part of the allowance
 
@@ -125,6 +131,16 @@ Outside the words of the page itself, no reply, error, finding view, option text
 
 - **WHEN** reads on Cloud pause because the prepaid balance is low
 - **THEN** the person is told that reading public pages is paused, and the balance is told to the operator only
+
+#### Scenario: An agent reads the tool description
+
+- **WHEN** an agent looks at the tool
+- **THEN** the description says that a read goes through an outside service that the privacy page names
+
+#### Scenario: The owner of a personal server has set no key
+
+- **WHEN** a message to that owner explains why there is no read
+- **THEN** it may name the setting that holds the key
 
 ### Requirement: The text of a page is material
 
