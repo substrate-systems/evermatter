@@ -6025,11 +6025,15 @@ def test_a_reused_source_capture_whose_reply_is_withheld_answers_already_saved_w
     assert arrived_first.status_code == 201, arrived_first.text
     kept = arrived_first.json()["diagnostics"]
     assert arrived.status_code == 201, arrived.text
-    assert arrived.json() == {
+    answer = arrived.json()
+    # The step about the picture's meaning names no page but the one that this answer names itself.
+    (step,) = answer.pop("next")
+    assert step["step"] == "meaning" and f"[[{kept['page'].removesuffix('.md')}]]" in step["text"], step
+    assert answer == {
         "outcome": "Already saved as First kept recording; this save's title and details were not added.",
         "diagnostics": {"status": second["diagnostics"]["status"], "page": kept["page"], "ref": kept["ref"],
                         "state": "already_stored"},
-    }, arrived.json()
+    }, answer
     assert status["state"] == "saved", status
     assert status["receipt"]["page"] == kept["page"], status
     # A spent hold has nothing to redeem: the status names neither the held file nor a save step.

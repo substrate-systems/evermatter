@@ -716,8 +716,6 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
     missing = [key for key in _EDIT_ACTION_FIELDS[action][1] if wire.get(key) is None]
     if missing:
         raise Refusal("MISSING_ARGUMENT", f"{action} needs {', '.join(missing)}.", missing=tuple(missing))
-    if action == "remove_observation" and wire.get("preview"):
-        raise Refusal("INVALID_ARGUMENT", "remove_observation has no preview.")
     if action in _CLAIM_ACTIONS:
         if (wire.get("unit") is None) == (wire.get("span") is None):
             given = "both" if wire.get("unit") is not None else "neither"
@@ -1335,7 +1333,8 @@ class NewCollection(Wire):
     """The collection `add_record` creates from the row: its natural key, and the fields that link to a parent."""
 
     natural_key: list[str] = Field(min_length=1, description="The fields that tell two rows apart, such as item and date.")
-    references: dict[str, str] | None = Field(
+    #: A target is untyped because a parent with several key fields takes an object; its refusal gives that object.
+    references: dict[str, Any] | None = Field(
         default=None,
         description="Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}.")
 
@@ -1716,7 +1715,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           reads=_read_edit,
           destructive=True,
           example={"note": "Retry policy", "why": "Cap changed after the outage review", "action": "replace_text", "old_text": "cap at 30 s", "new_text": "cap at 10 s"},
-          claims=(("observe_memory", "update"), ("observe_memory", "remove"),
+          claims=(("observe_memory", "update"), ("observe_memory", "remove"), ("observe_memory", "validate-remove"),
                   ("observe_memory", "supersede"), ("observe_memory", "validate-supersede"),
                   ("observe_memory", "assess"), ("observe_memory", "validate-assess")),
           captures=True,

@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from evermatter import runtime_resources, semantic_drain
+from evermatter import semantic_drain
 
 CPUS = 4
 BUSY = CPUS + 0.5
@@ -44,7 +44,7 @@ def clock(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(semantic_drain, "time", clock)
     monkeypatch.setattr(semantic_drain.mode, "defer_expensive_indexes", lambda: False)
-    monkeypatch.setattr(runtime_resources, "effective_online_cpus", lambda: CPUS)
+    monkeypatch.setattr(os, "cpu_count", lambda: CPUS)
     return clock
 
 
@@ -82,8 +82,8 @@ LAST = (0.0, False, False)
 
 @pytest.mark.parametrize(
     ("took", "waited"),
-    [(20.0, 60.0), (299.0, 897.0), (400.0, 900.0)],
-    ids=["three-times", "just-below-the-limit", "at-most-15-minutes"],
+    [(20.0, 60.0), (199.0, 597.0), (400.0, 600.0)],
+    ids=["three-times", "just-below-the-limit", "at-most-10-minutes"],
 )
 def test_under_load_the_next_turn_waits_three_times_as_long_as_this_one_took(
     monkeypatch, tmp_path, clock, took, waited,
@@ -111,7 +111,7 @@ def test_a_machine_that_stays_overloaded_still_gets_every_turn(monkeypatch, tmp_
 
     drain._run()
 
-    assert began == [1900.0 * turn for turn in range(5)]
+    assert began == [1600.0 * turn for turn in range(5)]
 
 
 @pytest.mark.parametrize("average", [0.0, float(CPUS)], ids=["idle", "exactly-full"])
