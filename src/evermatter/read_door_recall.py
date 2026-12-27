@@ -167,7 +167,7 @@ def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client
         if (queue := recall_delivery.holding()) is None:
             deliver(answer.reply)
         else:
-            queue.hold(claim["scope"], deliver)
+            queue.hold(claim["block"] or claim["scope"], deliver)
 
 
 def _silently(won: Callable[[], bool]) -> Callable[[dict[str, Any]], None]:
