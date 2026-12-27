@@ -11,11 +11,13 @@ membership still evaluates the current policy at read time, so a policy edit nee
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import hashlib
 import json
 import os
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -33,10 +35,12 @@ from .. import (
     held_fs,
     layout,
     memory_refs,
+    note_types,
     originals,
     project_membership,
     reserved_paths,
     sensitivity_classes,
+    vault,
 )
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel, managed_split_parts
@@ -101,6 +105,14 @@ class MembershipOutcome:
     ] | None = None
     # Includes the proven scopes. None means this outcome has no bound on unresolved membership.
     possible_scope_ids: frozenset[str] | None = None
+    # The original's own scopes, then those of its page and, for a picture of a scene, of its video. `scope_ids` is
+    # their union, which decides a level: each scope there only lowers it. Empty for an item with one set.
+    subjects: tuple[frozenset[str], ...] = ()
+
+    def require_subjects(self) -> tuple[frozenset[str], ...]:
+        """Each scope set of the item, for a caller that a set must admit: every one has to."""
+        scope_ids = self.require_classified()
+        return self.subjects or (scope_ids,)
 
     def require_classified(self) -> frozenset[str]:
         if self.state == "classified":
@@ -670,6 +682,7 @@ def evaluate_path_only(
     resolve_bytes: bool = True,
     include_possible_scopes: bool = False,
     unproven: frozenset[str] | None = None,
+    undecided_page_names_all: bool = False,
 ) -> MembershipOutcome:
     """`_path_only_outcome`, plus the class scopes of the item's stored lineage under a class policy.
 
@@ -677,22 +690,22 @@ def evaluate_path_only(
     Unproven classes make the outcome unresolved and retain every class scope: a caller that narrows by the
     retained scopes then withholds the item, as it would withhold one that holds each class. With `unproven`, such
     classes add those class scopes instead, and an outcome that is unresolved for another reason keeps that reason.
+
+    An original whose describing page cannot be decided is unresolved. With `undecided_page_names_all`, for a caller
+    that no limit binds, each scope that could name the page counts instead, so a damaged page does not keep a file
+    from its owner.
     """
     outcome = _path_only_outcome(
         vault_root, rel_path, policy, proposed_companion=proposed_companion, artifact_copy=artifact_copy,
         resolve_bytes=resolve_bytes, include_possible_scopes=include_possible_scopes, unproven=unproven,
+        undecided_page_names_all=undecided_page_names_all,
     )
     # A writer's proposed file is new material: a label must not stop it from being kept (`connector_boundary`).
     if not policy.class_scope_ids or proposed_companion is not None:
         return outcome
-    from ..vault_store import sensitivity_lineage
-
     # The scopes the item could hold, when the caller asked for them: None stays None, which callers withhold.
     possible = outcome.scope_ids if outcome.state == "classified" else outcome.possible_scope_ids
-    try:
-        lineage = class_scopes(policy, sensitivity_lineage.file_classes(Path(vault_root), rel_path))
-    except MembershipUnresolved:
-        lineage = unproven
+    lineage = _file_class_scopes(Path(vault_root), rel_path, policy, unproven)
     if lineage is None:
         return MembershipOutcome(
             "unresolved", outcome.scope_ids | policy.class_scope_ids, _LINEAGE_UNPROVEN,
@@ -701,9 +714,21 @@ def evaluate_path_only(
             ),
         )
     return replace(
-        outcome, scope_ids=outcome.scope_ids | lineage,
+        outcome, scope_ids=outcome.scope_ids | lineage, subjects=tuple(scopes | lineage for scopes in outcome.subjects),
         possible_scope_ids=None if outcome.possible_scope_ids is None else outcome.possible_scope_ids | lineage,
     )
+
+
+def _file_class_scopes(
+    root: Path, rel_path: str, policy: Policy, unproven: frozenset[str] | None,
+) -> frozenset[str] | None:
+    """The class scopes of a file, or `unproven` when the store cannot prove its classes."""
+    from ..vault_store import sensitivity_lineage
+
+    try:
+        return class_scopes(policy, sensitivity_lineage.file_classes(root, rel_path))
+    except MembershipUnresolved:
+        return unproven
 
 
 def _path_only_outcome(
@@ -713,6 +738,7 @@ def _path_only_outcome(
     resolve_bytes: bool = True,
     include_possible_scopes: bool = False,
     unproven: frozenset[str] | None = None,
+    undecided_page_names_all: bool = False,
 ) -> MembershipOutcome:
     """Classify a non-Markdown item's path/ref membership without reading it.
 
@@ -776,6 +802,21 @@ def _path_only_outcome(
             directory=lambda: _is_directory(vault_root, rel_path),
         ))
 
+    def described(outcome: MembershipOutcome, companion: companions.BoundCompanion | None) -> MembershipOutcome:
+        if not resolve_bytes or proposed_companion is not None:
+            return outcome
+        try:
+            named = _describing_scopes(vault_root, rel_path, policy, companion, unproven)
+        except MembershipUnresolved as error:
+            if undecided_page_names_all and unproven is None and not isinstance(error, (ClassesUnproven, PlaceUnproven)):
+                return replace(outcome, scope_ids=outcome.scope_ids | frozenset(policy.scopes))
+            unproven_page = isinstance(error, ClassesUnproven) and not isinstance(error, PlaceUnproven)
+            return MembershipOutcome(
+                "unresolved", outcome.scope_ids, _LINEAGE_UNPROVEN if unproven_page else "companion_unsafe")
+        if not named:
+            return outcome
+        return replace(outcome, scope_ids=outcome.scope_ids.union(*named), subjects=(outcome.scope_ids, *named))
+
     if resolve_bytes:
         matched, undecided = _binary_selectors(rel_path, policy, assigned)
     else:
@@ -833,13 +874,13 @@ def _path_only_outcome(
             # A portable assignment supplies registry metadata only when no
             # companion exists; malformed or conflicting companion data still refuses.
             if assigned is not None and error.reason == "descriptor_missing":
-                return classified(matched)
+                return described(classified(matched), None)
             return MembershipOutcome("unresolved", frozenset(matched), error.reason)
         memo_key = (_selector_key(policy), rel_path, companion.identities, companion.stored_originals, assigned)
         cached = _PATH_MEMO.get(memo_key) if proposed_companion is None and dependency is None else None
         if cached is not None:
             _PATH_MEMO.move_to_end(memo_key)
-            return cached
+            return described(cached, companion)
         matched |= _match_companion(undecided, companion)
         result = classified(matched)
         if proposed_companion is None and dependency is None:
@@ -847,8 +888,18 @@ def _path_only_outcome(
             _PATH_MEMO.move_to_end(memo_key)
             while len(_PATH_MEMO) > _MEMO_MAX:
                 _PATH_MEMO.popitem(last=False)
-        return result
-    return classified(matched)
+        return described(result, companion)
+    return described(classified(matched), None)
+
+
+def _read_spelled(root: Path, path: str) -> reserved_paths.GenericFileSnapshot:
+    """The bytes at `path`. A name that the disk holds in another Unicode form than the one doors open is read as written."""
+    try:
+        return reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code != "MISSING" or path.isascii():
+            raise
+    return reserved_paths.read_generic_bytes(root, path, physical=True, retries=reserved_paths.FLOOR_READ_RETRIES)
 
 
 def _read_parent_path(root: Path, path: str) -> ParsedPage:
@@ -856,7 +907,7 @@ def _read_parent_path(root: Path, path: str) -> ParsedPage:
     if staged is not None:
         return staged
     try:
-        snapshot = reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES)
+        snapshot = _read_spelled(root, path)
         page = find_corpus.parse_page(root / path, snapshot.mtime, root, content=snapshot.data)
     except (OSError, ValueError, reserved_paths.ReservedPathLeafError) as error:
         raise MembershipUnresolved("container parent page is unavailable") from error
@@ -897,6 +948,210 @@ def _require_open_parent(parent: str) -> None:
     withheld = _PARENT_WITHHELD.get()
     if withheld is not None and withheld(parent):
         raise MembershipUnresolved("parent page is unavailable")
+
+
+def _describing_scopes(
+    root: Path, rel_path: str, policy: Policy, companion: companions.BoundCompanion | None,
+    unproven: frozenset[str] | None,
+) -> tuple[frozenset[str], ...]:
+    """The scope sets of what a stored original belongs to: the page that describes it and the video of a scene.
+
+    The set of a page is its whole membership, with what it inherits from a video or a container.
+    """
+    found = tuple(evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven)
+                  for page in describing_pages(root, rel_path, companion))
+    if (video := companions.scene_video(rel_path)) is None:
+        return found
+    # A picture of a scene shows its video. The place of the video, its page and its classes say what restricts it: its
+    # bytes, which can be many gigabytes, are not read for that, so the labels on the page count without a proof.
+    _require_open_parent(video)
+    shown = describing_pages(root, video)
+    try:
+        labels = [companions.recorded_labels(_page_bytes(root, page)) for page in shown] or [companions.recorded_labels(b"")]
+    except companions.CompanionClassificationError as error:
+        if any(_needs_frontmatter(scope) for scope in policy.scopes.values()):
+            raise MembershipUnresolved(error.reason) from error
+        labels = [companions.recorded_labels(b"")]
+    own = frozenset().union(*(
+        evaluate_path_only(root, video, policy, proposed_companion=label, unproven=unproven).require_classified()
+        for label in labels))
+    if policy.class_scope_ids:
+        classes = _file_class_scopes(root, video, policy, unproven)
+        if classes is None:
+            raise ClassesUnproven("the classes of the video are not proven")
+        own |= classes
+    return (*found, *(evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven)
+                      for page in shown), own)
+
+
+def is_captured_text(rel_path: str) -> bool:
+    """Whether a path is a Markdown file among captured material, where it can be an original with a page of its own."""
+    return rel_path.lower().endswith(".md") and vault.in_append_only_tree(rel_path) is not None
+
+
+def page_places(rel_path: str) -> tuple[str, ...]:
+    """Every path at which a page that describes an original may be.
+
+    A page keeps its name when it moves with its file, so each name that a capture ever gave a page counts in every folder.
+    """
+    from .. import preserve
+
+    named = (preserve.sidecar_page(Path(rel_path), protected=form).as_posix() for form in (False, True))
+    return tuple(dict.fromkeys((*originals.companion_paths(rel_path), *named)))
+
+
+def has_page_beside(root: Path, rel_path: str) -> bool:
+    """Whether a captured Markdown file may be decided with a page beside it, so not by its own bytes alone.
+
+    It says which answers may be kept, and it decides none: `describing_pages` finds the page.
+    """
+    from ..vault_store import read
+
+    if not is_captured_text(rel_path):
+        return False
+    names = dict.fromkeys((rel_path, reserved_paths.open_spelling(rel_path), unicodedata.normalize("NFD", rel_path)))
+    return any(
+        read.page_exists(root, place) if read.serves(root, place) else _may_be_there(Path(root) / place)
+        for name in names for place in page_places(name))
+
+
+def describing_pages(
+    root: Path, rel_path: str, companion: companions.BoundCompanion | None = None, *, proven: bool = False,
+) -> tuple[ParsedPage, ...]:
+    """The pages that describe an original. A page that is proven to only share its name describes nothing.
+
+    Every place where a page of the original may be counts, so a page that names no original is found too. Raises
+    `MembershipUnresolved` when one of them cannot be read. `proven` says that the caller has already read the original.
+    """
+    # Outside the folders of captured material a Markdown file is a note, and so is a page beside it that names no file.
+    note = rel_path.lower().endswith(".md") and not is_captured_text(rel_path)
+    bound = [] if companion is None else [proof.path for proof in companion.identities if proof.role == "companion"]
+    found = []
+    for path in dict.fromkeys((*bound, *_describing_paths(root, rel_path, proven=proven or companion is not None))):
+        if path == rel_path:
+            continue
+        page = _read_parent_path(root, path)
+        if path not in bound and _is_ordinary_note(root, page, any_type=note):
+            continue
+        _require_open_parent(path)
+        found.append(page)
+    return tuple(found)
+
+
+def _is_ordinary_note(root: Path, page: ParsedPage, *, any_type: bool) -> bool:
+    """Whether a page beside a file is proven to be a note of its own.
+
+    It declares a shipped type that no capture has, and no field of a stored original. A page that is damaged, has no
+    type or has one that the shipped pack does not know is no proof: older captures wrote no such field. With
+    `any_type`, for a place that no capture writes to, the type says nothing.
+    """
+    if not page.frontmatter_valid or originals.describes_original(page.frontmatter):
+        return False
+    declared = page.frontmatter.get("type")
+    if not any_type and not any(kind.key == declared for kind in note_types.shipped() if not note_types.raw(kind)):
+        return False
+    try:
+        vault.parse_frontmatter(_page_bytes(root, page).decode("utf-8"), custody=True)
+    except vault.FRONTMATTER_PARSE_ERRORS:
+        return False
+    return True
+
+
+def _page_bytes(root: Path, page: ParsedPage) -> bytes:
+    """The exact bytes that `page` was parsed from."""
+    try:
+        data = _read_spelled(root, page.rel_path).data
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError) as error:
+        raise MembershipUnresolved("the page of the original is unavailable") from error
+    if hashlib.sha256(data).hexdigest() != page.snapshot_hash:
+        raise MembershipUnresolved("the page of the original changed during its read")
+    return data
+
+
+def _describing_paths(root: Path, rel_path: str, *, proven: bool) -> tuple[str, ...]:
+    """Where a page that may describe an original is now. `proven` says that the caller has already read the original.
+
+    A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read.
+    """
+    disposition = reserved_paths.classify_logical(rel_path).disposition
+    if disposition is reserved_paths.PathDisposition.RESERVED:
+        return ()
+    if disposition is reserved_paths.PathDisposition.INVALID:
+        raise MembershipUnresolved("the original has no place in the vault")
+    try:
+        if not proven:
+            _require_usable_file(root, rel_path)
+        places = (_page_at(root, path) for path in page_places(rel_path))
+        found = tuple(dict.fromkeys(path for path in places if path is not None))
+    except reserved_paths.ReservedPathLeafError as error:
+        if _is_folder(root, rel_path):
+            return ()
+        raise MembershipUnresolved("the page of the original is unavailable") from error
+    except ValueError as error:
+        raise MembershipUnresolved("the original has no place in the vault") from error
+    # The store serves a file that has no page, so the disk is asked about a folder only when there is one.
+    return () if found and _is_folder(root, rel_path) else found
+
+
+def _is_folder(root: Path, rel_path: str) -> bool:
+    """Whether `rel_path` is a folder. A page that the store serves is none, whatever the disk has at its place."""
+    from ..vault_store import read
+
+    return not (read.serves(root, rel_path) and read.page_exists(root, rel_path)) and _is_directory(root, rel_path)
+
+
+def _require_usable_file(root: Path, rel_path: str) -> None:
+    """Refuse an original that is on the disk and is no ordinary file, such as a link. A missing one is none of those."""
+    from ..vault_store import read
+
+    if read.serves(root, rel_path):
+        return
+    try:
+        reserved_paths.inspect_generic_file(root, rel_path)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code != "MISSING":
+            raise
+
+
+def _page_at(root: Path, path: str) -> str | None:
+    """The path of the page at `path`, or None: as a door opens it, else as the disk spells it."""
+    from ..vault_store import read
+
+    served = read.serves(root, path)
+    if _page_is_there(root, path):
+        return path if served else reserved_paths.open_spelling(path)
+    if served:
+        return None
+    try:
+        return reserved_paths.resolve_physical_relative(root, path)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code == "MISSING" or not _may_be_there((Path(root) / path).parent):
+            return None
+        raise
+
+
+def _page_is_there(root: Path, path: str) -> bool:
+    """Whether a page is at `path`. The store answers for a page of its own, which it holds before the disk does."""
+    from ..vault_store import read
+
+    if read.serves(root, path):
+        return read.page_exists(root, path)
+    try:
+        reserved_paths.inspect_generic_path(root, path)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code == "MISSING" or not _may_be_there(Path(root) / path):
+            return False
+        raise
+    return True
+
+
+def _may_be_there(path: Path) -> bool:
+    """Whether the disk has something at `path` or cannot say. A name that is too long for the disk names nothing."""
+    try:
+        path.lstat()
+    except OSError as error:
+        return error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG)
+    return True
 
 
 def _require_open_companion(companion: companions.BoundCompanion, rel_path: str) -> None:

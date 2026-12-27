@@ -2198,6 +2198,7 @@ def note(
     _predecessor_path: str | None = None,
     _predecessor_content_hash: str | None = None,
     _carried_sensitivity: Sequence[str] = (),
+    _carried_topics: Sequence[str] = (),
 ) -> NoteResult | semantic_writes.CreationPreflight | _PreparedNote:
     """Create or validate one compiled-note draft through the semantic boundary."""
     # Coarse per-stage wall-clock timings, logged (never returned) so a slow
@@ -2232,6 +2233,9 @@ def note(
                 )
             raise NoteError(error.code, ["topics"], error.reason, error.details) from error
         topic_writes = topic_plan.writes
+    elif _carried_topics:
+        # The replaced page already holds these keys, so they register nothing and ask for no decision.
+        topics = list(_carried_topics)
     type_basis = note_types.Basis(root)
     type_definition = type_basis.resolve(note_type).require()
     if status is None:
@@ -2353,6 +2357,7 @@ def note(
         for item in key_plan.introductions
     )
     placement_domain = domain_binding.destination if domain_binding is not None else domain
+    semantic_contract.require_store_corpus_for_save(root)
     # The snapshot that a note with links builds for them. A title check borrows it, so it is built
     # once, and only when `unique_path` asks, after the refusals that precede it.
     has_links = bool(sources or bridge_of or find_body_wikilinks(content))

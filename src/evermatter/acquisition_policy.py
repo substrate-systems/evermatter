@@ -49,6 +49,7 @@ REASON_PAYWALL = "behind a paywall"
 REASON_ROBOTS = "the site asks not to be fetched"
 REASON_TDM = "this site reserves its pages"
 REASON_NO_TEXT = "the page has no main text to keep"
+REASON_UNREAD = "the page could not be read"
 
 
 class SettingError(ValueError):
@@ -443,12 +444,13 @@ def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
 def main_text(html: bytes) -> str | None:
     """The page's main text by trafilatura, or None when it finds none.
 
-    The raw bytes go to trafilatura, which detects the page's encoding itself: decoding to
-    UTF-8 first would garble a Shift_JIS or cp1252 page before the extractor sees it.
+    trafilatura gets decoded text, never bytes, so a page is read exactly as it was saved.
     """
     import trafilatura
 
-    text = trafilatura.extract(html, include_comments=False, include_tables=True, output_format="txt")
+    from . import page_text
+
+    text = trafilatura.extract(page_text.decode(html), include_comments=False, include_tables=True, output_format="txt")
     return text.strip() if isinstance(text, str) and text.strip() else None
 
 

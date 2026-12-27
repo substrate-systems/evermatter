@@ -2925,6 +2925,24 @@ def stored_manifest_hashes(vault_root: Path) -> Mapping[str, str]:
         return view.memo["manifest_hashes"]
 
 
+def manifests_that_wait(vault_root: Path, paths: Collection[str]) -> frozenset[str]:
+    """Those of these manifests of the store whose file is not written yet.
+
+    The release check gives no caller such a file, so its refusal does not say that the caller may not see the
+    collection (`preview.waiting_manifest_is_released`).
+    """
+    from .vault_store import read
+
+    root = Path(vault_root)
+    if not paths or not find_corpus.store_serves(root):
+        return frozenset()
+    with read.snapshot(root) as view:
+        return frozenset(path for (path,) in view.connection.execute(
+            "SELECT path FROM projection_state WHERE state <> 'current' AND path IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(paths)),),
+        ))
+
+
 def stored_plan_heads(vault_root: Path) -> Mapping[str, str] | None:
     """The last history entry of each Planning collection of the store, by the manifest's path; None in file mode.
 
@@ -4863,8 +4881,16 @@ def _census_covers_collection(census: Sequence[vault.DirectoryCensusGuard], sour
 
 
 def require_candidate_manifest_visibility(vault_root: Path, manifest_path: str) -> None:
-    """Gate create preflight before caller-controlled manifest bytes are parsed."""
+    """Gate create preflight before caller-controlled manifest bytes are parsed.
+
+    A refused path in another spelling than the stored one gets the error for its spelling, whatever is at that place.
+    """
     if not full_release_filter(Path(vault_root))(manifest_path):
+        if not egress.stored_spelling(manifest_path):
+            raise collections.CollectionError(
+                "INVALID_COLLECTION_PATH",
+                "write the collection path from the vault's top folder, with no '..', '.', double slash or backslash",
+            )
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
 
 

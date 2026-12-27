@@ -25,7 +25,14 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
-from . import __version__, reserved_paths, restore_journal, state_migration, state_paths
+from . import (
+    __version__,
+    archive_members,
+    reserved_paths,
+    restore_journal,
+    state_migration,
+    state_paths,
+)
 from .governance import connector_boundary
 from .governance.principal import effective_principal
 from .held_fs import vault_name_key
@@ -1468,7 +1475,7 @@ def _preflight_entries(
             or info.flag_bits & 0x1
         ):
             _fail("UNSAFE_ARCHIVE_ENTRY", "archive contains a link or unsupported entry type")
-        if info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+        if info.compress_type not in archive_members.READ_METHODS:
             _fail("UNSAFE_ARCHIVE_ENTRY", "archive uses an unsupported compression method")
         if len(normalized.encode("utf-8")) > limits.max_path_bytes:
             _fail(

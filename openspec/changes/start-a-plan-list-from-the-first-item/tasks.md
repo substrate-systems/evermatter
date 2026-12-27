@@ -5,7 +5,7 @@ Tests come before the code they cover. Fixtures use invented people and work. Re
 ## 1. Release A: the inbox rule
 
 - [x] 1.1 Keep the replies of `add_plan_item` for calls without `commitment`, and the served texts, as they are.
-  - Evidence: the release changes `planning.py` alone, and no text in it. `test_a_loose_idea_keeps_its_defaults` holds the defaults, and `test_one_refusal_says_all_that_finishing_an_inbox_item_takes` holds the one refusal that got shorter.
+  - Evidence: the release changes `planning.py` alone, and no text in it. `test_a_loose_idea_keeps_its_defaults` holds the defaults, and the one refusal that got shorter is gone since `land-first-saves`, which `test_an_inbox_item_that_is_done_closes_in_one_call` holds.
 - [x] 1.2 Test, then change `planning.py`:
   - a committed inbox item without a parent is accepted on add, update, edit-back and a busy add, with the status `candidate`, `waiting`, `cancelled` or one that the vault added;
   - `completed` in the inbox is accepted without a parent;
@@ -27,7 +27,7 @@ Tests come before the code they cover. Fixtures use invented people and work. Re
   - every other caller gets the fixed text, and the reply has the same bytes when a plan is withheld and when none exists;
   - an inventory with an unreadable manifest does not carry the hint;
   - a second create at the same path is refused.
-- [ ] 2.4 `planning.py`: correct the three refusal texts and the tests that quote them. Each names what to change.
+- [ ] 2.4 `planning.py`: correct the hint "once committed, … takes an active parent" and the tests that quote it. It names what to change.
 - [ ] 2.5 The scaffold's `planning-records.md` and `SKILL.md`, `docs/planning.md` and `docs/records.md`: the inbox rule, the first plan collection, and the exception to "Never decide it for them".
 - [ ] 2.6 Regenerate the client packages and `docs/capabilities.md`, and run each generator's check.
 - [ ] 2.7 Add one file under `user-notes/`.
@@ -45,6 +45,6 @@ Tests come before the code they cover. Fixtures use invented people and work. Re
 
 ## 4. Delivery of release B
 
-- [ ] 4.1 Check that release A has run live on every service that the project runs, Cloud cells included. Without that proof, release B waits.
-- [ ] 4.2 Release B after 31 December, because served texts are frozen until then. Never put it in one release with release A.
+- [ ] 4.1 Check that release A and `land-first-saves` have run live on every service that the project runs, Cloud cells included. Without that proof, release B waits.
+- [ ] 4.2 Release B. Never put it in one release with release A.
 - [ ] 4.3 Archive this change after `capture-structured-work-automatically`, which adds the `delegation-envelope` requirement that this change modifies.
