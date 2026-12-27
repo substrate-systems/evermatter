@@ -74,6 +74,17 @@ A reply SHALL come in parts of a bounded size, in the order of the site, and SHA
 - **THEN** the first part shows at least five posts with their text, author, date and link
 - **AND** the view of one item returns all of its fields at no cost
 
+#### Scenario: One sentence in a long transcript
+
+- **WHEN** a call names a read and words, and the transcript fills many parts
+- **THEN** the reply holds the passages with those words, each with its time, and says how many hold all of the words
+- **AND** it costs nothing while the reply is kept
+
+#### Scenario: The words do not stand in the reply
+
+- **WHEN** no passage of the reply holds any of the words
+- **THEN** the reply names the words, advises another spelling, and does not say that the page or the speaker never said it
+
 #### Scenario: A read needs a value from an earlier reply
 
 - **WHEN** replies to a comment need a token that came with the comment under another name

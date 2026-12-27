@@ -7,6 +7,9 @@
 - [x] 1.5 Add `read_public_page` with parts, items, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
 - [x] 1.6 Let the reply of `save_source` for a link without text add this tool to its next step, when the tool is listed and an open read covers the link's host. The opening instructions stay unchanged.
 
+- [ ] 1.7 Let `looking_for` beside `read` return the passages of a reply that hold the words (D4). Test it on a transcript, a list and words that do not stand there.
+- [ ] 1.8 Add the setting for the monthly allowance of a personal server (D6), with its documentation.
+
 ## 2. Cloud
 
 - [ ] 2.1 Add the operation to the artifact broker, with grant, limits and ledger volume. Prove with a loopback supplier that a cell can neither change the tenant nor use a grant twice, and that the broker keeps no reply.
