@@ -843,9 +843,9 @@ def _moved_excludes(root: Path, spec: RegistrySpec, before: Any, after: Any) -> 
             "path": f"scopes.{scope.id}",
             "severity": "warning",
             "detail": (
-                f"with this change the exclude `{value}` of the scope {scope.name or scope.id} stands for `{now}` and "
-                f"no longer for `{then}`, so a value that selects both folders, such as `**`, takes in the pages "
-                f"there; change the scope in {folder / scope.source} if that is not what you want"
+                f"with this change the exclude `{value}` of the scope {scope.name or scope.id} lets out `{now}` and no "
+                f"longer `{then}`, where another value of the scope, such as `**`, selects them; change the scope in "
+                f"{folder / scope.source} if that is not what you want"
             ),
         }
         for scope, excludes in scopes

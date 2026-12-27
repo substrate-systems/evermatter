@@ -433,7 +433,8 @@ def _other_place_scopes(
     that the vault was moved out of, each place that its old path names (`layout.former_places`). A caller adds them to a
     set that is complete without them. So the residual scope and every scope of the page stay, and one more can only
     lower its level. An exclude that names the other place too keeps the page out of the addition, so a page that such a
-    scope lets out stays out when a registry changes. A scope that serves a read view admits what is in it, so it keeps
+    scope lets out stays out when a registry changes. For a page in the former folder, an exclude is read against the
+    path of now alone, which can only keep more of them in. A scope that serves a read view admits what is in it, so it keeps
     its one place.
     """
     if not policy.scopes or layout.reading_areas(reading) is None:

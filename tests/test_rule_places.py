@@ -296,9 +296,9 @@ def test_a_change_of_the_homes_names_each_exclude_that_it_gives_another_folder(r
     _withhold(root_vault, paths='["Notes/Diary/**"]', exclude_paths=f'["{EXCLUDE}", "Notes/Insights/**", "Diary/a.md"]')
     added = {"upsert": {"diary": HOME}}
     opens = (
-        f"with this change the exclude `{EXCLUDE}` of the scope Insights stands for `Diary/public/**` and no longer for "
-        "`Notes/Diary/public/**`, so a value that selects both folders, such as `**`, takes in the pages there; change "
-        "the scope in _Governance/scopes/insights.yaml if that is not what you want"
+        f"with this change the exclude `{EXCLUDE}` of the scope Insights lets out `Diary/public/**` and no longer "
+        "`Notes/Diary/public/**`, where another value of the scope, such as `**`, selects them; change the scope in "
+        "_Governance/scopes/insights.yaml if that is not what you want"
     )
     garden = {"label": "Garden", "attributes": {"folder": "Notes/Garden", "topics": ["plants"]}}
     first = _schema(root_vault, "save", proposal={"upsert": {"garden": garden}})
@@ -308,7 +308,7 @@ def test_a_change_of_the_homes_names_each_exclude_that_it_gives_another_folder(r
 
     assert [_moved(answer) for answer in (first, proposed, saved, renamed)] == [[], [opens], [opens], []]
     (back,) = _moved(restored)
-    assert "stands for `Notes/Diary/public/**` and no longer for `Diary/public/**`" in back
+    assert "lets out `Notes/Diary/public/**` and no longer `Diary/public/**`" in back
     # A compact answer drops the findings and keeps the warnings.
     assert [answer["warnings"] for answer in (saved, restored)] == [
         [f"SCOPE_EXCLUDE_MOVES: {detail}"] for detail in (opens, back)]
