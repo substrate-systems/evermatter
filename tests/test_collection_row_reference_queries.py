@@ -278,6 +278,26 @@ def test_the_byte_cap_truncates_and_mints_a_continuation(world, monkeypatch):
         "day one", "day three", "day two"]
 
 
+def test_the_rows_of_a_grouped_reply_fill_only_what_its_groups_leave(world, monkeypatch):
+    """Catches groups and rows that each fit alone and are refused together, instead of one shorter page."""
+    keys = [f"00000000-0000-4000-8000-0000000000d{n}" for n in range(3)]
+    for n, key in enumerate(keys):
+        row(world, DIARY, key, {"title": f"{n}" * 1700, "hours": 9})
+    query = {"where": {"field": "hours", "op": "eq", "value": 9}, "group_by": [{"field": "title"}],
+             "aggregates": {"n": {"op": "count", "where": {"field": "hours", "op": "gt", "value": 2}}}}
+    whole = run(world, query)
+    assert [item["item_key"] for item in whole["rows"]] == keys
+
+    monkeypatch.setattr(reference_rows, "MAX_RESULT_BYTES", runtime.wire_bytes(whole) - 1)
+    seen, page = [], {}
+    while page is not None:
+        part = run(world, {**query, "page": page} if page else query)
+        assert part["groups"] == whole["groups"]
+        seen += [item["item_key"] for item in part["rows"]]
+        page = {"after": part["next_cursor"]} if part["has_more"] else None
+    assert seen == keys
+
+
 def test_a_continuation_resumes_and_stales_only_on_visible_changes(world):
     """Cursor validity must track exactly the rows the caller can see, source or target."""
     query = {"select": ["title"], "related": ["site"], "page": {"limit": 1},

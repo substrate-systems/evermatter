@@ -416,21 +416,24 @@ class _Execution:
             raise QueryError("QUERY_CURSOR_STALE")
         return rows[position + 1:]
 
-    def page(self, rows: list[_Row], render) -> dict:
-        """One page of ``rows`` within the row limit and the result byte cap, with its continuation and row ages."""
+    def page(self, rows: list[_Row], render, *, used: int = 0) -> dict:
+        """One page of ``rows`` within the row limit and the result byte cap, with its continuation and row ages.
+
+        ``used`` is what the rest of the reply takes from the cap.
+        """
         ages = row_ages.for_page(self.session, self.collection_id, self.admitted.items)
-        out, size, reason = [], 0, None
+        out, size, reason = [], used, None
         for index, row in enumerate(rows):
             if index >= self.query.page.limit:
                 reason = "limit"
                 break
             rendered = render(row)
             cost = wire_bytes(rendered) + ages.reserve_bytes + 2 * bool(out)
-            if size + cost > MAX_RESULT_BYTES - _PAGE_RESERVE:
-                if not out:
-                    raise QueryError("QUERY_RESULT_TOO_LARGE")
+            if out and size + cost > MAX_RESULT_BYTES - _PAGE_RESERVE:
                 reason = "bytes"
                 break
+            if cost > MAX_RESULT_BYTES - _PAGE_RESERVE:
+                raise QueryError("QUERY_RESULT_TOO_LARGE")
             out.append(rendered)
             size += cost
         token = None
@@ -641,14 +644,14 @@ def reduce(session, query, bound: dict, inverses: dict | None = None, *,
                 "flagged_rows": flagged, "flagged_scope": "collection",
                 "admitted_rows": admitted.visible_count,
                 "groups": group_rows, "combined": execution.combined()}
-    if wire_bytes({**envelope, "rows": [], "returned": 0, "has_more": False,
-                   "next_cursor": None, "truncated": False, "truncation_reason": None}) \
-            > MAX_RESULT_BYTES - _PAGE_RESERVE:
+    used = wire_bytes({**envelope, "rows": [], "returned": 0, "has_more": False,
+                       "next_cursor": None, "truncated": False, "truncation_reason": None})
+    if used > MAX_RESULT_BYTES - _PAGE_RESERVE:
         raise QueryError("QUERY_RESULT_TOO_LARGE",
                          "the groups alone exceed the result cap; coarsen group_by")
     item_key_withheld = session._field_plans[collection_id].item_key_withheld
     page = execution.page(combined_rows, lambda row: _combined_row(
-        execution, admitted, row, item_key_withheld=item_key_withheld))
+        execution, admitted, row, item_key_withheld=item_key_withheld), used=used)
     result = {**envelope, **page}
     session.check()
     if wire_bytes(result) > MAX_RESULT_BYTES:

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from ..governance.scrubber import in_segments
 from ..structured_collections import CollectionError, FieldSpec, validate_field_value
 from .buckets import EXTREMES
 from .errors import QueryError
@@ -237,12 +238,13 @@ def _bounded_json(value: Any, at: str) -> None:
 
 
 def _without_cursor_separators(query: Any) -> Any:
-    """The query as its size counts: the `~` signs that the service put into a cursor take no room from the caller."""
+    """The query as its size counts: the `~` signs that the service puts into a cursor take no room from the caller."""
     page = query.get("page") if isinstance(query, dict) else None
     after = page.get("after") if isinstance(page, dict) else None
-    if not isinstance(after, str) or len(after) > LIMITS["query_bytes"]:
+    if not isinstance(after, str):
         return query
-    return {**query, "page": {**page, "after": after.replace("~", "")}}
+    bare = after.replace("~", "")
+    return {**query, "page": {**page, "after": bare}} if in_segments(bare) == after else query
 
 
 def _instant(value: Any, at: str) -> str:

@@ -326,7 +326,8 @@ def test_the_separators_of_a_cursor_take_no_room_from_a_query(declarations):
 
     assert "~" in scrubber.in_segments(bare)
     assert result("a" * longest, scrubber.in_segments(bare)).query is not None
-    for value, after in (("a" * (longest + 1), scrubber.in_segments(bare)), ("a", "~" * 17_000)):
+    for value, after in (("a" * (longest + 1), scrubber.in_segments(bare)), ("a", "~" * 16_384),
+                         ("a" * longest, f"{bare}{'~' * 28}")):
         assert result(value, after).findings[0].code == "QUERY_INPUT_LIMIT"
 
 
