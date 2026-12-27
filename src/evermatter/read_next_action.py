@@ -258,18 +258,6 @@ def _records_call(cuts: Sequence[Any]) -> tuple[str, dict[str, Any]] | None:
     return _offered("record_memory", cuts[0].arguments) if cuts else None
 
 
-def title_move(arguments, collection=""):
-    """The lookup of a title: in a collection whose rows had no room, else of a title that only looks like a stored one."""
-    offered = _offered("record_memory", arguments)
-    if offered is None:
-        return None
-    tool, args = offered
-    say = (_records_say(collection, tool) if collection else
-           f"Check the title with {tool}. If it finds nothing, use {capabilities.active_call_text('search_memory', {})} "
-           "before saying the record is missing.")
-    return {"state": RECORDS_QUERY, "say": say, "tool": tool, "args": args}
-
-
 def _records_say(title: str, tool: str) -> str:
     """Run the call before saying what the collection records; a long title is shortened to keep the bound."""
     for limit in (_SUBJECT_MAX_CHARS, 40, 24):
@@ -337,8 +325,6 @@ def move(
         return None
     if selected == RECORDS_QUERY:
         tool, spelled = _records_call(records)
-        if "title" in records[0].arguments:
-            return title_move(records[0].arguments, records[0].title)
         return {"state": selected, "say": _records_say(records[0].title, tool), "tool": tool, "args": spelled}
     return _move_for(selected, packet, turn)
 
@@ -516,7 +502,8 @@ def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> No
     asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
     With ``found_rows`` recall found rows by their words, so the move does not say that it found nothing.
     """
-    if (packet.get("next_action") or {}).get("state") in _KEPT_WHEN_UNFINISHED:
+    earlier = packet.get("next_action") or {}
+    if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
         return
     try:
         action = _move_for("unfinished", packet, "")
@@ -524,32 +511,12 @@ def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> No
             return
         if found_rows:
             action["say"] = action["say"].replace(" and found no lead", "")
-        _replace(packet, action)
+        budget = packet.get("budget")
+        if budget is not None:
+            used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))
+            if used > budget["limit_chars"]:
+                raise ValueError("no room for the move of an unfinished recall")
+            packet["budget"] = {**budget, "used_chars": used}
+        packet["next_action"] = action
     except Exception:  # noqa: BLE001 - an optional move never fails the read
         packet.setdefault("diagnostics", []).append("next_action_unavailable")
-
-
-def attach_title(packet: dict[str, Any], title: str) -> None:
-    """Point a recall that found nothing at the lookup of ``title``, which looks like a stored name, instead of at a search.
-
-    Only the plain search step gives way: every other move answers something that recall did find. Never raises.
-    """
-    if (packet.get("next_action") or {}).get("state") != "slice_empty":
-        return
-    try:
-        action = title_move({"action": "find_title", "title": title})
-        if action is not None:
-            _replace(packet, action)
-    except Exception:  # noqa: BLE001 - an optional move never fails the read
-        packet.setdefault("diagnostics", []).append("next_action_unavailable")
-
-
-def _replace(packet: dict[str, Any], action: dict[str, Any]) -> None:
-    """Put `action` in the place of the packet's move and charge the difference."""
-    budget = packet.get("budget")
-    if budget is not None:
-        used = budget.get("used_chars", 0) + len(action["say"]) - len((packet.get("next_action") or {}).get("say", ""))
-        if used > budget["limit_chars"]:
-            raise ValueError("no room for the move that takes the place of another")
-        packet["budget"] = {**budget, "used_chars": used}
-    packet["next_action"] = action

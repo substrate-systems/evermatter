@@ -11,7 +11,7 @@
 - [x] 2.3 Answer the unrestricted owner's titles from the index, with order, continuation and recheck, and never word a partial check as an absence.
 - [x] 2.4 Let the Rust engine form the same keys and hand over as design 6 says. Test each case through both engines.
 - [x] 2.5 Test that a restricted caller's replies do not change.
-- [ ] 2.6 Let the Rust engine answer a title lookup of the unrestricted owner as design 6 says. Compare both engines in every state of the index.
+- [x] 2.6 Let the Rust engine answer a title lookup of the unrestricted owner as design 6 says. Compare both engines in every state of the index.
 
 ## 3. Proof
 

@@ -97,7 +97,7 @@ impl Part for Summary {
         let unread = draft.held::<Unread>().is_ok_and(|rows| rows.0);
         let unchecked =
             recall.names.as_ref().is_some_and(|names| names.cut || unread || empty && (names.uncovered || recall.filed));
-        let weak = recall.names.as_ref().and_then(|names| names.weak.as_ref()).filter(|_| empty);
+        let weak = empty && recall.names.as_ref().is_some_and(|names| names.weak.is_some());
         if unchecked {
             fired.push((Cause::NamesUnchecked, self.say("_LIMIT_NAMES_UNCHECKED")?.to_owned()));
         }
@@ -108,21 +108,7 @@ impl Part for Summary {
         };
         let cut = fired.iter().any(|(cause, _)| matches!(cause, Cause::OutOfTime | Cause::Unavailable));
         let unfinished = asked && cut && leads(draft).is_empty() && !self.unchanged(draft);
-        let opening = opening(unfinished, weak.is_some(), unchecked && empty);
-        if let Some(title) = weak.filter(|_| !unfinished) {
-            // `read_next_action.attach_title`: only the plain search step gives way.
-            if draft.get("next_action").is_some_and(|action| text(action, "state") == "slice_empty") {
-                if let Some(mut action) = recall.frame.row_names.as_ref().and_then(|rules| rules.title_move.clone()) {
-                    let J::Obj(fields) = &mut action else { return Err(Reason::BadFrame) };
-                    let Some((_, J::Obj(args))) = fields.iter_mut().find(|(name, _)| name == "args") else {
-                        return Err(Reason::BadFrame);
-                    };
-                    args.retain(|(name, _)| name != "title");
-                    args.push(("title".to_owned(), J::str(title)));
-                    replace_action(draft, action)?;
-                }
-            }
-        }
+        let opening = opening(unfinished, weak, unchecked && empty);
         let summary = match opening {
             Some(sentence) => self.say(sentence)?.to_owned(),
             None => self.found(draft, !fired.is_empty())?,
@@ -321,19 +307,15 @@ impl Summary {
             return Ok(());
         }
         let Some(search) = &self.unfinished else { return Ok(()) };
-        replace_action(draft, search.written("unfinished"))
+        let used = draft.used + length(&search.0) - earlier.map_or(0, |action| length(text(action, "say")));
+        if used > draft.limit {
+            draft.diagnose("next_action_unavailable");
+            return Ok(());
+        }
+        draft.used = used;
+        // `recall_summary.attach` runs once the turn's keys are set, and before it writes its own two.
+        draft.put_at("next_action", "initiator", search.written("unfinished"))
     }
-}
-
-fn replace_action(draft: &mut Draft, action: J) -> Result<(), Reason> {
-    let earlier = draft.get("next_action").map_or(0, |move_| length(text(move_, "say")));
-    let used = draft.used + length(text(&action, "say")) - earlier;
-    if used > draft.limit {
-        draft.diagnose("next_action_unavailable");
-        return Ok(());
-    }
-    draft.used = used;
-    draft.put_at("next_action", "initiator", action)
 }
 
 /// The first sentences of the causes that hold. One of `HELD` takes the place of the last other one.
