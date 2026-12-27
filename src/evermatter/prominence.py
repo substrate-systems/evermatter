@@ -330,12 +330,13 @@ CAPTURE_RULES_KEY = "rules"
 _CAPTURE_RULES = (
     "Save what a later session needs. Never make a claim more certain, general or settled than its source. "
     "Whatever the task, save lasting facts about the person's aims, priorities, people they know, belongings "
-    "and past when said, even in passing. For a goal you offer as a profile line, the profiles block says when to save it. A held view or "
+    "and past, said or shown, even in passing or in a picture. How to reach a person they know goes on "
+    "that person's page. Keep a picture they share, and save what it means. For a goal you offer as a profile line, "
+    "the profiles block says when to save it. A held view or "
     "hypothesis the evidence does not settle is saved attributed to its holder, with its doubt. A person's unsure report that later work could use is saved as unsure, attributed, never "
     "as fact or baseline. An open question the work leaves is saved as open, even whether something "
     "happened. Values a task settled (times, prices, contacts, limits) are saved in full, never "
-    "as a pointer to a file. Trivia, one-offs and momentary reactions get no note: nothing later "
-    "needs them. A write never mentions what stays unwritten."
+    "as a pointer to a file. Trivia, one-offs and momentary reactions get no note."
 )
 
 #: The recognition cue for recurring structured work, appended to `_CAPTURE_RULES` in the per-turn
