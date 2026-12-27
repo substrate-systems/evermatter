@@ -2757,6 +2757,11 @@ class PublishedCorpusSnapshot:
     _owns: Callable[[str], bool] | None = field(default=None, repr=False)
     store_revision: int | None = None
 
+    @property
+    def corpus(self) -> SemanticCorpusContext:
+        """The whole generation. Files that the proof does not cover are in it as of the last build."""
+        return self._corpus
+
     def pages(self, *, path_prefix: str = "") -> Iterator[tuple[str, SemanticPageState]]:
         """Expose only pages covered by this publication's proof."""
         if not path_prefix:
@@ -3156,7 +3161,7 @@ def borrow_link_snapshot(
         if published is None:
             decline(CORPUS_ABSENT)
             return None, CORPUS_ABSENT
-        return _link_snapshot(published._corpus, published._corpus.identity_census._reference_owners), None
+        return _link_snapshot(published.corpus, published.corpus.identity_census._reference_owners), None
     if not _CORPUS_CONTEXT_UPDATE_LOCK.acquire(blocking=False):
         decline(LOCK_BUSY)
         return None, LOCK_BUSY
@@ -5450,6 +5455,64 @@ def corpus_registry_overrides(
     return registry, language_registry
 
 
+def refuses_build(vault_root: Path) -> bool:
+    """Whether a corpus that is not resident is refused to this thread as warming, and not built on it."""
+    from .collection_store import runtime
+
+    # With the cache off nothing is ever resident and no builder runs, so the build stays with its caller.
+    return runtime.worker_writes_enabled() and corpus_context_cache_enabled() and runtime.on_store_thread(vault_root)
+
+
+def corpus_follows(
+    vault_root: Path,
+    files: object,
+    registry: relation_registry.RelationRegistry | None = None,
+    language_registry: semantic_language_registry.SemanticLanguageRegistry | None = None,
+) -> bool:
+    """Whether the resident corpus stands but for a few commits, so that no save of a page is refused as warming.
+
+    It is for a save that needs no corpus itself: nothing is derived, and ``files`` is the walk that the save has made
+    (`_disk_page_census`). A page that changed since is read as `_reconcile_markdown_delta` reads it, so one that stops
+    that derivation raises here too. False proves nothing, and then the build says whether a save is refused. The
+    registries are those that a build would get (`corpus_registry_overrides`).
+    """
+    from .vault_store import read
+
+    root = Path(vault_root)
+    cache_key = _corpus_cache_key(root)
+    relations = registry or relation_registry.core_registry()
+    language = language_registry or semantic_language_registry.core_registry()
+    with _CORPUS_CONTEXT_CACHE_LOCK:
+        entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
+        language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
+    if (
+        entry is None
+        or (point := _store_census_point(entry[0])) is None
+        or language_hash != f"{language.schema_version}:{language.content_hash}"
+        or (entry[1].registry.core_version, entry[1].registry.extension_hash)
+        != (relations.core_version, relations.extension_hash)
+        or files != frozenset(item for item in entry[0] if item[1] == "f")
+    ):
+        return False
+    with read.snapshot(root) as view, read.pinned(root, view):
+        config, named = _config_census(root), view.pages_changed_since(point)
+        if (
+            config is None
+            or _without_commit_point(config) != _without_commit_point(_stored_config_census(entry[0]))
+            or named is None
+            or len(named[1]) > _PAGE_DELTA_LIMIT
+        ):
+            return False
+        split = managed_splitter()
+        for path, body in view.bodies(tuple(sorted(named[1]))).items():
+            source, _included = _stored_corpus_source(root, split, path, body)
+            if source is not None:
+                _strict_page_identity(path, source)
+                _parse_page_state(root, path, source, relation_registry=relations, language_registry=language,
+                                  retain_candidates=False)
+    return True
+
+
 def resident_pages(vault_root: Path) -> Mapping[str, SemanticPageState]:
     """The page states that the shared structural corpus holds now, or none: no build and no currency proof.
 
@@ -6086,12 +6149,7 @@ def _build_corpus_context_with_census(
     language = language_registry or semantic_language_registry.core_registry()
     from .collection_store import runtime
 
-    # With the cache off nothing is ever resident and no builder runs, so the build stays here.
-    forbid_store_build = (
-        runtime.worker_writes_enabled()
-        and corpus_context_cache_enabled()
-        and runtime.on_store_thread(root)
-    )
+    forbid_store_build = refuses_build(root)
 
     census: tuple | None = None
     cache_key: tuple[str, str] | None = None
@@ -8325,38 +8383,38 @@ def _conflict_findings(
     ]
 
 
+def registry_finding(reported: Mapping[str, Any], path: str) -> ContractFinding:
+    """What the answer about the page at `path` says of a finding of its relation registry."""
+    relation = reported.get("relation")
+    if relation is not None:
+        relation = str(relation)
+        governed_element_identity = ("relations", relation)
+        resolved_rule = ("relations", relation, "registry")
+    else:
+        governed_element_identity = ("relations", "registry", str(reported.get("path", "registry")))
+        resolved_rule = ("relations", "*", "registry")
+    severity = str(reported.get("severity", "error"))
+    return ContractFinding(
+        code=str(reported.get("code", "invalid_relation_registry")),
+        severity=severity,
+        path=path,
+        span=None,
+        detail=str(reported.get("detail", "invalid relation registry")),
+        remediation=(
+            "Repair the relation registry before validating pages."
+            if severity == "error"
+            else "Review the relation registry when convenient; this never blocks a write."
+        ),
+        governed_element_identity=governed_element_identity,
+        resolved_rule=resolved_rule,
+    )
+
+
 def _registry_findings(
     page: SemanticPageState,
     corpus: SemanticCorpusContext,
 ) -> list[ContractFinding]:
-    findings: list[ContractFinding] = []
-    for registry_finding in corpus.registry_for(page.path).findings:
-        raw = str(registry_finding.get("path", "registry"))
-        relation = registry_finding.get("relation")
-        if relation is not None:
-            relation = str(relation)
-            governed_element_identity = ("relations", relation)
-            resolved_rule = ("relations", relation, "registry")
-        else:
-            governed_element_identity = ("relations", "registry", raw)
-            resolved_rule = ("relations", "*", "registry")
-        severity = str(registry_finding.get("severity", "error"))
-        findings.append(
-            ContractFinding(
-                code=str(registry_finding.get("code", "invalid_relation_registry")),
-                severity=severity,
-                path=page.path,
-                span=None,
-                detail=str(registry_finding.get("detail", "invalid relation registry")),
-                remediation=(
-                    "Repair the relation registry before validating pages."
-                    if severity == "error"
-                    else "Review the relation registry when convenient; this never blocks a write."
-                ),
-                governed_element_identity=governed_element_identity,
-                resolved_rule=resolved_rule,
-            )
-        )
+    findings = [registry_finding(reported, page.path) for reported in corpus.registry_for(page.path).findings]
     for fact in writer_authored_facts(page, corpus):
         code: str | None = None
         detail: str | None = None
@@ -8835,6 +8893,26 @@ def relation_quality_advisory(code: str) -> dict[str, str]:
     return {"detail": detail, "remediation": remediation.format(inspect=inspect)}
 
 
+def _relation_quality_finding(page: SemanticPageState, code: str, subject: str) -> ContractFinding:
+    return ContractFinding(
+        code=code,
+        severity="warning",
+        path=page.path,
+        span=None,
+        **relation_quality_advisory(code),
+        governed_element_identity=("relations", subject),
+        resolved_rule=("relations", "*", subject),
+    )
+
+
+def _authored_all_generic(page: SemanticPageState) -> ContractFinding:
+    return _relation_quality_finding(page, "RELATION_AUTHORED_ALL_GENERIC", "authored_generic")
+
+
+def _typed_edge_absent(page: SemanticPageState) -> ContractFinding:
+    return _relation_quality_finding(page, "RELATION_TYPED_EDGE_ABSENT", "typed_edge")
+
+
 def _authored_generic_finding(
     page: SemanticPageState, disposition: RelationDisposition, corpus: SemanticCorpusContext,
 ) -> ContractFinding | None:
@@ -8858,15 +8936,7 @@ def _authored_generic_finding(
             definitions.append(definition)
     if not definitions or not all(definition.generic for definition in definitions):
         return None
-    return ContractFinding(
-        code="RELATION_AUTHORED_ALL_GENERIC",
-        severity="warning",
-        path=page.path,
-        span=None,
-        **relation_quality_advisory("RELATION_AUTHORED_ALL_GENERIC"),
-        governed_element_identity=("relations", "authored_generic"),
-        resolved_rule=("relations", "*", "authored_generic"),
-    )
+    return _authored_all_generic(page)
 
 
 def _typed_edge_finding(
@@ -8881,15 +8951,7 @@ def _typed_edge_finding(
         return None
     if disposition.qualifying_signal != "connectivity":
         return None
-    return ContractFinding(
-        code="RELATION_TYPED_EDGE_ABSENT",
-        severity="warning",
-        path=page.path,
-        span=None,
-        **relation_quality_advisory("RELATION_TYPED_EDGE_ABSENT"),
-        governed_element_identity=("relations", "typed_edge"),
-        resolved_rule=("relations", "*", "typed_edge"),
-    )
+    return _typed_edge_absent(page)
 
 
 def _disposition_detail(page: SemanticPageState, disposition: RelationDisposition) -> str:

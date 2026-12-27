@@ -23,7 +23,7 @@ from enum import StrEnum
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any
 
-from .. import epistemic_graph, lexstore, vault
+from .. import epistemic_graph, lexstore, save_settle, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
 from ..kbdir import Managed
@@ -1074,6 +1074,8 @@ def commit(
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
         if row is None or row[0] != mode.STORE_MODE:
             raise connection.CollectionStoreError(NOT_ACTIVE, "this vault is not in store mode")
+        if change.origin is Origin.GOVERNED and (change.paths or change.relationship_change is not None):
+            save_settle.turn(tx)
         if layout_transfer is not None and row[1] != layout_transfer.revision:
             raise OpError("RELAYOUT_STORE_CHANGED", "Run relayout --plan again against the current store revision.")
         revision = row[1] + 1
