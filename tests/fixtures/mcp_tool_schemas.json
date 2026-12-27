@@ -1265,7 +1265,7 @@
     }
   },
   "read_page": {
-    "description": "Read one page by title, id or save ref. stored_links shows links saved on lines, including lines of other pages that link here. part units lists observations with the ids the edit tools take. Read again before a second edit because ids change.",
+    "description": "Read one page by title, id or save ref. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
     "inputSchema": {
       "properties": {
         "page": {
