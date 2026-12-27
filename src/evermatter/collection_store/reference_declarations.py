@@ -188,15 +188,17 @@ def _proposal(key: Sequence[str], types: dict[str, str], declaration: collection
     proposed = {"collection": declaration.collection,
                 "key": {name: field or f"<your field for {name}, type {types[name]}>" for name, field in filled.items()}}
     guessed = [name for name in key if name not in sent and filled[name]]
-    text = f". Give {declaring!r} a reference such as {json.dumps(proposed, ensure_ascii=False)}"
+    # The reference comes first: agents that read the advice on fields first added the field and sent the title again.
+    text = (f". Change the reference itself, because a title or id alone does not say which row: send {declaring!r} "
+            f"with the reference {json.dumps(proposed, ensure_ascii=False)}")
     if guessed:
-        text += (f"; {', '.join(repr(name) for name in guessed)} is filled in by its name alone, so check that your "
-                 "field holds the same thing")
+        text += (f". Filled in by name alone: {', '.join(repr(name) for name in guessed)}; check that your field holds "
+                 "the same thing")
     if None in filled.values():
-        text += "; add a field for an open place when you have none"
+        text += ". Put your field in each open place, and add that field to the row when you have none"
     if declaring not in filled.values():
-        text += f"; one key field must map to {declaring!r}, the field that holds the link"
+        text += f". One key field must map to {declaring!r}, the field that holds the link"
     identity = set(source.natural_key)
     if identity & set(filled.values()) and not set(filled.values()) <= identity:
-        text += "; put every mapped field in the natural key too, or rows of two parents can share one identity"
+        text += ". Put every mapped field in the natural key too, or rows of two parents can share one identity"
     return text
