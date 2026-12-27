@@ -1803,13 +1803,14 @@ def project(
     options: Mapping[str, Any] | None = None,
     withheld_paths: frozenset[str] = frozenset(),
     compact: bool = False,
-    query_norm: str = "",
+    query_norm: str | None = None,
 ) -> dict[str, Any] | None:
     """The single serializer: render `payload` at `level`, or `None` for L0.
 
     `decision` supplies `rule_ids`/`options` when present; the explicit
     keywords exist so the projector can be exercised without constructing a
-    whole `Decision`.
+    whole `Decision`. `query_norm` lets the compact cut leave half a link out; None, for a caller
+    with restrictions, keeps the cut as it is (`find_results.whole_links_for_caller`).
     """
     if decision is not None:
         rule_ids = rule_ids or decision.rule_ids
@@ -1877,7 +1878,8 @@ def project(
     if decision is not None and decision.release_strip:
         out = bridges.strip_provenance(out, decision.release_strip)
     if compact and resolved_kind == "hit" and "excerpt" in out:
-        # The compact cut starts from the released full preview.
+        # Cut AFTER every strip above, so a compact excerpt is a prefix of the one full mode releases.
+        # Cutting first could end inside an identity the strip removes whole, and leave half of it.
         from ..find_results import compact_excerpt
 
         excerpt = compact_excerpt(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX, query_norm)
@@ -1892,7 +1894,7 @@ def project_hits(
     hits: Sequence[Any],
     *,
     compact: bool = False,
-    query_norm: str = "",
+    query_norm: str | None = None,
     withheld_paths: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Serialize a released candidate list — the only path out of `op_find`.

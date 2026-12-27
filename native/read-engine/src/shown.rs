@@ -601,29 +601,29 @@ pub(crate) fn origins(body: &str) -> Vec<Span> {
 
 /// `vault.find_body_wikilinks`: each `[[target]]` or `[[target|alias]]` on one line, outside fenced and inline code.
 fn links_outside_code(text: &str) -> Vec<Span> {
-    let masked = without_code(text);
+    links_in(&without_code(text))
+}
+
+/// `vault.iter_wikilinks`: the same in a text that has no code, in linear time.
+pub fn links_in(masked: &[u8]) -> Vec<Span> {
     let mut spans = Vec::new();
-    let mut at = 0;
-    while at + 1 < masked.len() {
-        if &masked[at..at + 2] != b"[[" {
-            at += 1;
-            continue;
+    // `stop` is where the links that open before it can only close.
+    let (mut at, mut stop) = (0, 0);
+    while let Some(start) = masked[at..].windows(2).position(|pair| pair == b"[[").map(|found| at + found) {
+        let target = start + 2;
+        if stop < target {
+            let found = masked[target..].iter().position(|byte| matches!(byte, b']' | b'\n'));
+            stop = found.map_or(masked.len(), |found| target + found);
         }
-        let stop = |from: usize, stops: &[u8]| {
-            masked[from..].iter().position(|byte| stops.contains(byte)).map(|found| from + found)
+        at = if stop == target || !masked[stop..].starts_with(b"]]") {
+            stop
+        } else if masked[target] == b'|' {
+            // An empty target leaves a later opener free to open one.
+            target
+        } else {
+            spans.push((start, stop + 2));
+            stop + 2
         };
-        let target = stop(at + 2, b"]|\n").filter(|end| *end > at + 2);
-        let close = match target {
-            Some(bar) if masked[bar] == b'|' => stop(bar + 1, b"]\n"),
-            other => other,
-        };
-        match close {
-            Some(close) if masked[close..].starts_with(b"]]") => {
-                spans.push((at, close + 2));
-                at = close + 2;
-            }
-            _ => at += 1,
-        }
     }
     spans
 }
@@ -656,7 +656,12 @@ fn without_code(text: &str) -> Vec<u8> {
         }
         start = end;
     }
-    // Inline code: a run of backticks, other text on the same line, and as many backticks again.
+    blank_inline_code(&mut masked);
+    masked
+}
+
+/// Blanks each run of backticks, other text on the same line, and as many backticks again.
+pub fn blank_inline_code(masked: &mut [u8]) {
     let mut at = 0;
     while at < masked.len() {
         let run = masked[at..].iter().take_while(|byte| **byte == b'`').count();
@@ -668,14 +673,13 @@ fn without_code(text: &str) -> Vec<u8> {
         let close = masked[inside..].iter().position(|byte| matches!(byte, b'`' | b'\n')).map(|found| inside + found);
         match close {
             Some(close) if close > inside && masked[close..].iter().take_while(|byte| **byte == b'`').count() >= run => {
-                blank(&mut masked[at..close + run]);
+                masked[at..close + run].fill(b' ');
                 at = close + run;
             }
             // A shorter run may still open here, one backtick on.
             _ => at += 1,
         }
     }
-    masked
 }
 
 /// A code fence at the start of a line, after three spaces at most: its character, its length and the rest.

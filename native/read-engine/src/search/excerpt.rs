@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use super::preview_links::{self, LOOKAROUND};
+use super::preview_links::{self, Trimmed, REACH};
 use super::query::{space, Query};
 use super::words::{self, Unported};
 
@@ -39,146 +39,132 @@ pub fn collapse(text: impl IntoIterator<Item = char>) -> String {
     out
 }
 
+/// How many places in a page are tried for a chunk whose white space the index changed.
+const PLACES: usize = 16;
+
+/// The page that holds a chunk: its title and its `body_stripped`.
+pub struct Holder<'p> {
+    pub title: &'p str,
+    pub body: &'p [char],
+}
+
+/// `_preview`: the cut `body[start..end]`, or what the links at its ends leave of it with the match at `focus`. An
+/// ellipsis stands on the sides that `left` and `right` name.
+fn preview(
+    body: &[char],
+    (start, end): (usize, usize),
+    trimmed: Option<Trimmed>,
+    focus: Option<(usize, usize)>,
+    (left, right): (bool, bool),
+) -> String {
+    let (left, right, text) = match trimmed {
+        None => (left, right, body[start..end].to_vec()),
+        Some(cut) => (left || cut.left, right || cut.right, cut.text(focus).chars().collect()),
+    };
+    let first = text.iter().position(|c| !space(*c)).unwrap_or(text.len());
+    let last = text.iter().rposition(|c| !space(*c)).map_or(first, |at| at + 1);
+    let mark = |shown: bool| shown.then_some('\u{2026}');
+    collapse(mark(left).into_iter().chain(text[first..last].iter().copied()).chain(mark(right)))
+}
+
+/// The same for a cut whose match is not known: it is sought only when a link is cut.
+fn searched(body: &[char], span: (usize, usize), query: &Query, right: bool) -> Result<String, Unported> {
+    let trimmed = preview_links::trim(body, span.0, span.1);
+    let focus = if trimmed.is_some() { match_in(body, span, query)? } else { None };
+    Ok(preview(body, span, trimmed, focus, (false, right)))
+}
+
+/// `_match_in`: where the query first matches the cut, as a start and an end in `body`.
+fn match_in(
+    body: &[char],
+    (start, end): (usize, usize),
+    query: &Query,
+) -> Result<Option<(usize, usize)>, Unported> {
+    Ok(anchor(&body[start..end], query)?.map(|(at, length)| (start + at, start + at + length)))
+}
+
 pub fn leading(body: &[char]) -> String {
-    preview(body, 0, body.len().min(MAX), None, false, false)
+    let end = body.len().min(MAX);
+    preview(body, (0, end), preview_links::trim(body, 0, end), None, (false, false))
 }
 
 fn around(body: &[char], at: usize, length: usize) -> String {
-    let start = at.saturating_sub(RADIUS);
     let end = body.len().min(at + length + RADIUS);
-    preview(
-        body,
-        start.min(end),
-        end,
-        Some((at, at + length)),
-        start > 0,
-        end < body.len(),
-    )
+    let start = at.saturating_sub(RADIUS).min(end);
+    let trimmed = preview_links::trim(body, start, end);
+    preview(body, (start, end), trimmed, Some((at, at + length)), (start > 0, end < body.len()))
 }
 
-fn preview(
-    body: &[char],
-    start: usize,
-    end: usize,
-    focus: Option<(usize, usize)>,
-    left_mark: bool,
-    right_mark: bool,
-) -> String {
-    let (shown, left, right) = preview_links::trim_edges(body, start, end, focus);
-    let leading = (left || left_mark).then_some('…');
-    let trailing = (right || right_mark).then_some('…');
-    collapse(
-        leading
-            .into_iter()
-            .chain(shown.trim_matches(space).chars())
-            .chain(trailing),
-    )
-}
-
-/// Datasets and transcripts choose their cut after collapsing whitespace.
-pub fn collapsed(text: &str, query: &Query) -> String {
-    let body: Vec<char> = collapse(text.chars())
-        .chars()
-        .take(MAX + LOOKAROUND + 1)
-        .collect();
-    let end = body.len().min(MAX);
-    let (shown, _, right) =
-        preview_links::trim_edges(&body, 0, end, visible_match(&body[..end], query));
-    if right {
-        format!("{}…", shown.trim_end_matches(space))
-    } else {
-        shown
-    }
-}
-
-pub fn chunk(body: &str, source: &str, source_title: &str, query: &Query) -> String {
-    let more = body.chars().count() > MAX;
-    let body = body.trim_matches(space);
-    let preview_text: Vec<_> = body.chars().take(MAX).collect();
-    let prefix = format!("{source_title}\n\n");
-    let offset = if !source_title.is_empty() && body.starts_with(&prefix) {
-        prefix.chars().count()
-    } else {
-        0
-    };
-    if offset < preview_text.len() {
-        let piece = if offset == 0 {
-            body
-        } else {
-            &body[prefix.len()..]
-        };
-        if let Some(at) = source.find(piece) {
-            let since = source[..at]
-                .char_indices()
-                .rev()
-                .nth(LOOKAROUND - 1)
-                .map_or(0, |(at, _)| at);
-            let before = source[since..at].chars().count();
-            let len = preview_text.len() - offset;
-            let window: Vec<_> = source[since..]
-                .chars()
-                .take(before + len + LOOKAROUND + 1)
-                .collect();
-            let focus = visible_match(&preview_text[offset..], query)
-                .map(|(from, to)| (from + before, to + before));
-            let shown = preview(&window, before, before + len, focus, false, more);
-            return collapse(preview_text[..offset].iter().copied().chain(shown.chars()));
-        }
-        if let Some((window, at)) = folded_chunk_window(source, piece) {
-            let visible: Vec<_> = collapse(preview_text[offset..].iter().copied())
-                .chars()
-                .collect();
-            let focus = visible_match(&visible, query).map(|(from, to)| (from + at, to + at));
-            let shown = preview(&window, at, at + visible.len(), focus, false, more);
-            return collapse(preview_text[..offset].iter().copied().chain(shown.chars()));
-        }
-    }
-    let context: Vec<_> = body.chars().take(MAX + LOOKAROUND + 1).collect();
-    preview(
-        &context,
-        0,
-        preview_text.len(),
-        visible_match(&preview_text, query),
-        false,
-        more,
-    )
-}
-
-/// Locate a word-packed chunk without making a whitespace-folded copy of the page.
-fn folded_chunk_window(source: &str, piece: &str) -> Option<(Vec<char>, usize)> {
-    if piece.chars().count() > LOOKAROUND {
-        return None;
-    }
-    let (head, _) = piece.split_once(' ')?;
-    if head.is_empty() {
-        return None;
-    }
-    for (at, _) in source.match_indices(head).take(8) {
-        let after = collapse(
-            source[at..]
-                .chars()
-                .take(piece.chars().count() + LOOKAROUND + 1),
-        );
-        if after.starts_with(piece) {
-            let before = source[..at]
-                .char_indices()
-                .rev()
-                .nth(LOOKAROUND - 1)
-                .map_or(0, |(at, _)| at);
-            let mut prefix = collapse(source[before..at].chars());
-            if !prefix.is_empty() && source[..at].ends_with(space) {
-                prefix.push(' ');
+/// `collapsed_excerpt`: the start of a dataset's rows or of a transcript passage, without extra white space.
+pub fn collapsed(text: &str, query: &Query) -> Result<String, Unported> {
+    let body: Vec<char> = collapse(text.chars()).chars().take(MAX + REACH).collect();
+    let shown = &body[..body.len().min(MAX)];
+    if preview_links::near(&body, shown.len()) {
+        // The links are read in the text itself, which still has its lines.
+        let text: Vec<char> = text.trim_start_matches(space).chars().collect();
+        if let Some(end) = spread(&text, 0, &words_of(shown)) {
+            if preview_links::trim(&text, 0, end).is_some() {
+                return searched(&text, (0, end), query, true);
             }
-            let start = prefix.chars().count();
-            return Some((prefix.chars().chain(after.chars()).collect(), start));
         }
     }
-    None
+    Ok(shown.iter().collect())
 }
 
-fn visible_match(text: &[char], query: &Query) -> Option<(usize, usize)> {
-    let (start, length) = anchor_span(text, query).ok()??;
-    Some((start, start + length))
+/// `_chunk_preview`: the start of a stored chunk. The index can cut a long paragraph inside a link and collapses its
+/// white space, so the links are read in the page, where the chunk stands.
+pub fn chunk(body: &str, holder: &Holder, query: &Query) -> Result<String, Unported> {
+    let more = body.chars().count() > MAX;
+    let body: Vec<char> = body.trim_matches(space).chars().take(MAX + REACH).collect();
+    let end = body.len().min(MAX);
+    if body.iter().take(REACH).any(|c| matches!(c, '[' | ']' | ')' | ':')) {
+        // The preview of a parent can start with the title that the index gave the part.
+        let title = holder.title.trim_matches(space);
+        let prefix: Vec<char> = title.chars().chain("\n\n".chars()).collect();
+        let titled = if !title.is_empty() && body.starts_with(&prefix) { prefix.len() } else { 0 };
+        if let Some(span) = body.get(titled..end).and_then(|shown| place(holder.body, shown)) {
+            let shown = searched(holder.body, span, query, more)?;
+            return Ok(collapse(body[..titled].iter().copied().chain(shown.chars())));
+        }
+    }
+    searched(&body, (0, end), query, more)
+}
+
+fn words_of(text: &[char]) -> Vec<&[char]> {
+    text.split(|c| space(*c)).filter(|word| !word.is_empty()).collect()
+}
+
+/// `_place`: where `source` holds `shown`, with any white space between its words.
+fn place(source: &[char], shown: &[char]) -> Option<(usize, usize)> {
+    let words = words_of(shown);
+    let first = *words.first()?.first()?;
+    // Each place where `text` stands, from left to right.
+    let places = |text: Vec<char>, first: char| {
+        let starts = source.iter().enumerate().filter(move |(_, c)| **c == first);
+        starts.map(|(at, _)| at).filter(move |at| source[*at..].starts_with(&text))
+    };
+    if let Some(at) = shown.first().and_then(|first| places(shown.to_vec(), *first).next()) {
+        return Some((at, at + shown.len()));
+    }
+    [' ', '\n'].into_iter().find_map(|gap| {
+        places(words[..words.len().min(2)].join(&gap), first)
+            .take(PLACES)
+            .find_map(|at| spread(source, at, &words).map(|end| (at, end)))
+    })
+}
+
+/// `_spread`: where `words` end when they stand in `source` at `at`.
+fn spread(source: &[char], mut at: usize, words: &[&[char]]) -> Option<usize> {
+    let mut end = at;
+    for word in words {
+        if !source[at..].starts_with(word) {
+            return None;
+        }
+        end = at + word.len();
+        let gap = source[end..].iter().take_while(|c| space(**c)).count();
+        at = if gap > 0 { end + gap } else { source.len() };
+    }
+    Some(end)
 }
 
 /// `make_excerpt`: around the first needle that the body holds; None when the page lacks one.
@@ -204,11 +190,7 @@ pub fn by_stem(text: &Text, query: &Query) -> Result<String, Unported> {
     }
     let ascii = query.norm.is_ascii() && body.iter().all(char::is_ascii);
     let stems = stems(query)?;
-    let span = if ascii {
-        ascii_span(body, &stems)
-    } else {
-        words::first_span(body, &stems)?
-    };
+    let span = if ascii { ascii_span(body, &stems) } else { words::first_span(body, &stems)? };
     Ok(match span {
         Some((at, length)) => around(body, at, length),
         None => leading(body),
@@ -222,30 +204,18 @@ fn stems(query: &Query) -> Result<HashSet<String>, Unported> {
         if word.is_ascii() {
             stems.insert(words::stem_word(word));
         } else {
-            stems.extend(
-                words::units(word, true)?
-                    .into_iter()
-                    .flat_map(|unit| unit.stems),
-            );
+            stems.extend(words::units(word, true)?.into_iter().flat_map(|unit| unit.stems));
         }
     }
     Ok(stems)
 }
 
-/// `anchor_in`: where the query first matches the text, by a needle or else by a stem.
-pub fn anchor(text: &[char], query: &Query) -> Result<Option<usize>, Unported> {
-    Ok(anchor_span(text, query)?.map(|(at, _)| at))
-}
-
-fn anchor_span(text: &[char], query: &Query) -> Result<Option<(usize, usize)>, Unported> {
+/// `anchor_in`: where the query first matches the text and how long, by a needle or else by a stem.
+pub fn anchor(text: &[char], query: &Query) -> Result<Option<(usize, usize)>, Unported> {
     let lowered = text.iter().collect::<String>().to_lowercase();
-    for needle in &query.needles {
-        if let Some(at) = lowered.find(needle.as_str()) {
-            return Ok(Some((
-                lowered[..at].chars().count(),
-                needle.chars().count(),
-            )));
-        }
+    let held = |needle: &String| Some((lowered.find(needle.as_str())?, needle.chars().count()));
+    if let Some((at, length)) = query.needles.iter().find_map(held) {
+        return Ok(Some((lowered[..at].chars().count(), length)));
     }
     words::first_span(text, &stems(query)?)
 }
@@ -253,15 +223,9 @@ fn anchor_span(text: &[char], query: &Query) -> Result<Option<(usize, usize)>, U
 fn ascii_span(body: &[char], stems: &HashSet<String>) -> Option<(usize, usize)> {
     let mut at = 0;
     while at < body.len() {
-        let length = body[at..]
-            .iter()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .count();
+        let length = body[at..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
         if length > 0 {
-            let word: String = body[at..at + length]
-                .iter()
-                .map(char::to_ascii_lowercase)
-                .collect();
+            let word: String = body[at..at + length].iter().map(char::to_ascii_lowercase).collect();
             if stems.contains(&words::stem_word(&word)) {
                 return Some((at, length));
             }
@@ -271,21 +235,19 @@ fn ascii_span(body: &[char], stems: &HashSet<String>) -> Option<(usize, usize)> 
     None
 }
 
-/// The excerpt a reply carries: at most 240 characters, cut after a whole word (`egress.project`).
-pub fn compact(excerpt: &str, query: &Query) -> String {
+/// `compact_excerpt`: the excerpt a reply carries, at most 240 characters and cut after a whole word.
+pub fn compact(excerpt: &str, query: &Query) -> Result<String, Unported> {
     let text = collapse(excerpt.chars());
-    let body: Vec<_> = text.chars().collect();
+    let body: Vec<char> = text.chars().collect();
     if body.len() <= COMPACT_MAX {
-        return text;
+        return Ok(text);
     }
-    let cut = &body[..COMPACT_MAX];
-    let end = cut
-        .iter()
-        .rposition(|&char| char == ' ')
-        .unwrap_or(cut.len());
-    let (shown, _, _) =
-        preview_links::trim_edges(&body, 0, end, visible_match(&body[..end], query));
-    format!("{} …", shown.trim_end_matches(space))
+    let end = body[..COMPACT_MAX].iter().rposition(|c| *c == ' ').unwrap_or(COMPACT_MAX);
+    let shown = match preview_links::trim(&body, 0, end) {
+        Some(trimmed) => trimmed.text(match_in(&body, (0, end), query)?),
+        None => body[..end].iter().collect(),
+    };
+    Ok(format!("{} \u{2026}", shown.trim_end_matches(space)))
 }
 
 #[cfg(test)]
@@ -300,115 +262,70 @@ mod tests {
         }
     }
 
+    fn query(text: &str) -> Query {
+        Query::parse(text, 15, 0).unwrap()
+    }
+
+    /// The preview of a chunk of a page that `source` is the whole text of.
+    fn of_chunk(chunk: &str, title: &str, source: &str) -> String {
+        let body: Vec<char> = source.chars().collect();
+        super::chunk(chunk, &Holder { title, body: &body }, &query("stoneware")).unwrap()
+    }
+
     /// A position counted in bytes cuts the excerpt of an accented body in the wrong place.
     #[test]
     fn an_excerpt_is_cut_by_characters_around_the_first_needle() {
-        let query = Query::parse("harbor", 15, 0).unwrap();
+        let query = query("harbor");
         let body = format!("{} Harbor {}", "\u{e9}".repeat(150), "x".repeat(150));
         let found = literal(&text("T", &body), &query).unwrap();
-        assert_eq!(
-            found,
-            format!(
-                "\u{2026}{} Harbor {}\u{2026}",
-                "\u{e9}".repeat(99),
-                "x".repeat(99)
-            )
-        );
+        assert_eq!(found, format!("\u{2026}{} Harbor {}\u{2026}", "\u{e9}".repeat(99), "x".repeat(99)));
         assert_eq!(literal(&text("T", "no such word"), &query), None);
-        assert_eq!(
-            literal(&text("Harbor", " a\n\nb"), &query).as_deref(),
-            Some("a b")
-        );
+        assert_eq!(literal(&text("Harbor", " a\n\nb"), &query).as_deref(), Some("a b"));
     }
 
     #[test]
     fn a_long_excerpt_ends_at_a_whole_word() {
-        let query = Query::parse("harbor", 15, 0).unwrap();
-        let cut = compact(&"harbor ".repeat(60), &query);
+        let query = query("harbor");
+        let cut = compact(&"harbor ".repeat(60), &query).unwrap();
         assert_eq!(cut, format!("{} \u{2026}", ["harbor"; 34].join(" ")));
-        assert_eq!(compact(" a \n b ", &query), "a b");
+        assert_eq!(compact(" a \n b ", &query).unwrap(), "a b");
+    }
+
+    /// One page and one cut for each lane: the label stays, and only the address goes.
+    #[test]
+    fn a_cut_link_keeps_its_label_in_every_lane() {
+        let page = format!("stoneware {} [glaze notes](Notes/{}.md) after", "x".repeat(80), "Workshop".repeat(40));
+        let kept = format!("stoneware {} \u{2026}glaze notes\u{2026}", "x".repeat(80));
+        assert_eq!(literal(&text("Workshop", &page), &query("stoneware")).unwrap(), kept);
+        assert_eq!(by_stem(&text("Workshop", &page), &query("stonewares")).unwrap(), kept);
+        assert_eq!(of_chunk(&page, "Workshop", &page), kept);
+        assert_eq!(collapsed(&page, &query("stoneware")).unwrap(), kept);
+        assert_eq!(leading(&page.chars().collect::<Vec<_>>()), kept);
+        // This lane ends at a space, here the one in the label.
+        assert_eq!(compact(&page, &query("stoneware")).unwrap(), kept.replace("notes\u{2026}", "\u{2026}"));
     }
 
     #[test]
-    fn both_cuts_omit_every_partial_link_in_the_shared_cases() {
-        let cases: Vec<String> = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/preview_links.json"
-        ))
-        .unwrap();
-        let query = Query::parse("stoneware", 15, 0).unwrap();
-        let stem_query = Query::parse("stonewares", 15, 0).unwrap();
-        for link in cases {
-            for at in 1..link.len() {
-                let left = format!(
-                    "{} stoneware after",
-                    "y".repeat(RADIUS - (link.len() - at) - 2)
-                );
-                let source = format!("opening {link} {left}");
-                let shown = format!("…{left}");
-                let page = text("Workshop", &source);
-                assert_eq!(
-                    literal(&page, &query).as_deref(),
-                    Some(shown.as_str()),
-                    "{link}, cut {at}"
-                );
-                assert_eq!(
-                    by_stem(&page, &stem_query).unwrap(),
-                    shown,
-                    "{link}, cut {at}"
-                );
-                let part = format!("{} {left}", &link[at..]);
-                assert_eq!(chunk(&part, &source, "", &query), shown, "{link}, cut {at}");
-
-                let right = format!("stoneware {}", "x".repeat(RADIUS - at - 2));
-                let source = format!("{right} {link} after");
-                let shown = format!("{right}…");
-                let page = text("Workshop", &source);
-                assert_eq!(
-                    literal(&page, &query).as_deref(),
-                    Some(shown.as_str()),
-                    "{link}, cut {at}"
-                );
-                assert_eq!(
-                    by_stem(&page, &stem_query).unwrap(),
-                    shown,
-                    "{link}, cut {at}"
-                );
-
-                let right = format!(
-                    "stoneware {}",
-                    "x".repeat(MAX - "stoneware ".len() - at - 1)
-                );
-                let source = format!("{right} {link} after");
-                assert_eq!(
-                    chunk(&source, &source, "", &query),
-                    format!("{right}…"),
-                    "{link}, cut {at}"
-                );
-            }
-        }
+    fn the_match_in_a_cut_address_stays() {
+        let page = format!("{} [glaze notes](Notes/stoneware/{}.md)", "x".repeat(120), "Workshop".repeat(40));
+        let kept = format!("{} \u{2026}glaze notes\u{2026}stoneware\u{2026}", "x".repeat(120));
+        assert_eq!(of_chunk(&page, "Workshop", &page), kept);
     }
 
+    /// The index packs the words of a long paragraph, so a chunk can start in a link and have other white space.
     #[test]
-    fn a_part_chunk_can_fold_whitespace_after_starting_inside_a_link() {
-        let query = Query::parse("stoneware", 15, 0).unwrap();
+    fn a_chunk_that_starts_inside_a_link_is_read_in_its_page() {
         let title = "Part 2 of 3: Workshop handbook";
-        let source = "opening [[Reference page|working   notes]] Stoneware is fired in the workshop after drying.";
-        let copied =
-            format!("{title}\n\nworking notes]] Stoneware is fired in the workshop after drying.");
-        assert_eq!(
-            chunk(&copied, source, title, &query),
-            format!("{title} …Stoneware is fired in the workshop after drying.")
-        );
+        let source = "opening [[Reference page|working\u{a0}  notes]]\nStoneware is fired after drying.";
+        let chunk = format!("{title}\n\nnotes]] Stoneware is fired after drying.");
+        let kept = format!("{title} \u{2026}notes\u{2026} Stoneware is fired after drying.");
+        assert_eq!(of_chunk(&chunk, title, source), kept);
     }
 
+    /// The worker reads words that this build cannot, so it must not be answered without them.
     #[test]
-    fn the_cut_link_keeps_its_label_and_the_match() {
-        let query = Query::parse("stoneware", 15, 0).unwrap();
-        let text = format!(
-            "{} [![stoneware bowl](Images/Bowl.png)](Notes/Gallery.md)",
-            "x".repeat(MAX - 45)
-        );
-        let shown = chunk(&text, &text, "", &query);
-        assert!(shown.ends_with(" stoneware bowl…"), "{shown}");
+    fn a_match_that_this_build_cannot_seek_hands_the_page_over() {
+        let page = format!("{} gla\u{437}e [glaze notes](Notes/{}.md)", "x".repeat(120), "Workshop".repeat(40));
+        assert!(compact(&page, &query("stoneware")).is_err());
     }
 }

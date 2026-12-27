@@ -168,7 +168,7 @@ fn found(
         Some(held) => (0..fields.len()).filter(|at| held.contains(&fields[*at].0)).collect(),
         None => record.iter().position(|(_, text)| run(text).contains(needle)).into_iter().collect(),
     };
-    let (excerpt, passage) = dataset::shown(record, &matching, shape, query).ok_or(Reason::DatasetValues)?;
+    let (excerpt, passage) = dataset::shown(record, &matching, shape, query)?;
     Ok(Found { card: card.path.clone(), original: card.original.clone(), excerpt, passage, cut })
 }
 

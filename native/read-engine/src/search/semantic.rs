@@ -206,19 +206,23 @@ pub fn withheld(
     Ok(withheld)
 }
 
-/// `find_results.semantic_excerpt` of a page whose searched text is its body.
+/// `find_results.semantic_excerpt` of a page whose searched text is its body. `holder` is the page of the chunk.
 pub fn excerpt(
-    chunk: &str, title: &str, keyword: Option<&str>, source: &str, source_title: &str, query: &Query,
-) -> String {
+    chunk: &str,
+    title: &str,
+    keyword: Option<&str>,
+    holder: &excerpt::Holder,
+    query: &Query,
+) -> Result<String, Reason> {
     let title = title.trim_matches(space);
     let body = match chunk.strip_prefix(title).and_then(|rest| rest.strip_prefix("\n\n")) {
         Some(rest) if !title.is_empty() => rest,
         _ => chunk,
     };
     if let Some(keyword) = keyword.filter(|keyword| !keyword.is_empty() && !carries_prose(body)) {
-        return keyword.to_owned();
+        return Ok(keyword.to_owned());
     }
-    excerpt::chunk(body, source, source_title.trim_matches(space), query)
+    excerpt::chunk(body, holder, query).map_err(|_| Reason::PageUnported)
 }
 
 /// `_chunk_carries_prose`: enough text outside the heading lines.
@@ -366,7 +370,8 @@ mod tests {
     #[test]
     fn a_chunk_shows_its_text_unless_it_holds_only_headings() {
         let query = Query::parse("tide", 15, 0).unwrap();
-        let excerpt = |chunk, title, keyword| excerpt(chunk, title, keyword, "", "", &query);
+        let holder = excerpt::Holder { title: "", body: &[] };
+        let excerpt = |chunk, title, keyword| excerpt(chunk, title, keyword, &holder, &query).unwrap();
         let long = "harbor ".repeat(40);
         assert_eq!(excerpt("Tide\n\nThe  tide\nturns.", " Tide ", None), "The tide turns.");
         assert_eq!(excerpt("## Tide\n\nshort", "T", Some("around tide")), "around tide");

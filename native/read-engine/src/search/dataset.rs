@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashSet};
 use serde::Deserialize;
 
 use crate::json::J;
+use crate::protocol::Reason;
 
 use super::excerpt;
 use super::query::Query;
@@ -104,11 +105,16 @@ fn distinct(entries: &[(String, J)]) -> Option<&[(String, J)]> {
 }
 
 /// The excerpt and the text of a hit that shows this record from its first `matching` value on (`_hit`).
-pub fn shown(record: &Record, matching: &[usize], shape: &Shape, query: &Query) -> Option<(String, String)> {
+pub fn shown(
+    record: &Record,
+    matching: &[usize],
+    shape: &Shape,
+    query: &Query,
+) -> Result<(String, String), Reason> {
     let lines: Vec<String> = record.iter().map(|(path, text)| format!("{path}: {text}")).collect();
-    let first = *matching.first()?;
-    let excerpt = excerpt::collapsed(&lines[first..].join("\n"), query);
-    Some((excerpt, window(&lines, matching, shape.window_chars)))
+    let first = *matching.first().ok_or(Reason::DatasetValues)?;
+    let excerpt = excerpt::collapsed(&lines[first..].join("\n"), query).map_err(|_| Reason::PageUnported)?;
+    Ok((excerpt, window(&lines, matching, shape.window_chars)))
 }
 
 /// The matching lines and the ones after them, as many whole lines as fit (`_window`).

@@ -391,9 +391,16 @@ def kept_pages() -> dict[str, str]:
                                        "The foreman hoist waits. The hoist costs. The foreman wants a second hoist.\n",
     }
     pages[f"{FOLDER}/Winch notes.md"] = WINCH
-    pages[f"{FOLDER}/Kiln checklist.md"] = (
-        "# Kiln checklist\n\nGlazework " + "check the clay. " * 5 + "Check [[Harbor album|the pictures]] before firing.\n"
-    )
+    # One paragraph for each kind of cut: in a wikilink, an address, code, a link's target, and a link that never closes.
+    # The engine hands over an excerpt that holds both "[[" and a backtick, so no "[[" stands near the code.
+    pages[f"{FOLDER}/Kiln checklist.md"] = "\n\n".join((
+        "# Kiln checklist",
+        "Glazework " + "check the clay. " * 5 + "Check [[Harbor album|the pictures]] before firing.",
+        "Slipwork " + "check the clay. " * 5 + "Write to mailto:workshop@example.com before firing.",
+        "Kilnwork " + "check the clay. " * 5 + "Read `kiln[gas](high)` before firing.",
+        "[the old\ngauge table](Notes/Gauge_(old).md) " + "check the clay. " * 5 + "Then the claywork dries.",
+        "Brickwork " + "check the clay. " * 5 + "Check [[Harbor album before firing.",
+    )) + "\n"
     # Pages that another page replaces, one of them by a page that is gone.
     for name, front in (("Quay rule", ""), ("Quay rule of 2023", 'status: superseded\nsuperseded_by: "[[Quay rule]]"\n'),
                         ("Quay rule of 2022", f'superseded_by: ["[[{FOLDER}/Quay rule of 2023|later]]", "[[{LOST}]]"]\n')):
@@ -478,6 +485,10 @@ KEPT_SEARCHES = (
     ({"query": "buoy"}, None),
     ({"query": "album"}, None),
     ({"query": "glazework"}, None),
+    ({"query": "claywork"}, None),
+    ({"query": "slipwork"}, None),
+    ({"query": "kilnwork"}, None),
+    ({"query": "brickwork"}, None),
     ({"query": "stoneware"}, None),
     ({"query": "mortar crumbling"}, None),
     ({"query": "caf\u00e9 260"}, None),

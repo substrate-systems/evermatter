@@ -913,7 +913,10 @@ def _hit(
         scope=page.scope_under(type_basis),
         title=page.title,
         updated=page.updated,
-        excerpt=find_results.collapsed_excerpt("\n".join(lines[shown[0] :]), query.lower().strip()),
+        excerpt=find_results.collapsed_excerpt(
+            "\n".join(lines[shown[0] :]), query.lower().strip(),
+            whole_links=find_results.whole_links_for_caller(vault_root),
+        ),
         outside_kb=managed_split(card.original) is None,
         # No `matched_part`, offset or length: they would point a page read into a rendering
         # that no tool serves. The passage ends in the call that does read the rows.

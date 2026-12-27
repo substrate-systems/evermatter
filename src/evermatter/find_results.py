@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,8 @@ MIN_CHUNK_EXCERPT_CHARS = 40
 #: Reads quote syntax, not words. A phrase opens only where a word starts, so a quote inside a word
 #: (`7"`, `key="value"`) stays a character and a query of one such word keeps its match.
 _NEEDLE_RE = re.compile(r'(?<!\S)"\s*([^\s"][^"]*)"|\S+')
+#: How many places in a page are tried for a chunk whose white space the index changed.
+_PLACES = 16
 
 
 def literal_needles(query: str) -> list[str]:
@@ -145,8 +148,11 @@ def _query_stems_for_anchor(query_norm: str) -> set[str]:
     return stems
 
 
-def stem_anchored_excerpt(page: ParsedPage, query_norm: str) -> str:
-    """Snippet anchored on the first body word whose stem matches the query."""
+def stem_anchored_excerpt(page: ParsedPage, query_norm: str, *, whole_links: bool = False) -> str:
+    """Snippet anchored on the first body word whose stem matches the query.
+
+    `whole_links`: see `_preview`.
+    """
     from . import bm25 as bm25_module
 
     body = page.body_stripped
@@ -157,7 +163,7 @@ def stem_anchored_excerpt(page: ParsedPage, query_norm: str) -> str:
     if body.isascii() and query_norm.isascii():
         query_stems = {bm25_module.stem_word(t) for t in query_norm.split() if t}
         if not query_stems:
-            return leading_excerpt(body)
+            return leading_excerpt(body, whole_links=whole_links)
         for m in re.finditer(r"[A-Za-z0-9]+", body):
             word = m.group(0)
             if bm25_module.stem_word(word.lower()) in query_stems:
@@ -169,16 +175,18 @@ def stem_anchored_excerpt(page: ParsedPage, query_norm: str) -> str:
         # in any indexed form (an accent-folded variant, a bigram of a run).
         query_stems = _query_stems_for_anchor(query_norm)
         if not query_stems:
-            return leading_excerpt(body)
+            return leading_excerpt(body, whole_links=whole_links)
         span = bm25_module.first_stem_span(body, query_stems)
         if span is not None:
             anchor_idx, anchor_len = span
     if anchor_idx == -1:
-        return leading_excerpt(body)
+        return leading_excerpt(body, whole_links=whole_links)
     start = max(0, anchor_idx - EXCERPT_RADIUS)
     end = min(len(body), anchor_idx + anchor_len + EXCERPT_RADIUS)
-    return _preview(body, start, end, (anchor_idx, anchor_idx + anchor_len),
-                    left_mark=start > 0, right_mark=end < len(body))
+    return _preview(
+        body, start, end, lambda: (anchor_idx, anchor_idx + anchor_len),
+        whole_links=whole_links, left=start > 0, right=end < len(body),
+    )
 
 
 def _chunk_carries_prose(chunk: str) -> bool:
@@ -199,11 +207,17 @@ def semantic_excerpt(
     keyword_excerpt: str | None,
     *,
     chunk_page: ParsedPage | None = None,
+    whole_links: bool = False,
 ) -> str:
-    """Prefer the matching chunk text, then fall back to the keyword excerpt."""
+    """Prefer the matching chunk text, then fall back to the keyword excerpt.
+
+    `chunk_page` holds the chunk when that is not `page`. `whole_links`: see `_preview`.
+    """
     if page.search_body != page.body:
         # A stored chunk may start inside a carrier, without its opening marker.
-        return make_excerpt(page, query_norm) or stem_anchored_excerpt(page, query_norm)
+        return make_excerpt(page, query_norm, whole_links=whole_links) or stem_anchored_excerpt(
+            page, query_norm, whole_links=whole_links
+        )
     if best_chunk:
         body = best_chunk
         title_prefix = (page.title or "").strip()
@@ -211,8 +225,7 @@ def semantic_excerpt(
             body = body[len(title_prefix) + 2:]
         if keyword_excerpt and not _chunk_carries_prose(body):
             return keyword_excerpt
-        source_page = chunk_page or page
-        return _chunk_preview(body, source_page.search_body, (source_page.title or "").strip(), query_norm)
+        return _chunk_preview(body, chunk_page or page, query_norm, whole_links=whole_links)
     return keyword_excerpt or ""
 
 
@@ -262,15 +275,18 @@ def wikilink_references(body: str) -> tuple[WikilinkReference, ...]:
     return tuple(references)
 
 
-def make_excerpt(page: ParsedPage, query_norm: str) -> str | None:
-    """Return a short snippet anchored to the query, or None when the page lacks a needle of it."""
+def make_excerpt(page: ParsedPage, query_norm: str, *, whole_links: bool = False) -> str | None:
+    """Return a short snippet anchored to the query, or None when the page lacks a needle of it.
+
+    `whole_links`: see `_preview`. A caller that only asks for None leaves it out.
+    """
     body = page.body_stripped
     if not query_norm:
-        return leading_excerpt(body)
+        return leading_excerpt(body, whole_links=whole_links)
     body_norm = page.body_norm
     needles = literal_needles(query_norm)
     if not needles:
-        return leading_excerpt(body)
+        return leading_excerpt(body, whole_links=whole_links)
     if not literal_tokens_present(page, query_norm):
         return None
     anchor_idx = -1
@@ -282,11 +298,13 @@ def make_excerpt(page: ParsedPage, query_norm: str) -> str | None:
             anchor_len = len(needle)
             break
     if anchor_idx == -1:
-        return leading_excerpt(body)
+        return leading_excerpt(body, whole_links=whole_links)
     start = max(0, anchor_idx - EXCERPT_RADIUS)
     end = min(len(body), anchor_idx + anchor_len + EXCERPT_RADIUS)
-    return _preview(body, start, end, (anchor_idx, anchor_idx + anchor_len),
-                    left_mark=start > 0, right_mark=end < len(body))
+    return _preview(
+        body, start, end, lambda: (anchor_idx, anchor_idx + anchor_len),
+        whole_links=whole_links, left=start > 0, right=end < len(body),
+    )
 
 
 def anchor_in(text: str, query_norm: str) -> tuple[int, int] | None:
@@ -309,90 +327,138 @@ def _preview(
     body: str,
     start: int,
     end: int,
-    match: tuple[int, int] | None = None,
+    match: Callable[[], tuple[int, int] | None] | None = None,
     *,
-    left_mark: bool = False,
-    right_mark: bool = False,
+    whole_links: bool,
+    left: bool = False,
+    right: bool = False,
 ) -> str:
-    snippet, left, right = preview_links.trim_edges(body, start, end, match)
-    if left or left_mark:
+    """The cut `body[start:end]`, with an ellipsis on the sides that `left` and `right` name.
+
+    `whole_links` leaves half a link out at the cuts, and keeps the `match`. It is off unless the
+    caller of a search asks for it: `whole_links_for_caller` says for whom that is safe.
+    """
+    snippet = body[start:end]
+    trimmed = preview_links.trim(body, start, end, match) if whole_links else None
+    if trimmed is not None:
+        snippet, cut_left, cut_right = trimmed
+        left, right = left or cut_left, right or cut_right
+    if left:
         snippet = "…" + snippet.lstrip()
-    if right or right_mark:
-        # An empty slice has no room for a marker.
-        if (start < end and body[start:end].strip()) or right_mark:
-            snippet = snippet.rstrip() + "…"
+    if right:
+        snippet = snippet.rstrip() + "…"
     return collapse(snippet)
 
 
-def _visible_match(body: str, query_norm: str) -> tuple[int, int] | None:
-    match = anchor_in(body, query_norm) if query_norm else None
-    return (match[0], match[0] + match[1]) if match is not None else None
+def whole_links_for_caller(vault_root: Path) -> bool:
+    """Whether the previews of this request's caller leave half a link out at their cuts.
+
+    Only an unrestricted owner's do (`egress.caller_restricted`). A guest, an owner whom a connector
+    boundary limits, any caller while that boundary cannot be read, and a caller that no surface
+    bound keep the cut that the release gate has always read: every piece between two ellipses stands
+    in the page word for word, and a cut link carries the brackets by which the gate marks it.
+
+    An owner whom only a file rule limits (`audience: owner`) does get the new cut. It leaves text
+    out of the old cut and adds none, so it is always a part of what that owner was shown before.
+    """
+    from .governance import egress
+    from .governance.principal import effective_principal
+
+    return not egress.caller_restricted(vault_root, principal=effective_principal())
 
 
-def leading_excerpt(body: str) -> str:
-    return _preview(body, 0, min(len(body), EXCERPT_MAX_LEN))
+def _match_in(body: str, start: int, end: int, query_norm: str) -> tuple[int, int] | None:
+    """Where the query first matches `body[start:end]`, as a start and an end in `body`."""
+    found = anchor_in(body[start:end], query_norm) if query_norm else None
+    return None if found is None else (start + found[0], start + found[0] + found[1])
 
 
-def collapsed_excerpt(body: str, query_norm: str) -> str:
-    """Datasets and transcripts choose their cut after collapsing whitespace."""
-    body = collapse(body)
-    end = min(len(body), EXCERPT_MAX_LEN)
-    snippet, _, right = preview_links.trim_edges(body, 0, end, _visible_match(body[:end], query_norm))
-    return snippet.rstrip() + "…" if right else snippet
+def leading_excerpt(body: str, *, whole_links: bool = False) -> str:
+    return _preview(body, 0, min(len(body), EXCERPT_MAX_LEN), whole_links=whole_links)
 
 
-def compact_excerpt(excerpt: str, limit: int, query_norm: str) -> str:
+def collapsed_excerpt(text: str, query_norm: str, *, whole_links: bool = False) -> str:
+    """The start of a dataset's rows or of a transcript passage, counted without extra white space.
+
+    `whole_links`: see `_preview`. The links are read in `text` itself, which still has its lines.
+    """
+    body = collapse(text)
+    shown = body[:EXCERPT_MAX_LEN]
+    if not whole_links or not preview_links.near(body, len(shown)):
+        return shown
+    start = len(text) - len(text.lstrip())
+    end = _spread(text, start, shown.split())
+    trimmed = preview_links.trim(text, start, end, lambda: _match_in(text, start, end, query_norm))
+    return shown if trimmed is None else collapse(trimmed[0].rstrip() + "…")
+
+
+def compact_excerpt(excerpt: str, limit: int, query_norm: str | None) -> str:
+    """At most `limit` characters of an excerpt, cut after a whole word.
+
+    With a query, half a link is left out at that cut. None keeps the cut as it is (`_preview`).
+    """
     text = " ".join(excerpt.split())
     if len(text) <= limit:
         return text
-    # Keep the existing whole-word cut, even when it backs up inside a link.
-    end = len(text[:limit].rsplit(" ", 1)[0])
-    snippet, _, _ = preview_links.trim_edges(text, 0, end, _visible_match(text[:end], query_norm))
-    return snippet.rstrip() + " …"
+    shown = text[:limit].rsplit(" ", 1)[0]
+    if query_norm is not None:
+        end = len(shown)
+        trimmed = preview_links.trim(text, 0, end, lambda: _match_in(text, 0, end, query_norm))
+        if trimmed is not None:
+            shown = trimmed[0].rstrip()
+    return shown + " …"
 
 
-def _chunk_preview(body: str, source: str, source_title: str, query_norm: str) -> str:
+def _chunk_preview(body: str, page: ParsedPage, query_norm: str, *, whole_links: bool) -> str:
+    """The start of a stored chunk of `page`.
+
+    The index can cut a long paragraph inside a link and collapses its white space, so the links are
+    read in the page, where the chunk stands. A chunk that the page does not hold is read alone.
+    """
     more = len(body) > EXCERPT_MAX_LEN
     body = body.strip()
     end = min(len(body), EXCERPT_MAX_LEN)
-    prefix = source_title + "\n\n"
-    # The parent's preview can include the part's indexed title. Keep it in the
-    # cut budget, but locate the actual chunk without the synthetic prefix.
-    offset = len(prefix) if source_title and body.startswith(prefix) else 0
-    if offset < end:
-        piece = body[offset:]
-        at = source.find(piece)
-        visible = body[offset:end]
-        if at < 0:
-            source, at = _folded_chunk_window(source, piece)
-            visible = collapse(visible)
-        if at >= 0:
-            match = _visible_match(visible, query_norm)
-            focus = (at + match[0], at + match[1]) if match else None
-            snippet = _preview(source, at, at + len(visible), focus, right_mark=more)
-            return collapse(body[:offset] + snippet)
-    return _preview(body, 0, end, _visible_match(body[:end], query_norm), right_mark=more)
+    if whole_links and any(mark in body[: preview_links.REACH] for mark in "[]):"):
+        # The preview of a parent can start with the title that the index gave the part.
+        prefix = (page.title or "").strip() + "\n\n"
+        titled = len(prefix) if prefix.strip() and body.startswith(prefix) else 0
+        source = page.body_stripped
+        if place := _place(source, body[titled:end]):
+            shown = _preview(
+                source, *place, lambda: _match_in(source, *place, query_norm),
+                whole_links=True, right=more,
+            )
+            return collapse(body[:titled] + shown)
+    return _preview(
+        body, 0, end, lambda: _match_in(body, 0, end, query_norm),
+        whole_links=whole_links, right=more,
+    )
 
 
-def _folded_chunk_window(source: str, piece: str) -> tuple[str, int]:
-    """Locate a word-packed chunk without making a whitespace-folded copy of the page."""
-    if len(piece) > preview_links.LOOKAROUND or " " not in piece:
-        return "", -1
-    head = piece.split(" ", 1)[0]
-    if not head:
-        return "", -1
-    at = 0
-    for _ in range(8):
-        at = source.find(head, at)
-        if at < 0:
-            break
-        after = collapse(source[at:at + len(piece) + preview_links.LOOKAROUND + 1])
-        if after.startswith(piece):
-            before = collapse(source[max(0, at - preview_links.LOOKAROUND):at])
-            prefix = before + (" " if before and source[at - 1].isspace() else "")
-            return prefix + after, len(prefix)
-        at += len(head)
-    return "", -1
+def _place(source: str, shown: str) -> tuple[int, int] | None:
+    """Where `source` holds `shown`, with any white space between its words."""
+    words = shown.split()
+    if not words:
+        return None
+    if (at := source.find(shown)) >= 0:
+        return at, at + len(shown)
+    for space in " \n":
+        head, at = space.join(words[:2]), -1
+        for _ in range(_PLACES):
+            if (at := source.find(head, at + 1)) < 0:
+                break
+            if (end := _spread(source, at, words)) >= 0:
+                return at, end
+    return None
+
+
+def _spread(source: str, at: int, words: list[str]) -> int:
+    """Where `words` end when they stand in `source` at `at`, else -1."""
+    rest = source[at:at + 2 * preview_links.REACH]
+    found = rest.split(None, len(words) - 1)
+    if found[:-1] != words[:-1] or not found[-1].startswith(words[-1]):
+        return -1
+    return at + len(rest) - len(found[-1]) + len(words[-1])
 
 
 def collapse(s: str) -> str:

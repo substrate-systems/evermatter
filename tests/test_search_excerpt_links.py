@@ -1,17 +1,34 @@
-"""Both engines exercise the same written link forms at the cuts of a preview."""
+"""A search preview never starts or ends inside half a link, and tells a restricted caller nothing new.
+
+`fixtures/preview_links.json` says of each text which links it holds. The Rust reader reads it too.
+"""
 
 import json
+import random
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_connector_boundary import configured_boundary  # noqa: F401
+from test_dataset_value_search import _as_external, _note, _preserve
+from test_derived_identifier_egress import _call_bound
+from test_vault_store_embeddings import install_encoder
 
+from evermatter import embeddings, preview_links, readiness, vault
 from evermatter import find_results as excerpts
-from evermatter import preview_links
 from evermatter.find_types import Hit
 from evermatter.governance import egress
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    library_scope,
+    owner_principal,
+    request_scope,
+)
 
-LINKS = json.loads((Path(__file__).parent / "fixtures" / "preview_links.json").read_text())
+CASES = json.loads((Path(__file__).parent / "fixtures" / "preview_links.json").read_text(encoding="utf-8"))
+RADIUS, LIMIT, COMPACT = excerpts.EXCERPT_RADIUS, excerpts.EXCERPT_MAX_LEN, egress.COMPACT_HIT_EXCERPT_MAX
+MATCH = "stoneware"
 
 
 def page(body, title="Workshop"):
@@ -21,116 +38,324 @@ def page(body, title="Workshop"):
     )
 
 
-def bounded(shown, original, match):
-    assert match in shown
-    assert len(shown) <= len(original)
-    remaining = iter(original)
-    assert all(char == "…" or char in remaining for char in shown)
+def plain(body, start, end):
+    """The cut of a preview that knows no links."""
+    shown = body[start:end]
+    if start > 0:
+        shown = "…" + shown.lstrip()
+    if end < len(body):
+        shown = shown.rstrip() + "…"
+    return excerpts.collapse(shown)
 
 
-@pytest.mark.parametrize("link", LINKS)
-@pytest.mark.parametrize("lane", ["literal", "stem", "semantic"])
-@pytest.mark.parametrize("edge", ["left", "right"])
-def test_each_cut_omits_the_partial_link(link, lane, edge):
-    radius = excerpts.EXCERPT_RADIUS
-    limit = excerpts.EXCERPT_MAX_LEN
-    for at in range(1, len(link)):
-        if edge == "right":
-            size = limit - len("stoneware ") if lane == "semantic" else radius - 1
-            keep = "stoneware " + "x" * (size - at - 1)
-            body = keep + " " + link + " after"
-            chunk = body
-            original = excerpts.collapse(keep + " " + link[:at]).rstrip() + "…"
-            expected = keep + "…"
+def spans(case):
+    """Each link of a case as its start, its label's start and end, and its end."""
+    found, after = [], 0
+    for whole, label in case["links"]:
+        at = case["text"].index(whole, after)
+        inner = at + whole.index(label, 1) if label else at + len(whole)
+        if label and whole.startswith(("[[", "![[")):
+            inner = at + whole.index("|") + 1
+        found.append((at, inner, inner + len(label), at + len(whole)))
+        after = at + 1
+    return found
+
+
+def without_half_links(text, links, at, side):
+    """What a cut at `at` leaves of the text on its left or right `side`, written out letter by letter."""
+    across = [link for link in links if link[0] < at < link[3]]
+    here = range(at) if side == "left" else range(at, len(text))
+    gone = {i for start, label, label_end, end in across for i in here if start <= i < label or label_end <= i < end}
+    _, label, label_end, _ = max(across)
+    if label < at < label_end and not text[at - 1].isspace() and not text[at].isspace():
+        first, last = at, at
+        while first > label and not text[first - 1].isspace():
+            first -= 1
+        while last < label_end and not text[last].isspace():
+            last += 1
+        rest = text[label:first] if side == "left" else text[last:label_end]
+        if rest.strip():
+            gone |= set(range(first, last))
+    letters = "".join("\0" if i in gone else text[i] for i in here)
+    return "…".join(piece for piece in letters.split("\0") if piece and not piece.isspace())
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["text"][:30] for case in CASES])
+def test_a_cut_leaves_out_half_of_a_link_that_closes_and_of_nothing_else(case):
+    text, links = case["text"], spans(case)
+    for at in range(1, len(text)):
+        keep = MATCH + " " + "x" * (RADIUS - 3 - at) + "\n\n"
+        shown = excerpts.make_excerpt(page(keep + text), MATCH, whole_links=True)
+        if any(start < at < end for start, _, _, end in links):
+            rest = without_half_links(text, links, at, "left")
+            gap = "…" if text[:at].startswith(("[", "!")) else ""
+            assert shown == excerpts.collapse(keep + gap + rest).rstrip("…") + "…", at
         else:
-            keep = "y" * (radius - len(link[at:]) - 2) + " stoneware after"
-            body = "opening " + link + " " + keep
-            chunk = link[at:] + " " + keep
-            original = excerpts.collapse(("…" if lane != "semantic" else "") + chunk.lstrip())
-            expected = "…" + keep
-        if lane == "semantic":
-            shown = excerpts.semantic_excerpt(page(body), "stoneware", chunk, None)
-        elif lane == "stem":
-            shown = excerpts.stem_anchored_excerpt(page(body), "stonewares")
+            assert shown == plain(keep + text, 0, len(keep) + at), at
+
+        keep = "\n\n" + "y" * (RADIUS - 3 - len(text) + at) + " " + MATCH + " after"
+        shown = excerpts.make_excerpt(page(text + keep), MATCH, whole_links=True)
+        if any(start < at < end for start, _, _, end in links):
+            rest = without_half_links(text, links, at, "right")
+            assert shown == "…" + excerpts.collapse(rest + keep).lstrip("…"), at
         else:
-            shown = excerpts.make_excerpt(page(body), "stoneware")
-        bounded(shown, original, "stoneware")
-        assert shown == expected, (at, link)
+            assert shown == plain(text + keep, at, len(text + keep)), at
 
 
-@pytest.mark.parametrize(("link", "end_token", "expected"), [
-    ("[[Notes/Workshop|stoneware bowl]]", "bowl", "stoneware bowl"),
-    ("[stoneware bowl](Notes/Workshop.md)", "Workshop", "stoneware bowl"),
-    ("![stoneware bowl](Images/Cover.png)", "Cover", "stoneware bowl"),
-    ("[![stoneware bowl](Images/Cover.png)](Notes/Gallery.md)", "Gallery", "stoneware bowl"),
-    ("[workshop](Notes/stoneware.md)", "stoneware", "workshop…stoneware"),
-    ("https://example.com/stoneware/guide", "stoneware", "stoneware"),
+def test_the_wikilinks_are_those_that_the_vault_reads():
+    """One definition of a wikilink: the preview changes exactly where `iter_body_wikilinks` has one."""
+    pieces = ["[[", "]]", "[", "]", "|", "`", "``", "```", "~~~", "\n", "\n\n", " ", "!", "glaze", "slip", "[[slip|glaze]]"]
+    chance = random.Random(4524)
+    changed = 0
+    for _ in range(3000):
+        text = "".join(chance.choice(pieces) for _ in range(chance.randint(4, 24))).strip() or "glaze"
+        body = f"{MATCH} {'x' * chance.randint(40, 95)}\n\n{text} end"
+        cut = len(MATCH) + RADIUS
+        if cut >= len(body):
+            continue
+        links = [
+            match.start() - (body[match.start() - 1] == "!") for match in vault.iter_body_wikilinks(body)
+            if match.start() - (body[match.start() - 1] == "!") < cut < match.end()
+        ]
+        shown = excerpts.make_excerpt(page(body), MATCH, whole_links=True)
+        assert (shown != plain(body, 0, cut)) == bool(links), (body, cut)
+        changed += bool(links)
+    assert changed > 100
+
+
+#: Each way to make a preview, with the place of its cut and what it writes after it.
+LANES = {
+    "literal": (len(MATCH) + RADIUS, "…", lambda body: excerpts.make_excerpt(page(body), MATCH, whole_links=True)),
+    "stem": (len(MATCH) + RADIUS, "…", lambda body: excerpts.stem_anchored_excerpt(
+        page(body), "stonewares", whole_links=True)),
+    "start": (LIMIT, "", lambda body: excerpts.make_excerpt(page(body), "", whole_links=True)),
+    "chunk": (LIMIT, "…", lambda body: excerpts.semantic_excerpt(page(body), MATCH, body, None, whole_links=True)),
+    "rows": (LIMIT, "", lambda body: excerpts.collapsed_excerpt(body, MATCH, whole_links=True)),
+    "compact": (COMPACT, " …", lambda body: egress.project(
+        Hit(path="Notes/guide.md", type="insight", scope=None, title="Workshop", updated="2026-01-01", excerpt=body),
+        egress.LEVEL_FULL, compact=True, query_norm=MATCH)["excerpt"]),
+}
+
+
+def cut_in(lane, link, token):
+    """A page whose preview in `lane` ends right after `token` of `link`."""
+    room = LANES[lane][0] - len(MATCH) - 2 - link.index(token) - len(token)
+    before = f"{MATCH} {'x' * room} "
+    return before, before + link + " and later words" * 9
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_every_lane_keeps_the_label_and_drops_the_address(lane):
+    mark = LANES[lane][1] or "…"
+    for token, kept in (("Workshop Hand", "glaze table"), ("table](No", "glaze table"), ("glaze ta", "glaze")):
+        before, body = cut_in(lane, "[glaze table](Notes/Workshop Handbook.md)", token)
+        if lane == "compact" and token.startswith("table"):
+            kept = "glaze"  # This cut goes back to the last space, here the one in the label.
+        assert LANES[lane][2](body) == f"{before}…{kept}{mark}", token
+
+
+@pytest.mark.parametrize("lane", LANES)
+@pytest.mark.parametrize("text", [
+    "[[Glaze table and more", "[glaze table](Notes/Glaze table and more", "`[glaze table](Notes/Glaze.md)`",
+    "`visible: Callable[[str], bool]`", "[glaze\n\ntable](Notes/Glaze table.md)",
 ])
-def test_the_visible_label_and_matching_words_survive(link, end_token, expected):
-    end = link.index(end_token) + len(end_token)
-    prefix = "x" * (excerpts.EXCERPT_MAX_LEN - end - 1) + " "
+def test_every_lane_keeps_the_cut_in_text_that_is_no_link(lane, text):
+    cut, mark, show = LANES[lane]
+    for token in (text[:3], text[: len(text) // 2], text[:-1]):
+        if lane == "compact" and "\n" in text:
+            continue  # A finished excerpt holds no line breaks.
+        body = cut_in(lane, text, token)[1]
+        cut_text = " ".join(body.split())[:cut] if lane in ("compact", "rows") else body[:cut]
+        if lane == "compact":
+            cut_text = cut_text.rsplit(" ", 1)[0]
+        assert show(body) == excerpts.collapse(cut_text) + mark, token
+
+
+@pytest.mark.parametrize(("link", "token", "expected"), [
+    ("[[Notes/Workshop|stoneware bowl]]", "bowl", "…stoneware bowl"),
+    ("[stoneware bowl](Notes/Workshop.md)", "Workshop", "…stoneware bowl"),
+    ("![stoneware bowl](Images/Cover.png)", "Cover", "…stoneware bowl"),
+    ("[![stoneware bowl](Images/Cover.png)](Notes/Gallery.md)", "Cover", "…stoneware bowl"),
+    ("[![stoneware bowl](Images/Cover.png)](Notes/Gallery.md)", "Gallery", "…![stoneware bowl](Images/Cover.png)"),
+    ("[workshop](Notes/stoneware.md)", "stoneware", "…workshop…stoneware"),
+    ("[the workshop table](Notes/Handbook.md)", "Hand", "…the workshop table"),
+    ("[the workshop table](Notes/Handbook.md)", "the work", "…the"),
+    ("[workshop](Notes/Handbook.md)", "work", "…work"),
+    ("[https://example.com/room](https://example.com/room)", "[https://example.com/ro", ""),
+    ("https://example.com/stoneware/guide", "stoneware", "…stoneware"),
+])
+def test_the_label_and_the_matching_words_stay(link, token, expected):
+    prefix = "x" * (LIMIT - link.index(token) - len(token) - 1) + " "
     body = prefix + link + " after"
-    shown = excerpts.semantic_excerpt(page(body), "stoneware", body, None)
-    bounded(shown, excerpts.collapse(body[:excerpts.EXCERPT_MAX_LEN]) + "…", "stoneware")
-    assert shown == prefix + expected + "…"
+    shown = excerpts.semantic_excerpt(page(body), MATCH, body, None, whole_links=True)
+    assert shown == (prefix + expected if expected else prefix.rstrip()) + "…"
 
 
-def test_compact_whole_word_cut_also_omits_a_partial_link():
-    limit = egress.COMPACT_HIT_EXCERPT_MAX
-    keep = "stoneware " + "x" * (limit - len("stoneware [the first ") - 2)
-    text = keep + " [the first clay bowl](Notes/Bowl.md)"
-    hit = Hit(path="Notes/guide.md", type="insight", scope=None, title="Workshop", updated="2026-01-01", excerpt=text)
-    shown = egress.project(hit, egress.LEVEL_FULL, compact=True)["excerpt"]
-    original = text[:limit].rsplit(" ", 1)[0] + " …"
-    bounded(shown, original, "stoneware")
-    assert shown == keep + " …"
+def test_a_preview_of_nothing_but_a_link_stays_as_it_is():
+    link = "[[Notes/" + "Workshop handbook " * 40 + "]]"
+    assert excerpts.make_excerpt(page(link), "", whole_links=True) == link[:LIMIT].rstrip()
 
 
-@pytest.mark.parametrize("prose", ["[Contributor]: Good work", "a lone [ bracket", "[otherwise ordinary]"])
-def test_prose_stays_at_the_cut(prose):
-    prefix = "stoneware " + "x" * (excerpts.EXCERPT_RADIUS - len(prose) + 1)
-    body = prefix + " " + prose + " later"
-    assert excerpts.make_excerpt(page(body), "stoneware") == body[:len("stoneware") + excerpts.EXCERPT_RADIUS] + "…"
+def test_random_cuts_show_only_whole_pieces_of_the_page():
+    """Each piece between two ellipses stands in the page, and no piece holds half of a link's address."""
+    chance = random.Random(4524)
+    changed = 0
+    for _ in range(1500):
+        texts = [chance.choice(CASES)["text"] for _ in range(chance.randint(2, 9))]
+        texts.insert(chance.randint(0, len(texts)), MATCH)
+        body = chance.choice((" ", "\n", "\n\n")).join(texts)
+        shown = excerpts.make_excerpt(page(body), MATCH, whole_links=True)
+        at = body.index(MATCH)
+        before = plain(body, max(0, at - RADIUS), min(len(body), at + len(MATCH) + RADIUS))
+        whole = excerpts.collapse(body)
+        assert MATCH in shown and all(piece.strip() in whole for piece in shown.split("…")), body
+        letters = iter(before)
+        assert all(letter == "…" or letter in letters for letter in shown), body
+        changed += shown != before
+    assert changed > 300
 
 
-def test_a_long_match_keeps_its_context():
-    match = "stoneware" * excerpts.EXCERPT_MAX_LEN
-    body = "before " + match + " after"
-    assert excerpts.make_excerpt(page(body), match) == body
+@pytest.mark.parametrize("lane", ["literal", "stem", "start", "chunk", "rows", "compact"])
+def test_a_preview_keeps_todays_cut_unless_its_caller_asks(lane):
+    """A caller that forgets to say who reads gets the cut that the release gate knows."""
+    body = cut_in(lane, "[[Notes/Workshop Handbook|the glaze table]]", "Workshop Hand")[1]
+    hit = Hit(path="Notes/guide.md", type="insight", scope=None, title="Workshop", updated="2026-01-01", excerpt=body)
+    shown = {
+        "literal": lambda: excerpts.make_excerpt(page(body), MATCH),
+        "stem": lambda: excerpts.stem_anchored_excerpt(page(body), "stonewares"),
+        "start": lambda: excerpts.make_excerpt(page(body), ""),
+        "chunk": lambda: excerpts.semantic_excerpt(page(body), MATCH, body, None),
+        "rows": lambda: excerpts.collapsed_excerpt(body, MATCH),
+        "compact": lambda: egress.project(hit, egress.LEVEL_FULL, compact=True)["excerpt"],
+    }[lane]()
+    cut, mark, _ = LANES[lane]
+    assert shown == (body[:cut].rsplit(" ", 1)[0] if lane == "compact" else body[:cut]) + mark
 
 
-def test_a_very_long_link_uses_only_the_preview_edge_window(monkeypatch):
-    scans = []
-    original = preview_links._links
-
-    def counted(text, start, end):
-        scans.append(end - start)
-        yield from original(text, start, end)
-
-    monkeypatch.setattr(preview_links, "_links", counted)
-    prefix = "stoneware "
-    body = prefix + "[[" + "x" * (400 * 1024) + "]]"
-    assert excerpts.make_excerpt(page(body), "stoneware") == prefix.rstrip() + "…"
-    body = prefix + "[[" * (400 * 1024 // 2)
-    expected = body[:len("stoneware") + excerpts.EXCERPT_RADIUS] + "…"
-    assert excerpts.make_excerpt(page(body), "stoneware") == expected
-    assert len(scans) == 2 and max(scans) <= 2 * preview_links.LOOKAROUND
+def test_only_an_unrestricted_owner_gets_previews_without_half_links(vault):
+    guest = RequestPrincipal(audience_id="external", surface="mcp")
+    assert not excerpts.whole_links_for_caller(vault), "no surface said who reads"
+    for scope, expected in ((library_scope(), True), (request_scope(owner_principal(surface="mcp")), True),
+                            (request_scope(guest), False)):
+        with scope:
+            assert excerpts.whole_links_for_caller(vault) is expected
 
 
-def test_a_chunk_starting_inside_a_link_on_a_part_page():
+def test_a_connector_that_limits_the_owner_keeps_todays_cut(configured_boundary, vault):  # noqa: F811
+    config, authenticate = configured_boundary
+    for client, expected in (("limited", False), ("full", True)):
+        who = authenticate(client)
+        with request_scope(who):
+            assert excerpts.whole_links_for_caller(vault) is expected, client
+    config.write_text("{", encoding="utf-8")
+    with request_scope(who):
+        assert not excerpts.whole_links_for_caller(vault), "a boundary that cannot be read"
+
+
+def test_a_cut_far_from_every_link_reads_none(monkeypatch):
+    reads = []
+    monkeypatch.setattr(preview_links, "_bracketed", lambda *given: reads.append(given) or [], raising=False)
+    words = "The workshop fires the clay overnight. " * 80
+    for body in (f"{MATCH} {words}[[Glaze]]", f"[[Glaze]] {words}{MATCH} {words}", f"{MATCH} [[Glaze {words}"):
+        at = body.index(MATCH)
+        shown = excerpts.make_excerpt(page(body), MATCH, whole_links=True)
+        assert shown == plain(body, max(0, at - RADIUS), min(len(body), at + len(MATCH) + RADIUS))
+    assert reads == []
+
+
+def test_a_very_long_link_costs_only_the_part_in_reach(monkeypatch):
+    reads = []
+    original = preview_links._bracketed
+
+    def counted(text, cut):
+        reads.append(len(text))
+        return original(text, cut)
+
+    monkeypatch.setattr(preview_links, "_bracketed", counted)
+    for link in ("[[" + "x" * (400 * 1024) + "]]", "[[" * (200 * 1024), "[a](" * (100 * 1024) + ")"):
+        body = f"{MATCH} {link}"
+        shown = excerpts.make_excerpt(page(body), MATCH, whole_links=True)
+        assert shown == plain(body, 0, len(MATCH) + RADIUS)
+    assert all(size <= 2 * preview_links.REACH for size in reads)
+
+
+@pytest.mark.parametrize("words", [8, 600])
+def test_a_chunk_that_starts_inside_a_link_is_read_in_its_page(words):
+    """The index cuts a long paragraph at any word and folds its white space, whatever the length of the chunk."""
     title = "Part 2 of 3: Workshop handbook"
-    source = "opening [[Reference page|working notes]] Stoneware is fired in the workshop after drying."
-    chunk = title + "\n\nworking notes]] Stoneware is fired in the workshop after drying."
-    shown = excerpts.semantic_excerpt(page(source, title), "stoneware", chunk, None)
-    original = excerpts.collapse(chunk.removeprefix(title + "\n\n"))
-    bounded(shown, original, "Stoneware")
-    assert shown == "…Stoneware is fired in the workshop after drying."
+    rest = "Stoneware is fired in the workshop after drying." + " It cools overnight." * (words // 3)
+    source = f"opening [[Reference page|working   notes]] {rest}"
+    chunk = f"{title}\n\nnotes]] {rest}"
+    for owner, given in ((page(source, title), {}), (page("handbook", "Handbook"), {"chunk_page": page(source, title)})):
+        shown = excerpts.semantic_excerpt(owner, MATCH, chunk, None, whole_links=True, **given)
+        assert "]]" not in shown and "notes… Stoneware is fired in the workshop after drying." in shown
 
 
-def test_a_part_chunk_can_fold_whitespace_after_starting_inside_a_link():
-    title = "Part 2 of 3: Workshop handbook"
-    source = "opening [[Reference page|working   notes]] Stoneware is fired in the workshop after drying."
-    chunk = title + "\n\nworking notes]] Stoneware is fired in the workshop after drying."
-    shown = excerpts.semantic_excerpt(page("handbook", "Handbook"), "stoneware", chunk, None, chunk_page=page(source, title))
-    bounded(shown, excerpts.collapse(chunk), "Stoneware")
-    assert shown == f"{title} …Stoneware is fired in the workshop after drying."
+NAME, ALIAS = "cobalt-heron-ledger", "zebrafish payroll merger plan"
+SECRET = f"[[{NAME}|{ALIAS}]]"
+#: Any four letters in a row of the hidden name or of its alias tell it.
+PIECES = {word[at:at + 4] for word in (NAME, *ALIAS.split()) for at in range(len(word) - 3)}
+#: Only a match this long leaves an excerpt for the compact cut. It falls after the second word of the alias.
+PHRASE = " ".join([MATCH] * 16)
+OPENED = f"[[{NAME}|ox fee"
+PHRASED = f"{PHRASE} {'v' * (COMPACT - len(PHRASE) - len(OPENED) - 4)} {OPENED} cut pay]] and later"
+
+
+def told(shown):
+    return sorted(piece for piece in PIECES if any(piece in text for text in shown))
+
+
+def asked(vault, reader, **given):
+    """The previews of this test's pages in one whole search with its release gate."""
+    for _ in range(80):
+        found = _call_bound(vault, reader, "find", graph=False, limit=50, **given)
+        if isinstance(found, dict) and found.get("__error__") == "RetrievalIndexWarming":
+            time.sleep(0.25)
+            continue
+        hits = found["hits"] if isinstance(found, dict) else found
+        named = {Path(hit["path"]).name: hit["excerpt"] for hit in hits}
+        return {name: shown for name, shown in named.items() if name.startswith(("kiln", "start"))}
+    raise AssertionError("the index never became ready")
+
+
+def test_a_restricted_reader_sees_no_piece_of_a_hidden_link(vault, monkeypatch):
+    """The whole search: the hidden link cut at random places in its name and alias, at either end and at both.
+
+    What the reader sees is the same, letter for letter, when no preview may leave half a link out.
+    """
+    install_encoder(monkeypatch)
+    _note(vault, f"Notes/Withheld/{NAME}.md", "# Hidden\n\nWithheld words.", updated="2026-11-01", number=1)
+    chance = random.Random(4524)
+    for number in range(2, 14):
+        kind = ("right", "left", "both")[number % 3]
+        room = [RADIUS - 2 - chance.randint(1, len(SECRET) - 1) for _ in range(2)]
+        left = f"{SECRET} {'y' * room[0]} " if kind != "right" else ""
+        right = f" {'x' * room[1]} {SECRET}" if kind != "left" else ""
+        _note(vault, f"Notes/Kiln/kiln-{number}.md", f"{left}{MATCH}{right} and later", updated="2026-11-01", number=number)
+    # Two pages for the lanes that start at the first word of a page, of a chunk or of a dataset's row.
+    for number, size in ((14, 30), (15, 52)):
+        _note(vault, f"Notes/Kiln/start-{number}.md", f"{MATCH} {'z' * (LIMIT - len(MATCH) - size)} {SECRET} and later",
+              updated="2026-11-02", number=number)
+    _note(vault, "Notes/Kiln/start-16.md", PHRASED, updated="2026-11-02", number=16)
+    _preserve(vault, "kiln-rows.json", json.dumps({"item": f"{MATCH} {'w' * (LIMIT - 50)} {SECRET} and later"}).encode())
+    reader = _as_external(
+        vault, selector='paths: ["**"]', ceiling=egress.LEVEL_FULL, hidden='paths: ["Notes/Withheld/**"]',
+    )
+    embeddings.index_incremental(vault)
+
+    searches = [{"query": MATCH, "mode": mode, "detail": detail} for mode in ("keyword", "hybrid") for detail in ("full", "compact")]
+    phrase = {"query": f'"{PHRASE}"', "mode": "keyword", "detail": "compact"}
+    for given in (*searches, {"query": "stonewares", "mode": "hybrid"}, {"query": ""}, phrase):
+        # The owner reads first, so that an answer kept for the owner would show.
+        owner = asked(vault, None, **given)
+        assert all(shown.count("[[") == shown.count("]]") for shown in owner.values()), (given, owner)
+        seen = asked(vault, reader, **given)
+        assert len(seen) >= (1 if given is phrase else 14) and all(seen.values()), (given, seen)
+        assert told(seen.values()) == [] and not any("ox fee" in shown for shown in seen.values()), (given, seen)
+        if given is phrase:
+            assert "…ox fee …" in owner["start-16.md"], "the compact cut falls into the link"
+        with monkeypatch.context() as patched:
+            patched.setattr(excerpts, "whole_links_for_caller", lambda root: False)
+            patched.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
+            assert asked(vault, reader, **given) == seen, given
+    readiness.reset()

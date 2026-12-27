@@ -1105,7 +1105,7 @@ impl Run<'_> {
         let shown = |chunk: Option<&str>, own: bool| -> Result<Shown, Reason> {
             if let Some(text) = &transcript {
                 if let Some(passage) = search.passages.quote(text, &page.title, chunk, &query.text)? {
-                    let excerpt = excerpt::collapsed(&passage.text, query);
+                    let excerpt = excerpt::collapsed(&passage.text, query).map_err(|_| Reason::PageUnported)?;
                     return Ok(Shown { excerpt, said: passage.time, passage: Some(passage), quoted: true });
                 }
             }
@@ -1115,11 +1115,11 @@ impl Run<'_> {
                     literal.clone().filter(|literal| !literal.is_empty()).map_or_else(by_stem, Ok)?
                 }
                 (_, Some(chunk)) => {
-                    let (source, source_title) = lent.as_ref().filter(|_| !own).map_or(
-                        (stored.body.as_str(), page.title.as_str()),
-                        |lent| (lent.stored.body.as_str(), lent.page.title.as_str()),
-                    );
-                    semantic::excerpt(chunk, &page.title, matched.as_deref(), source, source_title, query)
+                    let holder = match lent.as_ref().filter(|_| !own) {
+                        Some(lent) => excerpt::Holder { title: &lent.page.title, body: &lent.stored.text.body },
+                        None => excerpt::Holder { title: &page.title, body: &stored.text.body },
+                    };
+                    semantic::excerpt(chunk, &page.title, matched.as_deref(), &holder, query)?
                 }
                 _ => matched.clone().unwrap_or_default(),
             };
@@ -1469,7 +1469,7 @@ impl Run<'_> {
         if self.query.full {
             return Ok(Some(excerpt.to_owned()));
         }
-        let shown = excerpt::compact(excerpt, self.query);
+        let shown = excerpt::compact(excerpt, self.query).map_err(|_| Reason::PageUnported)?;
         let shown = if self.reader.state.surface.links_by_title { links.render(&shown)? } else { shown };
         Ok(Some(shown).filter(|shown| !shown.is_empty()))
     }
@@ -1493,7 +1493,11 @@ impl Run<'_> {
             ("updated".to_owned(), J::str(&page.updated)),
         ];
         // It quotes a value of the dataset, so a link in it stays as it is written there.
-        let excerpt = if self.query.full { found.excerpt.clone() } else { excerpt::compact(&found.excerpt, self.query) };
+        let excerpt = if self.query.full {
+            found.excerpt.clone()
+        } else {
+            excerpt::compact(&found.excerpt, self.query).map_err(|_| Reason::PageUnported)?
+        };
         hit.push(("excerpt".to_owned(), J::Str(excerpt)));
         hit.push(("passage".to_owned(), J::obj([("text", J::Str(passage.join("\n\n")))])));
         if let Some(status) = facts.status.as_deref().filter(|status| *status != "active") {
