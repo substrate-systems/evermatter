@@ -19935,7 +19935,8 @@ def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any],
             replace_module.require_successor_page(vault_root, _newer_page(vault_root, by))
         return None
     except replace_module.ReplaceError as error:
-        refusal = ValueError(_leaf_error_message(error))
+        after = " If the save that writes this note still waits, send this call again after that save." if error.code == "NOT_FOUND" else ""
+        refusal = ValueError(_leaf_error_message(error) + after)
     except request_budget_module.ReadBudgetExhausted:
         refusal = page_names_module.PageLookupDeadline()
     except Exception as error:  # noqa: BLE001 - the commit's own refusal

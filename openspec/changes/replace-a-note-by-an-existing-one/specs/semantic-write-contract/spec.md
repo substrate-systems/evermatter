@@ -105,7 +105,7 @@ Beside `by`, `supersede_note` SHALL take only `note`, `why`, `preview` and `deta
 
 ### Requirement: The newer note is the one that `by` named when the call arrived
 
-Before any wait, the service SHALL look `by` up with the caller's access and carry the note's memory reference in place of a path or a short id. A note without an id that is its own alone SHALL be carried by its path. A path that names no note on arrival SHALL NOT link a note that takes it later. A refusal after a wait SHALL NOT name the note by its bare reference alone.
+Before any wait, the service SHALL look `by` up with the caller's access and carry the note's memory reference in place of a path or a short id. A note without an id that is its own alone SHALL be carried by its path. A path that names no note on arrival SHALL NOT link a note with an id of its own that takes it later. `by` is the one page parameter that takes no title, against the general rule in `command-surface`. A refusal after a wait SHALL NOT name the note by its bare reference alone.
 
 #### Scenario: Another note takes the path while the call waits
 - **WHEN** the note in `by` moves during the wait, in the call or in the queue, and another note takes its former path

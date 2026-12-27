@@ -722,6 +722,7 @@ def test_a_note_whose_own_save_still_waits_is_refused_before_the_call_is_queued(
         refusal = _refused_before_queueing(notes, "replace_memory", {**BY_PATH, "by": note["title"]}, first=first)
 
     assert "NOT_FOUND" in str(refusal) and "Queued save 7" in str(refusal)
+    assert "send this call again after that save" in str(refusal)
 
 
 @pytest.mark.parametrize("state", ["idle", "queue", "answer budget"])
