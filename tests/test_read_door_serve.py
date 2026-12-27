@@ -51,7 +51,14 @@ from evermatter import (
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
 from evermatter.collection_store import runtime as collection_runtime
-from evermatter.governance import artifact_census, egress, principal, raw_protection, receipts
+from evermatter.governance import (
+    artifact_census,
+    egress,
+    lifecycle,
+    principal,
+    raw_protection,
+    receipts,
+)
 from evermatter.governance import store as governance_store
 from evermatter.read_door_process import DOOR
 from evermatter.read_door_shadow import Read, Shadow
@@ -644,6 +651,72 @@ def _exclude_unrelated_folder(vault):
     access.access_config_path(vault).write_text("excluded: [Notes/Unrelated]\n", encoding="utf-8")
 
 
+def _shorten_unrelated_folder_for_owner(vault):
+    _deny_unrelated_folder_to_owner(vault)
+    rule = vault / "Knowledge Base/_Governance/rules/unrelated-owner.yaml"
+    rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 0", f"ceiling: {egress.RELEASE_FLOOR}"), encoding="utf-8")
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["files", "store"])
+@pytest.mark.parametrize(("rule", "closes"), [
+    (None, False), (_exclude_unrelated_folder, True), (_deny_unrelated_folder_to_owner, True),
+    (_shorten_unrelated_folder_for_owner, False),
+], ids=["no rule", "access file", "policy", "lower policy"])
+@pytest.mark.usefixtures("ask")
+def test_pages_that_are_decided_together_leave_as_each_does_alone(vault, monkeypatch, rule, closes, stored):
+    """Catches a page that leaves because many are decided at once, and one that is held back for the same reason."""
+    folder = "Knowledge Base/Notes/Insights"
+    (vault / folder / "deleted.md").write_text(TEXT, encoding="utf-8")
+    pages = [path.relative_to(vault).as_posix() for path in (vault / "Knowledge Base/Notes").rglob("*.md")]
+    if stored:
+        for name in LEASE_ENV:
+            monkeypatch.delenv(name, raising=False)
+        _enter_store_mode(vault)
+    if rule:
+        rule(vault)
+    monkeypatch.setattr(lifecycle, "tombstone_snapshot", lambda _root: lifecycle.TombstoneSnapshot(
+        frozenset({f"{folder}/deleted.md"}), "one page"))
+    read_door_serve._forget(vault)
+    paths = [*pages, f"{folder}/missing.md"]
+    with principal.request_scope(principal.owner_principal(surface="mcp")), read_door_serve._page_view(vault):
+        who = principal.effective_principal()
+        levels = [egress.release_level_for(vault, path, principal=who, record=False) for path in paths]
+        alone = [path for path, level in zip(paths, levels, strict=True) if level is None or level < egress.RELEASE_FLOOR]
+        attempt = read_door.Attempt(started=time.monotonic() + 60)
+        together = read_door_serve._withheld(attempt, vault, paths, whole=False)
+    assert together == alone
+    assert f"{folder}/deleted.md" in alone and OTHER not in alone and (PAGE in alone) is closes
+
+
+@pytest.mark.parametrize("ends", ["never", "release", "replaced"])
+def test_a_page_that_many_pages_link_is_decided_in_parts_while_there_is_time(ask, vault, monkeypatch, ends):
+    """Catches a door that decides the linking pages one by one, and one that still decides them for a caller whom the
+    worker answers by then."""
+    linking = [f"Knowledge Base/Notes/Insights/linking-{number}.md" for number in range(120)]
+    for path in linking:
+        (vault / path).write_text(TEXT, encoding="utf-8")
+    replaces_a_source(vault)
+    asked, spent = {"release": [], "replaced": []}, []
+
+    def noted(step, work, what):
+        def step_of_the_door(*args, **how):
+            asked[step].append(what(args))
+            spent.extend([step] * (step == ends))
+            return work(*args, **how)
+        return step_of_the_door
+
+    monkeypatch.setattr(egress, "release_among", noted("release", egress.release_among, lambda args: len(args[1])))
+    monkeypatch.setattr(source_corrections.Silence, "covers",
+                        noted("replaced", source_corrections.Silence.covers, lambda args: args[1]))
+    monkeypatch.setattr(read_door.Attempt, "remaining_ms", lambda _attempt: 0 if spent else 60_000)
+    way = ask("read_memory", {"path": OTHER}, lambda command: command.leaf(vault, path=OTHER),
+              [{"path": path} for path in (OTHER, *linking)],
+              meanwhile=lambda: [steps.clear() for steps in (*asked.values(), spent)])[0]
+    found = way, asked["release"][:3], asked["replaced"][:len(linking)]
+    assert found == {"never": ("served", [50, 50, 21], linking), "release": ("budget", [50], []),
+                     "replaced": ("budget", [50, 50, 21], linking[:1])}[ends]
+
+
 def _receipts_written(vault):
     logs = sorted((vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl"))
     return [json.loads(line)["event_type"] for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
@@ -841,6 +914,22 @@ def test_a_query_waits_for_the_saves_of_its_login_and_python_answers_when_they_t
     assert ask("record_memory", QUERY, reply, spare=0)[0] == "saves_pending" and ask.frames == []
     runtime_state.vault_file(runtime_state.SAVES_FILE, vault).unlink()
     assert ask("record_memory", QUERY, reply)[0] == "saves_unknown"
+
+
+@pytest.mark.parametrize(("arguments", "way"), [
+    ({"action": "inspect"}, "full_list"), ({"action": "inspect", "collection": CID}, "args_unported"),
+    ({"action": "query", "query": {"version": 1, "sql": "SELECT 1"}}, "args_unported_query"),
+    ({"action": "query", "query": {"version": 1, "describe": {}}}, "args_unported_query"),
+    ({**QUERY, "limit": 0, "expand_children": False}, "it took a place"),
+])
+def test_a_query_that_the_engine_never_answers_does_not_wait(ask, monkeypatch, arguments, way):
+    """Catches a caller who waits for a save, a place and the engine, only to be sent to the worker."""
+    def slot(*_args, **_how):
+        raise read_door_serve.Pass("it took a place")
+
+    monkeypatch.setattr(read_door_serve, "_slot", slot)
+    # The server hands over each published default too.
+    assert ask("record_memory", {**read_door_serve._defaults("record_memory"), **arguments}, {})[0] == way
 
 
 def test_a_read_during_which_the_lease_coordinator_fails_is_counted_under_its_name(ask):
