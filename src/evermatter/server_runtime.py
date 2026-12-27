@@ -210,6 +210,8 @@ def initialize_runtime(
     if cloud_cell.cloud_mode_enabled():
         from . import cell_store
 
+        # `require_servable` below refuses a lost store; only the record knows of an unfinished creation.
+        cell_store.require_finished_creation(vault_root)
         cell_store.embed_for_serving(vault_root)
     availability.require_servable(vault_root)
     from . import runtime_readiness

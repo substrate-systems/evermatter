@@ -479,7 +479,10 @@ def _settle_heap() -> None:
     pause that can take a whole interactive budget. Frozen objects are still freed when their last
     reference goes; only a cycle among them waits for an unfreeze, as with the startup freeze in
     `server.run`.
+
+    The collection stops every thread, so it first gives way to a request in flight.
     """
+    foreground_priority.yield_to_foreground()
     gc.collect()
     gc.freeze()
 
@@ -487,7 +490,8 @@ def _settle_heap() -> None:
 def warm_store_reads(vault_root: Path) -> None:
     """Fill what a store-mode vault's first restricted read would fill: the ownership of every
     stored page, the scope set of every page with simple selector facts under the live policy, the
-    name groups of the recall resolver and the pending-write coverage. Reads only. It ends by
+    name groups of the recall resolver, the pending-write coverage, the stems of the function words
+    and the relation registry. Reads only. It ends by
     settling the heap, so the first read does not pay a full collection of what the pass left.
 
     Each is a process-wide memo keyed by its whole input, so a commit or a policy change drops what
@@ -496,7 +500,7 @@ def warm_store_reads(vault_root: Path) -> None:
     no request queues behind this step; a stop from `foreground_priority` ends it between them. A
     vault that reads files has nothing here.
     """
-    from . import epistemic_graph, find, freshness
+    from . import epistemic_graph, find, find_policy, freshness, relation_registry
     from .governance import page_admission
     from .governance import policy as policy_module
     from .vault_store import mode, read
@@ -525,6 +529,9 @@ def warm_store_reads(vault_root: Path) -> None:
         # lease manager and the coordination state, so the warm-up takes that one-time cost.
         freshness.recall_pending_coverage(root)
         foreground_priority.yield_to_foreground()
+        # Two fixed vocabularies that a first find with a query and a relation filter would build.
+        find_policy.prime()
+        relation_registry.load_registry(root)
         # The first read after this pass would otherwise pay the full collection that walks its memos.
         _settle_heap()
 
