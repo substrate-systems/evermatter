@@ -9,13 +9,15 @@ With a list in place, the same promise is one call.
 ## What Changes
 
 - **A new memory is created with one plan list**, `Planning/Inbox`. This holds for a memory that a person sets up and for a new Cloud memory.
-- **The shipped example of a plan list declares its two date fields and names the owner as the person to follow up with.** The new list is made from that example, so the two cannot differ.
-- **A memory that exists today gets nothing new.** There the first plan creates the list, as today. Setting up again over an existing memory adds no list either.
+- **In that list, a plan that names nobody is the owner's.** So the assistant can remind the person of an agreed plan without a date.
+- **The shipped example of a plan list declares its two date fields.** The new list is made from that example.
+- **A memory that exists today gets no list.** There the first plan creates one, as today. Setting up again over an existing memory adds none either.
 
 ## What stays the same
 
 - Which statement becomes a plan, and at which saving level, does not change.
-- The list is an ordinary one: a person can rename, revise or remove it, and it does not come back.
+- A list that is made later from the example does not say whose its plans are. The assistant asks the person once, as today.
+- The list is an ordinary one, and a person can rename or revise it. In a memory of plain files a person can also remove it, and it does not come back. A memory that keeps its collections in the store cannot delete a collection yet, whichever it is.
 
 ## Impact
 

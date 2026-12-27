@@ -656,7 +656,11 @@ def write_first_collection(vault_root: Path) -> Path:
     root = Path(vault_root)
     relative = managed_join(f"{record_governance.FIRST_PLANNING_FOLDER}/_collection.md")
     example = collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
-    text, _ = collections.assign_missing_id(example.replace("title: Intended work", "title: Inbox", 1))
+    # A plan that names nobody is the person's own here. A list made later from the example leaves that to its owner.
+    example = example.replace("title: Intended work", "title: Inbox", 1).replace(
+        "\n---\n\n", "\nfollow_up:\n  vault_owner_default: true\n---\n\n", 1,
+    )
+    text, _ = collections.assign_missing_id(example)
     manifest = collections.parse_manifest_bytes(root, relative, text.encode("utf-8"))
     path = root / relative
     (root / manifest.storage.source).mkdir(parents=True, exist_ok=True)

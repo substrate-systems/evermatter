@@ -24,11 +24,16 @@ Only where `init_vault` creates a memory, before any state exists. So one place 
 
 ### D4. The example declares the dates
 
-A dated item adds `window_start` and `window_end` to a list that lacks them. The example declares both, so the first dated item needs no revision of the list. It also sets `follow_up.vault_owner_default`, so that a plan without a named person is the owner's.
+A dated item adds `window_start` and `window_end` to a list that lacks them. The example declares both, so the first dated item needs no revision of the list.
+
+### D5. Only the first list says that its plans are the owner's
+
+`write_first_collection` sets `follow_up.vault_owner_default`. The list is empty then, and it has no field for another person, so the default decides nothing that a person has stated. The example leaves the key out: somebody may copy it for a plan that several people share, and there the assistant must ask.
 
 ## Risks
 
-- **An empty list that nobody uses.** It is one small file. The agenda and the recall show items, not empty lists.
-- **A second list.** A person who imports a memory with a list of its own has two. An add must then name its list, as today.
+- **An empty list that nobody uses.** It is one small file. The agenda does not show it. The recall map and a search name it before it holds an item, which also tells the assistant where a plan goes.
+- **A second list.** A person who creates another list has two. An add must then name its list, as today.
+- **A later move to the store.** A new memory of plain files now holds a collection. So a dry run of that move says `blocked` where no writer coordinator is configured, as it does today for each memory with a list.
 - **Code that expects a new memory without collections.** The tests that create a memory show it.
 - **A count in the most detailed search reply.** Once a store holds a list, that reply leaves out the owner's count of names it rejected. It does so today in each memory whose store holds a list, and no result changes.

@@ -1,7 +1,11 @@
 ## MODIFIED Requirements
 
 ### Requirement: Additive adoption and compatibility
-Planning SHALL come into a memory only through an explicit manifest, `create`, or the list that a new memory starts with. It SHALL NOT rewrite existing notes, task files, issue trackers, Records or arbitrary vault folders. A Planning manifest that does not satisfy the product schema SHALL remain inspectable as a collection and SHALL refuse Planning mutation with actionable diagnostics. Existing Records behavior, identities and response shapes SHALL remain unchanged.
+Planning SHALL come into a memory only through an explicit manifest, `create`, or the list that a new memory starts with. It SHALL NOT rewrite existing notes, task files, issue trackers, Records, or arbitrary vault folders. An existing `semantic_profile: planning` manifest that does not satisfy the first product schema SHALL remain inspectable as a collection and SHALL refuse Planning mutation with actionable diagnostics.
+
+#### Scenario: Records stay as they are
+- **WHEN** a memory with Records takes a Planning collection
+- **THEN** the behavior, manifests, `record_id`, `record_audit`, `exomem://record/...` references, tracker compatibility and response shapes of its Records remain unchanged
 
 #### Scenario: Existing planning note is not auto-adopted
 - **WHEN** the vault contains ordinary Markdown discussing goals or a roadmap without a Planning manifest
@@ -19,7 +23,7 @@ Planning SHALL come into a memory only through an explicit manifest, `create`, o
 
 ### Requirement: A new memory starts with a plan list
 
-Creating a new memory, local or in the Cloud, SHALL create one Planning collection at `Planning/Inbox` with an id of its own. It SHALL come from the shipped Planning example. Setting up an existing memory again SHALL create no Planning collection.
+Creating a new memory, local or in the Cloud, SHALL create one Planning collection at `Planning/Inbox` with an id of its own. It SHALL come from the shipped Planning example and SHALL count a plan that names nobody as the owner's. The example itself SHALL NOT say whose its plans are. Setting up an existing memory again SHALL create no Planning collection.
 
 #### Scenario: The first promise
 
@@ -33,10 +37,15 @@ Creating a new memory, local or in the Cloud, SHALL create one Planning collecti
 
 #### Scenario: A removed list
 
-- **WHEN** a person removes the list, and the memory is set up again with `--force`
+- **WHEN** a person removes the list from a memory of plain files, and that memory is set up again with `--force`
 - **THEN** the list does not come back
 
 #### Scenario: A Cloud cell starts again
 
 - **WHEN** the set-up of a Cloud cell runs again on its existing memory
 - **THEN** it creates no list
+
+#### Scenario: A list made later
+
+- **WHEN** an assistant creates another list from the shipped example
+- **THEN** its agreed plans without a date stay unassigned until the person says whose they are

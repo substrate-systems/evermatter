@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from evermatter import cell_init, init, layout, planning
+from evermatter import cell_init, init, layout, planning, structured_collections
 from evermatter.kbdir import managed_root
 
 
@@ -63,3 +63,15 @@ def test_a_removed_list_does_not_come_back(tmp_path: Path) -> None:
     shutil.rmtree(managed_root(root) / "Planning")
     init.init_vault(root, force=True)
     assert _lists(root) == []
+
+
+def test_only_the_first_list_says_that_its_plans_are_the_owners(tmp_path: Path) -> None:
+    root = tmp_path / "memory"
+    init.init_vault(root)
+    layout.bind(root)
+    path = managed_root(root) / "Planning/Inbox/_collection.md"
+    first = structured_collections.parse_manifest_bytes(root, path.relative_to(root).as_posix(), path.read_bytes())
+    example = structured_collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
+
+    assert first.follow_up is not None and first.follow_up.vault_owner_default
+    assert "follow_up" not in example

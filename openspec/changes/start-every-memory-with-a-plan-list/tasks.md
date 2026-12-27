@@ -1,7 +1,7 @@
 ## 1. Build
 
 - [x] 1.1 Create the list for a new local memory and for a new Cloud memory
-- [x] 1.2 Declare the date fields and the follow-up default in the shipped example
+- [x] 1.2 Declare the date fields in the shipped example, and the owner default in the first list only
 - [x] 1.3 Tests: both ways of creation, two ids, a removed list stays removed, a second run
 - [x] 1.4 The list moves to the store with a new memory that starts there
 
