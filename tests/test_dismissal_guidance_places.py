@@ -142,6 +142,11 @@ def _new_failures(vault: Path, who, count: int, title: str = LONG) -> None:
         _failed(vault, who, title.format(number), 60)
 
 
+def _roomy() -> tuple[dict[str, Any], dict[str, int]]:
+    """A released packet and the size at which its reply is whole beside the whole save notices."""
+    return fits._small(agenda=None, turn_slice=None), {"max_chars": 8000}  # noqa: SLF001
+
+
 def _four_kept_beside_older_failures(vault: Path, who) -> None:
     """Four refused saves inside their naming window and three failures past it, all of `who`."""
     for number in range(4):
@@ -195,7 +200,8 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
     _window_started(vault, refs[3], 9 * 86400)
 
     cut = _recall(server, vault, who, fits._packet())  # noqa: SLF001
-    whole = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    packet, size = _roomy()
+    whole = _recall(server, vault, who, packet, **size)
     saved = _saved(server, vault, who, monkeypatch)
 
     assert cut["task_context"]["candidates"] and "omitted" in cut and "omitted" not in whole
@@ -375,11 +381,11 @@ def test_old_failures_alone_are_a_count_beside_the_answer(
     server, vault: Path, managers, drainer, signed_logins, signed: bool,  # noqa: F811
 ) -> None:
     who = _login("login-a") if signed else local_owner_principal(surface="mcp")
-    packets = (fits._small(), _leads())  # noqa: SLF001
-    before = [_recall(server, vault, who, packet) for packet in packets]
+    calls = (_roomy(), (_leads(), {}))
+    before = [_recall(server, vault, who, packet, **size) for packet, size in calls]
     _old_failures(vault, who, 3)
 
-    whole, cut = replies = [_recall(server, vault, who, packet) for packet in packets]
+    whole, cut = replies = [_recall(server, vault, who, packet, **size) for packet, size in calls]
 
     assert "omitted" not in whole
     assert whole["save_notice"].startswith("3 saves failed; ") and whole["save_notice"].endswith(PAST)

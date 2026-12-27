@@ -369,6 +369,7 @@ def test_a_cut_recall_changes_nothing_that_a_later_reply_says(
             said.append(_call(server, vault, who, "recall_context", turn=fits.TURN, response_detail="full"))
         review = _call(server, vault, who, "inspect_memory", operation="review.queued_write")
         assert all(f"Older notes {number}" in str(review) for number in range(3)), review
+        assert [reply["unsettled_writes"]["state"] for reply in said] == ["ready"] * 3, said
         return [{key: reply.get(key) for key in ("save_notice", "unsettled_writes", "user_summary")} for reply in said]
 
     before = later()
@@ -377,5 +378,5 @@ def test_a_cut_recall_changes_nothing_that_a_later_reply_says(
     assert later() == before
     for reply in before:
         assert reply["save_notice"].startswith("3 saves failed; ")
-        assert reply["unsettled_writes"]["state"] == "ready" and reply["unsettled_writes"]["summary"]
+        assert reply["unsettled_writes"]["summary"]
     assert write_intake_settle.DISMISSAL_GATHER in before[0]["save_notice"]
