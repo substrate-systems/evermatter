@@ -915,7 +915,7 @@ def test_a_save_brings_what_is_due_with_it(vault_root, monkeypatch):  # noqa: F8
     def uncovered() -> Any:
         held = due_state_queue.published(vault_root)
         with read.snapshot(vault_root, join_request=False, holder="test") as view:
-            now = due_state_queue._read_points(view.connection)  # noqa: SLF001
+            now = due_state_queue.points_at(view.connection)
             changed = view.pages_changed_since(held[1].audit) if held else None
         return None if changed and not changed[1] and held[1].txn >= now.txn else (held and held[1], now, changed)
 

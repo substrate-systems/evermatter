@@ -567,14 +567,14 @@ def test_warm_all_reads_the_store_only_after_the_required_warm_is_done(
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
     monkeypatch.setattr("evermatter.semantic_contract.warm_corpus_context", lambda _root: None)
     required_done: list[bool] = []
-    monkeypatch.setattr(
-        warmup, "warm_store_reads", lambda _root: required_done.append(readiness.required_warm_finished())
-    )
+    done = lambda _root: required_done.append(readiness.required_warm_finished())  # noqa: E731
+    monkeypatch.setattr(warmup, "warm_store_reads", done)
+    monkeypatch.setattr("evermatter.save_route.read_ahead", done)
 
     durations = warmup.warm_all(tmp_path)
 
-    assert required_done == [True]
-    assert "store_reads" in durations
+    assert required_done == [True, True]
+    assert {"store_reads", "save_core_state"} <= set(durations)
     assert readiness.is_ready("retrieval_catalog") is True
 
 

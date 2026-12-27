@@ -21,7 +21,7 @@ import logging
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from functools import partial
@@ -67,13 +67,19 @@ from .vault import (
     PlannedWrite,
     VaultPathError,
     WikilinkResolver,
+    barred_folder_reason,
     batch_atomic_write,
+    case_link_keys,
+    case_spellings,
     content_hash,
+    dead_case_keys,
     find_inbound_wikilinks_many,
     folder_split_warnings,
+    folder_twin_on_disk,
     in_append_only_tree,
     in_curated_tree,
     kept_name_refusal,
+    link_page_key,
     parse_frontmatter,
     plan_log_entry,
     read_guarded_text,
@@ -726,11 +732,12 @@ def plan_inbound_rewrites(
     paired: tuple[str, str] | None = None,
     undo: bool = False,
     check: Callable[[], None] | None = None,
+    visible: Callable[[str], bool] | None = None,
     resolver_factory: Callable[[], WikilinkResolver] | None = None,
 ) -> list[InboundRewrite]:
     return list(iter_inbound_rewrites(
         vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
-        paired=paired, undo=undo, check=check, resolver_factory=resolver_factory,
+        paired=paired, undo=undo, check=check, visible=visible, resolver_factory=resolver_factory,
     ))
 
 
@@ -745,6 +752,7 @@ def iter_inbound_rewrites(
     paired: tuple[str, str] | None = None,
     undo: bool = False,
     check: Callable[[], None] | None = None,
+    visible: Callable[[str], bool] | None = None,
     resolver_factory: Callable[[], WikilinkResolver] | None = None,
     read_text: Callable[[Path, Path], tuple[str, PathGuard]] | None = None,
 ) -> Iterator[InboundRewrite]:
@@ -752,6 +760,7 @@ def iter_inbound_rewrites(
 
     The move and its preview both read their referrer outcomes from here. A
     page that cannot be read is skipped, and each guard binds the bytes read.
+    `visible` is the view that chose `inbound`: what a link names is decided in that view alone.
     `named_in` are pages that may cite the moved paths in prose, and `paired` is the
     moved file's binary when the page moves with one; the mention rewrite covers both.
 
@@ -778,7 +787,10 @@ def iter_inbound_rewrites(
             wikilink_keys(page, None)[0] == wikilink_keys(original, None)[0]
             for page, original in zip((old_rel, new_rel), paired, strict=True)
         )
-    matcher = pointer_write.page_matcher(vault_root, targets, resolver_factory=resolver_factory)
+    spellings = {path: case_link_keys(inbound, path) for path in targets}
+    matcher = pointer_write.page_matcher(
+        vault_root, targets, spellings=spellings, visible=visible, resolver_factory=resolver_factory,
+    )
     # Read on the first append-only page the undo changes, so pages it does not plan never
     # reach the records.
     restore: dict[str, str] | None = None
@@ -825,7 +837,7 @@ def iter_inbound_rewrites(
         for before, after in targets.items():
             if before in withheld:
                 continue
-            new_text, changed = _rewrite_wikilinks(new_text, before, after)
+            new_text, changed = _rewrite_wikilinks(new_text, before, after, spellings[before])
             if changed:
                 relinked.append(before)
             n_changed += changed
@@ -867,22 +879,22 @@ def iter_inbound_rewrites(
                         "restores it. Move the page explicitly instead.",
                     )
                 if record is not None:
-                    new_text, restored = pointer_write.reverted_text(record, text), True
-                repoint = pointer_write.plan(
-                    vault_root,
-                    rel,
-                    text,
-                    new_text,
-                    # The move changes links to the moved page wherever they sit, and a registry
-                    # pointer field whose value holds one changes as a field.
-                    pointer_write.Declared(fields=pointers, moves=targets),
-                    reason=(
-                        f"undo of the move of {new_rel} to {old_rel}"
-                        if restored
-                        else f"move of {old_rel} to {new_rel}"
-                    ),
-                    same_page=matcher,
-                )
+                    repoint = pointer_write.revert_write(
+                        record, restore[rel], text, path=rel, reason=f"undo of the move of {new_rel} to {old_rel}",
+                    )
+                    new_text, restored = repoint.after, True
+                else:
+                    repoint = pointer_write.plan(
+                        vault_root,
+                        rel,
+                        text,
+                        new_text,
+                        # The move changes links to the moved page wherever they sit, and a registry
+                        # pointer field whose value holds one changes as a field.
+                        pointer_write.Declared(fields=pointers, moves=targets),
+                        reason=f"move of {old_rel} to {new_rel}",
+                        same_page=matcher,
+                    )
             except pointer_write.PointerWriteError as error:
                 reason = error.reason
                 anonymous = next((path for path in relinked if path not in identified), None)
@@ -946,6 +958,7 @@ def move_file(
     preview: bool = False,
     preview_digest: str | None = None,
     record_repoints: bool = False,
+    folds_into: str | None = None,
     _preview_call: Mapping[str, object] = _MOVE_PREVIEW,
     _stage: Callable[[str], None] | None = None,
     _exact_content: bool = False,
@@ -965,6 +978,8 @@ def move_file(
     `record_repoints` marks the move undoable: its entry names its operation, which the
     owner-only map of the move's pointer-write records keys, so the undo restores each
     append-only referrer from its record.
+    `folds_into` is the folder that a merge of a folder split folds the file's folder into (`path_variants`): the
+    store then takes that spelling though it still holds other files under the old one (`case_check`).
 
     `preview` validates without writing and returns the result with one outcome per referrer
     and the `preview_digest` that a commit repointing append-only pages must pass.
@@ -988,7 +1003,7 @@ def move_file(
         if not (validate_only and store_targets.owns_any(vault_root, files=(old_path, new_path))):
             mutation_context.enter_context(boundary(vault_root, operation="move_file"))
         try:
-            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
+            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, folds_into=folds_into, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
         except originals.RetirementUnconfirmed as error:
             raise MoveFileError(code=error.code, reason=error.reason) from error
 
@@ -1308,6 +1323,7 @@ def _move_file_local(
     preview: bool = False,
     preview_digest: str | None = None,
     record_repoints: bool = False,
+    folds_into: str | None = None,
     _preview_call: Mapping[str, object] = _MOVE_PREVIEW,
     _stage: Callable[[str], None] | None = None,
     _exact_content: bool = False,
@@ -1645,8 +1661,18 @@ def _move_file_local(
         # page or binary of another spelling, so a validation reads the same keys. The move's own source
         # is vacated by then, so a case-only rename of a path to itself passes.
         for destination, vacated in ((new_rel, old_rel), *(() if paired_binary is None else (paired_binary[::-1],))):
-            if (collision := store_read.case_refusal(vault_root, destination, vacated)) is not None:
+            if (collision := store_read.case_refusal(vault_root, destination, vacated, folds_into)) is not None:
                 raise MoveFileError(code=collision.code, reason=collision.message)
+            if (
+                not store_ownership.is_markdown(destination)
+                and not addressed_binary
+                and (twin := folder_twin_on_disk(vault_root, destination)) is not None
+            ):
+                # The commit would record the new path while the bytes could never follow.
+                raise MoveFileError(
+                    "PATH_VARIANT_EXISTS",
+                    barred_folder_reason(vault_root, "/".join(destination.split("/")[: twin.count("/") + 1]), twin),
+                )
     else:
         for start, end in page_moves:
             _refuse_taken_destination(vault_root, end, start)
@@ -1823,6 +1849,7 @@ def _move_file_local(
     moved_prelineage: str | None = None
     moved_text: str | None = None
     source_changes = 0
+    spellings = case_link_keys(inbound, old_rel)
     if markdown_move:
         try:
             source, source_guard = read_guarded_text(vault_root, old_abs)
@@ -1847,16 +1874,20 @@ def _move_file_local(
             )
         moved_prelineage = source
         if update_wikilinks and not orphan:
-            moved_prelineage, source_changes = _rewrite_wikilinks(
-                source, old_rel, new_rel
+            own = case_spellings(
+                vault_root, [old_rel, *(paired_binary[:1] if paired_binary else ())], [source], visible=referrer_visible,
             )
+            spellings |= own.get(old_rel, frozenset())
+            moved_prelineage, source_changes = _rewrite_wikilinks(source, old_rel, new_rel, spellings)
             if paired_binary and store_ownership.is_markdown(paired_binary[0]):
                 # The moved companion is absent from the external referrer writes.
-                _, paired_changes = _rewrite_wikilinks(moved_prelineage, *paired_binary)
+                paired_spellings = own.get(paired_binary[0], frozenset())
+                _, paired_changes = _rewrite_wikilinks(moved_prelineage, *paired_binary, paired_spellings)
                 source_changes += paired_changes
                 if paired_changes:
                     declared_transform = _compose_transforms(
-                        lambda text: _rewrite_wikilinks(text, *paired_binary)[0], declared_transform
+                        lambda text: _rewrite_wikilinks(text, *paired_binary, paired_spellings)[0],
+                        declared_transform,
                     )
             if source_changes and src_append:
                 raise MoveFileError(
@@ -1888,17 +1919,22 @@ def _move_file_local(
     if update_wikilinks:
         plans = plan_inbound_rewrites(
             vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
-            paired=paired_binary, undo=undo_lineage,
+            paired=paired_binary, undo=undo_lineage, visible=referrer_visible,
         ) if inbound or named_in else []
         if _referrer_proof is not None:
             recheck_referrers = _referrer_proof.verify(
                 inbound, named_in, plans, _referrer_proof.visible, writable_page,
                 mention_lookup is not None and mention_lookup.complete,
             )
+        # The lineage keeps the exact old path alone, so a kept link in another letter case names nothing.
+        dead = frozenset().union(*(
+            dead_case_keys(vault_root, target, case_link_keys(inbound, target)) for target in targets
+        ))
+        dead_links = {hit.path for hit in inbound if link_page_key(hit.raw_target) in dead}
         for item in plans:
             rel = item.path
             shown = visible is None or visible(rel)
-            unchanged = KEPT if keeps_lineage else KEPT_DANGLING
+            unchanged = KEPT if keeps_lineage and rel not in dead_links else KEPT_DANGLING
             if item.left_mentions and shown:
                 kept_mentions += 1
             if not (item.changes or item.mentions):
@@ -2147,6 +2183,7 @@ def _move_file_local(
                             destination_guard=destination_guard,
                             rewrites=writes,
                             content_transform=content_transform,
+                            spellings=spellings,
                         )
                 except activation_manifest.ActivationManifestError as error:
                     # The census reads every Markdown page as UTF-8 text and refuses the vault's writes when
@@ -2515,6 +2552,7 @@ def _move_file_local(
                         **{moved_to: Expect(absent=True) for moved_to in companion_moves.values()},
                         **relocation.expect(),
                     },
+                    folds_into=folds_into,
                 )
                 # The moved page is the move's one piece of work; its link rewrites earn nothing.
                 with working_set_heat.primary_paths((new_rel,)):
@@ -2612,6 +2650,7 @@ def _move_file_local(
                 writes=[*writes, *log_plan.writes],
                 originals_context=originals_context,
                 validate_prepared_bindings=_validate_prepared_bindings,
+                folds_into=folds_into,
             )
             warnings.extend(left)
             store_targets.publish_catalog(
@@ -3120,6 +3159,7 @@ def _move_binary_in_store(
     writes: list[PlannedWrite],
     originals_context: ExitStack,
     validate_prepared_bindings: Callable[[], None] | None,
+    folds_into: str | None,
 ) -> list[str]:
     """Move a binary that pairs with no page: commit its record's move and the rewrites of the
     pages that link to it in one store transaction, then rename it, as file mode renames it and
@@ -3140,7 +3180,7 @@ def _move_binary_in_store(
                 writer,
                 relocation,
                 list(writes),
-                store_batch.Lifecycle(expect=relocation.expect()),
+                store_batch.Lifecycle(expect=relocation.expect(), folds_into=folds_into),
                 sources={old_rel},
                 destinations={new_rel},
                 validate_prepared_bindings=validate_prepared_bindings,
@@ -3227,8 +3267,10 @@ def restricted_mover_terminal(
     return terminal
 
 
-def _rewrite_wikilinks(text: str, old_rel: str, new_rel: str) -> tuple[str, int]:
-    return semantic_writes.rewrite_wikilinks_for_move(text, old_rel, new_rel)
+def _rewrite_wikilinks(
+    text: str, old_rel: str, new_rel: str, spellings: Collection[str] = (),
+) -> tuple[str, int]:
+    return semantic_writes.rewrite_wikilinks_for_move(text, old_rel, new_rel, spellings)
 
 
 _ = walk_vault_md  # imported for parity with other Tier 2 modules
