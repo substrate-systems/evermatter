@@ -88,7 +88,8 @@ SECTION_BYTE_CEILINGS = {
     # Raised from 2,450 to 3,100 for the open items (judge-core-commands-on-the-installed-service):
     # the oldest one in words with its date and how it closes, a count and four more names, at every
     # command slow.
-    "diagnostics_reading": 3_100,
+    # Raised from 3,100 to 3,110: the slow tools stand there under their public names, which are 4 bytes longer.
+    "diagnostics_reading": 3_110,
 }
 
 #: `cloud` is the reduced surface an Evermatter Cloud cell serves: the product surface
