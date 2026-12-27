@@ -16,6 +16,9 @@ use rusqlite::Connection;
 use crate::protocol::Reason;
 use crate::store::Control;
 
+#[cfg(test)]
+mod small_index;
+
 /// How far a half-precision score can lie from the exact one: 11 significant bits over two unit vectors, plus the
 /// rounding of the sums.
 pub const ROUNDING: f32 = 5.0e-4;
