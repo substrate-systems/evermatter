@@ -230,16 +230,19 @@ def _both_unread(vault: Path, who, monkeypatch) -> None:
     _notice_unread(vault, who, monkeypatch)
 
 
-#: How the notice begins beside three old failures and alone; None for a reply without a notice.
+#: How the notice begins and what the block's state is, beside three old failures and then alone. None stands for a reply
+#: without the field.
+_UNREAD_LINE = write_intake_notice.UNKNOWN_LINE
 STATES = {
-    "a failure inside its window": (_fresh, "4 saves failed; ", "1 save failed; "),
-    "an unconfirmed save past the window": (_unconfirmed, "3 saves failed, 1 save not confirmed; ", "1 save not confirmed; "),
-    "a landed save whose follow-up failed": (_landed, "4 saves failed; ", "1 save failed; "),
-    "a queued save that waits": (_waiting, "3 saves failed; ", None),
-    "a full kept cap": (_full, "3 saves failed; ", write_intake_notice.FULL_LINE),
-    "the block unread": (_block_unread, "3 saves failed; ", None),
-    "the notice unread": (_notice_unread, write_intake_notice.UNKNOWN_LINE, write_intake_notice.UNKNOWN_LINE),
-    "both unread": (_both_unread, write_intake_notice.UNKNOWN_LINE, write_intake_notice.UNKNOWN_LINE),
+    "a failure inside its window": (_fresh, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
+    "an unconfirmed save past the window": (
+        _unconfirmed, ("3 saves failed, 1 save not confirmed; ", "ready"), ("1 save not confirmed; ", "ready")),
+    "a landed save whose follow-up failed": (_landed, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
+    "a queued save that waits": (_waiting, ("3 saves failed; ", "ready"), (None, "ready")),
+    "a full kept cap": (_full, ("3 saves failed; ", "ready"), (write_intake_notice.FULL_LINE, None)),
+    "the block unread": (_block_unread, ("3 saves failed; ", "unknown"), (None, "unknown")),
+    "the notice unread": (_notice_unread, (_UNREAD_LINE, "ready"), (_UNREAD_LINE, None)),
+    "both unread": (_both_unread, (_UNREAD_LINE, "unknown"), (_UNREAD_LINE, "unknown")),
 }
 
 
@@ -276,11 +279,12 @@ def test_another_state_of_saves_keeps_both_notices(
 
     reply = _in_one_of_the_whole_forms(server, vault, who, monkeypatch)
 
-    begins = with_old if beside else alone
-    assert "save_notice" not in reply if begins is None else reply["save_notice"].startswith(begins)
-    assert reply.get("unsettled_writes", {}).get("state") == {
-        "the block unread": "unknown", "both unread": "unknown"}.get(state, "ready" if beside or state not in (
-            "a full kept cap", "the notice unread") else None)
+    begins, block = with_old if beside else alone
+    if begins is None:
+        assert "save_notice" not in reply
+    else:
+        assert reply["save_notice"].startswith(begins)
+    assert reply.get("unsettled_writes", {}).get("state") == block
 
 
 @pytest.mark.parametrize("beside", (True, False), ids=("beside old failures", "alone"))
