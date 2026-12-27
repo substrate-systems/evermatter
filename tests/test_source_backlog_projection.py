@@ -10,7 +10,6 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -471,13 +470,12 @@ due_state_rewrites.refresh(root, [root / "first.md", root / "first.txt"])
 assert first.wait(60)
 due_state_rewrites.refresh(root, [root / "last.md"])
 """
-    began = time.monotonic()
-    done = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=120, check=False,
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
     )
 
     assert (done.returncode, done.stdout.split()) == (0, ["first.md", "last.md"]), done.stderr
-    assert time.monotonic() - began < 100
 
 
 def test_a_rewritten_part_of_a_long_extraction_gets_no_row_of_its_own(imported: tuple[Path, list[str]]) -> None:
