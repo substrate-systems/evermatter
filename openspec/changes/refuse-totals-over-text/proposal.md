@@ -31,9 +31,9 @@ The `aggregate` option of `query_dataset`, `record_memory` and `plan_memory` als
 
 ## Impact
 
-A statement that totalled text without an error now returns `QUERY_SQL_INVALID`. The caller converts the text in the statement or leaves those rows out. This holds wherever SQLite computes that total, also when nothing reads it.
-A saved view with such a total refuses each statement for which SQLite computes that total, until the view is repaired. The refusal says that the total stands in the statement or its saved views, and shows nothing of a view.
-A statement that names a total runs twice, and the look costs several times the statement itself, most for numbers that are stored as text. A statement that needs more than two thirds of its time limit can now be refused for its cost. A statement that names no total runs once.
+A statement that totalled text without an error now returns `QUERY_SQL_INVALID`, or carries the note when the look could not cover it. The caller converts the text in the statement or leaves those rows out. This holds wherever SQLite computes that total, also when nothing reads it.
+A saved view with such a total refuses each statement for which SQLite computes that total, until the view is repaired. The refusal says where the total can stand, in the statement or behind it in a saved view, and shows nothing of a view.
+A statement that names a total runs twice, and the look costs several times the statement itself, most for numbers that are stored as text. A statement that needs more than two thirds of its time limit can now be refused for its cost. A balance that takes a `total` over no row away carries the note, because Python gives NULL there. A statement that names no total runs once.
 An average in SQL refuses a blank text, and the `aggregate` option leaves it out, as before.
 The Python engine and the Rust read engine give the same numbers and the same note for the `aggregate` option.
 The change stores nothing and adds no setting.

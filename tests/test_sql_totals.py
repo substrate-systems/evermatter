@@ -45,13 +45,16 @@ def plain(path, statement: str):
             return None if "interrupted" in str(error) else str(error)
 
 
+def job_of(path, statement: str, views=(), mode="execute") -> dict:
+    return {"path": str(path), "statement": statement, "mode": mode, "tables": {"t": COLUMNS},
+            "catalogue": {"t": COLUMNS}, "names": ["t", *(name for name, _ in views)], "unread": [], "shape": None,
+            "beside": 0, "views": list(views), "row_cap": 5000, "reserve": 0, "result_bytes": 1 << 22,
+            "temp_bytes": 1 << 24}
+
+
 def reply(path, statement: str, views=(), mode="execute", cpu_ms=20_000):
     """What the worker replies to one statement."""
-    job = {"path": str(path), "statement": statement, "mode": mode, "tables": {"t": COLUMNS},
-           "catalogue": {"t": COLUMNS}, "names": ["t", *(name for name, _ in views)], "unread": [], "shape": None,
-           "beside": 0, "views": list(views), "row_cap": 5000, "reserve": 0, "result_bytes": 1 << 22,
-           "temp_bytes": 1 << 24}
-    return sql_worker._Worker().execute(job=job, cpu_ms=cpu_ms, wall_ms=20_000)
+    return sql_worker._Worker().execute(job=job_of(path, statement, views, mode), cpu_ms=cpu_ms, wall_ms=20_000)
 
 
 def run(path, statement: str, views=(), mode="execute"):
@@ -329,7 +332,7 @@ def test_a_refusal_names_the_kind_of_total_that_failed_and_its_repair(table, sta
     assert (refusal["code"], refusal["expected"]) == (
         "QUERY_SQL_INVALID",
         f"{named}() in this statement reads text that is not a number, such as a time or an amount with its unit")
-    assert refusal["repair"].startswith("Read the distinct values of the column first.") and "CAST" in refusal["repair"]
+    assert refusal["repair"].startswith("Read the distinct values of the column first") and "CAST" in refusal["repair"]
 
 
 def test_a_total_inside_a_view_is_looked_at_and_nothing_of_the_view_shows(table):
@@ -337,7 +340,7 @@ def test_a_total_inside_a_view_is_looked_at_and_nothing_of_the_view_shows(table)
     views = [("used", "SELECT g, sum(x) FROM t GROUP BY g"), ("top", 'SELECT "sum(x)" AS best, g FROM used')]
     for statement in ("SELECT * FROM used", "SELECT best FROM top"):
         refusal = run(table([1, "45 min", 2]), statement, views)
-        assert refusal["expected"].startswith("sum() in a saved view that this statement reads reads text")
+        assert refusal["expected"].startswith("sum() in a saved view behind this statement reads text")
         assert refusal["repair"].startswith("Repair that view. ")
         assert "used" not in str(refusal) and "sum(x)" not in str(refusal)
     path = table([1, "45", 2])
@@ -362,6 +365,20 @@ def test_a_look_that_read_other_rows_than_the_answer_says_so(table, statement):
         assert found["answer"]["rows"] == plain(path, statement)[1]
 
 
+@pytest.mark.parametrize("statement", [
+    "SELECT g, sum(x) FROM t GROUP BY g", "SELECT sum(x), total(x), avg(x) FROM t", "SELECT g, sum(x) || ' EUR' FROM t GROUP BY g",
+    "SELECT sum(x - (SELECT avg(x) FROM t)) FROM t",
+    "SELECT id, sum(x) OVER (ORDER BY id), avg(x) OVER (ORDER BY id ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) FROM t",
+])
+def test_amounts_that_balance_to_zero_need_no_note(table, statement):
+    """Defect: the look rounded in its own way, so a settled account came back as not checked."""
+    draw = random.Random(7)
+    for _ in range(20):
+        amounts = [round(draw.uniform(-500, 500), 2) for _ in range(18)] + [0, 0, 0, 0, 0, 0, 0, 12, "0.1"]
+        path = table([*amounts, *(-float(amount) for amount in amounts)])
+        assert run(path, statement) == plain(path, statement) and "note" not in reply(path, statement)["answer"]
+
+
 def test_a_total_over_no_row_needs_no_note(table):
     path = table([1, 2])
     for statement in ("SELECT total(x) FROM t WHERE id > 9", "SELECT sum(y), avg(y) FROM t",
@@ -376,6 +393,15 @@ def test_a_look_that_runs_out_of_time_leaves_the_answer_with_a_note(table, monke
     monkeypatch.setattr(sql_worker, "LOOK_SHARE", 0)
     found = reply(path, statement)
     assert found["answer"]["note"] == sql_totals.UNCHECKED and found["answer"]["rows"] == plain(path, statement)[1]
+
+
+def test_the_look_keeps_to_its_share_of_the_time(table):
+    """Defect: the clock was read so rarely that the look took more than twice its share."""
+    path = table(["12.50"] * 60_000)
+    clock = sql_worker._Clock(30, 60_000)
+    job = job_of(path, "SELECT sum(x), avg(x), total(x), sum(x), avg(x), total(x) FROM t")
+    assert sql_worker._Worker()._look(job, clock, [job["statement"]]) is None
+    assert clock.used_ms() < 75
 
 
 def test_a_statement_that_runs_out_of_time_itself_is_refused_for_its_cost(table):

@@ -4,8 +4,8 @@ SQLite reads a text in ``sum``, ``avg`` or ``total`` as the number it starts wit
 therefore runs a statement twice. In the first run the three totals are the Python functions of this module, which stop
 at a text that is not a number. The second run is the caller's statement on SQLite's own functions, and its rows are the
 answer, so this look can refuse a statement but never change an answer. Python cannot say what a total over no row is,
-and adds with another rounding, so a condition on a total can take the look past rows that the second run reads. The
-rows of both runs are therefore compared, and the reply says when they part.
+so a condition on a total can take the look past rows that the second run reads. The rows of both runs are therefore
+compared, and the reply says when they part.
 
 Stdlib only, as `sql_policy` is: the worker process imports it.
 """
@@ -27,6 +27,7 @@ _NAMED = re.compile(rf"\b(?:{'|'.join(TOTALS)})\b", re.IGNORECASE)
 _MAY_BE_EMPTY = re.compile(r"\b(?:filter|preceding|following|exclude)\b")
 _BOUND = r"(?:unbounded|[0-9.]+)"
 #: The frames that hold the current row, so they are never empty.
+# nosemgrep: ep-word-search -- SQLite's grammar fixes these words; no person's text is read with them.
 _NEVER_EMPTY = re.compile(
     rf"\bbetween\s+(?:{_BOUND}\s+preceding|current\s+row)\s+and\s+(?:current\s+row|{_BOUND}\s+following)\b"
     rf"|\b(?:rows|range|groups)\s+{_BOUND}\s+preceding\b")
@@ -43,7 +44,8 @@ def same_rows(looked: list[list], answered: list[list]) -> bool:
     """Whether both runs read the same rows, as far as their results tell."""
     return len(looked) == len(answered) and all(
         a == b or (a is None and b == 0)  # a total over no row
-        or (isinstance(a, float) and isinstance(b, float) and math.isclose(a, b, rel_tol=1e-9))
+        or (float in (type(a), type(b)) and {type(a), type(b)} <= {int, float}
+            and math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9))
         for one, other in zip(looked, answered, strict=True) for a, b in zip(one, other, strict=True))
 
 
@@ -81,7 +83,7 @@ class Look:
     def _total(look, name: str):  # noqa: N805 - `self` is the total inside
         class Total:
             def __init__(self) -> None:
-                self.sum, self.count = 0, 0
+                self.sum, self.lost, self.count = 0, 0.0, 0
 
             def step(self, value, sign: int = 1) -> None:
                 if value is None:
@@ -92,8 +94,19 @@ class Look:
                     except _Text:
                         look.found = look.found or (name, value)
                         raise
-                self.sum += value if sign > 0 else -value
+                self.add(value if sign > 0 else -value)
                 self.count += sign
+
+            def add(self, value) -> None:
+                """As SQLite adds: whole numbers exactly, and from the first other one on with what rounding lost."""
+                if type(self.sum) is int:
+                    if type(value) is int:
+                        self.sum += value
+                        return
+                    self.sum = float(self.sum)
+                before, self.sum = self.sum, self.sum + value
+                large, small = (before, value) if abs(before) > abs(value) else (value, before)
+                self.lost += (large - self.sum) + small
 
             def inverse(self, value) -> None:
                 self.step(value, -1)
@@ -101,7 +114,8 @@ class Look:
             def value(self):
                 if not self.count:
                     return 0.0 if name == "total" else None
-                return self.sum / self.count if name == "avg" else float(self.sum) if name == "total" else self.sum
+                exact = self.sum if type(self.sum) is int or math.isnan(self.lost) else self.sum + self.lost
+                return exact / self.count if name == "avg" else float(exact) if name == "total" else exact
 
             finalize = value
 

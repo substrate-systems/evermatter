@@ -46,6 +46,8 @@ _POLL_SECONDS = 0.05
 PROGRESS_PERIOD = 200_000
 #: What the look for text in a statement's totals may take of the time that is left, so that the statement still runs.
 LOOK_SHARE = 1 / 3
+#: The look calls Python for each value, so the same number of instructions takes it much longer.
+LOOK_PROGRESS_PERIOD = 5_000
 
 
 class WorkerUnavailable(Exception):
@@ -417,7 +419,7 @@ class _Worker:
 
         Text in a total refuses the statement. Any other refusal is left to the run that answers.
         """
-        with self._sandbox(job, clock) as conn:
+        with self._sandbox(job, clock, LOOK_PROGRESS_PERIOD) as conn:
             look = sql_totals.Look(conn, texts)
             try:
                 return _Run(conn, job, clock).answer()["answer"]
@@ -427,7 +429,7 @@ class _Worker:
         name, value = look.found
         where, repair = "this statement", ""
         if not sql_totals.names_a_total(texts[:1]):
-            where, repair = "a saved view that this statement reads", "Repair that view. "
+            where, repair = "a saved view behind this statement", "Repair that view. "
         elif len(texts) > 1:
             where = "this statement or its saved views"
         if isinstance(value, str) and not value.strip(" "):
@@ -436,12 +438,12 @@ class _Worker:
                 f"{repair}Leave the blank texts out of the average, as in avg(nullif(trim(<column>), ''))."))
         raise _Refused(_invalid(
             "QUERY_SQL_INVALID", f"{name}() in {where} reads text that is not a number, such as a time or an amount with its unit",
-            f"{repair}Read the distinct values of the column first. Then write the conversion of that text, for example "
+            f"{repair}Read the distinct values of the column first; with several {name}(), run one at a time. Then write the conversion of that text, for example "
             "hours and minutes into minutes, or leave those rows out with WHERE and tell the user how many. CAST "
             "is no conversion: it keeps the number that the text starts with and drops the rest."))
 
     @contextmanager
-    def _sandbox(self, job: dict, clock: _Clock):
+    def _sandbox(self, job: dict, clock: _Clock, period: int = PROGRESS_PERIOD):
         """A connection to the copies that the parent handed over."""
         conn = sqlite3.connect(job["path"], isolation_level=None)
         try:
@@ -453,7 +455,7 @@ class _Worker:
             conn.execute("PRAGMA synchronous=OFF")
             page_size = conn.execute("PRAGMA page_size").fetchone()[0]
             conn.execute(f"PRAGMA max_page_count={max(16, job['temp_bytes'] // page_size)}")
-            conn.set_progress_handler(lambda: int(clock.expired()), PROGRESS_PERIOD)
+            conn.set_progress_handler(lambda: int(clock.expired()), period)
             yield conn
         finally:
             conn.close()

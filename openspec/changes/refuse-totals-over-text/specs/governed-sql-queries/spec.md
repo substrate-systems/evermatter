@@ -2,7 +2,7 @@
 
 ### Requirement: A total refuses a direct argument that is text and no number
 
-`sum`, `avg` and `total` SHALL refuse a text argument that is not wholly a number with `QUERY_SQL_INVALID`. `avg` SHALL refuse a blank text too, and `sum` and `total` SHALL read it as 0, as SQLite does. A row that the call's own FILTER leaves out SHALL NOT count as read. The served contract SHALL say that arithmetic that a statement does itself on text, and `min`, `max` and comparisons over text, are not checked.
+In a statement that the look for text covers, `sum`, `avg` and `total` SHALL refuse a text argument that is not wholly a number with `QUERY_SQL_INVALID`. `avg` SHALL refuse a blank text too, and `sum` and `total` SHALL read it as 0, as SQLite does. A row that the call's own FILTER leaves out SHALL NOT count as read. The served contract SHALL say that arithmetic that a statement does itself on text, and `min`, `max` and comparisons over text, are not checked.
 
 #### Scenario: A time in the column
 
@@ -70,3 +70,12 @@ The reply SHALL carry a `note` that the totals of a statement were not checked f
 
 - **WHEN** a statement sums `length` over the runs for which `total(days)` over their injuries is 0
 - **THEN** the reply is refused for the text or carries the note
+
+### Requirement: Certain words leave a window total without a look
+
+In a statement with a window total, the words `FILTER`, `EXCLUDE`, `PRECEDING` and `FOLLOWING` SHALL count as a frame that can have no row, wherever they stand outside a frame that holds the current row. The look then leaves out each total of the statement, and the reply SHALL carry the note.
+
+#### Scenario: The word is a value
+
+- **WHEN** a statement has a running total and compares a column with `'filter'`
+- **THEN** the reply holds SQLite's rows and the note
