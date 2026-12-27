@@ -1793,8 +1793,10 @@ def test_page_reads_show_both_ends_of_stored_links(served, writer):  # noqa: F81
         assert "stored_links_unchecked" not in reply
 
 
-def test_a_failed_link_lookup_does_not_break_the_page_read(served, monkeypatch):  # noqa: F811
+def test_a_failed_link_lookup_does_not_break_the_page_read(served, writer, monkeypatch):  # noqa: F811
     from evermatter import unit_edges
+
+    _claim_with_stored_links(served, writer, 1)
 
     def broken(*_args, **_kwargs):
         raise AssertionError("an invented fault")
