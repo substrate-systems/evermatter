@@ -16,7 +16,7 @@ use super::super::Recall;
 use super::agenda::day::Zone;
 
 mod block;
-mod call;
+pub(in crate::recall) mod call;
 mod links;
 pub mod reach;
 pub mod read;
