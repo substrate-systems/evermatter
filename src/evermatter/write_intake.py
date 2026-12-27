@@ -2791,10 +2791,13 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
     text = _report_json(dict(result))
     if len(text.encode("utf-8")) <= _OUTCOME_LIMIT_BYTES:
         return json.loads(text)
+    from .file_belonging import REPLY_FIELDS
+
+    report = {key: result[key] for key in REPLY_FIELDS if key in result}
     if attached_source and isinstance(result.get("files"), list):
         from .write_intake_inputs import compact_source_outcome
 
-        return compact_source_outcome(result)
+        return {**compact_source_outcome(result), **report}
     from .mutation_terminal import unapplied_projection
 
     # A large reply keeps its top-level scalars (the summary, state, title and ids) and the parts it did not apply.
@@ -2805,6 +2808,7 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
     }
     if (unapplied := unapplied_projection(result.get("unapplied"))) is not None:
         bounded["unapplied"] = unapplied
+    bounded.update(report)
     return bounded
 
 

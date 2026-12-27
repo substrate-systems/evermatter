@@ -11056,3 +11056,54 @@ def test_public_read_and_edit_share_the_bare_filename_of_an_existing_page(vault,
 
     asyncio.run(run())
     assert edit["new_text"] in (vault / _FLAG_PAGE).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("hide", [True, False])
+def test_waiting_text_judges_links_at_commit_and_releases_only_admitted_details(
+    vault, managers, drainer, monkeypatch, hide,
+):
+    from test_belongs_to import FIRST, SECOND, note
+
+    from evermatter import duplicates
+
+    target = note(vault, "pilot", FIRST)
+    monkeypatch.setattr(write_intake, "_OUTCOME_LIMIT_BYTES", 1)
+    _, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        reply = _send(_command("preserve_evidence"), vault, {
+            "scope": "quay", "category": "raw", "filename": "day.txt", "content": "Soundings",
+            "belongs_to": [FIRST, SECOND],
+        }, scope="principal:session-b")
+        assert reply["state"] == "queued" and "linked_to" not in str(reply)
+        if hide:
+            withheld = duplicates.withheld
+            monkeypatch.setattr(duplicates, "withheld", lambda root, path, **kw: path == target or withheld(root, path, **kw))
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    ref = reply["queued_write"]["ref"]
+    outcome = _wait_for_state(vault, ref, "applied")["outcome"]
+    assert outcome.get("linked_to", []) == ([] if hide else [FIRST])
+    assert len(outcome["not_linked"]) == (2 if hide else 1)
+    assert (target[:-3] in next(vault.rglob("day.txt.md")).read_text()) is not hide
+    monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *a, **kw: False)
+    restricted = str(write_intake.read(vault, ref=ref))
+    assert "linked_to" not in restricted and "not_linked" not in restricted
+
+
+def test_shortened_file_outcome_keeps_the_link_report(vault, managers, drainer, monkeypatch, tmp_path):
+    from test_belongs_to import FIRST, SECOND, note
+
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVERMATTER_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setattr(write_intake, "_OUTCOME_LIMIT_BYTES", 1024)
+    note(vault, "pilot", FIRST)
+    reply = _accept_capture(vault, caller, retry, {
+        "title": "Soundings", "source_type": "research-report", "files": _stage_eight_files(monkeypatch, tmp_path),
+        "belongs_to": [FIRST, SECOND],
+    })
+    assert "linked_to" not in str(reply)
+    outcome = _wait_for_state(vault, reply["queued_write"]["ref"], "applied")["outcome"]
+    assert outcome["details_omitted"] and len(outcome["files"]) == 8
+    assert outcome["linked_to"] == [FIRST] and SECOND in outcome["not_linked"][0]
