@@ -20,6 +20,7 @@ sort). Cross-item synthesis/judgment would be the brain's job and is deliberatel
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import logging
 import os
 from collections import Counter
@@ -682,6 +683,7 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     visible = egress.visible_page_filter(Path(vault_root))
     if visible is None:
         return findings
+    visible = functools.cache(visible)  # Many findings name the same page.
     restricted = egress.caller_restricted(Path(vault_root))
     return [
         finding
@@ -920,14 +922,15 @@ def _item_from_projection(
     caller may not see is not read: the caller's own whole-vault lookup answers,
     as it did before.
     """
-    from . import due_state
+    from . import access, due_state
     from .governance import egress
 
     stored = due_state.stored_identity(vault_root, wanted)
     if stored is None or (expected_fingerprint and stored[0] != expected_fingerprint):
         return None
     fingerprint, category, rel_path = stored
-    visible = egress.visible_page_filter(Path(vault_root))
+    # The entry can be older than the closing of the folder, and a page of a closed folder has no item for anybody.
+    visible = access.outside_excluded(vault_root, egress.visible_page_filter(Path(vault_root)))
     if visible is not None and not visible(rel_path):
         return None
     now = dt.datetime.now(dt.UTC)
@@ -1437,7 +1440,7 @@ def _egress_keep(vault_root: Path):
     try:
         from .governance import egress as egress_module
 
-        return egress_module.release_walk_filter(Path(vault_root))
+        return egress_module.stored_row_filter(Path(vault_root))
     except Exception:  # noqa: BLE001 — an undecidable release plane records nothing
         log.debug("release filter unavailable; not recording first-surfaced", exc_info=True)
         return lambda _path: False

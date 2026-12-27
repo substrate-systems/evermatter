@@ -9,7 +9,7 @@ This group merges first, in its own pull request (design D8).
 - [x] 1.1 Add Rust tests beside the test of `units::unlinked` in `native/read-engine/src/read.rs`. Cover text, raw, units and a window. Cover a link that starts on a unit of the page, ends on a unit of it, and ends on the page. Cover a page whose links are all retired, and a frontmatter-only read. Cover the successor of a replaced Source. Cover a kept Markdown file with its page, for both names that the page can have. Cover a note named `guide.md` without such a partner, which the engine still serves.
 - [x] 1.2 Refuse the page read with `Reason::UnitLinks`, as "Every route of a page read decides about stored links" requires. Look in the reader's own snapshot, through the three indexes of active links. Refuse a page that counts the links of another page in the same way, by the three tests of design D8.
 - [x] 1.3 Turn three cases of `native/test_read_units_parity.py` into refusals with `unit_links`: "stored", "told twice" and "an address that is taken". Add a case that saves a link between two reads of one page. Add a case for a linked page in `tests/test_read_door_serve.py`.
-- [ ] 1.4 Merge group 1. Confirm that the parity tests pass on `main` with the present Python reply.
+- [x] 1.4 Merge group 1. Confirm that the parity tests pass on `main` with the present Python reply.
 
 ## 2. Failing tests for the readers
 

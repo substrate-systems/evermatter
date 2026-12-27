@@ -23,6 +23,7 @@ from typing import Any, TypeVar
 from . import (
     media_engines,
     media_jobs,
+    media_open,
     media_processing,
     originals,
     prior_extraction,
@@ -189,7 +190,7 @@ def container_duration(path: Path) -> float | None:
     except ImportError:
         return None
     try:
-        with av.open(str(path)) as container:
+        with media_open.open_media(path) as container:
             if container.duration:
                 return float(container.duration) / av.time_base
             stated = [
