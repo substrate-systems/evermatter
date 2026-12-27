@@ -40,6 +40,7 @@ from .. import (
     project_membership,
     reserved_paths,
     sensitivity_classes,
+    state_paths,
     vault,
 )
 from ..find_types import ParsedPage
@@ -1011,7 +1012,8 @@ def has_page_beside(root: Path, rel_path: str) -> bool:
         return False
     names = dict.fromkeys((rel_path, reserved_paths.open_spelling(rel_path), unicodedata.normalize("NFD", rel_path)))
     return any(
-        read.page_exists(root, place) if read.serves(root, place) else _may_be_there(Path(root) / place)
+        read.page_exists(root, place) if read.serves(root, place)
+        else not _seen_absent(root, place) and _may_be_there(Path(root) / place)
         for name in names for place in page_places(name))
 
 
@@ -1118,6 +1120,8 @@ def _page_at(root: Path, path: str) -> str | None:
     from ..vault_store import read
 
     served = read.serves(root, path)
+    if not served and _seen_absent(root, path):
+        return None
     if _page_is_there(root, path):
         return path if served else reserved_paths.open_spelling(path)
     if served:
@@ -1125,9 +1129,57 @@ def _page_at(root: Path, path: str) -> str | None:
     try:
         return reserved_paths.resolve_physical_relative(root, path)
     except reserved_paths.ReservedPathLeafError as error:
-        if error.code == "MISSING" or not _may_be_there((Path(root) / path).parent):
+        if error.code == "MISSING":
+            _note_absent(root, path)
+            return None
+        if not _may_be_there((Path(root) / path).parent):
             return None
         raise
+
+
+#: So many pages of a folder are looked for one by one in a request before its names are read at once: a request
+#: for a few files never lists a large folder, and each of these looks proves the folder a plain one.
+_ABSENT_BEFORE_LISTING = 8
+
+
+class _FolderNames:
+    """What a request knows of one folder on the disk: how many pages it lacked, then its names."""
+
+    __slots__ = ("absent", "names")
+
+    def __init__(self) -> None:
+        self.absent = 0
+        self.names: frozenset[str] | None = None
+
+
+def _folder_names(root: Path, path: str) -> _FolderNames | None:
+    if state_paths.request_memo_scope() is None:
+        return None
+    return state_paths.request_memo("folder-names", (str(root), path.rpartition("/")[0]), _FolderNames)
+
+
+def _note_absent(root: Path, path: str) -> None:
+    """Count a page that a whole look found absent, and read the names of its folder when there were enough."""
+    if (folder := _folder_names(root, path)) is None:
+        return
+    folder.absent += 1
+    if folder.absent == _ABSENT_BEFORE_LISTING:
+        try:
+            folder.names = frozenset(
+                reserved_paths.name_key(name).casefold() for name in os.listdir((Path(root) / path).parent))
+        except OSError:
+            pass  # Each page is looked for one by one, as before.
+
+
+def _seen_absent(root: Path, path: str) -> bool:
+    """Whether this request has read the names of the folder of `path` and none can be that page.
+
+    The names compare without case and by the key that a door uses, so a name that any file system could open
+    for `path` gets the whole look.
+    """
+    folder = _folder_names(root, path)
+    return (folder is not None and folder.names is not None
+            and reserved_paths.name_key(path.rpartition("/")[2]).casefold() not in folder.names)
 
 
 def _page_is_there(root: Path, path: str) -> bool:

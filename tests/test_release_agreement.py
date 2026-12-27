@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evermatter import artifact_recovery, preserve
+from evermatter import artifact_recovery, preserve, state_paths
 from evermatter.governance import egress, membership, policy, principal
 
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FC0"
@@ -399,3 +399,32 @@ def test_a_captured_file_follows_its_page_under_each_name(vault, guest, name):
             f"---\ntype: source\ntags: [{tag}]\n---\nAbout the file.\n", encoding="utf-8")
         assert _page(vault, f"{folder}/{name}", guest) is (released and readable)
         assert _page(vault, f"{folder}/{name}", principal.owner_principal())
+
+
+@pytest.mark.parametrize("beside", ["k-notes.md", "K-Notes.MD", "k.md.md"])
+def test_a_request_for_many_files_of_a_folder_finds_each_page_and_looks_for_few_of_them(vault, guest, monkeypatch, beside):
+    """A request that has looked for enough pages of a folder reads its names once. Each file gets the same answer."""
+    folder = vault / "Knowledge Base/Sources/Other"
+    folder.mkdir(parents=True, exist_ok=True)
+    names = [f"{letter}.md" for letter in "abcdefghijkl"]
+    for name in names:
+        (folder / name).write_text("---\ntype: source\n---\nThe trial.\n", encoding="utf-8")
+    (folder / beside).write_text("---\ntype: source\ntags: [kiln]\n---\nAbout the file.\n", encoding="utf-8")
+    looked = []
+    there = membership._page_is_there
+    monkeypatch.setattr(membership, "_page_is_there", lambda root, path: looked.append(path) or there(root, path))
+
+    def answers() -> dict[str, bool]:
+        looked.clear()
+        with principal.request_scope(guest):
+            return {name: egress.content_permits(vault, f"Knowledge Base/Sources/Other/{name}", guest) for name in names}
+
+    alone = answers()
+    assert len(looked) >= 2 * len(names)
+    assert alone == {name: name != "k.md" or beside == "K-Notes.MD" for name in names}
+    with state_paths.resolution_scope():
+        assert answers() == alone
+    assert len(looked) <= membership._ABSENT_BEFORE_LISTING + 1
+    (folder / "a-notes.md").write_text("---\ntype: source\ntags: [kiln]\n---\nAbout the file.\n", encoding="utf-8")
+    with state_paths.resolution_scope():
+        assert answers() == {**alone, "a.md": False}  # The next request reads the names again.
