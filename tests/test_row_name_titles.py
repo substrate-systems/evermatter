@@ -299,40 +299,28 @@ def test_a_bad_collection_does_not_hide_matches_in_others(books, monkeypatch, fa
     first = lookup(books, limit=1)
     assert first["coverage"] == "partial", first
     assert "did not fully check 1 Records collection" in first["summary"]
-    assert 'Search "Shelf" directly' in first["summary"]
+    named = failure != "damaged projection"  # Read before the search, so it is named only when nothing was found.
+    assert ('Search "Shelf" directly' in first["summary"]) == named
     assert [row["details"]["edition"] for row in first["matches"]] == ["First"]
     second = lookup(books, limit=1, continuation=first["next_cursor"])
-    assert second["coverage"] == "partial" and 'Search "Shelf" directly' in second["summary"], second
+    assert second["coverage"] == "partial" and ('Search "Shelf" directly' in second["summary"]) == named, second
+    if not named:
+        assert 'Search "Shelf" directly' in lookup(books, title="No such title")["summary"]
     assert [row["details"]["edition"] for row in second["matches"]] == ["Second"]
     assert "next_cursor" not in second
 
 
-def test_a_collection_whose_index_a_row_contradicts_is_read_again_once(books, monkeypatch):
-    add(books, CID, "First", "A Lantern Under Snow")
-    add(books, TWIN, "First")
+def test_a_row_that_contradicts_the_index_never_makes_its_title_absent(books):
+    """The stored row can be the damaged part, so no pass may take the index from it and end the doubt."""
+    add(books, CID, "First", TITLE)
     assert row_name_index.run_pass(books.root)
-
-    def contradict():
-        with closing(sqlite3.connect(row_name_index.sidecar_path(books.root))) as index, index:
-            index.execute("INSERT OR REPLACE INTO names SELECT ?,collection,field,row_id,?,flags FROM names "
-                          "WHERE collection=? AND field='work_name' LIMIT 1", ("the glass harbor", TITLE, CID))
-
-    asked = []
-    monkeypatch.setattr(row_name_index, "request_pass", asked.append)
-    contradict()
-    assert lookup(books)["coverage"] == "partial" and len(asked) == 1
-    lookup(books)
-    assert len(asked) == 1
-    assert row_name_index.run_pass(books.root)
-    assert lookup(books)["coverage"] == "complete"
-    # A fault that comes back in the same rows is not one that a pass mends.
-    contradict()
-    assert lookup(books)["coverage"] == "partial" and len(asked) == 1
-    add(books, CID, "Second", "Another Lantern")
-    assert row_name_index.run_pass(books.root)
-    contradict()
-    lookup(books)
-    assert len(asked) == 2
+    with closing(sqlite3.connect(row_name_index.sidecar_path(books.root))) as index, index:
+        index.execute("UPDATE names SET spelling=? WHERE collection=? AND field=?", (TITLE + "!", CID, "work_name"))
+    for _ in range(2):
+        found = lookup(books)
+        assert not found["matches"] and found["coverage"] != "complete", found
+        assert 'Search "Shelf" directly' in found["summary"], found
+        row_name_index.run_pass(books.root)
 
 
 def test_a_list_in_the_natural_key_tells_namesakes_apart(books):

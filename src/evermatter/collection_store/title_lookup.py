@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import sqlite3
 from collections.abc import Mapping
 from contextlib import ExitStack, closing
@@ -39,6 +40,7 @@ def _limits() -> runtime.QueryLimits:
     return runtime.QueryLimits(profile="records")
 
 
+log = logging.getLogger(__name__)
 _MAX_PAGE = 100  # The Records filtered-page load target.
 _PAGE_RESERVE = 6 * 1024  # Coverage, summary and the opaque continuation share the wire budget.
 _PAGE_WIRE_BYTES = runtime.MAX_RESULT_BYTES - _PAGE_RESERVE
@@ -713,7 +715,8 @@ def _name_page(session, scopes, request, token, codec, index, keys, unchecked, u
             omitted.add(cid)
             shared_by_id.pop(cid, None)
             if isinstance(error, _ContradictedName):
-                row_name_index.doubt(session._authorization.root, cid, index.generations[cid])
+                # No new index follows: made from a damaged row, it would tell the title as absent.
+                log.warning("a row does not hold the name that the index has for it in collection %s", cid)
     for cid in omitted:
         unchecked.setdefault(cid, "incomplete")  # One that is behind as well is still told to be catching up.
     if matches:
@@ -733,10 +736,12 @@ def _name_page(session, scopes, request, token, codec, index, keys, unchecked, u
             summary += " The name index is catching up. Try again shortly."
         if "undeclared" in unchecked.values():
             summary += " For stored collections outside the index, declare title_lookup with an index on the title."
-        unread = unread | {scope.manifest.collection_id: scope.manifest.title for scope in scopes
-                           if scope.manifest.collection_id in omitted}
-        if unread:
-            left = [f'"{unread[cid]}"' for cid in sorted(unread)]
+        # Some collections can never be read whole here, such as one whose key is a reference. They are worth a name only
+        # when nothing was found.
+        named = ({} if matches or shared else unread) | {
+            scope.manifest.collection_id: scope.manifest.title for scope in scopes if scope.manifest.collection_id in omitted}
+        if named:
+            left = [f'"{named[cid]}"' for cid in sorted(named)]
             summary += (f" Search {', '.join(left[:_NAMED])}{f' and {len(left) - _NAMED} more' * (len(left) > _NAMED)}"
                         " directly: call query_records with the collection, a filter and only the columns needed.")
     if not matches:

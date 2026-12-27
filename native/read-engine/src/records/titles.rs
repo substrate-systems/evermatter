@@ -830,7 +830,8 @@ fn by_names(
         if undeclared {
             said += " For stored collections outside the index, declare title_lookup with an index on the title.";
         }
-        if !unread.is_empty() {
+        // Worth a name only when nothing was found, for some collections can never be read whole here.
+        if !found && !shares && !unread.is_empty() {
             let more = unread.len().saturating_sub(NAMED);
             unread.truncate(NAMED);
             let more = if more > 0 { format!(" and {more} more") } else { String::new() };

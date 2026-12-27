@@ -37,7 +37,7 @@
 #### Scenario: A title whose form without the article is shared
 
 - **WHEN** six rows hold "Long Night", one row holds "The Long Night", and the owner looks up "The Long Night"
-- **THEN** the reply returns that one row, and names the shared value with its count and the filter that lists its rows
+- **THEN** the reply returns that one row, and names the shared value with a count of seven, which includes it, and the filter that lists the seven
 
 #### Scenario: Some rows hold the title without its article
 
@@ -90,8 +90,13 @@ The lookup SHALL prove collection-wide row admission before seeking titles, inde
 
 #### Scenario: A collection cannot supply its matches
 
-- **WHEN** a collection's projection is damaged, a match cannot be verified, or a matching row or shared-value filter exceeds the reply bound
-- **THEN** the lookup answers from other collections, names the affected collection with the direct search that can still find the row, and carries that omission through its continuation
+- **WHEN** a match cannot be verified, or a matching row or shared-value filter exceeds the reply bound
+- **THEN** the lookup answers from other collections, names up to three affected collections with the direct search that can still find the row and counts the others, and carries the omission through its continuation
+
+#### Scenario: A collection has a damaged projection
+
+- **WHEN** the store cannot read the projection of one collection
+- **THEN** the lookup answers from other collections and counts it as not fully checked, and when it found nothing names it for a direct search, which gives the error of the store
 
 #### Scenario: The index of names is damaged
 
