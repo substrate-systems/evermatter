@@ -930,6 +930,7 @@ def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_
     """YAML ends a line, and with it a comment, at more characters than a line feed, takes a tab beside a key, and lets
     every key be indented. A quoted text can go on at the first column. A key that the engine misses or invents there
     says "not set up" of a register that a title finds, or shows the long text that a browse leaves out."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # else every title search is Python's
     charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
     lookup = "title_lookup:\n  field: name\n"
     indented = SIGNALS.replace("\n", "\n  ").removesuffix("  ---\n  ") + "---\n"
@@ -971,8 +972,9 @@ def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_
     ask(scenario)
 
 
-def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask):
+def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask, monkeypatch):
     """A table can declare that a text in a child row is a link. An engine that misses the table shows the link as text."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # else every title search is Python's
     calls = HARBOR.replace("    note: {type: string}\n", """    note: {type: string}
     calls:
       type: array
