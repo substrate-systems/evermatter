@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Literal
 
 from .supplier_credit_ledger import CreditLedgerUnavailable, Reservation, SupplierCreditLedger
 from .supplier_transport import SupplierResponse, SupplierTransport, SupplierTransportError
@@ -53,15 +53,19 @@ class PageReadRefused(Exception):
     """No page. `name` is a key of `REFUSALS`, and the message is what the person is told."""
 
     def __init__(
-        self, name: str, *, counted: int = 0, status: int | None = None, options: tuple[str, ...] = (), **facts: int,
+        self, name: str, *, counted: int = 0, status: int | None = None, options: tuple[str, ...] = (),
+        no_page: bool = False, **facts: int,
     ) -> None:
         super().__init__(REFUSALS[name].format(**facts))
         self.name = name
         #: The credits that the account pays for it.
         self.counted = counted
-        #: For `failed`: the HTTP status, and the options of the read that the supplier's message mentions.
+        #: The HTTP status of `failed`, and of a `paused` that the supplier caused: it refused the key or the account.
         self.status = status
+        #: For `failed`: the options of the read that the supplier's message mentions, and whether that message says that
+        #: the page is private, removed or missing.
         self.options = options
+        self.no_page = no_page
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +79,8 @@ class Supplier:
     #: The path of the free read of the balance, and the top-level field of its reply.
     balance_read: str
     balance_field: str
+    #: Whether the words of an error reply say that the page is private, removed or missing.
+    says_no_page: Callable[[Mapping[str, Any]], bool] = lambda _reply: False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -272,10 +278,12 @@ class PageReader:
         used, counted = self._settle(held, read, _stated(document, self._supplier.charge_field))
         if status in (401, 402):
             _log.error("public page reads are refused with status %d until the operator acts", status)
-            raise PageReadRefused("paused", counted=counted)
+            raise PageReadRefused("paused", counted=counted, status=status)
         if status != 200:
             _log.warning("a public page read failed with status %d", status)
-            raise PageReadRefused("failed", counted=counted, status=status, options=_mentioned(document, options))
+            raise PageReadRefused(
+                "failed", counted=counted, status=status, options=_mentioned(document, options),
+                no_page=self._supplier.says_no_page(document or {}))
         if document is None:
             _log.warning("the reply of a public page read holds no JSON object; its price stays counted")
             raise PageReadRefused("lost", counted=counted)

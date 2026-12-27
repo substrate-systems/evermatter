@@ -109,6 +109,22 @@ def refusal() -> Mapping[str, Any]:
 
 
 @cache
+def request() -> Mapping[str, str]:
+    """How the supplier is asked, by the names of `page_read_spending.Supplier`."""
+    return MappingProxyType(_document()["request"])
+
+
+def said(reply: Mapping[str, Any]) -> str:
+    """The supplier's own words in a reply, in lower case. They decide what a person is told, and are never passed on."""
+    return " ".join(str(reply.get(name, "")) for name in refusal()["texts"]).casefold()
+
+
+def says_no_page(reply: Mapping[str, Any]) -> bool:
+    """Whether the supplier's words say that the page is private, removed or missing. Its status can say otherwise."""
+    return any(form in said(reply) for form in refusal()["no_page"])
+
+
+@cache
 def media() -> frozenset[str]:
     """Names of reply fields whose links lead to a picture, a sound or a player, and to no page."""
     return frozenset(_document()["media"])

@@ -35,6 +35,9 @@ HEADER = """\
 # `leave_out`: fields of the supplier's own envelope, at any depth, which are no part of a page.
 # `supplier`: its names and hosts. Nothing that a person can see holds one, so every text below is free of them.
 # `refusal`: the fields of a reply without a page: whether it `worked`, its `status` and its `texts`, which are never passed on.
+#            `no_page`: what those texts say, in lower case, when the page is private, removed or missing.
+# `request`: how the supplier is asked: its address, the header of the key, the field of a reply that states its charge, and
+#            the free read of the balance with the field of its reply.
 # `media`: fields, at any depth, whose links lead to a picture, a sound or a player and to no page.
 # An entry's key is the supplier's name for the read. Its attributes:
 #   state, reason  `open` or `closed`, and for a closed read why, in words that follow "This read is closed: ".
@@ -423,7 +426,7 @@ def next_file(description: Mapping, before: Mapping) -> tuple[dict[str, Any], li
         "schema_version": 1, "registry": "public-page-reads",
         "leave_out": before.get("leave_out") or ["success", "credits_remaining", "credits_charged"],
         "supplier": before.get("supplier", []), "refusal": before.get("refusal", {}),
-        "media": before.get("media", []),
+        "request": before.get("request", {}), "media": before.get("media", []),
         "sites": {key: value for key, value in sites.items() if key in used}, "entries": entries,
     }, notes
 

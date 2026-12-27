@@ -295,9 +295,11 @@ def test_a_comment_that_names_the_supplier_stays_because_a_person_wrote_it():
     (400, "ScrapeCreators: you must provide a valid URL, key k-123456, 8731 credits left", "`url`: The link of the post."),
     (400, "Pass deep=true to opt into 10 credits per minute at ScrapeCreators", "`deep`, which is closed: its price has no upper limit."),
     (400, "Something is wrong, 8731 credits left", "Try it again later"),
-    (401, "Your ScrapeCreators url or key k-123456 is wrong", "Try it again later"),
-    (402, "Out of credits, buy more at https://scrapecreators.com", "Try it again later"),
+    (401, "Your ScrapeCreators url or key k-123456 is wrong", "Reading public pages is paused."),
+    (402, "Out of credits, buy more at https://scrapecreators.com", "Reading public pages is paused."),
     (404, "Not found, 8731 credits left at Scrape Creators", "the site shows no such public page"),
+    (500, "This video is unavailable, 8731 credits left at Scrape Creators", "the site shows no such public page"),
+    (503, "Service unavailable", "Try it again later"),
 ])
 def test_an_error_says_in_our_words_what_to_change(status, message, expected):
     text = refused(a_read(options=OPTIONS), {"errorStatus": status, "error": "k-123456", "message": message})
@@ -319,6 +321,14 @@ def test_an_error_is_never_rendered_in_the_suppliers_words(reply):
 
 def test_a_reply_with_a_page_is_no_error():
     assert refused(COMMENTS, REPLY) is None
+    assert refused(COMMENTS, REPLY | {"message": "My profile is private now"}) is None
+
+
+def test_a_success_that_only_says_that_the_page_is_private_is_not_an_empty_page():
+    text = refused(COMMENTS, {"success": True, "isPrivate": True, "message": "Profile is private"})
+
+    assert text is not None and "private" in text
+    assert refused(COMMENTS, {"success": True, "comments": []}) is None
 
 
 # --- Parts ------------------------------------------------------------------------------------------------------------ #

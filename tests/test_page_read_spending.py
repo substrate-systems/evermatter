@@ -179,7 +179,7 @@ def test_a_reply_without_a_usable_charge_arrives_and_keeps_its_price(reader, sit
 
 
 @pytest.mark.parametrize(("body", "counted", "named"), [
-    (b'{"charged": 0, "message": "Pass \\u0027handle\\u0027 or user_id.\\ncursor is not sorted"}', 0,
+    (json.dumps({"charged": 0, "message": "Pass 'handle' or user_id.\ncursor is not sorted"}).encode(), 0,
      ("handle", "user_id", "cursor")),
     (b'{"message": "Something broke"}', 1, ()),
     (b"<html>handle</html>", 1, ()),
@@ -399,6 +399,9 @@ def test_a_refused_account_pauses_reads_and_tells_the_operator(reader, site, cap
     one = reader()
     assert refusal(one.read, "account-a", POST, {}, 1) == ("paused", "Reading public pages is paused.")
     assert f"status {status}" in caplog.text
+    with pytest.raises(PageReadRefused) as refused:
+        one.read("account-a", POST, {}, 1)
+    assert refused.value.status == status
     site.status, site.charge[POST] = 200, 1
     assert one.read("account-a", POST, {}, 1).used == 1
 

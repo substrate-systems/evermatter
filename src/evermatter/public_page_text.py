@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from .html_text import to_text
-from .public_page_reads import Read, left_out, media, reads, refusal, supplier
+from .public_page_reads import Read, left_out, media, reads, refusal, said, says_no_page, supplier
 
 PART_CHARS = 12_000
 #: A longer text is cut there in the list view.
@@ -76,13 +76,23 @@ def refused(read: Read, reply: Mapping[str, Any]) -> str | None:
 
     The supplier's own words can name it, its key or its price, so only the options that they mention are kept.
     """
-    status = reply.get(refusal()["status"])
+    status, no_page = reply.get(refusal()["status"]), says_no_page(reply)
     if status is None and reply.get(refusal()["worked"]) is not False:
-        return None
-    if status == 404:
+        # A private page can come as a success without its list. A page with a list can hold such words of its own.
+        if not no_page or not read.items or _items(reply, read.items):
+            return None
+    words = set(re.findall(r"\w+", said(reply)))
+    return without_page(read, status, no_page=no_page, options=[name for name in read.options if name.casefold() in words])
+
+
+def without_page(read: Read, status: int | None, *, no_page: bool, options: Iterable[str]) -> str:
+    """What to change when the supplier gave no page: by its status, by whether it says that there is none, and by the
+    options that its words mention."""
+    if status in (401, 402):
+        return "Reading public pages is paused."
+    if no_page or status == 404:
         return f"{read.label}: the site shows no such public page. It is gone, private or behind a login. Check the link or the name."
-    said = set(re.findall(r"\w+", " ".join(str(reply.get(name, "")) for name in refusal()["texts"]).casefold()))
-    named = [(name, facts) for name, facts in read.options.items() if name.casefold() in said and name not in read.always]
+    named = [(name, read.options[name]) for name in options if name not in read.always]
     if status != 400 or not named:
         return f"{read.label}: this read did not work. Try it again later, or look for another read of {read.site.label}."
     for name, facts in named:
@@ -90,6 +100,11 @@ def refused(read: Read, reply: Mapping[str, Any]) -> str | None:
             return f"{read.label}: this page needs the option `{name}`, which is closed: {facts['closed']}."
     return " ".join([f"{read.label}: the site did not accept the request. Change what is named here.",
                      *(f"`{name}`: {facts['text'].rstrip('.') or 'check the value'}." for name, facts in named)])
+
+
+def mark_of(reply: Mapping[str, Any]) -> str:
+    """What the marks around the text and the handles of this reply hold: `@<mark>-<number>`."""
+    return hashlib.sha256(json.dumps(reply, sort_keys=True).encode()).hexdigest()[:6]
 
 
 def _page(value: Any, *, top: bool = True) -> Any:
@@ -115,7 +130,7 @@ class _Reply:
         self.reply = _page(reply)
         self.options = {key: value for key, value in options.items() if key not in read.always}
         self.when = f"{read_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
-        self.mark = hashlib.sha256(json.dumps(reply, sort_keys=True).encode()).hexdigest()[:6]
+        self.mark = mark_of(reply)
         self.items = _items(self.reply, read.items)
         self.following = self._following()
         #: The option that a value fills, by its path: in another read, or in this one for its next page.
