@@ -194,6 +194,36 @@ def test_max_words_force_splits() -> None:
     assert all(len(s.split()) <= MAX_WORDS_PER_CHUNK for s in segs)
 
 
+def test_without_topic_scores_nothing_encodes_and_the_events_and_word_budget_cut() -> None:
+    """The cut of a transcript too long to hold its topic vectors: it must still start each segment
+    at a timestamp, keep every line and stay under the chunk cap, or the encoder drops the rest."""
+
+    def refuse(texts):
+        raise AssertionError("the segmenter encoded")
+
+    speakers = ["A"] * 6 + ["B"] * 594
+    block = _timed_block(["alpha"] * 600, speakers=speakers)
+    events = ss.Events(scene_ts=[60.0], ocr_ts=[])
+
+    segs = ss.segment_transcript(block, events=events, embed_fn=refuse, score_topics=False)
+
+    assert segs is not None and segs[1].startswith("[1:00] [B]")
+    assert "\n".join(segs) == block
+    assert all(len(seg.split()) <= embeddings.MAX_WORDS_PER_CHUNK for seg in segs)
+
+
+def test_without_topic_scores_text_without_spaces_is_cut_by_its_characters() -> None:
+    """Each such line counts as one word, so hundreds of them fit the word budget as one segment,
+    and the encoder reads only the first few."""
+    block = "\n".join(f"[{ss.format_ts(number * 5)}] {'港湾の灯台は霧の朝も光る。' * 2}" for number in range(400))
+
+    segs = ss.segment_transcript(block, score_topics=False)
+
+    assert segs is not None and "\n".join(segs) == block
+    spoken = [sum(len(line.text) for line in ss.parse_timed_lines(seg)) for seg in segs]
+    assert max(spoken) <= embeddings.MAX_UNSPACED_CHARS_PER_CHUNK
+
+
 def test_segmenter_is_deterministic() -> None:
     block = _timed_block(["alpha"] * 8 + ["beta"] * 8)
     a = ss.segment_transcript(block, embed_fn=_topic_embed)

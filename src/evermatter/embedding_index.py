@@ -203,6 +203,14 @@ STORE_PICTURE_TERMS = "store_picture_terms_seen"
 #: it), so a parked page is an owed page with this count rather than a new column; owed pages that
 #: merely keep failing stop one below it.
 PARKED_ATTEMPTS = 1 << 30
+#: The version of the rules that decide what fits the preparation budget. Raise it when a change lets
+#: in pages that were refused before: a page that lower rules parked is then tried once more, and is
+#: parked by the new rules if it still does not fit. A parked count is `PARKED_ATTEMPTS` plus this
+#: version, not a key in `meta`: a build from before the rules skips every count from
+#: `PARKED_ATTEMPTS` up and parks with exactly that count, so what it parks after a rollback is
+#: also tried once more when the update returns.
+PARKING_RULES = 1
+_PARKED_BY_THESE_RULES = PARKED_ATTEMPTS + PARKING_RULES
 #: Joins a page's byte hash to the picture-terms version in a picture page's stamp (`stamp_basis`).
 _BASIS_SEPARATOR = "+picture-terms-"
 #: Paths per `IN (...)` read of the stamp table, under SQLite's bound-parameter limit.
@@ -215,7 +223,7 @@ class StoreStamp(NamedTuple):
     ``owed`` marks a page whose attempt failed on exactly those bytes: its rows, kept only so a
     retry can reuse their vectors, do not match the store, and no reader may serve them.
     ``parked`` marks an owed page whose bytes can never be indexed: it stays owed, so readers and
-    the inventory see the failure, but the retry turn skips it until its bytes change.
+    the inventory see the failure, but the retry turn skips it until its bytes or `PARKING_RULES` change.
     """
 
     sha256: str
@@ -286,14 +294,19 @@ class StoreRecord:
         return {path: StoreStamp(sha, revision, bool(owed)) for path, sha, revision, owed in rows}
 
     def owed_paths(self, limit: int) -> list[str]:
+        """The owed pages to try next, least tried first.
+
+        A page that lower parking rules gave up on counts as tried once. By its stored count it would
+        come last, and a few pages that always fail would keep it from its turn.
+        """
         if self._conn is None or not self._stamped:
             return []
         return [
             path
             for (path,) in self._conn.execute(
                 "SELECT file_path FROM store_page_vectors WHERE owed = 1 AND attempts < ? "
-                "ORDER BY attempts, file_path LIMIT ?",
-                (PARKED_ATTEMPTS, limit),
+                "ORDER BY CASE WHEN attempts >= ? THEN 1 ELSE attempts END, file_path LIMIT ?",
+                (_PARKED_BY_THESE_RULES, PARKED_ATTEMPTS, limit),
             )
         ]
 
@@ -1102,8 +1115,9 @@ def _ensure_store_stamps(conn: sqlite3.Connection) -> None:
 def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp]) -> None:
     """Write the stamps, creating the table on the first.
 
-    An owed stamp counts one more attempt on the same bytes and starts again at one on new bytes. A
-    parked stamp records `PARKED_ATTEMPTS`, which the retry turn skips.
+    An owed stamp counts one more attempt on the same bytes and starts again at one on new bytes, or
+    on a page that lower rules parked. A parked stamp records the rules that parked it above
+    `PARKED_ATTEMPTS`, and the retry turn skips it while those are the current ones.
     """
     if not stamps:
         return
@@ -1114,13 +1128,14 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
         "sha256 = excluded.sha256, revision = excluded.revision, owed = excluded.owed, "
         "attempts = CASE WHEN excluded.owed = 0 THEN 0 "
         "WHEN excluded.attempts >= ? THEN excluded.attempts "
+        "WHEN store_page_vectors.attempts >= ? THEN 1 "
         "WHEN store_page_vectors.sha256 = excluded.sha256 "
         "THEN min(store_page_vectors.attempts + 1, ? - 1) ELSE 1 END",
         (
             (
                 path, stamp.sha256, stamp.revision, int(stamp.owed),
-                PARKED_ATTEMPTS if stamp.parked else int(stamp.owed),
-                PARKED_ATTEMPTS, PARKED_ATTEMPTS,
+                _PARKED_BY_THESE_RULES if stamp.parked else int(stamp.owed),
+                PARKED_ATTEMPTS, PARKED_ATTEMPTS, PARKED_ATTEMPTS,
             )
             for path, stamp in stamps.items()
         ),
