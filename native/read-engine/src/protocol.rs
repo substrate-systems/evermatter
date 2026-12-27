@@ -121,8 +121,16 @@ pub enum Reason {
     DueStateBehind,
     /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
-    /// Python shows stored links for this page or unit, or reports that it could not check the unit.
+    /// Python shows the stored links of this unit, or reports that it could not check them.
     UnitLinks,
+    /// The page has stored links, and the vocabulary that says what they are cannot be read.
+    LinkVocabulary,
+    /// A stored link of the page ends at a place that is none of the store's plainly named pages.
+    LinkPlace,
+    /// The units at an end of a stored link have a form that the port does not read.
+    LinkPage,
+    /// A stored link leads through a replaced Source, and the way to the page that speaks now is not a plain one.
+    LinkCorrection,
 }
 
 impl Serialize for Reason {
@@ -191,6 +199,10 @@ impl Reason {
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
             Reason::UnitLinks => "unit_links",
+            Reason::LinkVocabulary => "link_vocabulary",
+            Reason::LinkPlace => "link_place",
+            Reason::LinkPage => "link_page",
+            Reason::LinkCorrection => "link_correction",
         }
     }
 

@@ -36,6 +36,7 @@ use crate::silence::{self, Silence};
 use crate::skill;
 use crate::skill_files::{self, Stored};
 use crate::store::{Control, Window, STORE_FILE};
+use crate::stored_links;
 use crate::units::{self, Units};
 use crate::yaml::{self, Mode, Y};
 
@@ -87,6 +88,8 @@ pub struct State {
     /// The vocabulary of a read that asks for units. Null in the frame of any other read, and where a registry cannot be
     /// read.
     units: Option<units::Vocabulary>,
+    /// None where a registry cannot be read or a page selects its own.
+    pub(crate) stored_links: Option<stored_links::Rules>,
 }
 
 /// What a read asks of its page (`public_tools.ReadPage`).
@@ -724,7 +727,7 @@ fn spellings(raw: &str, state: &State) -> Vec<String> {
 /// A path this port reads: a Markdown page below the managed root whose every name is plain, which
 /// no reserved name, scan skip or collection layer touches. Python answers such a path
 /// from the store row as written (page_names.py:153 `resolve_reference`, reserved_paths.classify_logical).
-fn served_path(path: &str, state: &State) -> bool {
+pub(crate) fn served_path(path: &str, state: &State) -> bool {
     !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && layered(path, state) == Some(false)
 }
 
@@ -746,6 +749,23 @@ fn layered(path: &str, state: &State) -> Option<bool> {
     Some(false)
 }
 
+/// A page that the store holds in a folder which recall leaves out, such as a deleted one, whose names are plain but
+/// for the mark in front (`read.walk_member` in Python). It has no units.
+pub(crate) fn skipped_path(path: &str, state: &State) -> bool {
+    let Some(below) = path.strip_prefix(&state.vault.managed_prefix) else {
+        return false;
+    };
+    let bare: Vec<&str> = below.split('/').map(|name| name.trim_start_matches('_')).collect();
+    let bare = format!("{}{}", state.vault.managed_prefix, bare.join("/"));
+    below.split('/').any(|name| skipped(name, state)) && served_path(&bare, state) && !reserved(path, below, state)
+}
+
+/// Whether the scan of a vault passes over a file or folder of this name.
+fn skipped(name: &str, state: &State) -> bool {
+    let skip = &state.scan_skip;
+    skip.names.iter().any(|other| other == name) || skip.prefixes.iter().any(|prefix| name.starts_with(prefix.as_str()))
+}
+
 fn plain_path(path: &str, state: &State) -> bool {
     let Some(below) = path.strip_prefix(&state.vault.managed_prefix) else {
         return false;
@@ -758,15 +778,7 @@ fn plain_path(path: &str, state: &State) -> bool {
     if !folders.iter().all(|folder| plain_segment(folder)) || !(plain_stem(stem) || *leaf == MANIFEST_FILE) {
         return false;
     }
-    let skipped = |segment: &&str| {
-        state.scan_skip.names.iter().any(|name| name == segment)
-            || state
-                .scan_skip
-                .prefixes
-                .iter()
-                .any(|prefix| segment.starts_with(prefix.as_str()))
-    };
-    if segments.iter().any(skipped) {
+    if segments.iter().any(|name| skipped(name, state)) {
         return false;
     }
     // A skill has this one spelling of its file name.
@@ -831,8 +843,18 @@ fn pack() -> Result<&'static Y, Reason> {
 /// and an entry that sets nothing that changes a read. The key is compared as written: Python folds case in some
 /// readers and not in others, so any other spelling refuses.
 fn raw_type(frontmatter: &Y) -> Result<bool, Reason> {
+    Ok(role(frontmatter)?.is_some_and(|role| RAW_ROLES.contains(&role)))
+}
+
+/// Whether the page is a captured Source (`note_types.captured_source`), which Evidence is not.
+pub(crate) fn captured_source(frontmatter: &Y) -> Result<bool, Reason> {
+    Ok(role(frontmatter)? == Some(RAW_ROLES[0]))
+}
+
+/// The role of the page's type.
+fn role(frontmatter: &Y) -> Result<Option<&'static str>, Reason> {
     let key = match frontmatter.get("type") {
-        None | Some(Y::Null) => return Ok(false),
+        None | Some(Y::Null) => return Ok(None),
         Some(Y::Str(key)) => key,
         Some(_) => return Err(Reason::PageUnported),
     };
@@ -843,8 +865,7 @@ fn raw_type(frontmatter: &Y) -> Result<bool, Reason> {
         .iter()
         .all(|(name, _)| INERT_ENTRY_KEYS.contains(&name.as_str()));
     match frontmatter_role(entry) {
-        Some(role) if inert && WRITTEN_ROLES.contains(&role) => Ok(false),
-        Some(role) if inert && RAW_ROLES.contains(&role) => Ok(true),
+        Some(role) if inert && (WRITTEN_ROLES.contains(&role) || RAW_ROLES.contains(&role)) => Ok(Some(role)),
         _ => Err(Reason::PageUnported),
     }
 }
@@ -883,8 +904,8 @@ pub(crate) fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Rea
 }
 
 /// One stored page, parsed as `find_corpus.parse_page` parses it.
-struct Page {
-    path: String,
+pub(crate) struct Page {
+    pub(crate) path: String,
     sha256: String,
     mtime: f64,
     revision: i64,
@@ -892,7 +913,7 @@ struct Page {
     headed: bool,
     /// What the file holds before its body.
     head: String,
-    frontmatter: Y,
+    pub(crate) frontmatter: Y,
     body: String,
 }
 
@@ -1183,7 +1204,7 @@ impl Reader<'_> {
             .map_err(self.fail(Reason::StoreError))
     }
 
-    fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
+    pub(crate) fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
         let row = self
             .conn
             .query_row(
@@ -1262,7 +1283,7 @@ impl Reader<'_> {
     /// The pages that hold `id` (`memory_refs._owners_at`, memory_refs.py:2151): each settled row,
     /// and each waiting page whose bytes hold it, whether it has a stale row or a recorded claim.
     /// It also says whether any row or claim named the id at all.
-    fn owners(&self, id: &str) -> Result<(BTreeSet<String>, bool), Reason> {
+    pub(crate) fn owners(&self, id: &str) -> Result<(BTreeSet<String>, bool), Reason> {
         let mut rows = self
             .conn
             .prepare(
@@ -1457,29 +1478,6 @@ impl Reader<'_> {
             }
         }
         Ok(found)
-    }
-
-    // Visit only this page's unit ids. A link to the page itself needs no unit on it.
-    const PAGE_LINKS: &'static str =
-        "SELECT EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_target_page \
-             WHERE target_page_path = ?1 AND retired_revision IS NULL) \
-         OR EXISTS(SELECT 1 FROM store_unit_ids AS unit INDEXED BY store_unit_ids_by_locator \
-             WHERE unit.parent_path = ?1 AND ( \
-                 EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_source \
-                     WHERE source_unit_id = unit.id AND retired_revision IS NULL) \
-                 OR EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_target_unit \
-                     WHERE target_unit_id = unit.id AND retired_revision IS NULL)))";
-
-    fn unlinked_page(&self, path: &str) -> Result<(), Reason> {
-        if !self.has_table("store_relationships")? {
-            return Ok(());
-        }
-        let linked: bool = self
-            .conn
-            .prepare_cached(Self::PAGE_LINKS)
-            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
-            .map_err(self.fail(Reason::StoreError))?;
-        if linked { Err(Reason::UnitLinks) } else { Ok(()) }
     }
 
     /// A row of the page's own canonicity that names a superseded revision: Python then serves the
@@ -1681,7 +1679,6 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         Resolved::MissingRef(id) => return Ok(missing_ref(request, &id, revision)),
         Resolved::Page(page) => page,
     };
-    page_without_stored_links(&reader, &page, &admitted.part)?;
     let manifest = manifest_path(&page.path, state);
     if !manifest && !served_path(&page.path, state) {
         return Err(Reason::PageUnported);
@@ -1782,6 +1779,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         }
         _ => None,
     };
+    let (linked, others) = stored_links::of(&reader, &page)?;
     // The fields stand as `page_names._name_read` (page_names.py:800) orders them. A raw page keeps the links that it was
     // captured with.
     let titled = state.surface.links_by_title && !raw;
@@ -1796,6 +1794,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let mut fields;
     if let Some(cut) = &cut {
         fields = written_name(&page, skill.as_deref(), reference.as_deref(), state)?;
+        fields.extend(linked);
         fields.extend([frontmatter, ("body".to_owned(), J::Str(shown.body)), mtime]);
         fields.extend(named);
         fields.extend(cut.fields.iter().cloned());
@@ -1807,8 +1806,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         fields.extend(named);
         // The file with its links shown as in the body, which ends it.
         let content = whole.then(|| ("content".to_owned(), J::Str(format!("{}{}", page.head, shown.body))));
+        fields.push(("path".to_owned(), J::str(&page.path)));
+        fields.extend(linked);
         fields.extend([
-            ("path".to_owned(), J::str(&page.path)),
             frontmatter,
             ("body".to_owned(), J::Str(shown.body)),
             ("content_hash".to_owned(), J::str(&page.sha256)),
@@ -1819,6 +1819,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     fields.extend(listed.map(|units| ("units".to_owned(), units)));
     let mut records = shown.records;
+    records.extend(others);
     if let Some((reply, citing)) = cited {
         fields.push(("cited_by".to_owned(), reply));
         records.extend(citing);
@@ -1851,30 +1852,6 @@ pub(crate) fn steady_file(root: &Path, path: &str) -> Option<(Vec<u8>, f64)> {
 /// Whether the page is a captured Source, which a manifest never is.
 fn raw_page(page: &Page, state: &State) -> Result<bool, Reason> {
     Ok(!manifest_path(&page.path, state) && raw_type(&page.frontmatter)?)
-}
-
-/// Leave to Python a page whose reply lists stored links, for the engine's reply has no field for them yet. A corrected
-/// Source and a page with a companion are left too, for their links can stand on the other page. This uses the same
-/// snapshot as the page.
-fn page_without_stored_links(reader: &Reader, page: &Page, part: &Part) -> Result<(), Reason> {
-    if matches!(part, Part::Header | Part::Unit(_)) {
-        return Ok(());
-    }
-    reader.unlinked_page(&page.path)?;
-    if page.frontmatter.get("supersedes").is_some() && raw_page(page, reader.state)? {
-        return Err(Reason::UnitLinks);
-    }
-    let lower = page.path.to_ascii_lowercase();
-    if lower.ends_with("-notes.md") || lower.ends_with(".md.md") {
-        return Err(Reason::UnitLinks);
-    }
-    if lower.ends_with(".md") {
-        let stem = &page.path[..page.path.len() - 3];
-        if reader.stored(&format!("{stem}-notes.md"))? || reader.stored(&format!("{}.md", page.path))? {
-            return Err(Reason::UnitLinks);
-        }
-    }
-    Ok(())
 }
 
 /// The name of the skill that the page is.

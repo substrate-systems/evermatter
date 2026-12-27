@@ -12,7 +12,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rusqlite::functions::FunctionFlags;
@@ -44,6 +44,17 @@ pub struct Control {
     /// The gate's state, for a window that no request waits for. Such a window can last for minutes, so it makes
     /// way as soon as the worker announces a transition.
     gate: Option<PathBuf>,
+    /// The nearer end of a part of the work that has a time limit of its own (`within`).
+    part: Mutex<Option<Clock>>,
+}
+
+/// The time that a part of a window's work has.
+#[derive(Clone, Copy, Debug)]
+enum Clock {
+    Until(Instant),
+    /// A test's own clock: how many looks at it are left.
+    #[cfg(test)]
+    Looks(i64),
 }
 
 /// The number in the file that this variable names is a test's own clock, so the machine's speed decides nothing.
@@ -59,6 +70,7 @@ impl Control {
             door,
             looks: looks.map(AtomicI64::new),
             gate,
+            part: Mutex::new(None),
         }
     }
 
@@ -73,6 +85,38 @@ impl Control {
     pub fn after(looks: i64) -> Control {
         let looks = Some(AtomicI64::new(looks));
         Control { looks, ..Control::until(Instant::now() + Duration::from_secs(60)) }
+    }
+
+    /// Does a part of the work that may take no longer than `limit`. When that time is over the request goes on without
+    /// the part, so its end is no `stop_reason`: SQLite ends the part's statements, and `part_over` tells the two apart.
+    pub fn within<T>(&self, limit: Duration, work: impl FnOnce() -> T) -> T {
+        self.timed(Clock::Until(Instant::now() + limit), work)
+    }
+
+    /// As `within`, for a part whose time ends after `looks` looks at the clock.
+    #[cfg(test)]
+    pub fn within_looks<T>(&self, looks: i64, work: impl FnOnce() -> T) -> T {
+        self.timed(Clock::Looks(looks), work)
+    }
+
+    fn timed<T>(&self, clock: Clock, work: impl FnOnce() -> T) -> T {
+        *self.part.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+        let done = work();
+        *self.part.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        done
+    }
+
+    /// Whether the time of the current part is over.
+    pub fn part_over(&self) -> bool {
+        match self.part.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            None => false,
+            Some(Clock::Until(end)) => Instant::now() >= *end,
+            #[cfg(test)]
+            Some(Clock::Looks(left)) => {
+                *left -= 1;
+                *left < 0
+            }
+        }
     }
 
     /// The deadline itself, for a walk of the vault.
@@ -170,7 +214,7 @@ fn current_stop() -> bool {
         current
             .borrow()
             .as_ref()
-            .is_some_and(|control| control.stop_reason().is_some())
+            .is_some_and(|control| control.stop_reason().is_some() || control.part_over())
     })
 }
 

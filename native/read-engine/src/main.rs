@@ -37,6 +37,7 @@ mod silence;
 mod skill;
 mod skill_files;
 mod store;
+mod stored_links;
 mod units;
 mod yaml;
 
