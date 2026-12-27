@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from textwrap import dedent
 
@@ -21,6 +22,7 @@ import pytest
 from test_write_intake import (
     _command,
     _ledger_declaring_a_status,
+    _pages_titled,
     _record_a_draft_entry,
     _remember_kwargs,
     _send,
@@ -31,7 +33,16 @@ from test_write_intake import (
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
-from evermatter import write_intake, write_intake_kept, write_intake_sweep, writer_lease
+from evermatter import (
+    save_protocol,
+    save_settle,
+    write_intake,
+    write_intake_kept,
+    write_intake_sweep,
+    writer_lease,
+)
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 _SAVE_THEN_DIE = dedent(
     """
@@ -80,7 +91,7 @@ def _rows(vault: Path) -> list[dict]:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(
-            "SELECT id, state, outcome, arguments FROM intake ORDER BY seq")]
+            "SELECT id, state, outcome, arguments, error FROM intake ORDER BY seq")]
 
 
 def _claims_holding_an_input() -> int:
@@ -155,7 +166,7 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
     sent = _status_call(collection, "update", "published", **guards)
     _save_and_die(vault, "canonical_commit_started", sent)
 
-    def interrupted(self, key, commit_evidence):
+    def interrupted(*_arguments, **_options):
         raise OSError("the pass ends before the claim lets go")
 
     with monkeypatch.context() as cut_short:
@@ -165,6 +176,340 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
 
     assert write_intake_sweep.sweep(vault) == 1
     assert len(_rows(vault)) == 1 and _claims_holding_an_input() == 0
+
+
+@pytest.mark.parametrize("recorded", [False, True], ids=["no row yet", "a row has it"])
+def test_a_claim_that_ended_unknown_keeps_its_input_until_a_row_has_it(vault: Path, monkeypatch, recorded: bool) -> None:
+    """The input stays in the claim until a row of the intake has it, wherever the process stops between the two."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    _save_and_die(vault, "canonical_commit_started", sent)
+    claims = writer_lease.get_manager().idempotency
+
+    def stops(*_arguments, **_options):
+        raise SystemExit
+
+    with monkeypatch.context() as stopped, request_scope(local_owner_principal(surface="mcp")):
+        stopped.setattr(write_intake_kept, "claim_hold", stops)
+        with pytest.raises(SystemExit):
+            writer_lease.invoke_command(_command("record_memory"), vault, idempotency_key="the-save-that-died", **sent)
+    assert _rows(vault) == [] and _claims_holding_an_input() == 1
+    assert write_intake_sweep.sweep(vault) == 0, "a resend may still be about to take the claim"
+
+    with claims._connect() as conn:  # noqa: SLF001
+        key, stored = conn.execute("SELECT key, arguments FROM mutations WHERE arguments IS NOT NULL").fetchone()
+        conn.execute("UPDATE mutations SET updated_at = updated_at - 1000")
+    if recorded:
+        assert write_intake_sweep._keep_claim(vault, key, stored, False, within_window=lambda: False)  # noqa: SLF001
+    assert write_intake_sweep.sweep(vault) == 1
+
+    (row,) = _rows(vault)
+    assert (row["state"], json.loads(row["outcome"])) == ("failed", {"swept": True, "outcome_unknown": True})
+    assert json.loads(row["arguments"])["changes"] == {"status": "published"}
+    assert _claims_holding_an_input() == 0
+    assert write_intake_sweep.sweep(vault) == 0 and len(_rows(vault)) == 1
+
+
+def _unknown_with_a_row(vault: Path, cut: str = "canonical_commit_started") -> tuple[str, str, dict]:
+    """A save whose claim ended as unknown while the store still knows its token, and whose row is written: the
+    collection, the claim and the call."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    _save_and_die(vault, cut, sent)
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        key, stored = conn.execute("SELECT key, arguments FROM mutations WHERE arguments IS NOT NULL").fetchone()
+        conn.execute("UPDATE mutations SET core_token = ?, core_attempt = attempt_id, state = 'completed', result = ?, "
+                     "owner = NULL WHERE key = ?",
+                     (save_protocol.new_token(), writer_lease._OUTCOME_UNKNOWN_PAYLOAD, key))  # noqa: SLF001
+    assert write_intake_sweep._keep_claim(vault, key, stored, False, within_window=lambda: False)  # noqa: SLF001
+    return collection, key, sent
+
+
+@pytest.mark.parametrize("cut_short", [False, True], ids=["one-pass", "stopped-before-the-claim-ends"])
+@pytest.mark.parametrize("landed", [False, True])
+def test_the_row_of_an_unknown_save_ends_as_the_store_decided(
+        vault: Path, monkeypatch, landed: bool, cut_short: bool) -> None:
+    """What the store answers ends the claim and its row alike, so a redeem can run a save that was cancelled."""
+    _collection, _key, _sent = _unknown_with_a_row(vault)
+    monkeypatch.setattr(save_settle, "settle", lambda _root, asked: save_settle.Settled(asked, landed))
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET updated_at = updated_at - 1000 WHERE arguments IS NOT NULL")
+
+    if cut_short:
+        with monkeypatch.context() as stopped:
+            stopped.setattr(writer_lease.IdempotencyStore, "settle_dead_claim",
+                            lambda *_arguments, **_options: (_ for _ in ()).throw(OSError("the pass ends here")))
+            assert write_intake_sweep.sweep(vault) == 0
+        assert _claims_holding_an_input() == 1
+    assert write_intake_sweep.sweep(vault) == 1
+
+    (row,) = _rows(vault)
+    assert row["state"] == ("applied" if landed else "failed")
+    assert (row["arguments"] is None) is landed
+    assert landed or json.loads(row["error"]) | {"remediation": ""} == {
+        "code": "SAVE_NOT_LANDED", "message": "Nothing was saved.", "remediation": "", "committed": False}
+    assert _claims_holding_an_input() == 0
+
+
+@pytest.mark.parametrize("answers", ["saved", "cancelled", "cannot-be-asked"])
+def test_a_redeem_of_an_unknown_save_asks_the_store_first(vault: Path, monkeypatch, answers: str) -> None:
+    """The store decides an open save before its redeem is answered."""
+    collection, _key, _sent = _unknown_with_a_row(vault)
+    ref = write_intake.ref_for(_rows(vault)[0]["id"])
+
+    def settle(_root, asked):
+        if answers == "cannot-be-asked":
+            raise save_settle.not_known()
+        return save_settle.Settled(asked, answers == "saved")
+
+    monkeypatch.setattr(save_settle, "settle", settle)
+    redeem = {"ref": ref, "action": "redeem-save"}
+    if answers == "cannot-be-asked":
+        with pytest.raises(OpError) as refused:
+            _send(_command("triage_memory"), vault, redeem)
+        assert refused.value.code == "KEPT_SAVE_NEEDS_OWNER"
+        assert _claims_holding_an_input() == 1
+    else:
+        reply = _send(_command("triage_memory"), vault, redeem)
+        assert reply["redeemed"] == {"ref": ref, "state": "applied"}
+        assert (reply.get("outcome") == "already_applied") is (answers == "saved")
+        assert _claims_holding_an_input() == 0
+    assert _status(vault, collection) == ("published" if answers == "cancelled" else "draft")
+
+
+@pytest.mark.parametrize("open_token", [False, True])
+def test_nothing_is_inferred_for_an_unknown_save_that_the_store_can_still_decide(vault: Path, open_token: bool) -> None:
+    """A page that holds the text says nothing about a save that the store can still decide."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    _save_and_die(vault, "canonical_files_committed", sent)
+    key = _claim_key_holding_an_input()
+    if open_token:
+        with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+            conn.execute("UPDATE mutations SET core_token = ?, core_attempt = attempt_id WHERE key = ?",
+                         (save_protocol.new_token(), key))
+    unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
+    unknown.claim_key = key
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        write_intake_kept._keep_exit(vault, _command("record_memory"), sent, unknown)  # noqa: SLF001
+
+    (row,) = _rows(vault)
+    assert (row["state"], json.loads(row["outcome"])) == (
+        ("failed", {"outcome_unknown": True}) if open_token else ("applied", {"inferred": True}))
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_dead_claim_of_the_save_core_ends_as_the_store_decided(vault: Path, monkeypatch, landed: bool) -> None:
+    """Defect: judged by its target alone, a save that can never land read as unknown, so it was not sent again. Then its
+    refusal said that it had created no page, though it was for one that exists."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    _save_and_die(vault, "canonical_commit_started", _status_call(collection, "update", "published", **guards))
+    token = save_protocol.new_token()
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET core_token = ?, core_attempt = attempt_id WHERE arguments IS NOT NULL", (token,))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, asked: save_settle.Settled(asked, landed))
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    (row,) = _rows(vault)
+    assert (row["state"], json.loads(row["outcome"])) == (
+        "applied" if landed else "failed", {"swept": True, "committed": landed})
+    assert landed or json.loads(row["error"])["message"] == "Nothing was saved."
+    assert _claims_holding_an_input() == 0
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_the_sweep_leaves_a_claim_whose_core_still_commits(vault: Path, monkeypatch, landed: bool) -> None:
+    """The store cannot say yet how the save ends. The claim keeps its input and no row is written until it can."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    _save_and_die(vault, "canonical_commit_started", _status_call(collection, "update", "published", **guards))
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET core_token = ?, core_attempt = attempt_id WHERE arguments IS NOT NULL",
+                     (save_protocol.new_token(),))
+
+    def still_commits(_root, _token):
+        raise save_settle.not_known()
+
+    with monkeypatch.context() as commits:
+        commits.setattr(save_settle, "settle", still_commits)
+        assert [write_intake_sweep.sweep(vault) for _ in range(2)] == [0, 0]
+    assert _rows(vault) == [] and _claims_holding_an_input() == 1
+
+    monkeypatch.setattr(save_settle, "settle", lambda _root, asked: save_settle.Settled(asked, landed))
+    assert write_intake_sweep.sweep(vault) == 1
+    (row,) = _rows(vault)
+    assert (row["state"], json.loads(row["outcome"])) == (
+        "applied" if landed else "failed", {"swept": True, "committed": landed})
+    assert _claims_holding_an_input() == 0
+
+
+@pytest.mark.parametrize("by_the_core", [False, True])
+def test_a_retry_beside_the_sweep_saves_once_and_leaves_no_row_that_says_otherwise(
+        vault: Path, monkeypatch, by_the_core: bool) -> None:
+    """Defect: the sweep read that a dead save had written nothing, a retry then took the claim and saved, and the
+    sweep filed the save as never made, with its input. The person was asked to send again what the page held.
+
+    With a token the sweep took it from the retry's claim too, so a retry that died could not be settled either."""
+    sent = _remember_kwargs(vault, 71)
+    _save_and_die(vault, "canonical_commit_started", sent, tool="remember")
+    claims = writer_lease.get_manager().idempotency
+    if by_the_core:
+        with claims._connect() as conn:  # noqa: SLF001
+            conn.execute("UPDATE mutations SET core_token = ?, core_attempt = attempt_id WHERE arguments IS NOT NULL", (save_protocol.new_token(),))
+    came, replies = threading.Event(), []
+
+    def resend() -> None:
+        with request_scope(local_owner_principal(surface="mcp")):
+            try:
+                replies.append(writer_lease.invoke_command(
+                    _command("remember"), vault, idempotency_key="the-save-that-died", **sent))
+            finally:
+                came.set()
+
+    retry = threading.Thread(target=resend, daemon=True)
+    wait = writer_lease.IdempotencyStore._wait_for_terminal  # noqa: SLF001
+
+    def waits(*arguments, **options):
+        came.set()
+        return wait(*arguments, **options)
+
+    def beside(decided):
+        """What the sweep reads of the dead save, and the retry that comes before the sweep has filed it."""
+        def read(*arguments, **options):
+            found = decided(*arguments, **options)
+            if retry.ident is None:
+                retry.start()
+                assert came.wait(60), "the retry neither ended nor waits"
+            return found
+        return read
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "_wait_for_terminal", waits)
+    monkeypatch.setattr(save_settle, "settle", beside(lambda _root, token: save_settle.Settled(token, saved=False)))
+    monkeypatch.setattr(write_intake_sweep, "_target_verdict", beside(write_intake_sweep._target_verdict))  # noqa: SLF001
+
+    write_intake_sweep.sweep(vault)
+    retry.join(60)
+
+    (reply,) = replies
+    assert reply["user_summary"].startswith("Saved"), reply
+    assert len(_pages_titled(vault, "Queued save 71")) == 1
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        listed = conn.execute("SELECT state FROM intake WHERE state != 'applied' AND superseded_at IS NULL").fetchall()
+    assert listed == [], "the person is asked to send it again"
+    assert _claims_holding_an_input() == 0
+
+
+def _cancelled_with_a_row(vault: Path, monkeypatch, number: int) -> tuple[str, dict]:
+    """A new page whose process died and whose token the store then holds as cancelled, filed by the sweep: the
+    reference of its row and the call."""
+    sent = _remember_kwargs(vault, number)
+    _save_and_die(vault, "canonical_commit_started", sent, tool="remember")
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET core_token = ?, core_attempt = attempt_id WHERE arguments IS NOT NULL",
+                     (save_protocol.new_token(),))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, asked: save_settle.Settled(asked, saved=False))
+    assert write_intake_sweep.sweep(vault) == 1
+    (row,) = _rows(vault)
+    return write_intake.ref_for(row["id"]), sent
+
+
+@pytest.mark.parametrize("order", ["redeem-then-resend", "resend-then-redeem", "resend-while-the-redeem-starts"])
+def test_a_cancelled_save_is_made_once_by_its_redeem_and_its_resend(vault: Path, monkeypatch, order: str) -> None:
+    """The redeem of a cancelled save and the same call sent again have one claim, in whichever order they come."""
+    from evermatter import write_intake_redeem
+
+    ref, sent = _cancelled_with_a_row(vault, monkeypatch, 72)
+
+    def resend() -> dict:
+        with request_scope(local_owner_principal(surface="mcp")):
+            return writer_lease.invoke_command(
+                _command("remember"), vault, idempotency_key="the-save-that-died", **sent)
+
+    replies = []
+    if order == "resend-then-redeem":
+        replies.append(resend())
+    elif order == "resend-while-the-redeem-starts":
+        first = write_intake_redeem._first_claim  # noqa: SLF001
+
+        def overtaken(*arguments):
+            found = first(*arguments)
+            assert found is not None
+            replies.append(resend())
+            return found
+
+        monkeypatch.setattr(write_intake_redeem, "_first_claim", overtaken)
+    redeemed = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"})
+    if not replies:
+        replies.append(resend())
+
+    assert redeemed["redeemed"]["ref"] == ref
+    assert replies[0]["user_summary"].startswith("Saved"), replies
+    assert len(_pages_titled(vault, "Queued save 72")) == 1
+    assert [row["state"] for row in _rows(vault)] == ["applied"]
+
+
+def test_a_resend_that_finds_its_save_cancelled_ends_the_row_that_did_not_know(vault: Path, monkeypatch) -> None:
+    """A resend that hears from the store that its save was cancelled ends the row too, also when it is then refused."""
+    collection, key, sent = _unknown_with_a_row(vault)
+    monkeypatch.setattr(save_settle, "settle", lambda _root, asked: save_settle.Settled(asked, saved=False))
+
+    def refuses(*_arguments, **_options):
+        raise OpError("INVALID_RECORD", "The entry is not valid.", "Correct it.", details={"committed": False})
+
+    command = replace(_command("record_memory"), leaf=refuses)
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises(OpError):
+        writer_lease.invoke_command(command, vault, idempotency_key="the-save-that-died", **sent)
+
+    row = _rows(vault)[0]
+    assert (row["state"], json.loads(row["error"])["code"]) == ("failed", "SAVE_NOT_LANDED"), key
+    assert _status(vault, collection) == "draft"
+
+
+@pytest.mark.parametrize("then", ["saved", "cancelled", "cancelled-and-refused"])
+def test_a_resend_that_the_store_cannot_answer_yet_is_queued_and_ends_as_the_store_decides(
+        vault: Path, monkeypatch, then: str) -> None:
+    """The queue asks the store again in the save's turn. Once the store has cancelled the first attempt, the receipt
+    ends as the second one does."""
+    collection = _ledger_declaring_a_status(vault, "draft, published, retired")
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    sent = _status_call(collection, "update", "published", **guards)
+    _save_and_die(vault, "canonical_commit_started", sent)
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET core_token = ?, core_attempt = attempt_id WHERE arguments IS NOT NULL",
+                     (save_protocol.new_token(),))
+    if then == "cancelled-and-refused":
+        _send(_command("record_memory"), vault, _status_call(collection, "update", "retired", **guards))
+
+    answers = threading.Event()
+
+    def settle(_root, asked):
+        if not answers.is_set():
+            raise save_settle.not_known()
+        return save_settle.Settled(asked, then == "saved")
+
+    monkeypatch.setattr(save_settle, "settle", settle)
+    write_intake.start(vault)
+    try:
+        with request_scope(local_owner_principal(surface="mcp")):
+            queued = writer_lease.invoke_command(
+                _command("record_memory"), vault, idempotency_key="the-save-that-died", **sent)["queued_write"]
+        assert _rows(vault)[0]["arguments"] is not None
+        answers.set()
+        ended = _wait_for_state(vault, queued["ref"], "failed" if then == "cancelled-and-refused" else "applied")
+    finally:
+        write_intake.stop(vault)
+
+    if then == "cancelled-and-refused":
+        assert ended["error"]["committed"] is False, ended
+        assert ended["error"]["code"] != "MUTATION_OUTCOME_UNKNOWN", ended
+    assert _status(vault, collection) == {
+        "saved": "draft", "cancelled": "published", "cancelled-and-refused": "retired"}[then]
 
 
 @pytest.mark.parametrize("expired", [False, True])
@@ -187,6 +532,8 @@ def test_a_dead_create_requires_recent_canonical_absence_to_allow_redeeming(vaul
         assert json.loads(outcome) == {"swept": True, "outcome_unknown": True}
     else:
         assert json.loads(outcome) == {"swept": True, "committed": False}
+        (row,) = _rows(vault)
+        assert json.loads(row["error"])["message"] == "The save did not create its destination."
         reply = _mcp_call(_mcp(monkeypatch), "manage_memory", _redeem(write_intake.ref_for(intake_id), {}))
         assert reply["redeemed"]["state"] == "applied"
 
@@ -311,7 +658,6 @@ def _a_give_up_whose_request(vault: Path, holder, monkeypatch, *, commits: bool,
     from test_write_intake import _Hold
 
     from evermatter import write_intake_target
-    from evermatter.cli_ops import OpError
 
     monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
     monkeypatch.setattr(write_intake_target, "check", lambda *_args, **_kwargs: "unknown")
@@ -344,8 +690,6 @@ def test_a_give_up_whose_request_committed_ends_applied_by_its_claim(
     """Defect: a queued save whose request committed after its acknowledgement was lost stayed "not confirmed", and
     its resend wrote the observation a second time (task 4.2)."""
     from evermatter import write_intake_settle, write_intake_unknown
-    from evermatter.governance.principal import local_owner_principal, request_scope
-
     _writer, holder = managers
     ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=True)
     assert _held(vault) == 1
@@ -491,7 +835,6 @@ def test_one_pass_settles_and_classifies_the_unknown_saves_that_an_earlier_relea
     from test_write_intake_notice import _login
 
     from evermatter import write_intake_target, write_intake_unknown
-    from evermatter.cli_ops import OpError
     from evermatter.governance.principal import request_scope
 
     _writer, holder = managers

@@ -14,6 +14,7 @@ from .. import extraction_parts, kbdir, layout, pointer_write, relayout_record, 
 from ..cli_ops import OpError
 from ..collection_store import authority, chain, connection, replica, views
 from ..collection_store.writer import CollectionWriter
+from ..header_links import quoted_text
 from ..vault_store import (
     availability,
     derivation,
@@ -38,7 +39,7 @@ from . import (
     reverse_links,
 )
 from .facts import INGESTED_INTO
-from .links import LinkEdit, quoted_text
+from .links import LinkEdit
 from .plan import READ_KEY, RelayoutPlan
 from .pointers import PointerEdit
 from .sampled import SAMPLE_LIMIT

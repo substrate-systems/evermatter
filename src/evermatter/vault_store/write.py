@@ -23,7 +23,7 @@ from enum import StrEnum
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any
 
-from .. import epistemic_graph, lexstore, vault
+from .. import epistemic_graph, lexstore, request_budget, save_token, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
 from ..kbdir import Managed
@@ -301,6 +301,8 @@ class StoreChange:
     #: (``folder_intent``), and the projector removes the folder once nothing queued below it is
     #: left to move and it is empty.
     vacated_folders: tuple[str, ...] = ()
+    #: The folder that a merge folds the other spellings of its name into (``case_check``); no other change has one.
+    folds_into: str | None = None
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
     supersessions: tuple[canonicity.Supersession, ...] = ()
@@ -1037,7 +1039,8 @@ def derived_room(
 
 def commit(
     writer: CollectionWriter, change: StoreChange, *, before_move_commit: Callable[[], None] | None = None,
-    layout_transfer: LayoutTransfer | None = None,
+    layout_transfer: LayoutTransfer | None = None, committed: Callable[[], None] | None = None,
+    is_save: bool = False,
 ) -> CommitResult:
     """Apply ``change`` in one transaction on the store thread's writer, and return its revision.
 
@@ -1051,6 +1054,12 @@ def commit(
     The commit derives no row: each page path and each refreshed file gets a derivation intent, and
     the store thread derives the rows from it after this transaction (``derivation``). The writing
     request derives its own intents once it has released the vault mutation boundary.
+
+    ``committed`` runs directly after the COMMIT. Any later step here serves derived rows and room, so
+    the change stands whatever that step does.
+
+    ``is_save`` says that this transaction is the one that its caller asked for, so it holds the row that
+    proves the save (``save_token``). The writer's other transactions say nothing of the save.
     """
     _require_owned(change, layout_transfer)
     if derivation.in_scope():
@@ -1078,13 +1087,24 @@ def commit(
         if len(primary) == 1:
             proof = relation_additions.prepare(writer.connection, writer.root, primary[0].rel, primary[0].body)
     collections = layout_transfer.collections if layout_transfer is not None else None
+
+    def durable() -> None:
+        if committed is not None:
+            committed()
+        if layout_transfer is None:
+            # The intents are durable with the rows: a later step that stops must not leave them waiting for a start.
+            derivation.owe(writer.root)
+
     transaction = writer.handle.transaction(
         before_commit=before_move_commit, collection_free=not overlay and collections is None,
+        committed=durable,
     )
     with ExitStack() as allocations, transaction as tx:
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
         if row is None or row[0] != mode.STORE_MODE:
             raise connection.CollectionStoreError(NOT_ACTIVE, "this vault is not in store mode")
+        if is_save and (change.paths or change.relationship_change is not None):
+            save_token.prove(tx)
         if layout_transfer is not None and row[1] != layout_transfer.revision:
             raise OpError("RELAYOUT_STORE_CHANGED", "Run relayout --plan again against the current store revision.")
         revision = row[1] + 1
@@ -1249,7 +1269,12 @@ def commit(
     # Relayout settles its queued pages after it establishes the destination layout and policy on disk.
     if layout_transfer is None:
         # A refreshed file is a page of the corpus too (the importer's non-owned Markdown).
-        derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
+        try:
+            derivation.committed(writer, before, after, (*change.paths, *change.refresh, *relationship_paths))
+        except (Exception, request_budget.ReadBudgetExhausted):
+            # The change and its intents are durable, so the save keeps its result and the rows follow later.
+            log.warning("a commit's derived rows wait for the next drain", exc_info=True)
+            derivation.owe(writer.root)
     return CommitResult(revision, tuple(audit.written), tuple(audit.deleted))
 
 
