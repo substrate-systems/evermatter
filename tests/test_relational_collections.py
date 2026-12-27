@@ -997,6 +997,7 @@ def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_a_key_to_
     assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET" and READINGS_OF not in titles(batches)
     assert json.dumps(MAPPED["batch"]["key"]) in refused["message"]
     assert f'{{"collection": "{id_of(batches, BATCHES)}", "key"' in refused["message"]
+    assert "in the same place where you sent the one for 'batch'" in refused["message"]
     # Equal names are a guess, so the reply never offers the mapping as a finished call.
     assert "check that your field holds the same thing" in refused["message"]
     assert not {"send_instead", "retry", "retry_with"} & set(refused)
@@ -1014,7 +1015,7 @@ def test_a_parent_whose_key_holds_a_number_is_refused_as_no_target_at_all(served
 
     refused = refused_reading(served, {"fruit": BATCHES})
 
-    assert "must be a string, date or datetime" in refused["message"] and "Change the reference" not in refused["message"]
+    assert "must be a string, date or datetime" in refused["message"] and "change the reference" not in refused["message"]
 
 
 def test_a_child_key_that_leaves_out_a_mapped_field_is_named_in_the_refusal(batches):

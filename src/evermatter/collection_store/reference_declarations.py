@@ -188,9 +188,10 @@ def _proposal(key: Sequence[str], types: dict[str, str], declaration: collection
     proposed = {"collection": declaration.collection,
                 "key": {name: field or f"<your field for {name}, type {types[name]}>" for name, field in filled.items()}}
     guessed = [name for name in key if name not in sent and filled[name]]
-    # The reference comes first: agents that read the advice on fields first added the field and sent the title again.
-    text = (f". Change the reference itself, because a title or id alone does not say which row: send {declaring!r} "
-            f"with the reference {json.dumps(proposed, ensure_ascii=False)}")
+    # The reference and its place come first. Agents that read the advice on fields first sent the title again, and
+    # agents that were not told the place put the reference into another argument.
+    text = (f". A title or id alone does not say which row, so change the reference itself: in the same place where you "
+            f"sent the one for {declaring!r}, replace it with {json.dumps(proposed, ensure_ascii=False)}")
     if guessed:
         text += (f". Filled in by name alone: {', '.join(repr(name) for name in guessed)}; check that your field holds "
                  "the same thing")
