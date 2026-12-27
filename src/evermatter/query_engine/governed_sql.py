@@ -861,6 +861,29 @@ def run(writer, raw, *, production: bool, paged: bool = False) -> dict:
         raise fixed from error
 
 
+def copies_stand(writer, sources: list[dict], *, profile: str, production: bool) -> bool:
+    """Whether `run` would say of each collection in ``sources`` that it was ``cached`` or not, as they say, without
+    a new copy to keep. The copy of a column that shows links, or a day, is never kept."""
+    from ..governance import egress
+
+    proof = writer.collection_proof()
+    cache = sql_copy.CopyCache(writer.handle.path, by_view=egress.stored_values_by_view(writer.root) is not None)
+    said = {source["ref"].removeprefix("ref:"): source for source in sources}
+    with store_connection.session_at_pin(
+        writer.handle, writer.root, limits=QueryLimits(profile=profile), collections=said,
+    ) as session:
+        names = Catalogue(session, proof, root=writer.root, production=production)
+        for cid, source in said.items():
+            relation = names.relation(cid, aliases_only=True)
+            if relation is None:
+                return False
+            need = sql_copy.Need(relation, names=[relation.alias], columns=set(source["columns"]))
+            slots = cache.slots(session, need, *need.copied())
+            if source["cached"] is not (slots is not None) or slots is not None and cache.holds(slots) is None:
+                return False
+    return True
+
+
 def _measured_members(root, columns: list[dict] | None, measured: list[str | None] | None) -> dict:
     """The `units` and `unresolved_units` of a result, from its columns and the unit key each one declares.
 
