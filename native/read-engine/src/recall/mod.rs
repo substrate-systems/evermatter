@@ -405,6 +405,8 @@ pub fn serve(
     let (activation, catalogue) = (activation?, catalogue?);
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
     let names = match (&frame.row_names, &frame.files.names) {
+        // A message without a word asks for no name.
+        (Some(_), Some(_)) if [&frame.conversation.focus, &asked.turn].iter().all(|text| text.trim().is_empty()) => None,
         (Some(rules), Some(name)) => Some(rules.read(
             window.opened(Path::new(name))?, &reader, &[&frame.conversation.focus, &asked.turn],
         )?),

@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::recall::asked::Asked;
+use crate::recall::handed::Unread;
 use crate::recall::parts::{rules, Draft, Entry, Part};
 use crate::recall::slice::Intent;
 use crate::recall::Recall;
@@ -80,7 +81,11 @@ impl Part for Packet {
             }
         }
         if let Some(names) = &recall.names {
-            let status = if names.uncovered || recall.filed { "uncovered" } else { "complete" };
+            let status = match () {
+                _ if draft.held::<Unread>().is_ok_and(|rows| rows.0) => "incomplete",
+                _ if names.uncovered || recall.filed => "uncovered",
+                _ => "complete",
+            };
             generation.push(("row_names".to_owned(), J::str(status)));
             if let Some(title) = &names.weak {
                 generation.push(("weak_row_name".to_owned(), J::str(title)));

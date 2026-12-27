@@ -76,6 +76,8 @@ from evermatter import (  # noqa: E402
     recall_migration,
     records_rows,
     reply_judge,
+    row_name_index,
+    row_names,
     semantic_contract,
     source_corrections,
     state_migration,
@@ -86,7 +88,7 @@ from evermatter import (  # noqa: E402
     working_set_runtime,
     writer_lease,
 )
-from evermatter.collection_store import capability, connection  # noqa: E402
+from evermatter.collection_store import capability, connection, runtime  # noqa: E402
 from evermatter.governance.principal import (  # noqa: E402
     effective_principal,
     library_scope,
@@ -319,8 +321,22 @@ def behind(served: read_engine_client.EngineReply) -> bool:
         served.status == "served" and bool(served.reply.get("generation", {}).get("index_stale")))
 
 
+def names_read(root: Path) -> None:
+    """Bring the index of row names to the store's state, as a running service does after each commit of a row. Until
+    then the engine leaves every recall to Python."""
+    if not (row_names.enabled() and connection.store_path(root).exists() and runtime.admitted(root)):
+        return
+    for _ in range(100):
+        if row_name_index.run_pass(root):
+            return
+        time.sleep(0.1)
+    raise AssertionError("the names of the rows were not read")
+
+
 def indexed(root: Path) -> None:
-    """Fold every page into the two sidecars that index what exists, with the stamp of the store's state."""
+    """Fold every page into the two sidecars that index what exists, with the stamp of the store's state, and read the
+    names of the rows."""
+    names_read(root)
     stamp = working_set_runtime._key_text(find.FreshnessSnapshot(root).projection_key("kb"))
     working_set_index.WorkingSetIndex(root).rebuild(freshness_stamp=stamp)
     context_catalogue._fold_all(root, stamp, "not_built")
@@ -1050,7 +1066,10 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
     assert len(public) >= 6 and any(not turn.isascii() for turn in public)
     glued = ("\u6e2f\u53e3\u7ba1\u7406\u5c40 hours", "harbor\u306e\u6f6e\u4f4d")
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
-    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
+    # A message with more words than the lookup of row names reads is Python's too: it says that it did not read all.
+    long = tuple(turn for turn in public if len(turn.split()) > row_names.TURN_WORDS)
+    assert long
+    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), (*long, *glued),
                steps=fixtures.steps("open", fixtures.NESTED))
 
 

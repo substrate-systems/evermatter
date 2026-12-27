@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::recall::asked::Asked;
-use crate::recall::handed::AgendaLine;
+use crate::recall::handed::{AgendaLine, Unread};
 use crate::recall::map::length;
 use crate::recall::parts::{rules, Draft, Entry, Part};
 use crate::recall::Recall;
@@ -94,7 +94,9 @@ impl Part for Summary {
         let asked = !recall.asked.turn.is_empty();
         let mut fired = self.causes(draft, recall.names.is_some())?;
         let empty = leads(draft).is_empty() && !self.unchanged(draft);
-        let unchecked = empty && recall.names.as_ref().is_some_and(|names| names.uncovered || recall.filed);
+        let unread = draft.held::<Unread>().is_ok_and(|rows| rows.0);
+        let unchecked =
+            recall.names.as_ref().is_some_and(|names| unread || empty && (names.uncovered || recall.filed));
         let weak = recall.names.as_ref().and_then(|names| names.weak.as_ref()).filter(|_| empty);
         if unchecked {
             fired.push((Cause::NamesUnchecked, self.say("_LIMIT_NAMES_UNCHECKED")?.to_owned()));
@@ -120,7 +122,7 @@ impl Part for Summary {
                 }
             }
             self.say("_SUMMARY_WEAK_NAME")?.to_owned()
-        } else if unchecked {
+        } else if unchecked && empty {
             self.say("_LIMIT_NAMES_UNCHECKED")?.to_owned()
         } else if unfinished {
             self.say("_SUMMARY_UNFINISHED")?.to_owned()
