@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -290,6 +291,37 @@ def test_an_update_replaces_values_and_keeps_the_body_unless_one_is_supplied(
     assert _outcomes(third) == ["updated"]
     record = record_formats.load_adapter(vault_root, manifest).read().records[0]
     assert "New body." in record.body and "Original body." not in record.body
+
+
+@pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
+def test_a_row_under_the_former_key_of_a_corrected_item_never_replaces_it(vault_root: Path) -> None:
+    """Defect: an item keeps its identity when its key is corrected, so a new item under the former key overwrote it."""
+    from evermatter.collection_store.preview import bound_writer
+
+    key = _bulk(vault_root, _rows(1))["rows"][0]["item_key"]
+    writer = bound_writer(vault_root)
+    if writer is not None:
+        version = writer.current_guards(LEDGER_COLLECTION_PATH, key)[1]
+        update, append = writer.update_record, writer.append_record
+    else:
+        version = record_formats.load_adapter(vault_root, _manifest(vault_root)).read().records[0].source.hash
+        update, append = partial(records.update_record, vault_root), partial(records.append_record, vault_root)
+    update(LEDGER_COLLECTION_PATH, item_key=key, changes={"slug": "entry-corrected"}, why="correct the slug",
+           expected_container_hash=_hash(vault_root), expected_item_version=version)
+    before = _state(vault_root)
+
+    refused = _bulk(vault_root, _rows(1))
+
+    assert not refused["committed"] and refused["rows"][0]["code"] == "RECORD_NATURAL_KEY_CONFLICT"
+    assert "new UUID" in refused["rows"][0]["message"]
+    assert _state(vault_root) == before
+    # The step that the refusal names keeps both items, and the corrected item still takes its own rows.
+    append(LEDGER_COLLECTION_PATH, item=_rows(1)[0]["item"], item_key="11111111-1111-4111-8111-111111111111",
+           expected_container_hash=_hash(vault_root), why="a new item under the former slug")
+    corrected = _rows(1)
+    corrected[0]["item"]["slug"] = "entry-corrected"
+    again = _bulk(vault_root, corrected)
+    assert again["rows"][0]["code"] == "RECORD_NATURAL_KEY_CONFLICT" and again["rows"][0]["item_keys"] == [key]
 
 
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)

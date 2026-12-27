@@ -1213,6 +1213,11 @@ class ResolvedSource:
     canonical_ref: str | None
 
 
+#: An item keeps its identity when its key fields are corrected, so the former key still derives that identity.
+KEY_MOVED_ON = ("the item that first had this natural key was corrected to another one, so this row would replace it; "
+                "if the row is a new item, append it alone with a new UUID as its item_key")
+
+
 def _bulk_reject(index: int, code: str, message: str, **extra: Any) -> dict[str, Any]:
     return {"index": index, "outcome": "rejected", "code": code, "message": message, **extra}
 
@@ -1644,6 +1649,10 @@ def bulk_upsert_records(
                 )
                 continue
             existing = by_key.get(key, [])
+            if derived is not None and any(_natural_key_moved(manifest, values, record.values) for record in existing):
+                outcomes.append(_bulk_reject(index, "RECORD_NATURAL_KEY_CONFLICT", KEY_MOVED_ON,
+                                             **{k: v for k, v in base.items() if k != "index"}))
+                continue
             if len(existing) > 1 or (existing and existing[0].ambiguous):
                 outcomes.append(
                     _bulk_reject(
