@@ -46,7 +46,7 @@ class Session:
             "EVERMATTER_EPISODE_ASK_TURNS": "0",
         }.items():
             patch.setenv(name, value)
-        patch.setattr(capture, "gettempdir", lambda: str(base / "scratch"), raising=False)
+        patch.setattr(capture.tempfile, "gettempdir", lambda: str(base / "scratch"), raising=False)
         patch.setattr(capture, "_created", lambda _path, info: info.st_mtime)
         patch.setattr(capture, "_LOOK_ENDS", 60)
         patch.setattr(capture, "_FILE_CHECK_ENDS", 61)
