@@ -192,6 +192,8 @@ async def run(arguments: argparse.Namespace) -> int:
         if not arguments.vault and not all(warm.values()):
             # Work that an earlier write left would look like something that a case wrote.
             raise SystemExit(f"the {arguments.fixture} vault did not come to rest: {warm}")
+        if generated_store:
+            await door.settle_names()
         if generated_store and any(case.op == "recall" for case in cases):
             await door.settle_recall()
         # Python shows a page's links as they are stored until a background pass has read the newest save.

@@ -9,8 +9,9 @@
 - [x] 2.1 Serve rows found by name in `records`, with the order, the bounds, the check of the current value and the limits of the spec.
 - [x] 2.2 Keep the collection's title and its call in a reply without room for the rows, and name the call as the next step.
 - [x] 2.3 Answer the unrestricted owner's titles from the index, with order, continuation and recheck, and never word a partial check as an absence.
-- [x] 2.4 Let the Rust engine form the same keys and hand over as design 6 says, also all title lookups of the unrestricted owner. Test each case through both engines.
+- [x] 2.4 Let the Rust engine form the same keys and hand over as design 6 says. Test each case through both engines.
 - [x] 2.5 Test that a restricted caller's replies do not change.
+- [ ] 2.6 Let the Rust engine answer a title lookup of the unrestricted owner as design 6 says. Compare both engines in every state of the index.
 
 ## 3. Proof
 

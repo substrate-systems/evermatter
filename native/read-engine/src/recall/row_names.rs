@@ -25,16 +25,18 @@ const TURN_WORDS: usize = 512;
 /// `record_words.RUN_CHARACTERS_PER_WORD`
 const RUN: usize = 3;
 /// `row_names.MAX_ROWS`
-const MAX_ROWS: i64 = 5;
+pub(crate) const MAX_ROWS: i64 = 5;
 
+/// What makes the names of an index comparable: a recall and a title search read by the same rules.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Rules {
+pub(crate) struct Rules {
     version: i64,
     rules: String,
     stops: HashSet<String>,
     profile: String,
     instance: String,
+    /// The search that a recall offers for a name. A title search is that search.
     pub title_move: Option<J>,
 }
 
@@ -43,8 +45,33 @@ pub(super) struct Checked {
     pub uncovered: bool,
 }
 
+/// How the index stands to one Records collection of the store (`row_name_index.snapshot`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// It holds the collection's names as the store has them now.
+    Current,
+    /// It has not read the collection's last change.
+    Behind,
+    /// It read the collection and left its names out, as for one with too many rows.
+    Uncovered,
+    /// The rows are derived, and the index reads none of those.
+    Derived,
+}
+
+/// How the index stands to the store.
+pub(crate) struct Coverage {
+    /// Each Records collection of the store, by its id.
+    pub collections: HashMap<String, Standing>,
+    /// The index was made at each collection's very last state, and holds none that is gone.
+    unmoved: bool,
+}
+
+/// What tells one state of a collection from the next: its instance, generation, head, the transaction of that head and
+/// the version of its manifest (`record_word_index.State`).
+type State = (String, i64, Option<String>, i64, i64);
+
 impl Rules {
-    pub fn read(&self, db: &Connection, reader: &Reader, texts: &[&str]) -> Result<Checked, Reason> {
+    pub(super) fn read(&self, db: &Connection, reader: &Reader, texts: &[&str]) -> Result<Checked, Reason> {
         let uncovered = self
             .coverage(db, reader.conn)
             .map_err(reader.fail(Reason::IndexBehind))?;
@@ -52,10 +79,26 @@ impl Rules {
         Ok(Checked { weak, uncovered })
     }
 
+    /// Whether the index leaves some collection out. An error unless it holds the store's very last state.
     fn coverage(&self, db: &Connection, store: &Connection) -> rusqlite::Result<bool> {
+        let found = self
+            .standing(db, store)?
+            .filter(|found| found.unmoved)
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        Ok(found.collections.values().any(|standing| *standing != Standing::Current))
+    }
+
+    /// The name keys of a text.
+    pub(crate) fn keys(&self, text: &str) -> Result<Vec<String>, Reason> {
+        keys(text, &self.stops)
+    }
+
+    /// `row_name_index.snapshot`: how the index stands to every collection. None for an index that was made by another
+    /// version or by other rules.
+    pub(crate) fn standing(&self, db: &Connection, store: &Connection) -> rusqlite::Result<Option<Coverage>> {
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != self.version {
-            return Err(rusqlite::Error::QueryReturnedNoRows);
+            return Ok(None);
         }
         let mut read = db.prepare_cached(
             "SELECT collection,instance,generation,head,head_txn,manifest_version,rules,uncovered FROM collections",
@@ -63,10 +106,9 @@ impl Rules {
         let mut held = HashMap::new();
         let mut rows = read.query([])?;
         while let Some(row) = rows.next()? {
-            let state: (String, i64, String, i64, i64) =
-                (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
+            let state: State = (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
             if row.get::<_, String>(6)? != self.rules {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
+                return Ok(None);
             }
             held.insert(
                 row.get::<_, String>(0)?,
@@ -78,25 +120,42 @@ impl Rules {
              (SELECT coalesce(max(t.txn_id),0) FROM txns t WHERE t.collection_id=c.collection_id), c.manifest_version
              FROM collections c WHERE c.type_name=?")?;
         let mut rows = live.query([&self.instance, &self.profile])?;
-        let mut uncovered = false;
+        let (mut collections, mut unmoved) = (HashMap::new(), true);
         while let Some(row) = rows.next()? {
-            if row.get::<_, bool>(1)? {
-                uncovered = true;
-                continue;
-            }
-            let (before, skipped) = held
-                .remove(&row.get::<_, String>(0)?)
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            if before != (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?) {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            uncovered |= skipped;
+            let id: String = row.get(0)?;
+            let standing = if row.get(1)? {
+                Standing::Derived
+            } else {
+                let now: State = (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?);
+                let before = held.remove(&id);
+                unmoved &= before.as_ref().is_some_and(|(before, _)| *before == now);
+                match before {
+                    Some((before, uncovered)) if before == now || unchanged(store, &id, &before, &now)? => {
+                        if uncovered { Standing::Uncovered } else { Standing::Current }
+                    }
+                    _ => Standing::Behind,
+                }
+            };
+            collections.insert(id, standing);
         }
-        if !held.is_empty() {
-            return Err(rusqlite::Error::QueryReturnedNoRows);
-        }
-        Ok(uncovered)
+        Ok(Some(Coverage { collections, unmoved: unmoved && held.is_empty() }))
     }
+}
+
+/// `record_word_index._current`: whether the collection went on from the state `read` to `now` without a change to a row.
+/// A head that no longer stands at its transaction says that the store was restored.
+fn unchanged(store: &Connection, id: &str, read: &State, now: &State) -> rusqlite::Result<bool> {
+    let ((instance, generation, head, head_txn, manifest), (now_instance, now_generation, _, now_txn, now_manifest)) = (read, now);
+    if (instance, generation, manifest) != (now_instance, now_generation, now_manifest) {
+        return Ok(false);
+    }
+    store
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM txns WHERE txn_id=?2 AND collection_id=?1 AND event_hash=?3)
+             AND NOT EXISTS(SELECT 1 FROM txns WHERE collection_id=?1 AND txn_id>?2 AND txn_id<=?4
+                            AND generation_after<>generation_before)",
+        )?
+        .query_row(params![id, head_txn, head, now_txn], |row| row.get(0))
 }
 
 fn fold_name(text: &str) -> Result<String, Reason> {
@@ -275,15 +334,16 @@ mod tests {
             .execute_batch(
                 "CREATE TABLE collections(collection_id, derived, type_name, generation, audit_head, manifest_version);
              CREATE TABLE store_meta(key, value);
-             CREATE TABLE txns(txn_id, collection_id);
-             INSERT INTO collections VALUES ('a',0,'test',1,'head',1);",
+             CREATE TABLE txns(txn_id, collection_id, event_hash, generation_before, generation_after);
+             INSERT INTO collections VALUES ('a',0,'test',1,'head',1);
+             INSERT INTO txns VALUES (4,'a','head',0,1);",
             )
             .unwrap();
         assert!(rules.coverage(&db, &store).is_err());
         db.execute_batch(
             "PRAGMA user_version=1;
              CREATE TABLE collections(collection,instance,generation,head,head_txn,manifest_version,rules,uncovered);
-             INSERT INTO collections VALUES ('a','',1,'head',0,1,'current',NULL);",
+             INSERT INTO collections VALUES ('a','',1,'head',4,1,'current',NULL);",
         )
         .unwrap();
         assert!(!rules.coverage(&db, &store).unwrap());
@@ -297,6 +357,68 @@ mod tests {
         rules.rules = "current".into();
         store.execute("UPDATE collections SET generation=2", []).unwrap();
         assert!(rules.coverage(&db, &store).is_err());
+    }
+
+    #[test]
+    fn an_index_is_behind_only_where_a_row_changed_or_the_history_is_another() {
+        let db = Connection::open_in_memory().unwrap();
+        let store = Connection::open_in_memory().unwrap();
+        let rules = Rules {
+            version: 1,
+            rules: "current".into(),
+            stops: HashSet::new(),
+            profile: "test".into(),
+            instance: "instance".into(),
+            title_move: None,
+        };
+        store
+            .execute_batch(
+                "CREATE TABLE collections(collection_id, derived, type_name, generation, audit_head, manifest_version);
+             CREATE TABLE store_meta(key, value);
+             CREATE TABLE txns(txn_id, collection_id, event_hash, generation_before, generation_after);
+             INSERT INTO collections VALUES ('a',0,'test',1,'first',1),('b',0,'test',3,'other',1),('c',1,'test',1,'c',1),
+                 ('d',0,'another',1,'d',1);
+             INSERT INTO txns VALUES (1,'a','first',0,1),(2,'b','other',2,3);",
+            )
+            .unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=1;
+             CREATE TABLE collections(collection,instance,generation,head,head_txn,manifest_version,rules,uncovered);
+             INSERT INTO collections VALUES ('a','',1,'first',1,1,'current',NULL),('b','',3,'other',2,1,'current','too many');",
+        )
+        .unwrap();
+        let standing = |id: &str| {
+            let found = rules.standing(&db, &store).unwrap().unwrap();
+            (found.collections.get(id).copied(), found.unmoved)
+        };
+        let change = |connection: &Connection, sql: &str| assert_eq!(connection.execute(sql, []).unwrap(), 1, "{sql}");
+        assert_eq!(standing("a"), (Some(Standing::Current), true));
+        assert_eq!(standing("b"), (Some(Standing::Uncovered), true));
+        assert_eq!(standing("c"), (Some(Standing::Derived), true));
+        assert_eq!(standing("d"), (None, true));
+
+        // An event that changes no row.
+        change(&store, "INSERT INTO txns VALUES (3,'a','second',1,1)");
+        change(&store, "UPDATE collections SET audit_head='second' WHERE collection_id='a'");
+        assert_eq!(standing("a"), (Some(Standing::Current), false));
+        // The rows went to another state and back to this count of changes.
+        change(&store, "UPDATE txns SET generation_before=0 WHERE txn_id=3");
+        assert_eq!(standing("a"), (Some(Standing::Behind), false));
+        change(&store, "UPDATE txns SET generation_before=1 WHERE txn_id=3");
+        // A restored store has another event where the index read its head.
+        change(&store, "UPDATE txns SET event_hash='restored' WHERE txn_id=1");
+        assert_eq!(standing("a"), (Some(Standing::Behind), false));
+        change(&store, "UPDATE txns SET event_hash='first' WHERE txn_id=1");
+        for lasting in ["generation=2", "manifest_version=2"] {
+            change(&store, &format!("UPDATE collections SET {lasting} WHERE collection_id='a'"));
+            assert_eq!(standing("a"), (Some(Standing::Behind), false), "{lasting}");
+            change(&store, "UPDATE collections SET generation=1, manifest_version=1 WHERE collection_id='a'");
+        }
+        change(&store, "INSERT INTO store_meta VALUES ('instance','restored')");
+        assert_eq!(standing("a"), (Some(Standing::Behind), false));
+        change(&store, "DELETE FROM store_meta");
+        change(&db, "DELETE FROM collections WHERE collection='a'");
+        assert_eq!(standing("a"), (Some(Standing::Behind), false));
     }
 
     #[test]

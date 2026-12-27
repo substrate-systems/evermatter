@@ -27,7 +27,8 @@ pub enum Reason {
     SavesPending,
     /// The engine does not serve this operation yet.
     NotPorted,
-    /// A title search reads the index of row names, which the engine does not search for titles yet.
+    /// A title search that only Python can answer: its index of row names is absent, unreadable or made by other rules,
+    /// its answer goes on after one page, or a row is no longer what the index says.
     TitleNames,
     BadFrame,
     HandshakeRequired,

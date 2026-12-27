@@ -26,7 +26,7 @@ The open change `find-words-inside-records` looks for any uncommon word of the t
 
 One new module keeps the index. `records_digest` and `records_rows` serve its finds, and `title_lookup` reads it. No stored row, manifest or tool schema changes. An older release ignores the file.
 
-The Rust engine reads the same file for recall. It hands a recall that may hold a name to Python, and all title lookups of the unrestricted owner. Everything else stays in the engine.
+The Rust engine reads the same file for recall. It hands a recall that may hold a name to Python. It answers a title lookup of the unrestricted owner whose reply fits one page, and hands over the others. Everything else stays in the engine.
 
 What closing `fold-record-title-lookup` gives up: restricted callers keep the title lookup that compares letter case. The code that its first release merged is unused, and leaves in a pull request of its own (task 4.2). Its rule kept "Strasse" and "Straße" apart. The new one finds both and shows each title as stored, the one typed first.
 

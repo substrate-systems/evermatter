@@ -515,6 +515,8 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     else:
         waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
         args, state = _records_frame(root, given, waits_until)
+        titles = state["records"]["titles"]
+        more = [titles["names"]["file"]] if titles and titles["names"] else []
     store = connection.store_path(root)
     files = {path.name: read_engine_client.file_identity(path)
              for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))

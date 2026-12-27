@@ -384,14 +384,10 @@ def _token(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _row_names(root: Path):
-    from . import collection_profiles, read_next_action, row_name_index, row_names
-    from .collection_store import schema
+    from . import read_engine_client, read_next_action
 
-    stops = row_names.stopwords(root)
     move = read_next_action.title_move({"action": "find_title", "title": ""})
-    return {"version": row_name_index.SCHEMA_VERSION, "rules": row_name_index.rules(stops),
-            "stops": sorted(stops), "profile": collection_profiles.RECORDS_PROFILE.name,
-            "instance": schema.META_INSTANCE_ID, "title_move": move}
+    return {**read_engine_client.name_rules(root), "title_move": move}
 
 
 def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:

@@ -1005,6 +1005,17 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+def name_rules(vault_root: Path) -> dict[str, Any]:
+    """What makes the keys of the row-name index, for a recall and for a title search. The engine reads no index that was
+    made by other rules."""
+    from . import collection_profiles, row_name_index, row_names
+    from .collection_store import schema
+
+    stops = row_names.stopwords(vault_root)
+    return {"version": row_name_index.SCHEMA_VERSION, "rules": row_name_index.rules(stops), "stops": sorted(stops),
+            "profile": collection_profiles.RECORDS_PROFILE.name, "instance": schema.META_INSTANCE_ID}
+
+
 def records_frame_state(
     vault_root: str | os.PathLike[str], args: Mapping[str, Any], *, flat: bool, pending_saves: int,
     unreflected: dict[str, int | None] | None = None,
@@ -1030,6 +1041,7 @@ def records_frame_state(
         record_governance,
         record_page,
         records_rows,
+        row_name_index,
         row_names,
         vault,
     )
@@ -1065,7 +1077,9 @@ def records_frame_state(
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
         "list": None if members is None else {"members": members, "unreflected": unreflected},
         "titles": {
-            "row_names": row_names.enabled() and records_rows.edits_whole(root),
+            # As `title_lookup.lookup` chooses. The caller grants the engine the file.
+            "names": {"file": row_name_index.SIDECAR_NAME, "rules": name_rules(root)}
+            if row_names.enabled() and records_rows.edits_whole(root) else None,
             "default_rows": ir.Page().limit,
             "max_rows": title_lookup._MAX_PAGE,  # noqa: SLF001
             "max_collections": collections._MAX_DISCOVERY_CANDIDATES,  # noqa: SLF001

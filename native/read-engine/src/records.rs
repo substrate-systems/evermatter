@@ -187,7 +187,8 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         return Ok(Admitted { state, today, work: Work::List });
     }
     if args.action == "find_title" {
-        if state.titles.as_ref().is_some_and(|titles| titles.row_names) {
+        // A token that goes on with a page is Python's own, and so is the next one.
+        if args.continuation.is_some() && state.titles.as_ref().is_some_and(|titles| titles.names.is_some()) {
             return Err(Reason::TitleNames);
         }
         let title = args.title.take().ok_or(Reason::ArgsUnported)?;
@@ -1520,8 +1521,24 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         Work::List => list::serve(&admitted.state, window)?,
         work => {
             let control = window.control();
+            let names = match (work, &admitted.state.titles) {
+                (Work::Title(_), Some(titles)) => titles.names.as_ref().map(|names| Path::new(&names.file)),
+                _ => None,
+            };
+            if let Some(names) = names {
+                if !window.granted(names) {
+                    return Err(Reason::TitleNames);
+                }
+                // A file that is no index is made anew once Python reads it.
+                window.read(names).map_err(|reason| match reason {
+                    Reason::StoreError => Reason::TitleNames,
+                    reason => reason,
+                })?;
+            }
+            window.read(Path::new(STORE_FILE))?;
+            let window = &*window;
             let query = Query {
-                conn: window.read(Path::new(STORE_FILE))?,
+                conn: window.opened(Path::new(STORE_FILE))?,
                 control: &control,
                 memo: Memo::default(),
                 links: Links::default(),
@@ -1531,7 +1548,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             match work {
                 Work::Query { args, collection } => page_of(&query, args, collection)?,
                 Work::Title(wanted) => {
-                    titles::serve(&query, admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?, wanted)?
+                    let lookup = admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?;
+                    titles::serve(&query, lookup, wanted, names.map(|names| window.opened(names)).transpose()?)?
                 }
                 Work::List => unreachable!("a list opens its own reads"),
             }
