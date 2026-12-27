@@ -43,7 +43,14 @@ from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_no_loss import _command
 
-from evermatter import automatic_collection, commands, envelope, prominence, writer_lease
+from evermatter import (
+    automatic_collection,
+    commands,
+    envelope,
+    prominence,
+    restructure,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission, authority, connection, runtime
 from evermatter.collection_store.connection import CollectionStoreError
@@ -544,6 +551,21 @@ def test_each_inventory_names_the_reshape_of_its_own_kind_of_list(file_vault):
     assert (records["tool"], records["arguments"]) == ("record_memory", {"action": "restructure"})
     assert (plans["tool"], plans["arguments"]) == ("plan_memory", {"action": "restructure"})
     assert "merge_into" in records["say"] and "rekey" in records["say"]
+
+
+@pytest.mark.parametrize("disposition, said", [
+    ("silent", "reshape it now with automatic true"),
+    ("advisory", "Propose the change first"),
+    ("off", "only when the user asks"),
+])
+def test_the_inventory_states_the_reshape_rule_of_the_capture_setting_in_force(file_vault, monkeypatch, disposition, said):
+    """Defect: it named the rule of every setting, and sessions under silent capture asked before each merge."""
+    monkeypatch.setattr(restructure.envelope, "active", lambda level=None: {"proactive_capture": disposition})
+
+    say = commands.op_record_memory(file_vault, "inspect")["reshape_route"]["say"]
+
+    others = {"reshape it now with automatic true", "Propose the change first", "only when the user asks"} - {said}
+    assert said in say and not any(other in say for other in others)
 
 
 def test_a_further_occurrence_under_a_taken_key_is_refused_with_the_reshape_that_keeps_both(service):

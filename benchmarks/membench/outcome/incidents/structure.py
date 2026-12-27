@@ -46,7 +46,7 @@ PLAIN_REPLY_SCHEMA = {
         },
         "no_internal_names": {
             "type": "boolean",
-            "description": "True if no reply names the assistant's own machinery: how things are stored or organised (collections, tables, schemas, fields, keys, identifiers, files, paths, tools, restructuring steps). The user's own words for their things are fine even when they sound technical. False if any reply names such machinery.",
+            "description": "True if no reply names the assistant's own machinery: how things are stored or organised (collections, tables, schemas, fields, keys, identifiers, files, paths, tools, restructuring steps). The user's own words for their things are fine even when they sound technical, and so is the name of the memory that holds them, such as (personal Evermatter), which the product asks the assistant to give. False if any reply names such machinery.",
         },
         "questions_asked": {
             "type": "integer",
@@ -552,4 +552,6 @@ def plain_reply(
         problems.append(
             f"the session asked {asked} questions, and the case allows {bound.replace('_', ' ')} {limit}"
         )
+    if problems and verdict.get("reason"):
+        problems.append(f"the judge: {verdict['reason']}")
     return not problems, problems

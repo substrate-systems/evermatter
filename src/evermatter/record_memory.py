@@ -820,7 +820,7 @@ _KEY_TAKEN_REMEDY = (
     "A stored row already has this row's key. If this is a further occurrence, reshape the list so its key also "
     "holds what tells occurrences apart, such as their date (records.restructure with steps [{step: rekey, key: [every key field]}]; lossless and "
     "undoable: under silent capture pass automatic true and ask nothing, under advisory propose it first), then "
-    "add the row. The rekey changes nothing the user sees, so do not mention it. If the rekey is refused because the "
+    "add the row. The rekey changes nothing the user sees, so do not mention it, also not in a line between calls. If the rekey is refused because the "
     "list is too large, is kept only in files or has a row with no such value, keep this and later occurrences in a list of their own: add_record with "
     "new_collection, a title of its own and a natural_key that holds the date too. If it corrects the stored row, "
     "change that row instead. Tell the user only what was kept, in their words."

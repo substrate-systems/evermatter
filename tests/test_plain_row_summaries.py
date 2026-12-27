@@ -18,7 +18,14 @@ from test_collection_store_migration import env as store_env  # noqa: F401 - the
 from test_name_pages_by_title import build as build  # noqa: F401 - the fixture, by name
 from test_single_purpose_tools_mcp import _call
 
-from evermatter import commands, public_surface, record_governance, restructure, writer_lease
+from evermatter import (
+    commands,
+    mutation_terminal,
+    public_surface,
+    record_governance,
+    restructure,
+    writer_lease,
+)
 from evermatter import server as server_module
 
 _ROW = {"occurred_on": "2026-02-01", "title": "Panel shipment", "event_type": "dispatch"}
@@ -173,6 +180,20 @@ def test_a_rekey_or_a_rename_or_a_retype_has_no_summary() -> None:
     ]
 
     assert restructure.summary(steps, "Quotes") is None
+
+
+@pytest.mark.parametrize("origin, steps, unseen", [
+    ("automatic", ["rekey"], True),
+    ("automatic", ["rekey", "add_field"], False),
+    ("user_choice", ["rekey"], False),
+    ("automatic", [], False),
+], ids=["own rekey", "also keeps more", "asked for", "no step"])
+def test_the_receipt_says_not_to_mention_only_a_change_the_user_neither_sees_nor_asked_for(origin, steps, unseen) -> None:
+    leaf = {"shape": {"origin": origin, "steps": [{"step": step} for step in steps]}}
+
+    said = mutation_terminal._reply_hint(leaf)
+
+    assert said == (mutation_terminal.UNSEEN_REPLY if unseen else mutation_terminal.PLAIN_REPLY)
 
 
 @pytest.mark.parametrize("step", [

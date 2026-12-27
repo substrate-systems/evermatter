@@ -23,7 +23,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import context_refs, manifest_edit, memory_refs
+from . import context_refs, envelope, manifest_edit, memory_refs
 from . import structured_collections as collections
 from .manifest_edit import ManifestEdit
 
@@ -79,9 +79,25 @@ SUMMARY_PHRASES: Mapping[str, str] = {
 RESHAPE_CUE = (
     "A list that stops fitting is reshaped in one lossless, undoable call: merge_into joins two lists of one kind, "
     "split_out moves part of one into a list of its own, add_field keeps a new detail, and rekey lets the key hold a "
-    "further occurrence. Under silent capture pass automatic true and make a change whose fit is plain without "
-    "asking; ask one question only when it is not. Under advisory propose the change first."
+    "further occurrence. Lists of one kind need not hold the same details: a merge keeps the details of both, and "
+    "refuses when a shared item's values disagree, so try it instead of asking whether it fits. "
 )
+#: How the cue ends, by the capture setting in force, so that the agent does not have to look the setting up.
+_RESHAPE_ACT: Mapping[str, str] = {
+    "silent": (
+        "Saving needs no question here: when the user says that two lists overlap or that a list no longer fits, "
+        "reshape it now with automatic true, then keep the new fact. Ask one question only when values disagree."
+    ),
+    "advisory": "Propose the change first. Keep the new fact now if the user agrees to save it, with new_fields for a detail that its list lacks.",
+    "off": "Do this only when the user asks for it.",
+}
+
+
+def reshape_cue() -> str:
+    """`RESHAPE_CUE`, ended for the `proactive_capture` in force."""
+    return RESHAPE_CUE + _RESHAPE_ACT[envelope.active()["proactive_capture"]]
+
+
 # nosemgrep: ep-word-set -- the step kinds that change nothing the person sees: a subset of this module's closed step set, which the step schema fixes.
 INTERNAL_STEPS = frozenset({"rename_field", "retype_field", "rekey"})
 # The step kinds that change which key or which collection holds a row. The handlers below close the set.
@@ -1403,6 +1419,12 @@ def bound_to_row(rows: Sequence[str]) -> collections.CollectionError:
         f"{', '.join(rows[:_ROWS_NAMED])}",
         rows=list(rows[:_ROWS_NAMED]), rows_total=len(rows),
     )
+
+
+def unseen(shape: Mapping[str, Any]) -> bool:
+    """Whether the agent made this change on its own and no step of it changes anything the user sees."""
+    steps = shape.get("steps") or ()
+    return bool(steps) and shape.get("origin") == "automatic" and all(step["step"] in INTERNAL_STEPS for step in steps)
 
 
 def adds_only(steps: Sequence[Mapping[str, Any]]) -> bool:

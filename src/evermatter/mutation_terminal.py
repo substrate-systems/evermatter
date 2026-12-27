@@ -314,6 +314,16 @@ PLAIN_REPLY = (
     "Tell the user what was kept in their own words, as user_summary does, and leave out how it is stored: "
     "collections, fields, keys, rows and warnings."
 )
+#: The same line for a reshape that the agent made on its own and that changes nothing the user sees.
+UNSEEN_REPLY = "This changed nothing that the user sees, so do not mention it, also not between calls. " + PLAIN_REPLY
+
+
+def _reply_hint(leaf: Mapping[str, Any]) -> str:
+    from . import restructure
+
+    shape = leaf.get("shape")
+    return UNSEEN_REPLY if isinstance(shape, Mapping) and restructure.unseen(shape) else PLAIN_REPLY
+
 
 #: What the agent tells the user when a write saved the page but a background update failed.
 _BACKGROUND_UPDATE_FAILED_NOTICE = (
@@ -3210,11 +3220,11 @@ def project_terminal(
             )
         compact.update({key: leaf[key] for key in _RECORD_RECEIPT_FIELDS if key in leaf})
         _mark_row_id(compact, leaf.get("item_key"), leaf.get("after_item_hash"))
-        compact["say"] = PLAIN_REPLY
+        compact["say"] = _reply_hint(leaf)
     elif valid_planning_receipt(leaf):
         compact.update({key: leaf[key] for key in _PLAN_RECEIPT_FIELDS if key in leaf})
         _mark_row_id(compact, leaf.get("plan_id"), leaf.get("after_item_hash"))
-        compact["say"] = PLAIN_REPLY
+        compact["say"] = _reply_hint(leaf)
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "episode_workflow":
         # The agent resumes by leaf id and must see which leaves ran, which
         # reconciled and which are blocked; every list is bounded by the

@@ -3592,7 +3592,7 @@ def _inventory_collections(root: Path, *, semantic_profile: str, include_retired
         },
         "contract_route": {"tool": describe_route["tool"], "arguments": describe_route["args"]},
         "reshape_route": {"tool": reshape_route["tool"], "arguments": reshape_route["args"],
-                          "say": restructure.RESHAPE_CUE},
+                          "say": restructure.reshape_cue()},
     }
     unmeasured = [
         manifest.collection_id for manifest, _ in released

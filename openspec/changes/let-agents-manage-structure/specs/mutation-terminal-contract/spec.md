@@ -50,6 +50,10 @@ A `restructure` SHALL carry a `user_summary` that states its effect on what the 
 - **WHEN** a restructure only rekeys a collection
 - **THEN** the reply carries no `user_summary`
 
+#### Scenario: The agent's own unseen change is not reported
+- **WHEN** an automatic restructure only rekeys a collection
+- **THEN** the receipt's `say` tells the agent not to mention it, and a rekey that the user chose carries no such line
+
 ### Requirement: A collection's lifecycle write names it by its title
 For a committed or replayed create, revise or rebaseline of a Records or Planning collection, `user_summary` SHALL name the collection by its title and SHALL carry no manifest path. The title is the one the committed manifest holds.
 

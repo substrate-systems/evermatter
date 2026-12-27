@@ -346,7 +346,7 @@ _CAPTURE_RULES = (
 #: Its parenthesis names the reshape. A session that never loads bootstrap or the skill reads only this block
 #: and the tool results, and a real-model round (2026-11-23) saw such sessions keep two lists of one kind
 #: apart and save a note beside a list whose key could not hold a second occurrence. The Records inventory
-#: says how (`restructure.RESHAPE_CUE`); this block sits 5 characters under the hook's 1,000-character rules cap.
+#: says how (`restructure.reshape_cue`); this block sits 5 characters under the hook's 1,000-character rules cap.
 _STRUCTURED_WORK_CAPTURE = (
     "Named items that recur, are compared or change: add_record to a matching collection by natural key "
     "(reshape it to fit), else new_collection per proactive_capture; prose stays in Notes."
