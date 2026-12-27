@@ -3639,7 +3639,7 @@ def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
         return checkpoint(passive=passive)
 
     monkeypatch.setattr(handle, "checkpoint_frames", hold_checkpoint)
-    monkeypatch.setattr(server, "_checkpointed_changes", -1)
+    monkeypatch.setattr(server, "_checkpointed", None)
     monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 0)
     with ThreadPoolExecutor(max_workers=1) as worker:
         wake = worker.submit(server.call, lambda: None, wake_maintenance=False)
@@ -3650,6 +3650,30 @@ def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
         finally:
             release.set()
             wake.result(timeout=5)
+
+
+def test_the_store_thread_copies_the_wal_frames_of_another_process(service, monkeypatch):
+    """The save core never checkpoints. Keyed on this writer's own changes alone, the copy would never run for the
+    core's commits, and the WAL would grow until this service itself saves."""
+    server = runtime._server(service.root)
+    path = connection.store_path(service.root)
+    copies = []
+    checkpoint = server.runtime._handle.checkpoint_frames
+    monkeypatch.setattr(server.runtime._handle, "checkpoint_frames",
+                        lambda **options: copies.append(options) or checkpoint(**options))
+    monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 0)
+
+    def turns():
+        for _turn in range(3):
+            server.call(lambda: None)
+        return len(copies)
+
+    turns()
+    settled = turns()
+    assert turns() == settled, "nothing changed, so nothing is copied"
+    with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as other:
+        other.execute("INSERT INTO store_meta(key, value) VALUES ('invented.row', '1')")
+    assert turns() > settled
 
 
 def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistinguishable(service):

@@ -6,7 +6,7 @@
 //! duplicate keys, and the block-scalar forms it does not port. The engine then refuses the page; it
 //! never guesses what PyYAML would have built.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::json::J;
 
@@ -54,14 +54,6 @@ impl Y {
     }
 }
 
-/// `Frontmatter` reads a page's header and refuses anchors and aliases. `Pack` reads a shipped
-/// vocabulary pack, which shares lists by anchor (`&page_frontmatter`) and alias.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Frontmatter,
-    Pack,
-}
-
 /// Why a text is outside the subset. The engine refuses; the message is for tests and logs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outside(pub &'static str);
@@ -106,10 +98,8 @@ struct Line<'a> {
 struct Parser<'a> {
     lines: Vec<Line<'a>>,
     pos: usize,
-    mode: Mode,
     /// How many open collections hold the line at `pos`.
     depth: usize,
-    anchors: HashMap<String, Y>,
     /// Whether the caller still has time, asked before each entry.
     live: &'a dyn Fn() -> bool,
 }
@@ -133,12 +123,12 @@ pub fn lines(header: &str) -> Option<std::str::Lines<'_>> {
 }
 
 /// Load `text` as one block mapping.
-pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
-    parse_while(text, mode, &|| true)
+pub fn parse(text: &str) -> Parsed<Y> {
+    parse_while(text, &|| true)
 }
 
 /// The same, while `live` holds: the caller's deadline ends the reading between two entries, with `STOPPED`.
-pub fn parse_while(text: &str, mode: Mode, live: &dyn Fn() -> bool) -> Parsed<Y> {
+pub fn parse_while(text: &str, live: &dyn Fn() -> bool) -> Parsed<Y> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
         if raw.contains(refused) {
@@ -156,9 +146,7 @@ pub fn parse_while(text: &str, mode: Mode, live: &dyn Fn() -> bool) -> Parsed<Y>
     let mut parser = Parser {
         lines,
         pos: 0,
-        mode,
         depth: 0,
-        anchors: HashMap::new(),
         live,
     };
     parser.skip();
@@ -296,28 +284,11 @@ impl<'a> Parser<'a> {
                 _ => Ok(Y::Null),
             };
         }
-        if let Some(anchored) = rest.strip_prefix('&') {
-            if self.mode != Mode::Pack {
-                return Err(Outside("anchor"));
-            }
-            let (name, after) = anchored.split_once(' ').unwrap_or((anchored, ""));
-            if after.trim_start_matches(' ').starts_with('&') {
-                return Err(Outside("two anchors on one value"));
-            }
-            let value = self.value(parent, after, in_map)?;
-            self.anchors.insert(name.to_owned(), value.clone());
-            return Ok(value);
+        if rest.starts_with('&') {
+            return Err(Outside("anchor"));
         }
-        if let Some(alias) = rest.strip_prefix('*') {
-            if self.mode != Mode::Pack {
-                return Err(Outside("alias"));
-            }
-            let (name, after) = alias.split_once(' ').unwrap_or((alias, ""));
-            if !comment_or_empty(after) && !after.is_empty() {
-                return Err(Outside("text after an alias"));
-            }
-            let value = self.anchors.get(name).cloned().ok_or(Outside("unknown alias"))?;
-            return self.end_of_value(parent, value);
+        if rest.starts_with('*') {
+            return Err(Outside("alias"));
         }
         if rest.starts_with('|') || rest.starts_with('>') {
             if !in_map {
@@ -1076,7 +1047,7 @@ mod tests {
     use super::*;
 
     fn load(text: &str) -> Y {
-        parse(text, Mode::Frontmatter).unwrap()
+        parse(text).unwrap()
     }
 
     /// Python reads the first text of each shape, and says of the second that it has no header.
@@ -1095,13 +1066,13 @@ mod tests {
             &|most| format!("a: [{{ '{}': 2}}]\n", long(most - 2)),
         ];
         for (at, shape) in shapes.iter().enumerate() {
-            assert!(parse(&shape(MOST_KEY), Mode::Frontmatter).is_ok(), "shape {at}");
-            let refused = parse(&shape(MOST_KEY + 1), Mode::Frontmatter);
+            assert!(parse(&shape(MOST_KEY)).is_ok(), "shape {at}");
+            let refused = parse(&shape(MOST_KEY + 1));
             assert_eq!(refused, Err(Outside("key too far from its colon")), "shape {at}");
         }
         // A value of any length is no key.
         for text in [format!("a: {}\n", long(3000)), format!("list:\n- {}\nb: [{}]\n", long(3000), long(3000))] {
-            assert!(parse(&text, Mode::Frontmatter).is_ok());
+            assert!(parse(&text).is_ok());
         }
     }
 
@@ -1110,7 +1081,7 @@ mod tests {
     fn a_character_that_libyaml_refuses_is_refused() {
         for c in ['\0', '\u{7}', '\u{b}', '\u{1b}', '\u{7f}', '\u{80}', '\u{9f}', '\u{feff}', '\u{fffe}', '\u{ffff}'] {
             let text = format!("title: Tide{c}log\n");
-            assert!(parse(&text, Mode::Frontmatter).is_err() && lines(&text).is_none(), "{c:?}");
+            assert!(parse(&text).is_err() && lines(&text).is_none(), "{c:?}");
         }
         assert_eq!(load("title: Tide\u{a0}\u{fffd}\u{1f30a}log\n"), load("title: \"Tide\u{a0}\u{fffd}\u{1f30a}log\"\n"));
     }
@@ -1177,7 +1148,7 @@ mod tests {
         let reads = |entry: fn(usize) -> String, count: usize| {
             let header: String = (0..count).map(entry).collect();
             READ.with(|read| read.set(0));
-            let loaded = parse(&header, Mode::Frontmatter);
+            let loaded = parse(&header);
             (loaded.is_ok(), READ.with(std::cell::Cell::get), header.len())
         };
         let entries: [fn(usize) -> String; 3] = [
@@ -1201,7 +1172,7 @@ mod tests {
         for text in ["a: 1\nb: 2\nc: 3\n", "key:\n- 1\n- 2\n- 3\n"] {
             let asked = std::cell::Cell::new(0);
             let live = || asked.replace(asked.get() + 1) < 2;
-            assert_eq!(parse_while(text, Mode::Frontmatter, &live), Err(STOPPED), "{text}");
+            assert_eq!(parse_while(text, &live), Err(STOPPED), "{text}");
             assert_eq!(asked.get(), 3);
         }
     }
@@ -1268,7 +1239,7 @@ mod tests {
             "yes: x",
             "- a",
         ] {
-            assert!(parse(text, Mode::Frontmatter).is_err(), "{text:?}");
+            assert!(parse(text).is_err(), "{text:?}");
         }
     }
 
@@ -1284,31 +1255,14 @@ mod tests {
             _ => format!("key:\n{}b: [[1]]", "- ".repeat(depth)),
         };
         for shape in ["sequences", "open sequences", "mappings", "blocks", "items", "items over a flow"] {
-            for mode in [Mode::Frontmatter, Mode::Pack] {
-                let refused = parse(&nested(shape, 10_000), mode);
-                assert_eq!(refused, Err(Outside("collections nest too deep")), "{shape}");
-            }
+            let refused = parse(&nested(shape, 10_000));
+            assert_eq!(refused, Err(Outside("collections nest too deep")), "{shape}");
             if shape != "open sequences" {
-                assert!(parse(&nested(shape, 40), Mode::Frontmatter).is_ok(), "{shape}");
+                assert!(parse(&nested(shape, 40)).is_ok(), "{shape}");
             }
         }
         let wide = format!("a: [{}]\nb:\n{}", "[1], ".repeat(500) + "[1]", "- [1]\n".repeat(500));
-        assert!(parse(wide.trim_end(), Mode::Frontmatter).is_ok(), "a wide text is not a deep one");
-        assert!(parse(&format!("a: {}1", "&x ".repeat(10_000)), Mode::Pack).is_err());
-    }
-
-    #[test]
-    fn the_shipped_note_type_pack_loads_with_its_anchors() {
-        let pack = include_str!("../../../src/evermatter/vocabulary/packs/core/note-types.yaml");
-        let value = parse(pack, Mode::Pack).unwrap();
-        let entries = value.get("entries").unwrap();
-        let role = |key: &str| entries.get(key).and_then(|e| e.get("attributes")).and_then(|a| a.get("role")).cloned();
-        assert_eq!(role("insight"), Some(Y::Str("compiled".into())));
-        assert_eq!(role("evidence"), Some(Y::Str("evidence".into())));
-        assert_eq!(
-            entries.get("failure").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
-            entries.get("insight").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
-        );
+        assert!(parse(wide.trim_end()).is_ok(), "a wide text is not a deep one");
     }
 
     #[test]
