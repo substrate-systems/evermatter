@@ -1,5 +1,6 @@
 """The public audit reports only confirmed failures and names gaps in its coverage."""
 
+import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +23,7 @@ from test_collection_store_writer import store as store
 from test_query_engine_analytics import seed
 
 from evermatter import (
+    access,
     audit,
     commands,
     memory_refs,
@@ -362,6 +364,19 @@ def test_a_list_kept_in_files_is_named_as_such_only_to_a_caller_who_may_see_it(s
     assert report(store) == absent
 
 
+def test_access_rules_that_nobody_can_read_leave_the_check_incomplete(store):
+    """Every list is hidden then, so the reply must not say that there is nothing to check."""
+    create(store, SITES, sites_text(), "Sites")
+    create(store, DIARY, diary_text(SITE_FIELD), "Diary")
+    access._CACHE.clear()  # what a new process starts with
+    (store.root / "Knowledge Base/_access.yaml").symlink_to("gone.yaml")
+    assert access._policy_state(store.root)[2]
+    answer, coverage = report(store)
+    assert coverage["status"] == "partial"
+    assert coverage["unchecked"] == [{"scope": "collection catalogue", "reason": "access rules cannot be read"}]
+    assert answer["user_summary"].startswith("The row link check is incomplete.")
+
+
 @pytest.mark.parametrize("code", ["COLLECTION_NOT_FOUND", "QUERY_UNAVAILABLE"])
 def test_a_reference_that_no_row_fills_leaves_no_gap(store, monkeypatch, code):
     create(store, SITES, sites_text(), "Sites")
@@ -648,8 +663,16 @@ def test_served_audit_discovers_without_a_bound_writer_and_follows_a_retired_ite
     call(served, "record_memory", action="create", why="declare", manifest_path=path("Diary"),
          manifest_text=diary_text("    links: {type: array, items: {type: link}}\n"))
     dead = retired.replace("/Items/", "/Never-stored/")
-    call(served, "record_memory", action="append", collection=DIARY, why="record",
-         item={"title": "Visit", "links": [retired, f"[[{retired}]]", dead]})
+    # A loaded machine can still be publishing the new list, and then asks for the same call again.
+    for left in reversed(range(100)):
+        try:
+            call(served, "record_memory", action="append", collection=DIARY, why="record",
+                 item={"title": "Visit", "links": [retired, f"[[{retired}]]", dead]})
+            break
+        except Exception as error:  # noqa: BLE001 - the code tells, whichever layer raised it
+            if getattr(error, "code", None) != "COLLECTION_STORE_BUSY" or not left:
+                raise
+            time.sleep(0.1)
     scans = []
     discover = collections.discover_served
 

@@ -1952,6 +1952,8 @@ class _LinkProjector:
                 return True
             elif context_refs.encoded_path(raw) is not None:
                 target = memory_refs.resolve_identifier_read_only(self.root, raw)
+                # A captured file's page holds the identity, as in `_attachment_path`.
+                target = self._visible_file(f"{target}.md") or target
             elif (match := re.fullmatch(r"\[\[([^\[\]]+)\]\]", raw)) is not None:
                 inner = match.group(1).strip()
                 if not inner or inner.count("|") > 1:
