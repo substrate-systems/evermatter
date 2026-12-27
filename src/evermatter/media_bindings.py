@@ -13,6 +13,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -874,6 +875,14 @@ def _names_no_original(data: bytes) -> bool:
 
 #: The number that Trash puts into a file name whose slot is taken (`delete_file.free_trash_path`).
 _TRASH_NUMBER = re.compile(r"-\d+(?=\.)")
+#: What `delete_file.planned_trash_path` writes before a file name: the time, then each folder. A file name can hold
+#: the same signs, so each place where one ends may be the start of the name.
+_TRASH_PREFIX = re.compile(r"(?=(\d{6}-|__))")
+
+
+def _name_key(path: str) -> str:
+    """The file name of ``path``, compared as Trash writes it (NFKC) and without letter case."""
+    return unicodedata.normalize("NFKC", PurePosixPath(path).name).casefold()
 
 
 class Recorded:
@@ -888,10 +897,12 @@ class Recorded:
         self._vault = vault
         self._names: frozenset[str] | None = None
         self.rows: dict[str, str] = {}
-        #: The broken pages that the reader of this object left out, with the reason of each.
-        self.left_out: list[tuple[str, str]] = []
-        #: The broken pages that only the file name of a recorded original keeps unknown, with the reason of each.
-        self.by_name: list[tuple[str, str]] = []
+        #: The broken pages for which no row names an original, with the reason of each.
+        self.unbound: list[tuple[str, str]] = []
+
+    def _load(self) -> None:
+        if self._names is None:
+            self._names = self._read()
 
     def _read(self) -> frozenset[str]:
         ledger = _ledger(self._vault, create=False)
@@ -903,38 +914,35 @@ class Recorded:
                 self.rows.update(conn.execute("SELECT companion_rel, binary_rel FROM media_reference_rows "
                                               "WHERE binary_rel IS NOT NULL"))
             return frozenset(
-                row[0].rpartition("/")[2].casefold()
+                _name_key(row[0])
                 for table in ("media_cache", _CACHE_WITNESSES, "media_bindings", "media_reference_rows") if table in known
                 for row in conn.execute(f"SELECT binary_rel FROM {table} WHERE binary_rel IS NOT NULL"))  # noqa: S608
 
     @staticmethod
     def originals_named(page: str) -> frozenset[str]:
-        """The file names, in lower case, of the originals whose companion can have this page's file name.
+        """The names (`_name_key`) of the originals whose companion can have this page's file name.
 
-        A name that Trash numbered is also read without its number.
+        A name that Trash changed is also read without its time, its folders and its number.
         """
         from .preserve import markdown_originals
 
         name = PurePosixPath(page).name
-        names = (name, *(name[:found.start()] + name[found.end():] for found in _TRASH_NUMBER.finditer(name)))
-        return frozenset(original.casefold() for one in names for original in (one[:-3], *markdown_originals(one)))
+        names = {name, *(name[found.end(1):] for found in _TRASH_PREFIX.finditer(name))}
+        names |= {one[:found.start()] + one[found.end():] for one in names for found in _TRASH_NUMBER.finditer(one)}
+        return frozenset(_name_key(original) for one in names for original in (one[:-3], *markdown_originals(one)))
 
     def names_original(self, page: str) -> bool:
         """Whether a side row names an original for this page, or one is recorded whose companion has its file name."""
-        if self._names is None:
-            self._names = self._read()
+        self._load()
         return page in self.rows or not self._names.isdisjoint(self.originals_named(page))
 
     def leaves_out(self, rel: str, data: bytes, error: BaseException) -> bool:
         """Whether a page that the custody parser refused can be left out: neither its text nor the ledger names an original."""
-        if not _names_no_original(data):
+        self._load()
+        if rel in self.rows:
             return False
-        if self.names_original(rel):
-            if rel not in self.rows:
-                self.by_name.append((rel, _reason(error)))
-            return False
-        self.left_out.append((rel, _reason(error)))
-        return True
+        self.unbound.append((rel, _TOO_DEEP if isinstance(error, RecursionError) else _reason(error)))
+        return _names_no_original(data) and not self.names_original(rel)
 
 
 def _derive(vault: Path, rel: str, data: bytes, fields: dict[str, object], marker: object, *,
@@ -1404,11 +1412,11 @@ def _derive_round(vault: Path, conn: sqlite3.Connection, view, paths: Iterable[s
     # that a later rebuild still knows it. Under another file name, only a page that was broken before and
     # that no file name accounts for proves the move.
     moved = {rel: next((binary for binary in sorted(filter(None, gone.values()))
-                        if PurePosixPath(binary).name.casefold() in recorded.originals_named(rel)), None)
-             for rel, _why in recorded.by_name}
+                        if _name_key(binary) in recorded.originals_named(rel)), None)
+             for rel, _why in recorded.unbound} if gone else {}
     if lost := sorted({recorded.rows[rel] for rel in gone.keys() & recorded.rows.keys()} - set(moved.values())):
-        moved.update((rel, lost[0]) for rel, _why in recorded.left_out)
-    for rel, reason in (*recorded.by_name, *recorded.left_out):
+        moved = {rel: binary or lost[0] for rel, binary in moved.items()}
+    for rel, reason in recorded.unbound:
         if binary := moved.get(rel):
             read_pages[rel] = PageFacts(side=_unknown(rel, ValueError(reason), flagged=True, binary_rel=binary))
     filings: dict[str, list[str]] = defaultdict(list)

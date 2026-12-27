@@ -1782,6 +1782,54 @@ def test_a_companion_that_lost_its_fields_keeps_the_count_unknown_while_the_ledg
     assert [blocker.path for blocker in usage.blockers] == [page.relative_to(vault).as_posix()]
 
 
+@pytest.mark.parametrize("evicted", [False, True], ids=["cached", "evicted"])
+def test_a_broken_companion_that_the_owner_deletes_keeps_the_count_unknown(vault: Path, selected_store, evicted):
+    """Catches the natural answer to the refusal: the delete tool puts the time and the folder into the name."""
+    from evermatter import (
+        delete_file,
+        media_allowance,
+        media_jobs,
+        media_processing,
+        media_store,
+        preserve,
+    )
+
+    path = vault / "Knowledge Base/Notes/Media/sample.txt"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"stored original")
+    media_processing.reconcile_media(vault, path)
+    preserve.update_sidecar_extraction(vault, path.with_name(f"{path.name}.md"), text="transcript", engine="text")
+    media_jobs.MediaJobStore(vault).retire_ocr(path, "text")
+    _offload(vault, path)
+    if evicted:
+        assert media_store.evict(vault, path)
+    companion = path.with_name(f"{path.name}.md")
+    companion.write_bytes(BROKEN_HEADER)
+    with library_scope():
+        deleted = delete_file.delete_file(vault, path=companion.relative_to(vault).as_posix(), confirm=True)
+
+    usage = media_allowance.reference_usage(vault)
+
+    assert usage.used_bytes is None
+    assert [blocker.path for blocker in usage.blockers] == [deleted.trash_path]
+
+
+@pytest.mark.parametrize("folder", ["Notes", "Notes/ends_", "Notes/_starts", "Notes/a__b"])
+@pytest.mark.parametrize("name", ["plain.pdf", "_under__score.pdf", "101500-scan-2.pdf", "\ufb01le.pdf", "Scan.PDF"])
+def test_a_page_in_trash_is_matched_to_its_original_by_name(vault: Path, folder, name):
+    """Catches a folder or a file name that hides where the original's own name starts."""
+    import datetime as dt
+
+    from evermatter import delete_file, media_bindings
+
+    planned = vault / delete_file.planned_trash_path(
+        vault, f"Knowledge Base/{folder}/{name}.md", dt.datetime(2026, 1, 1, 10, 15))
+    numbered = delete_file.free_trash_path(planned, lambda slot: slot == planned)
+    assert numbered != planned
+    for page in (planned, numbered):
+        assert media_bindings._name_key(name) in media_bindings.Recorded.originals_named(page.name)
+
+
 def test_an_eviction_pass_keeps_the_ledger_row_of_an_original_whose_companion_broke(vault: Path, selected_store):
     """Catches a pass that prunes the only sign of a stored original: the count would drop it and name no page."""
     from evermatter import media_allowance, media_jobs, media_store

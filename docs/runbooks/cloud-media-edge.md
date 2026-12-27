@@ -183,14 +183,14 @@ To find the cause:
 
 1. Read the cell's name in cellctl's log:
    `kubectl -n exomem-cloud logs deployment/cellctl | grep "has failed for more than a day"`
-2. Read the media status in that cell. In `offload_refusals`, each original with the code
+2. On your own cell, read the media status. On a customer's cell, ask the owner to open the media status through
+   their assistant and to repair the notes that it names. In `offload_refusals`, each original with the code
    `MEDIA_ALLOWANCE_UNKNOWN` can carry `blocked_by`. It names up to five notes that stop the count, each
    with its reason. The names are the owner's content: do not copy them out of the cell.
 3. If no original carries `blocked_by`, the cell could not read its media ledger or its notes. Read the cell's log.
 
 To resolve it, have the owner repair the named notes. If a repaired note is still named with "an extant companion
-lost its original binding" and never had an original, have the owner move it to another name. The alert resolves after the next backup that reports a
-count. It also resolves when the cell stops, is deleted or leaves the store, or when the policy sets no allowance.
+lost its original binding" and never had an original, have the owner move it to another name. The alert resolves after the next backup that reports a count. It also resolves when the cell stops, is deleted or leaves the store, or when the policy sets no allowance.
 The cell's row keeps the times of the first and the newest failure, so a restart of cellctl neither resets the
 24 hours nor leaves this alert open: the new cellctl sends an open alert again, and resolves it when a count is known.
 

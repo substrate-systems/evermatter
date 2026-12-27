@@ -2155,8 +2155,15 @@ def test_a_note_that_took_over_an_original_by_mistake_is_cleared_by_a_move(store
     assert media_bindings.head_total(stored).state == media_bindings.COUNTED
 
 
+#: Damage that removes every field in one save, and damage whose first save still leaves one.
+DAMAGE = pytest.mark.parametrize(
+    "damage", [("",), ("evidence_file: x\n", "")], ids=["one-save", "two-saves"])
+
+
+@DAMAGE
 @pytest.mark.parametrize("refresh", [media_bindings.check_outside, media_bindings.rebuild], ids=["sweep", "rebuild"])
-def test_a_counted_page_outside_the_store_that_breaks_makes_the_total_unknown(stored, selected_store, store_thread, refresh):
+def test_a_counted_page_outside_the_store_that_breaks_makes_the_total_unknown(
+        stored, selected_store, store_thread, refresh, damage):
     """Catches a page that counts through a side row only, whose damage would drop its original from the total."""
     allow(selected_store, stored, 100)
     outside = f"{NOTES}/.outside/original.bin"
@@ -2164,8 +2171,9 @@ def test_a_counted_page_outside_the_store_that_breaks_makes_the_total_unknown(st
     companion.parent.mkdir()
     companion.write_bytes(counted_page(outside, 20, "first-version"))
     assert media_bindings.recover(stored)
-    companion.write_bytes(RUN_ON.format("").encode())
-    assert refresh(stored)
+    for left in damage:
+        companion.write_bytes(RUN_ON.format(left).encode())
+        assert refresh(stored)
     _unknown_after(stored, f"{outside}.md")
 
 
@@ -2180,7 +2188,8 @@ def test_a_page_outside_the_store_that_never_closes_its_header_leaves_the_total_
     assert media_allowance.reference_usage(stored).used_bytes == 0
 
 
-def test_a_displaced_page_that_breaks_keeps_the_total_unknown(stored, selected_store, store_thread):
+@DAMAGE
+def test_a_displaced_page_that_breaks_keeps_the_total_unknown(stored, selected_store, store_thread, damage):
     """Catches an older version that only a page elsewhere names: its damage would drop that version from the total."""
     assert media_bindings.recover(stored)
     path = stored_original(stored, store_thread)
@@ -2191,8 +2200,9 @@ def test_a_displaced_page_that_breaks_keeps_the_total_unknown(stored, selected_s
     put_page(store_thread, old_page, older)
     assert media_bindings.rebuild(stored)
     assert media_bindings.head_total(stored).state == media_bindings.COUNTED
-    put_page(store_thread, old_page, RUN_ON.format("").encode())
-    media_bindings.follow_until(stored)
+    for left in damage:
+        put_page(store_thread, old_page, RUN_ON.format(left).encode())
+        media_bindings.follow_until(stored)
     _unknown_after(stored, old_page)
 
 
