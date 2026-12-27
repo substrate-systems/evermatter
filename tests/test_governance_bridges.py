@@ -1132,6 +1132,16 @@ _EXCERPT_UNDER_STRIP = [
 ]
 
 
+def test_a_page_under_a_release_strip_does_not_leave_as_a_file(vault: Path) -> None:
+    _write_bridge_fixture(vault, approval=True)
+    who = _external()
+    with request_scope(who):
+        assert egress.release_level_for(vault, BRIDGE_PATH, principal=who) == egress.LEVEL_FULL
+        assert not egress.release_allows_download(vault, BRIDGE_PATH, principal=who)
+        assert not egress.release_allows_frames(vault, BRIDGE_PATH, principal=who)
+        assert not egress.release_download_filter(vault, principal=who)(BRIDGE_PATH)
+
+
 @pytest.mark.parametrize("detail", ["compact", "full"])
 @pytest.mark.parametrize(("query", "suffix", "relations"), _EXCERPT_UNDER_STRIP)
 def test_a_hit_under_a_release_strip_carries_no_excerpt(

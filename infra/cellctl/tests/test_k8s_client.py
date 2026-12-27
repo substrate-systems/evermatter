@@ -1507,3 +1507,15 @@ def test_access_placement_observes_job_and_same_node_replacements_without_lifecy
         ("backup", "Job", "node-a")]
     assert all(item.created_at == now for item in observed[CELL_ID])
     client._core.list_pod_for_all_namespaces.assert_called_once_with()
+
+
+def test_only_the_store_refusal_survives_the_restore_job() -> None:
+    name = hold_job_name("cell-restore", CURRENT_HOLD)
+    job = _job(failed=True)
+    job.spec.template.spec.containers[0].env = [NS(name="EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", value="1")]
+    for message in ("RESTORE_STORE_INCOMPLETE", "RESTORE_STORE_INCOMPLETE extra"):
+        pod = _job_pod(name, snapshot_id=message)
+        pod.status.container_statuses[0].state.terminated.exit_code = 1
+        client = _client(hold_started_at=CURRENT_HOLD, jobs={name: job}, pods=[pod])
+        observed = client.observe(CELL_ID, NAMESPACE)
+        assert observed.restore_store_incomplete is (message == "RESTORE_STORE_INCOMPLETE")

@@ -435,6 +435,20 @@ def _verified_access_token() -> object | None:
         return None
 
 
+def sign_in_allows_writes() -> bool:
+    """Whether the live request may write as far as its sign-in decides: the scopes that the person approved.
+
+    Only this install's own durable session carries that decision. A local client, a key, a hosted or cell
+    credential and a call without a request keep what they have.
+    """
+    token = _verified_access_token()
+    if token is None:
+        return True
+    from ..session_oauth import EvermatterSessionAccessToken
+
+    return not isinstance(token, EvermatterSessionAccessToken) or token._may_write
+
+
 def _is_bound_remote_owner(token: object, binding: RemoteOwnerBinding | None) -> bool:
     """Whether a verified token is the host's bound remote owner.
 
