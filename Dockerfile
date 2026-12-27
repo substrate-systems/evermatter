@@ -542,7 +542,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 ########################################################################
 # Build for the image's platform. The engine includes the release version
 # and the same vocabulary pack as the worker.
-FROM rust:1.95.0-bookworm AS cell-read-engine
+FROM rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS cell-read-engine-source
 WORKDIR /build
 COPY LICENSE ./
 COPY src/evermatter/_licenses/Apache-2.0.txt src/evermatter/_licenses/
@@ -550,7 +550,12 @@ COPY native/about.hbs native/about.toml native/notices.sh native/
 COPY native/read-engine/Cargo.toml native/read-engine/Cargo.lock native/read-engine/pyproject.toml native/read-engine/
 COPY src/evermatter/vocabulary/packs/core/note-types.yaml src/evermatter/vocabulary/packs/core/
 COPY native/read-engine/src/ native/read-engine/src/
+
+# The notices need a tool of their own, which never runs where the engine is compiled.
+FROM cell-read-engine-source AS cell-read-engine-notices
 RUN bash native/notices.sh native/read-engine
+
+FROM cell-read-engine-source AS cell-read-engine
 RUN cargo build --release --locked --manifest-path native/read-engine/Cargo.toml
 
 ########################################################################
@@ -579,7 +584,7 @@ RUN cargo build --release --locked --manifest-path native/read-engine/Cargo.toml
 # image under the ValidatingAdmissionPolicy (D4, D8).
 ########################################################################
 FROM cell-runtime AS cloud
-COPY --from=cell-read-engine /build/native/read-engine/THIRD-PARTY.txt /usr/share/doc/evermatter-core/
+COPY --from=cell-read-engine-notices /build/native/read-engine/THIRD-PARTY.txt /usr/share/doc/evermatter-core/
 COPY --from=export-pack-builder /evermatter-export-pack /usr/local/bin/evermatter-export-pack
 COPY --from=export-pack-builder /export-pack-notices/ /usr/share/doc/evermatter-export-pack/
 COPY --from=restic-fetch /usr/local/bin/restic /usr/local/bin/restic
