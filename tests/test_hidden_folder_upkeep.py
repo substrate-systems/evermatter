@@ -20,6 +20,7 @@ from evermatter.collection_store import preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import catalog_publication
 from evermatter.kbdir import managed_join, managed_root
+from evermatter import vault as vault_module
 from evermatter.vault import PlannedWrite
 from evermatter.vault_store import importer, migrate, read, rederive
 
@@ -304,3 +305,42 @@ def test_only_its_path_opens_a_page_in_a_hidden_folder(upkeep_vault, request):
 
     assert before == ([hidden, hidden, hidden], [])
     assert after[0] == [hidden, None, None] and len(after[1]) == 1
+
+
+@pytest.mark.parametrize(("target", "resolves"), [
+    ("{root}Notes/.backup/Splice", True),
+    ("Notes/.backup/Splice.md#observations", True),
+    ("{root}Notes/.backup/Missing", False),
+    ("{root}Notes/.backup/../.backup/Splice", False),
+    ("Splice", False),
+], ids=["full-path", "path-below-the-managed-folder", "missing-file", "path-with-a-step-up", "title"])
+def test_a_link_by_path_to_a_page_in_a_hidden_folder_resolves(upkeep_vault, target, resolves):
+    """Its path still opens the page, so a warning would make an agent repair a link that works."""
+    root = upkeep_vault
+    link = managed_join("Notes/Insights/Knots.md")
+    save_page(root, managed_join("Notes/.backup/Splice.md"))
+
+    saved = create_file.create_file(
+        root, path=link, frontmatter={"type": "insight", "title": "Knots", "status": "active"},
+        content=f"# Knots\n\n## Observations\n\n- [constraint] As in [[{target.format(root=managed_join(''))}]].\n",
+        relation_disposition="reviewed_none", relation_review_reason="A standalone test page.",
+    )
+    report = audit.audit(root, categories=["broken_wikilink", "forward_reference"])
+
+    warned = any("does not resolve" in warning for warning in saved.warnings)
+    reported = any(finding.path == link for finding in report.findings)
+    assert (warned, reported) == (not resolves, not resolves)
+
+
+def test_a_reader_without_the_right_learns_nothing_from_a_link_into_a_hidden_folder(plain_vault):
+    hidden = managed_join("Notes/.backup/Splice.md")
+    save_page(plain_vault, hidden)
+    page = hidden.removesuffix(".md")
+
+    def judged(visible) -> tuple[str, str | None]:
+        return vault_module.normalize_wikilink(page, plain_vault, visible=visible)
+
+    assert judged(None) == (page, None)
+    denied = judged(lambda path: path != hidden)
+    (plain_vault / hidden).unlink()
+    assert denied == judged(None) and denied[1]

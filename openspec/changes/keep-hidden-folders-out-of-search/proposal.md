@@ -20,7 +20,7 @@ Two kinds of dot-named folder must stay searchable, because Evermatter writes th
 - Upkeep that searches the vault by itself stays out of hidden folders: audit fixes, reconciliation, the media and artifact backfills, and the start-up scans for media without text or vectors. Work on a file that a person or a governed page names goes on there as today: a saved recording is transcribed, a deleted video takes its pictures along, and a video that is processed again replaces them.
 - An original in a hidden folder still gets its copy in the media store and its integrity checks, and a damaged or missing one is still restored from its own copy. Only eviction leaves such an original alone, because it takes the local file away.
 - In file mode the watcher no longer sends a media file in a hidden folder to media processing by itself. Before, it queued one whenever an event named it, although the periodic media pass skips every dot-named folder.
-- The files stay where they are. Listing a folder and opening a file by its path work as before. Its id and its title no longer open such a page, and a link to it by title counts as unresolved.
+- The files stay where they are. Listing a folder and opening a file by its path work as before. Its id and its title no longer open such a page. A link to it by path still works, and a link by title counts as unresolved. No index holds the page, so the check of a link asks the disk about that one path.
 
 ## Decisions
 
@@ -41,7 +41,7 @@ Two kinds of dot-named folder must stay searchable, because Evermatter writes th
 
 A page that a person keeps in a dot-named folder leaves search. In file mode the remedy is to move it with `move_file`. In store mode no tool moves it yet: move the file in the file system, or, without that access, save its text as a new page. This is deferred. The reply to a save says the same. Obsidian does not show such folders either.
 
-The id and the title of such a page open nothing any more, and an audit reports a link to it by title. Its path still opens it. In store mode the id of a page that an earlier release indexed works until the next import sweep drops its row.
+The id and the title of such a page open nothing any more, and an audit reports a link to it by title. Its path still opens it, and a link by path still works: neither a save nor an audit reports one. In store mode the id of a page that an earlier release indexed works until the next import sweep drops its row.
 
 In file mode a recording, a picture or a document that lands in a hidden folder is no longer transcribed or read by itself. One that a person saves there through Evermatter still is.
 

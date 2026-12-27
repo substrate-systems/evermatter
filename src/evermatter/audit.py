@@ -3626,6 +3626,11 @@ def _check_wikilinks(
             if not ambiguous_stem and title_matches and len(title_matches) == 1:
                 continue
             ambiguous_title = not ambiguous_stem and bool(title_matches)
+            # A page in a hidden folder is in no walk, but its own path opens it.
+            if "/" in target_for_resolve and not (moved_claimants or ambiguous_title) and vault_module.linked_hidden_page(
+                vault_root, vault_module.wikilink_page_key(target_for_resolve), visible
+            ):
+                continue
             # Attachment links: Obsidian resolves a wikilink carrying an
             # explicit (non-.md) extension to the file on disk of any type
             # (e.g. [[.../scan.pdf]], [[Reference/diagram.png]]). The resolution

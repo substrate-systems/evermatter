@@ -12688,6 +12688,23 @@ def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkRe
     return frozenset(found)
 
 
+def linked_hidden_page(vault_root: Path, page: str, visible: Callable[[str], bool] | None) -> str | None:
+    """The page in a hidden folder that a link's path names, or None.
+
+    No index holds such a page, in store mode either, but its path still opens it. So this asks the disk about that
+    one path, and lists no folder. `page` is keyed by `wikilink_page_key`. A page that `visible` leaves out is none.
+    """
+    from . import recall_policy
+
+    rel = (page if managed_split(page) is not None else managed_join(page)) + ".md"
+    parts = rel.split("/")
+    if not in_hidden_folder(rel) or "\0" in rel or "\\" in rel or not {"", ".", ".."}.isdisjoint(parts):
+        return None
+    if _is_registered_internal_state_artifact(rel) or (visible is not None and not visible(rel)):
+        return None
+    return rel if recall_policy._safe_regular_file(vault_root, parts) else None
+
+
 def _normalize_wikilink(
     target: str,
     vault_root: Path,
@@ -12825,6 +12842,10 @@ def _normalize_wikilink(
         found_candidate = resolver.obsidian_match(cleaned, visible=visible)
         if found_candidate is not None:
             return _selected([found_candidate], "obsidian rule")
+
+    # 7. A page in a hidden folder is in no index, so only its own path names it.
+    if "/" in cleaned and (hidden := linked_hidden_page(vault_root, cleaned, visible)) is not None:
+        return _selected([WikilinkCandidate(hidden, None)], "path")
 
     # Unresolvable — forward reference or genuinely missing target. Return
     # a sensible fallback canonical form so callers can use the result

@@ -15,6 +15,7 @@
 - [ ] 1.11 Admit the frame folder of a dot-named video like a part folder, in Python and in the read engine.
 - [ ] 1.12 Verify in both modes that the path of a hidden page opens it, that its id and title do not, and that a link by title counts as unresolved.
 - [ ] 1.13 Name in the reply to a save the way out that works in the vault's own mode, and prove each way.
+- [ ] 1.14 Verify in both modes that a link by path to a hidden page brings no warning at a save and no audit finding, that a link by path to a missing file and a link by title still do, and that a reader who may not see the page gets the answer for a missing one.
 
 ## 2. Release
 

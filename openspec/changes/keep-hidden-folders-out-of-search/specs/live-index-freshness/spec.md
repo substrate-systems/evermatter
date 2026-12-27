@@ -2,7 +2,7 @@
 
 ### Requirement: Indexes Leave Out Hidden Folders
 
-A dot-named folder is hidden, except an extraction's part folder, `.<page>.parts`, and a dot-named video's frame folder, `.<video>.frames`. Search, the page list, identities, references, skills and ID backfill SHALL use this rule to leave out files below hidden folders in both modes. The managed folder's own name SHALL NOT count. Only its path SHALL open a page there: its id and its title SHALL NOT, and a link by title SHALL count as unresolved.
+A dot-named folder is hidden, except an extraction's part folder, `.<page>.parts`, and a dot-named video's frame folder, `.<video>.frames`. Search, the page list, identities, references, skills and ID backfill SHALL use this rule to leave out files below hidden folders in both modes. The managed folder's own name SHALL NOT count. Only its path SHALL open a page there, and a link SHALL resolve to it only by that path: its id and its title SHALL do neither.
 
 #### Scenario: A tool's backup copy of a skill is not searched
 
@@ -23,6 +23,11 @@ A dot-named folder is hidden, except an extraction's part folder, `.<page>.parts
 
 - **WHEN** a page lies in a hidden folder, and no index row of an earlier release is left for it
 - **THEN** its path opens it, its id and its title do not, and an audit reports a link to it by title as unresolved
+
+#### Scenario: A link names a page in a hidden folder by its path
+
+- **WHEN** a page is saved with a link by path to a page in a hidden folder, and with a link by path to a file that is not there
+- **THEN** the save and an audit report only the link to the missing file
 
 ### Requirement: Upkeep Leaves Hidden Folders Alone
 
