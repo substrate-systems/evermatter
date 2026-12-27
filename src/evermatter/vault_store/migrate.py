@@ -117,7 +117,7 @@ class Staged:
     projected_pages: dict[str, FileFact] = field(default_factory=dict)
     skipped: list[ownership.Skipped] = field(default_factory=list)
     #: The pages whose relationships block names the other end of a relationship as it no longer is.
-    stale_blocks: list[str] = field(default_factory=list)
+    stale_blocks: dict[str, str] = field(default_factory=dict)
     #: Each object the lexical, the graph, the references, then the inbound-link owner created: name -> type, in creation order.
     objects: dict[str, str] = field(default_factory=dict)
     lexical_tables: list[str] = field(default_factory=list)
@@ -292,10 +292,10 @@ def _derive_without_projected_blocks(
                 raise
 
 
-def _refuse_unaccounted_blocks(vault_root: Path, paths: Iterable[str]) -> list[str]:
+def _refuse_unaccounted_blocks(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
     """Refuse a page whose relationships block the move could not take over, before anything is staged or stored.
 
-    It returns the pages whose block is only out of date.
+    It returns the out-of-date pages and the paths that account for their blocks.
     Few file-mode vaults hold a block, so the relations files are read only when a page has one. Staging asks
     the same question of the bytes that it loads. A page that cannot be read here meets that step's own refusal.
     """
@@ -777,8 +777,9 @@ def _or_unknown(read: Callable[[], object]) -> object:
         return "unknown"
 
 
-def _stale_blocks_report(pages: list[str]) -> dict[str, object]:
-    return {"count": len(pages), "pages": pages[:20]}
+def _stale_blocks_report(matches: dict[str, str]) -> dict[str, object]:
+    pages = list(matches)[:20]
+    return {"count": len(matches), "pages": pages, "matched_paths": {page: matches[page] for page in pages}}
 
 
 def _skipped_report(skipped: list[ownership.Skipped]) -> dict[str, int]:
