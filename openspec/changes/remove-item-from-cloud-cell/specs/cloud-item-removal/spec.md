@@ -65,7 +65,7 @@ The set of an item SHALL be the page that the owner names and every page that be
 #### Scenario: A collection was built from the item
 
 - **WHEN** the owner removes a file that a collection's rows were imported from, and answers that the collection becomes empty
-- **THEN** no reply, total or summary page returns a value of its rows, and the collection keeps its fields
+- **THEN** no reply, total, summary page or replica holds a value of its rows, and the collection keeps its fields
 - **AND** the owner was told before that rows from other files go too and can be imported again
 
 #### Scenario: Two filings name one page of comments
