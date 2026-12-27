@@ -746,6 +746,30 @@ def test_a_page_of_a_collection_gets_the_workers_reply(service, beside_a_collect
     assert len(said) == 1 and '"ref"' in str(said), f"the receipts of the two processes differ: {said}"
 
 
+def test_the_header_of_a_collections_page_leaves_the_workers_receipt(service, beside_a_collection):
+    """Catches a door that serves the header alone of a page of the record store and leaves no receipt, for the header names
+    its page by title and id only: the read of the whole page left one, and the worker leaves one for both."""
+    ask = {"page": beside_a_collection["asked for"], "options": {"frontmatter_only": True}}
+    header = lambda: service.post_mcp("read_page", ask, service.owner)  # noqa: E731
+
+    service.running(**ON)
+    receipts = receipt_count(service)
+    through_the_door, way = in_time(service, lambda: answered(header))
+    by_the_door = released(service)[receipts:]
+    service.running()  # the worker alone: there is no door to ask for the way that a read went
+    receipts = receipt_count(service)
+    alone = answered(header)
+    by_the_worker = released(service)[receipts:]
+    assert way == "served" and through_the_door == alone
+    assert by_the_door and by_the_door[-1] == by_the_worker[-1] and '"ref"' in json.dumps(by_the_door)
+    service.running(**SHADOW)
+    # The counts hold the reads of earlier tests too.
+    wrong = lambda: service.door()["door"]["shadow"].get("read_memory", {}).get("differs", {}).get("count", 0)  # noqa: E731
+    before = wrong()
+    found = compared(service, "read_memory", header, "same", "differs")
+    assert wrong() == before, found
+
+
 def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_a_collection):
     """Catches a door that lets go what its owner may not see: a collection, the collection's page alone, or a page whose
     deletion has begun. Each is withheld between the engine's answer and the door's decision, and then before the read."""
