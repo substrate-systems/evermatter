@@ -12,7 +12,7 @@ name = "evermatter-read"
 path = "src/main.rs"
 
 [dependencies]
-# The agenda draws its rows by a BLAKE2b-64 digest.
+# The agenda draws its rows by a BLAKE2b-64 digest, and `name_mention_fts` stores the BLAKE2s-128 digest of a long word.
 blake2 = "=0.11.0"
 libc = "=0.2.192"
 # The query encoder runs on the ONNX Runtime library that the worker's own wheel installed, loaded by path, so both
@@ -28,12 +28,16 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 # The audited RustCrypto implementation: a page's content hash and short id are SHA-256, and no hand-rolled hashing.
 sha2 = "=0.11.3"
-# NFC for the persisted title fold, NFKC for the lexical index's tokeniser. Its tables must not be newer than
-# `fold::AGES` covers.
+# Of the same family: the key of a row is a version 5 UUID, which RFC 9562 defines on SHA-1.
+sha1 = "=0.11.0"
+# Python normalizes text (NFC, NFKC) before it compares names and labels, folds titles after NFC, and splits a text
+# into the lexical index's words after NFKC. Its tables must not be newer than `fold::AGES` covers.
 unicode-normalization = "=0.1.26"
 # The encoder's tokeniser normalises text by grapheme.
 unicode-segmentation = "=1.13.3"
 unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+# LibYAML itself, which `CSafeLoader` runs: a page's frontmatter must parse to the same events in both.
+unsafe-libyaml = "=0.2.11"
 
 # The engine runs in its own process, so it may compile in its own SQLite (native/check_wheel.py).
 [package.metadata.evermatter]
@@ -41,3 +45,8 @@ allowed-linkage = ["sqlite3"]
 
 [profile.release]
 panic = "abort"
+
+# The comparisons with Python commit through the test program, under the engine's own limit on how long a save may hold
+# the store. Without optimization a save that reads many pages goes past that limit on a slow machine and is given back.
+[profile.test]
+opt-level = 1
