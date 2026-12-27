@@ -45,6 +45,7 @@ from . import (
 )
 from .cli_ops import OpError
 from .governance import egress
+from .governance.principal import invocation_served
 from .kbdir import kb_page_target, managed_join, managed_root
 
 #: A refusal names at most this many pages to choose from.
@@ -738,6 +739,65 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
             return value
     owner = memory_refs.read_reference_owner(Path(root), Path(root) / path)
     return memory_refs.memory_ref(owner) if owner else value
+
+
+def lasting_name(root: Path, value: str, *, field: str) -> str:
+    """The memory ref of the page that `value` names for an edit, so that a later lookup finds the same page.
+
+    A page without an id of its own, or with one that a copy shares, is named by its full path. A value that names no
+    page for certain now is returned unchanged: one that is missing, ambiguous or hidden from this caller, or whose
+    lookup did not answer. The operation then refuses it as before.
+    """
+    raw = str(value or "").strip()
+    if memory_refs.names_reference(raw):
+        return value
+    root = Path(root)
+
+    def named() -> str:
+        return kb_page_target(root, resolve_page(root, raw, prefer=prefer_editable, field=field, by_stem=True))[1]
+
+    try:
+        with egress.decide_without_receipt(root):
+            try:
+                path = named()
+            except PageTitlesWarming:
+                # No later lookup may bind the name, so a title index that is still being built gets a second wait.
+                path = named()
+            if not names_file(root, path) or vault.excluded_path(root, path):
+                return value
+            owner = memory_refs.read_reference_owner(root, root / path)
+            if owner is None:
+                return path
+            ref = memory_refs.memory_ref(owner)
+            try:
+                return ref if egress.resolve_visible_identifier(root, ref) == path else path
+            except memory_refs.ReferenceError:
+                return path
+    # `ReadBudgetExhausted` is a `BaseException`: the operation meets the same deadline and answers it.
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the operation gives its own refusal
+        return value
+
+
+def bind_on_arrival(root: Path, roles: Iterable[reserved_paths.PathRole], arguments: Mapping[str, Any]) -> dict[str, str]:
+    """The value that each argument whose role is `bound_on_arrival` carries from here on, by argument (`lasting_name`)."""
+    return {
+        role.argument: lasting_name(root, sent, field=role.argument)
+        for role in roles
+        if role.bound_on_arrival and isinstance(sent := arguments.get(role.argument), str) and sent.strip()
+    }
+
+
+def remember_arrival(value: str, sent: str | None) -> None:
+    """Record that this call carries `value` since it arrived, and the name `sent` for it, None where that is not kept."""
+    if (served := invocation_served()) is not None:
+        served[(remember_arrival, value)] = sent
+
+
+def arrival(value: str) -> tuple[bool, str | None]:
+    """Whether this call carries `value` since it arrived, and the name it was sent by (`remember_arrival`)."""
+    served = invocation_served() or {}
+    key = (remember_arrival, value)
+    return key in served, served.get(key)
 
 
 def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:

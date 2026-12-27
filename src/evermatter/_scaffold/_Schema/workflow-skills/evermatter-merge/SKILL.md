@@ -28,7 +28,7 @@ The user asks to merge or reconcile notes on a topic, find what is stale, or res
 4. Group the findings into keep, merge, supersede or leave alone.
 5. A changed conclusion: `supersede_note`, with `by` when the note that holds the newer one exists already. One outdated claim inside a note: `edit_note(action="supersede_observation", ...)`. A minor correction: `edit_note`.
 6. Two notes that say the same: keep one and replace the other by it, after the user agrees which one stays. In every link to the kept note, write its path without `.md`, never its title: equal notes often share a title, and a title link can then open the other one.
-   1. Add to the kept note what only the other holds, its sources and links included (`edit_note`, `add_observation`). Do this first: the next step moves no text, and a replaced note takes no further edit.
+   1. Add to the kept note what only the other holds, its sources and links included (`edit_note`, `add_observation`). Do this first: the next step moves no text, and a replaced note takes no further edit. If the other has `sensitivity` classes that the kept note lacks, add them to the kept note before its text moves (`edit_note(action="set_fields", fields={"sensitivity": [...]}, ...)`): text takes the classes of the note that holds it.
    2. `supersede_note(note="<other note>", by="<kept note>", why="Says the same as the kept note.")`. Name both by path. The other stays readable, and links to it still lead to the kept note.
 
    When that call says that this pair cannot replace one another, as for two entity pages or a kept note that is a draft, archive the other instead:

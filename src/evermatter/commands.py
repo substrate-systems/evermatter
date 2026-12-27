@@ -10840,16 +10840,45 @@ def _replacement_shape_refusal(arguments: Mapping[str, Any]) -> Exception | None
     )
 
 
+def _newer_page(vault_root: Path, by: str) -> str:
+    """The path of the page that `by` has meant since the call arrived (`writer_lease._pages_bound_on_arrival`).
+
+    A name that meant no page for certain then is refused if it means one now: that page can be another one than the
+    caller meant.
+    """
+    from .cli_ops import OpError
+
+    dispatched, sent = page_names_module.arrival(by)
+    try:
+        path = page_names_module.resolve_page(
+            vault_root, by, prefer=page_names_module.prefer_editable, field="by", by_stem=True,
+        )
+    except ValueError as error:
+        # The caller that sent this id itself gets the refusal of the id.
+        if not dispatched or sent == by or not str(error).startswith("REFERENCE_NOT_FOUND"):
+            raise
+        named = "the note in `by`" if sent is None else f"\u201c{sent}\u201d"
+        raise OpError(
+            "NOT_FOUND", f"{named} is not there any more, so it takes no note's place. Nothing was written.",
+            remediation="Read the notes, then send the call again with the note that is to stay.",
+        ) from error
+    if dispatched and (now := page_names_module.lasting_name(vault_root, by, field="by")) != by:
+        raise OpError(
+            "TARGET_CHANGED", f"\u201c{by}\u201d named no note for certain when the call arrived, and names one now. "
+            "Nothing was written, because it can be another note than the one you meant.",
+            remediation=f"Read that note. If it is the right one, send the call again with `by` set to {now}.",
+        )
+    return path
+
+
 def _replace_by_existing(
     vault_root: Path, old_path: str, by: str, *, reason: str | None, validate_only: bool,
 ) -> dict:
     """The replacement of a page by one that exists already (`replace.replace_by_existing`)."""
-    old_path, by = (
-        page_names_module.resolve_page(
-            vault_root, page, prefer=page_names_module.prefer_editable, field=field, by_stem=True,
-        )
-        for field, page in (("old_path", old_path), ("by", by))
+    old_path = page_names_module.resolve_page(
+        vault_root, old_path, prefer=page_names_module.prefer_editable, field="old_path", by_stem=True,
     )
+    by = _newer_page(vault_root, by)
     try:
         if not validate_only:
             from .write_intake_bound_target import remember_hash
@@ -19088,10 +19117,16 @@ _note_value_refusal = _new_note_refusal(
 _new_successor_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
 
 
+def _with_by_as_sent(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """`arguments` with the name that the caller sent as `by`, so that a check on arrival judges and names that."""
+    return {**arguments, "by": page_names_module.arrival(arguments.get("by"))[1] or arguments.get("by")}
+
+
 def _replacement_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
     if not public_tools_module.sent(arguments.get("by")):
         note_type = arguments.get("note_type") or _REPLACEMENT_TYPE
         return _new_successor_refusal(vault_root, {**arguments, "note_type": note_type}, budget)
+    arguments = _with_by_as_sent(arguments)
     try:
         semantic_writes_module.refuse_profile_supersession(vault_root, *(
             replace_module.predecessor_type(vault_root, arguments.get(field) or "") for field in ("old_path", "by")
@@ -19877,7 +19912,13 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
 
 
 def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    """The commit's refusal of a missing or append-only page, the older or the existing newer one, when its lookup is certain."""
+    """The commit's refusal of a missing or append-only page, the older or the existing newer one, when its lookup is certain.
+
+    A `by` that meant no page for certain on arrival is refused here too, because no replay links it (`_newer_page`).
+    """
+    from .cli_ops import OpError
+
+    by, arguments = arguments.get("by"), _with_by_as_sent(arguments)
 
     def refusal_of(field: str, open_target: Callable[[Path, str], None]) -> Exception | None:
         page = arguments.get(field)
@@ -19887,9 +19928,18 @@ def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any],
             refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
         )
 
-    return (
+    refusal = (
         refusal_of("old_path", replace_module.require_predecessor_page)
         or refusal_of("by", replace_module.require_successor_page)
+    )
+    if refusal is not None or not public_tools_module.sent(by) or (
+        memory_refs_module.names_reference(by) or page_names_module.names_file(vault_root, by)
+    ):
+        return refusal
+    return OpError(
+        "NOT_FOUND", f"\u201c{by}\u201d names no note for certain now, and a save that waits does not look a name up later.",
+        remediation="If the save that writes that note still waits, send this call again after it. "
+        "Otherwise send the call again with the note's path or reference.",
     )
 
 

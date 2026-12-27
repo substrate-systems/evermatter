@@ -170,32 +170,33 @@ def _said(entry: dict[str, str]) -> str:
 
 
 def _transition_reason(
-    log: list[dict[str, str]], new_page: ParsedPage, old_page: ParsedPage
+    log: list[dict[str, str]], new_page: ParsedPage, old_page: ParsedPage, stands: Callable[[str], bool]
 ) -> tuple[str | None, str | None]:
     """The recorded reason `new_page` superseded `old_page` — read verbatim from the
     `log.md` entry `replace` writes under the new page (returns (reason, date)). `log` is the whole log.
 
-    A page that replaced several takes the entry that names `old_page`, also from before either page moved. Without
-    one it has no reason to show, because the reason found may be that of another. A page that replaced
-    only one takes its newest `replace` entry, whatever that names, and falls back to a summary mention only if
-    absent, so a later ordinary `edit` whose rationale happens to say "supersede" can't
-    masquerade as the transition reason.
+    The newest `replace` entry that names `old_page` gives it, also from before either page moved. Without one, a page
+    that replaced several has no reason to show, because the reason found may be that of another. A page that
+    replaced only one then takes its newest `replace` entry whose note no longer `stands`, because a person may
+    have moved the older page by hand; a note that stands was restored after its replacement. It falls back to a
+    summary mention only if no such entry is there, so a later ordinary `edit` whose rationale happens to say
+    "supersede" can't masquerade as the transition reason.
     """
-    own, several = [], len(new_page.supersedes) > 1
+    own = []
     for entry, newer, older in zip(log, _paths_in_time(log, new_page), _paths_in_time(log, old_page), strict=True):
         if entry["title"] != managed_relative(newer.removesuffix(".md")):
             continue
         spelled = {spelling(older.removesuffix(".md")) for spelling in (managed_form, managed_relative)}
-        if several and entry["op"] == "replace" and _said(entry).startswith(tuple(f"Supersedes `{path}` " for path in spelled)):
+        if entry["op"] == "replace" and _said(entry).startswith(tuple(f"Supersedes `{path}` " for path in spelled)):
             return entry["summary"], entry["date"]
         own.append(entry)
-    if several:
+    if len(new_page.supersedes) > 1:
         return None, None
     for entry in own:
-        if entry["op"] == "replace":
+        if entry["op"] == "replace" and not stands(_said(entry).partition("`")[2].partition("`")[0]):
             return entry["summary"], entry["date"]
     for entry in own:
-        if "supersede" in entry["summary"].lower():
+        if entry["op"] != "replace" and "supersede" in entry["summary"].lower():
             return entry["summary"], entry["date"]
     return None, None
 
@@ -224,7 +225,8 @@ def _build_timeline(
             if succ is not None:
                 if log is None:
                     log = vault_module.read_log(vault_root)
-                reason, tdate = _transition_reason(log, succ, page)
+                reason, tdate = _transition_reason(
+                    log, succ, page, lambda path: bool(path) and _load_link(vault_root, f"[[{path}]]") is not None)
                 transition = {
                     "reason": reason, "date": tdate, "replaced_by": {"path": succ.rel_path, "title": succ.title},
                 }

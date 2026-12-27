@@ -21,5 +21,5 @@
 ## 3. Proof and closure
 
 - [x] 3.1 A blind trial in Claude Code: with two notes that hold an older and a newer answer, the assistant uses `by` and writes no third note. With two notes that say the same, it first adds to the kept note what only the other holds, then uses `by`. Every replaced note is marked and linked.
-- [ ] 3.2 Merge this change only after the repair on `main` that lets a queued save keep the identity of each page that it names (`path`, `old_path` and `by`). Until then a waiting call looks `by` up by name at its replay, and could judge another note that has that name by then.
+- [x] 3.2 Bind `by` to its note when the call arrives, so that no note that takes the name later is linked: after a wait in the call, at a replay and at a redeem (D8).
 - [ ] 3.3 Archive this change after the release that holds it.

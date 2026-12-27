@@ -147,6 +147,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     from . import (
         commands,
         context_refs,
+        page_names,
         write_intake,
         write_intake_guard,
         write_intake_kept,
@@ -183,6 +184,9 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     kept = None
     try:
         command, injected, leaf = _merged_call(vault_root, taken, overrides or {})
+        # A page that the overrides name is named now. One that the row holds keeps the row's value.
+        given = {name: leaf.get(name) for name in overrides or {}}
+        leaf = {**leaf, **page_names.bind_on_arrival(vault_root, command.path_roles, given)}
         # The guard adds its own values to the leaf; a fresh call of the same save carries only these.
         resend_leaf = dict(leaf)
         if writer_lease._invocation_reads_only(command, leaf):  # noqa: SLF001 - share the dispatcher's classification

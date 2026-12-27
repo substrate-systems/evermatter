@@ -82,6 +82,38 @@ Beside `by`, `supersede_note` SHALL take only `note`, `why`, `preview` and `deta
 - **WHEN** a call with `by` would be refused
 - **THEN** the same call with `preview` gets the same refusal, also when the log cannot be read
 
+### Requirement: The newer note is the one that `by` named when the call arrived
+
+Before any wait, the service SHALL look `by` up with the caller's access and carry the note's memory reference in place of the name. A note without an id that is its own alone SHALL be carried by its path. When the lookup gives no certain answer, the value SHALL stay as it was sent, and the call SHALL NOT link a note that the name means only later. A refusal after a wait SHALL NOT name the note by its bare reference alone.
+
+#### Scenario: Another note takes the name while the call waits
+- **WHEN** the note in `by` moves and gets another title during the wait, and another note takes its former path and title
+- **THEN** the call links the note that `by` named on arrival, and the other note keeps its bytes
+
+#### Scenario: Another note takes the name while the call is queued
+- **WHEN** a queued call is replayed after another note took the name of `by`
+- **THEN** the replay links the note that `by` named on arrival
+
+#### Scenario: Another note takes the name before a kept save is redeemed
+- **WHEN** a refused call with `by` was kept, another note took the name, and the kept save is redeemed
+- **THEN** the redeem links the note that `by` named when the call arrived
+
+#### Scenario: A redeem names another note
+- **WHEN** a redeem sends `by` among its overrides
+- **THEN** it links the note that this name means at the redeem
+
+#### Scenario: The note is gone after the wait
+- **WHEN** the note in `by` was deleted while the call waited
+- **THEN** the call is refused, the older note keeps its bytes, and the refusal says that the newer note is not there any more
+
+#### Scenario: The name meant no note on arrival
+- **WHEN** the name in `by` meant no note for certain on arrival, and means one when the call runs
+- **THEN** the call is refused, both notes keep their bytes, and the refusal gives the value of `by` to send again
+
+#### Scenario: The caller may not see the newer note
+- **WHEN** `by` names a note that is withheld from the caller
+- **THEN** the call gets the refusal that a missing note gets
+
 ### Requirement: A waiting replacement judges both notes again
 
 Before a call with `by` is queued, the note in `by` SHALL pass the checks that the older note passes there: the reserved path, the form of the name, and a missing or append-only page. When a queued call is replayed, both notes SHALL be judged again as they then stand.
@@ -93,3 +125,7 @@ Before a call with `by` is queued, the note in `by` SHALL pass the checks that t
 #### Scenario: The newer note was replaced while the call waited
 - **WHEN** a queued call is replayed after a third note replaced the note in `by`
 - **THEN** the call is refused, and the older note keeps its bytes
+
+#### Scenario: An earlier edit of the older note still waits
+- **WHEN** an edit of the older note is queued, and a call with `by` for that note is queued behind it
+- **THEN** the edit lands first, and then the replacement

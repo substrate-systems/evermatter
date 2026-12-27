@@ -34,6 +34,8 @@ Two neighbours in such a timeline need not have replaced each other: with A and 
 
 A new note that replaces an older one holds the same material, so it takes the older note's topics and sensitivity classes. An existing note was judged on its own when it was saved. Copying a class or a topic onto it would claim something that nobody said. The call changes no text and no class, so who may read either note stays the same, and the reply says nothing about classes.
 
+Text that an assistant moves into the kept note takes that note's classes. When the other note has a stricter marking, its text would lose it. So the merge skill says to give the kept note those classes before the text moves.
+
 Two notes that say the same take the same call, after one more step: the assistant first adds to the kept note what only the other holds. The merge skill used to archive the second note in four steps, because the tool always wrote a third note. That reason is gone. The order matters, because a replaced note takes no further edit, so the skill and the reference name the step that comes first.
 
 The archive steps stay for a pair that cannot replace one another: two entity pages, or a kept note that is a draft. Every pair of equal pages so has one route that the texts name; copies of a Source or Evidence file keep their own.
@@ -70,9 +72,19 @@ The call writes the newer note, so the caller must be able to write it as well a
 
 ## D8. A call that waits
 
-While the store is busy, a call is queued. Before that, `by` gets the checks that `note` gets: the reserved-path role, the check of the name, and the check for a missing or append-only page. The checks of a new note's fields do not run.
+A call can wait three times: for the lock while it runs, in the queue, and as a refused save that is kept until somebody redeems it. If `by` were looked up by name after the wait, another note could have the name by then. The call would link the wrong note and report success.
 
-The queue binds only the older note to its content. Both notes are judged again at replay, as they then stand. A newer note that was replaced or archived while the call waited refuses it.
+So the dispatcher looks `by` up once, when the call arrives, and puts the note's memory reference in its place. The queue, the kept save and the repeat check all hold the reference. A note that moved or got another title is still found. A note that is gone refuses the call. One place serves every surface, because each of them sends its calls through this dispatcher. It stands before the queue, so a call with `by` keeps its turn behind an earlier edit of the same note.
+
+The lookup uses the caller's own access. A name that is missing, ambiguous or withheld stays as it was sent, and gets the refusal that it gets without a lookup on arrival. The title index either matches the store's present revision or refuses to answer, so a store vault that saved another note a moment ago gives no old answer. An index that is still being built gets a second short wait.
+
+When the lookup gives no certain answer on arrival, no later one may take its place. If the name means a note when the call runs, the call is refused, and the refusal gives the reference to send. For the same reason such a call does not wait in the queue: its replay could only fail. This also meets a note whose own save still waits in the queue. The caller sends the replacement again after that save.
+
+Before a call is queued, `by` gets the checks that `note` gets: the reserved-path role, the check of the name, and the check for a missing or append-only page. The checks of a new note's fields do not run. At the replay both notes are judged again, as they then stand. A newer note that was replaced or archived while the call waited refuses it.
+
+An override at a redeem names its note at that moment, so it is looked up then.
+
+Two limits remain. A note without an id of its own, or with an id that a copy shares, is bound by its path. If another note without an id takes exactly that path before the call runs, it is linked. And after a replay or a redeem, the refusal of a note that is gone cannot give its title, because the row holds only the reference. It says "the note in `by`".
 
 ## Out of scope
 

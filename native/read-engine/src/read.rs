@@ -53,8 +53,9 @@ const WRITTEN_ROLES: [&str; 2] = ["compiled", "entity"];
 const RAW_ROLES: [&str; 2] = ["source", "evidence"];
 
 /// The entry keys of a served type: the registry fields that change no read
-/// (`note_types.SPEC.fields`). An entry that sets another (`parent`, `status`, `replaced_by`) refuses.
-const INERT_ENTRY_KEYS: [&str; 4] = ["label", "description", "attributes", "guidance"];
+/// (`note_types.SPEC.fields`). An alias is a name that only a write resolves: a read keeps the type that the page
+/// states. An entry that sets another (`parent`, `status`, `replaced_by`) refuses.
+const INERT_ENTRY_KEYS: [&str; 5] = ["label", "description", "attributes", "guidance", "aliases"];
 
 /// `page_ids.HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more (`_ID_PATTERN`).
 const HEAD_CHARS: usize = 7;

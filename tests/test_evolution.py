@@ -423,16 +423,42 @@ def test_a_newer_note_that_moved_keeps_the_reason_of_each_note_it_replaced(
     assert len(asked) == 1
 
 
-def test_the_only_older_note_shows_the_newest_reason_wherever_a_person_moved_it(joined: Path) -> None:
-    """The size note was moved by hand to the path of an earlier note that the policy replaced. Catches a match by that path."""
-    (joined / G_P).unlink()
-    _write(joined, I_P, _versioned("Queue size", by=J_P))
+@pytest.mark.parametrize(("own_reason", "restored"), [(True, "stays"), (False, "stays"), (True, "moved"), (True, "deleted")])
+def test_a_replacement_that_was_undone_lends_no_reason_to_the_one_that_stands(
+    joined: Path, own_reason: bool, restored: str,
+) -> None:
+    """The size note was replaced by mistake and restored, so its entry stays on top of the log. The reason of the pair
+    that stands shows also after the restored note was moved or deleted."""
+    moved = f"{INS}/queue-length.md"
+    _write(joined, G_P, _versioned("Queue size"))
     _write(joined, J_P, _versioned("Queue policy", of=(I_P,)))
     _write(joined, "Knowledge Base/log.md", "# Activity log\n\n"
            + _reason(J_P, G_P, "2026-05-03", "The size moved into the policy.")
-           + _reason(J_P, I_P, "2026-05-02", "The order moved into the policy."))
+           + (_reason(J_P, I_P, "2026-05-02", "The order moved into the policy.") if own_reason else ""))
+    if restored != "stays":
+        (joined / G_P).unlink()
+    if restored == "moved":
+        _write(joined, moved, _versioned("Queue size", extra=f"moved_from:\n  - path: {json.dumps(G_P)}\n"))
+        _log_moves(joined, (G_P, moved))
 
-    assert _told(_versions(joined, J_P)[0]) == (I_P, "The size moved into the policy.", J_P)
+    transition = next(version for version in _versions(joined, J_P) if version["path"] == I_P)["transition"]
+
+    assert ("The order moved into the policy." in (transition["reason"] or "")) is own_reason
+    assert "size" not in (transition["reason"] or "")
+
+
+def test_the_only_older_note_shows_the_newest_reason_wherever_a_person_moved_it(joined: Path) -> None:
+    """The size note was moved by hand, so no entry names the path it has now. Catches a page that shows no reason, and
+    one that shows the reason of an older entry."""
+    moved = f"{INS}/queue-length.md"
+    (joined / G_P).unlink()
+    _write(joined, moved, _versioned("Queue size", by=J_P))
+    _write(joined, J_P, _versioned("Queue policy", of=(moved,)))
+    _write(joined, "Knowledge Base/log.md", "# Activity log\n\n"
+           + _reason(J_P, G_P, "2026-05-03", "The size moved into the policy.")
+           + _reason(J_P, f"{INS}/queue-depth.md", "2026-05-02", "The depth moved into the policy."))
+
+    assert _told(_versions(joined, J_P)[0]) == (moved, "The size moved into the policy.", J_P)
 
 
 def test_notes_that_moved_away_and_back_keep_their_reasons(joined: Path) -> None:

@@ -18,15 +18,25 @@ from test_write_intake import (  # noqa: F401  the queue's own fixtures and help
     _Hold,
     _queue_one_save_and_hold_the_replay,
     _refused_before_queueing,
+    _remember_kwargs,
     _send,
     _wait_for_state,
     drainer,
     managers,
 )
+from test_write_no_loss import _kept_rows
 
-from evermatter import access, commands, semantic_writes
+from evermatter import (
+    access,
+    commands,
+    page_names,
+    semantic_writes,
+    write_intake,
+    write_intake_kept,
+)
 from evermatter import find as find_module
 from evermatter import replace as replace_module
+from evermatter.cli_ops import OpError
 from evermatter.governance import principal
 from evermatter.vault import parse_frontmatter, read_log_entries
 
@@ -554,6 +564,242 @@ def test_a_replay_judges_the_newer_note_again(
 
     assert "Retry ladder" in json.dumps(refused)
     assert (notes / OLD).read_bytes() == before
+
+
+MOVED = f"{FOLDER}/Retry limit.md"
+BY_NAME = {"old_path": OLD, "by": "Retry budget", "reason": WHY}
+
+
+def _edit(root: Path, path: str, old: str, new: str) -> None:
+    text = (root / path).read_text(encoding="utf-8")
+    assert old in text
+    (root / path).write_text(text.replace(old, new), encoding="utf-8")
+    find_module.clear_cache()
+
+
+def _let_another_note_take_the_name(root: Path) -> None:
+    """The newer note moves and gets another title, and another note takes its path and its title."""
+    (root / NEW).rename(root / MOVED)
+    _edit(root, MOVED, "Retry budget", "Retry limit")
+    _write(root, NEW)
+    _edit(root, NEW, "exomem_id: 0", "exomem_id: 1")
+
+
+def _after_arrival(monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]) -> None:
+    """Make `change` once, when the call has arrived and has not yet waited for anything."""
+    admission, left = write_intake.admission, [change]
+
+    def changed(command, *arguments):
+        if command.name == "replace_memory" and left:
+            left.pop()()
+        return admission(command, *arguments)
+
+    monkeypatch.setattr(write_intake, "admission", changed)
+
+
+def _linked(root: Path, newer: str) -> None:
+    assert _front(root, OLD)["superseded_by"] == [_link(newer)]
+    assert _front(root, newer)["supersedes"] == _link(OLD)
+
+
+def _redeem(root: Path, row: dict, **overrides: str) -> dict:
+    with principal.request_scope(principal.local_owner_principal(surface="mcp")):
+        return commands.op_triage_memory(root, action="redeem-save", ref=row["ref"], overrides=overrides or None)
+
+
+def _refused_while_busy(root: Path, holder, monkeypatch: pytest.MonkeyPatch, call: dict) -> dict:
+    """The kept row of a call that the busy store refused."""
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "1")
+    with _Hold(holder, root), pytest.raises(OpError) as refused:
+        _send(_command("replace_memory"), root, call)
+    assert refused.value.code == "MUTATION_BUSY"
+    [row] = write_intake.read(root)["items"]
+    return row
+
+
+@pytest.mark.parametrize("by", ["Retry budget", NEW], ids=["title", "path"])
+def test_a_note_that_takes_the_name_while_the_call_waits_is_not_linked(
+    notes: Path, managers, monkeypatch: pytest.MonkeyPatch, by: str,  # noqa: F811
+) -> None:
+    _after_arrival(monkeypatch, lambda: _let_another_note_take_the_name(notes))
+
+    _send(_command("replace_memory"), notes, {**BY_NAME, "by": by})
+
+    _linked(notes, MOVED)
+    assert "supersedes" not in _front(notes, NEW)
+
+
+def test_a_note_that_takes_the_name_of_a_queued_call_is_not_linked(notes: Path, managers, drainer) -> None:  # noqa: F811
+    _writer, holder = managers
+    with _Hold(holder, notes):
+        queued = _send(_command("replace_memory"), notes, BY_NAME)
+        assert queued["state"] == "queued"
+        _let_another_note_take_the_name(notes)
+
+    _wait_for_state(notes, queued["queued_write"]["ref"], "applied")
+
+    _linked(notes, MOVED)
+    assert "supersedes" not in _front(notes, NEW)
+
+
+@pytest.mark.parametrize("form", ["leaf", "wire"])
+def test_a_note_that_takes_the_name_of_a_kept_call_is_not_linked(
+    notes: Path, managers, monkeypatch: pytest.MonkeyPatch, form: str,  # noqa: F811
+) -> None:
+    """A typed tool's call is kept in the tool's own words, so the id must reach that form too."""
+    _writer, holder = managers
+    with write_intake_kept.wire_call("supersede_note", "replace_memory" if form == "wire" else "remember", CALL):
+        row = _refused_while_busy(notes, holder, monkeypatch, BY_NAME)
+    assert [kept["form"] for kept in _kept_rows(notes)] == [form]
+    _let_another_note_take_the_name(notes)
+
+    _redeem(notes, row)
+
+    _linked(notes, MOVED)
+    assert "supersedes" not in _front(notes, NEW)
+
+
+def test_a_redeem_that_names_another_note_links_that_one(
+    notes: Path, managers, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    _writer, holder = managers
+    row = _refused_while_busy(notes, holder, monkeypatch, BY_NAME)
+
+    _redeem(notes, row, by="Retry ladder")
+
+    _linked(notes, THIRD)
+
+
+def test_a_replacement_waits_behind_an_earlier_edit_of_the_same_note(
+    notes: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Catches a call with `by` that overtakes the queue, after which the earlier edit fails."""
+    _writer, holder = managers
+    _first, paused = _queue_one_save_and_hold_the_replay(notes, holder, monkeypatch)
+    try:
+        edit = {"kind": "replace_string", "old_string": "a slow queue", "new_string": "every slow queue"}
+        sent = [
+            _send(_command("edit_memory"), notes, {"path": OLD, "why": "Wider.", "operation": edit}),
+            _send(_command("replace_memory"), notes, BY_NAME),
+        ]
+        assert [reply["state"] for reply in sent] == ["queued", "queued"]
+    finally:
+        paused.set()
+
+    for reply in sent:
+        _wait_for_state(notes, reply["queued_write"]["ref"], "applied")
+    assert "every slow queue" in _body(notes, OLD)
+    _linked(notes, NEW)
+
+
+def test_a_name_that_meant_no_note_on_arrival_links_none_later(
+    notes: Path, managers, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    before = (notes / OLD).read_bytes()
+    _after_arrival(monkeypatch, lambda: _write(notes, MOVED))
+
+    with pytest.raises(OpError, match="named no note for certain when the call arrived") as refused:
+        _send(_command("replace_memory"), notes, {**BY_NAME, "by": MOVED})
+
+    assert "evermatter://memory/" in str(refused.value)
+    assert (notes / OLD).read_bytes() == before and "supersedes" not in _front(notes, MOVED)
+
+
+def test_a_title_index_that_is_still_being_built_gets_a_second_wait(
+    notes: Path, managers, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """The lookup on arrival is the only one that can bind the name, so one short wait must not decide it."""
+    resolve_page, warming = page_names.resolve_page, [page_names.PageTitlesWarming()]
+
+    def late(*arguments, **options) -> str:
+        if options.get("field") == "by" and warming:
+            raise warming.pop()
+        return resolve_page(*arguments, **options)
+
+    monkeypatch.setattr(page_names, "resolve_page", late)
+
+    _send(_command("replace_memory"), notes, BY_NAME)
+
+    _linked(notes, NEW)
+
+
+def test_a_note_whose_own_save_still_waits_is_refused_before_the_call_is_queued(
+    notes: Path, managers, drainer,  # noqa: F811
+) -> None:
+    """Its replay could not link that note, so a queued reply would promise a save that fails."""
+    _writer, holder = managers
+    note = _remember_kwargs(notes, 7)
+    with _Hold(holder, notes):
+        first = _send(_command("remember"), notes, note)["queued_write"]["ref"]
+        refusal = _refused_before_queueing(
+            notes, "replace_memory", {**BY_NAME, "by": note["title"]}, first=first)
+
+    assert "“Queued save 7” names no note for certain now" in str(refusal)
+    _wait_for_state(notes, first, "applied")
+    _send(_command("replace_memory"), notes, {**BY_NAME, "by": note["title"]})
+    assert "queued-save-7" in _front(notes, OLD)["superseded_by"][0]
+
+
+def test_a_newer_note_that_is_gone_after_the_wait_is_named_as_the_caller_named_it(
+    notes: Path, managers, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    before = (notes / OLD).read_bytes()
+    _after_arrival(monkeypatch, lambda: ((notes / NEW).unlink(), find_module.clear_cache()))
+
+    with pytest.raises(OpError, match="“Retry budget” is not there any more") as refused:
+        _send(_command("replace_memory"), notes, BY_NAME)
+
+    assert "0000-4000" not in str(refused.value) and (notes / OLD).read_bytes() == before
+
+
+def test_a_newer_note_that_is_gone_at_the_replay_is_not_named_by_its_id(notes: Path, managers, drainer) -> None:  # noqa: F811
+    _writer, holder = managers
+    with _Hold(holder, notes):
+        queued = _send(_command("replace_memory"), notes, BY_NAME)
+        (notes / NEW).unlink()
+        find_module.clear_cache()
+
+    refused = json.dumps(_wait_for_state(notes, queued["queued_write"]["ref"], "failed")["error"])
+
+    assert "the note in `by` is not there any more" in refused and "0000-4000" not in refused
+    assert _front(notes, OLD)["status"] == "active"
+
+
+@pytest.mark.parametrize("identity", ["none", "shared"])
+def test_a_newer_note_without_an_id_of_its_own_is_bound_by_its_path(
+    notes: Path, managers, monkeypatch: pytest.MonkeyPatch, identity: str,  # noqa: F811
+) -> None:
+    """A second note with the same title appears after the call arrived, which would make the title ambiguous."""
+    held = re.search(r"exomem_id: .*\n", (notes / NEW).read_text(encoding="utf-8")).group()
+    if identity == "none":
+        _edit(notes, NEW, held, "")
+    else:
+        _edit(notes, THIRD, re.search(r"exomem_id: .*\n", (notes / THIRD).read_text(encoding="utf-8")).group(), held)
+    _after_arrival(monkeypatch, lambda: _write(notes, f"{FOLDER}/other/Retry budget.md"))
+
+    _send(_command("replace_memory"), notes, BY_NAME)
+
+    _linked(notes, NEW)
+
+
+@pytest.mark.parametrize("by", [NEW, "Retry budget"], ids=["path", "title"])
+def test_a_dispatched_call_refuses_a_withheld_note_as_a_missing_one(
+    notes: Path, managers, writer_without: Callable[..., principal.RequestPrincipal], by: str,  # noqa: F811
+) -> None:
+    caller = writer_without(NEW)
+
+    def refusal() -> str:
+        with pytest.raises((ValueError, OpError)) as refused:
+            _send(_command("replace_memory"), notes, {**BY_NAME, "by": by}, principal=caller)
+        return str(refused.value)
+
+    withheld = refusal()
+    with principal.request_scope(caller):
+        assert page_names.lasting_name(notes, by, field="by") == by
+    (notes / NEW).unlink()
+    find_module.clear_cache()
+
+    assert refusal() == withheld
 
 
 def test_the_check_of_a_waiting_call_reads_the_shape_of_the_call() -> None:

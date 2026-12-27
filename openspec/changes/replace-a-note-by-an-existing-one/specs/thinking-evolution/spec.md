@@ -9,6 +9,14 @@ When a page names several pages under `supersedes`, its timeline SHALL hold each
 - **THEN** the timeline from A, from B and from C is the same: A, B, C
 - **AND** A and B each show their own reason, and each names C as the note that replaced it
 
+#### Scenario: A replacement that was undone lends no reason
+- **WHEN** note C replaced note A, then note B by mistake, and the replacement of B was undone
+- **THEN** A shows its own reason, and never the reason recorded for B, also after B was moved or deleted
+
+#### Scenario: The only replaced note was moved by hand
+- **WHEN** a person moved A in the file system, so that no record names its present path
+- **THEN** A shows the newest reason that C recorded for a note that is no longer at the path it names
+
 #### Scenario: One of the replaced notes has a history of its own
 - **WHEN** note C replaced A and B, and B had replaced an earlier note
 - **THEN** the timeline is A, the earlier note, B, C

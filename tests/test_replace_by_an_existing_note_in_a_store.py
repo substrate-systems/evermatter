@@ -6,6 +6,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 
+from evermatter import write_intake
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import principal
@@ -44,10 +45,19 @@ def test_an_existing_note_takes_the_place_of_an_older_one_in_a_store_vault(store
     with principal.request_scope(principal.owner_principal(surface="mcp")):
         before = {page: call("read_page", {"page": page}) for page in (OLD, NEW)}
         request = {"note": "Tide rule", "by": "Harbour rule", "why": WHY}
+        # The title look-up trails the store after a save of another note; the call still finds the note on arrival.
+        call("create_note", {
+            "title": "Ferry times", "type": "insight", "unlinked_reason": "No other note is about ferries.",
+            "content": "# Ferry times\n\n## Observations\n\n- [finding] The ferry leaves at nine.\n",
+        })
+        admission, carried = write_intake.admission, []
+        monkeypatch.setattr(write_intake, "admission", lambda command, injected, arguments: (
+            carried.append(arguments.get("by")) or admission(command, injected, arguments)))
         call("supersede_note", {**request, "preview": True})
         assert call("read_page", {"page": OLD})["frontmatter"]["status"] == "active"
         call("supersede_note", request)
         call("supersede_note", request)
+        assert [value for value in carried if value] == ["evermatter://memory/00000000-0000-4000-8000-000000000092"] * 3
         older, newer = (call("read_page", {"page": page}) for page in (OLD, NEW))
         [timeline] = call("inspect_memory", {"operation": "review.evolution", "arguments": {"path": OLD}})["timelines"]
         history = call("read_page", {"page": NEW, "part": "history"})["history"]

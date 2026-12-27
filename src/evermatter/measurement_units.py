@@ -13,8 +13,8 @@ import difflib
 import math
 import sys
 import unicodedata
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
@@ -268,6 +268,27 @@ def _unit(entry: registry.Entry) -> Unit:
                 tuple(attributes.get("spellings") or ()), entry.origin == "pack")
 
 
+def _in_scale(entries: Iterable[registry.Entry]) -> dict[str, Unit]:
+    """Every unit by key, with a quantity that a vault measures on a scale of its own set apart from the shipped one.
+
+    A vault may have made `mmHg` the reference unit of `pressure` before the pack shipped mmHg against the pascal.
+    Its factors then say nothing about the shipped units, so the two never convert. The scale is the vault's own when
+    one of its units is a reference and one contradicts the shipped unit that answers to the same symbol.
+    """
+    known = {entry.key: _unit(entry) for entry in entries}
+    own = [item for item in known.values() if not item.shipped]
+    references = {item.quantity for item in own if (item.factor, item.offset) == (1, 0)}
+    if not references:
+        return known
+    pack = map(_unit, registry.load(SPEC, None).entries.values())
+    shipped = {text: item for item in pack for text in item.exact}
+    apart = {item.quantity for item in own for text in item.exact if item.quantity in references and text in shipped
+             and shipped[text].quantity == item.quantity
+             and (shipped[text].factor, shipped[text].offset) != (item.factor, item.offset)}
+    return {key: replace(item, quantity=f"{item.quantity} on this vault's own scale")
+            if not item.shipped and item.quantity in apart else item for key, item in known.items()}
+
+
 def units(vault_root: Path | None) -> Mapping[str, Unit]:
     """Every active unit by key: the shipped pack and the vault's additions, which a writer may name.
 
@@ -275,13 +296,15 @@ def units(vault_root: Path | None) -> Mapping[str, Unit]:
     loses a unit because of another entry.
     """
     snapshot = registry.load(SPEC, vault_root)
-    return {entry.key: _unit(entry) for entry in snapshot.active}
+    known = _in_scale(snapshot.entries.values())
+    return {entry.key: known[entry.key] for entry in snapshot.active}
 
 
 def held(vault_root: Path | None) -> Mapping[str, Unit]:
     """Every unit by key that a stored row may be in: the active ones, and those that the vault has deprecated."""
-    entries = registry.load(SPEC, vault_root).entries.values()
-    return {**units(vault_root), **{entry.key: _unit(entry) for entry in entries if entry.status != "active"}}
+    entries = registry.load(SPEC, vault_root).entries
+    known = _in_scale(entries.values())
+    return {**units(vault_root), **{key: known[key] for key, entry in entries.items() if entry.status != "active"}}
 
 
 def symbols(vault_root: Path | None) -> dict[str, str]:
