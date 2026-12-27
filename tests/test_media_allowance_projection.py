@@ -2019,7 +2019,7 @@ def _names_nothing(_header):
 @pytest.mark.parametrize("rel", [f"{NOTES}/a-note.md", "Knowledge Base/_trash/a-note.md"], ids=["live", "trash"])
 def test_a_broken_page_that_can_name_no_original_stops_neither_the_total_nor_eviction_and_needs_no_rebuild(
         stored, selected_store, store_thread, monkeypatch, rel):
-    """Catches one damaged note without a stored original that refuses every upload and keeps every local copy."""
+    """Catches one damaged note without a stored original that refuses every offload and keeps every local copy."""
     assert media_bindings.recover(stored)
     bind(store_thread, [1], size=30)
     monkeypatch.setattr(media_bindings, "rebuild", lambda _root: pytest.fail("a damaged page started a rebuild"))
@@ -2071,7 +2071,7 @@ def test_a_bound_page_whose_broken_header_lost_its_fields_keeps_the_total_unknow
 
 def test_a_projection_from_the_release_before_drops_the_row_of_a_broken_page_that_names_no_original(
         stored, selected_store, store_thread, monkeypatch):
-    """Catches an upgrade that changes the rule but keeps the old row, so uploads stay refused until someone edits
+    """Catches an upgrade that changes the rule but keeps the old row, so offload stays refused until someone edits
     the damaged note."""
     rel = f"{NOTES}/a-note.md"
     put_page(store_thread, rel, RUN_ON.format("").encode())

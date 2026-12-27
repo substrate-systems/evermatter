@@ -85,7 +85,7 @@ A note whose front matter does not parse SHALL count as holding no stored origin
 #### Scenario: A broken note that can name no original leaves the total known
 
 - **WHEN** a note, live or in Trash, has front matter that does not parse, and its text holds no field that names a stored copy or binds an original
-- **THEN** the total stays known, an upload within the allowance is admitted, and eviction goes on
+- **THEN** the total stays known, offload stores an original within the allowance, and eviction goes on
 - **AND** neither breaking nor repairing the note starts a rebuild
 
 #### Scenario: A broken note that may name an original keeps the total unknown
@@ -164,3 +164,18 @@ In store mode, every vault with a valid allowance SHALL keep the binding project
 
 - **WHEN** saves land on pages that the store owns while the store sweep reads the pages that it does not own
 - **THEN** the check completes and the projection stays published
+
+### Requirement: A count that stays unknown reaches the operator
+
+`cellctl` SHALL raise one alert for a served cell with an allowance when the backups have reported its media count as unknown for more than 24 hours, in at least two reports in a row. The alert SHALL name the cell and carry no content. The time of the first unknown report SHALL survive a restart of `cellctl`. A known count SHALL resolve the alert, and so SHALL a cell that stops, is deleted, leaves the store or has no allowance. The alert SHALL NOT change what a pass does.
+
+#### Scenario: A count that stays unknown raises one alert
+
+- **WHEN** a served cell's backups report an unknown media count for more than 24 hours, and `cellctl` restarts in between
+- **THEN** one alert names that cell
+- **AND** the next backup that reports a known count resolves it
+
+#### Scenario: A single unknown report raises none
+
+- **WHEN** one backup reports an unknown media count and the next one reports a known count
+- **THEN** no alert is raised

@@ -380,6 +380,11 @@ def usage_updates(used: int | None, total: int | None, observed_at: datetime | N
     return {"used_bytes": used, "filesystem_bytes": total, "usage_observed_at": observed_at}
 
 
+def media_allowance(allowance_bytes: object) -> int | None:
+    """The policy's media allowance, or None when it sets none or one that Substrate's column cannot hold."""
+    return allowance_bytes if type(allowance_bytes) is int and 0 <= allowance_bytes <= MAX_FIGURE else None
+
+
 def media_usage_updates(
     *,
     served: bool,
@@ -406,7 +411,7 @@ def media_usage_updates(
                 "media_usage_observed_at": None}
     if backup_at is None:
         return {}
-    allowance = allowance_bytes if type(allowance_bytes) is int and 0 <= allowance_bytes <= MAX_FIGURE else None
+    allowance = media_allowance(allowance_bytes)
     if report is None or abs(now - report.captured_at) > max_age:
         return {"vault_used_bytes": None, "media_used_bytes": None, "media_allowance_bytes": allowance,
                 "media_usage_observed_at": backup_at}

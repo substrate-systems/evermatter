@@ -193,7 +193,7 @@ NESTED = b"---\ndeep: " + b"[" * 3000 + b"]" * 3000 + b"\n---\n"
     RUN_ON % b"" + b"The body may say stored_object.\n",
 ], ids=["run-on", "duplicate-key", "sequence-root", "unterminated", "too-deep", "word-in-the-body"])
 def test_a_broken_header_that_can_name_no_original_leaves_the_total_known(custody, broken, folder):
-    """Catches one damaged note without a stored original, live or in Trash, that refuses every upload."""
+    """Catches one damaged note without a stored original, live or in Trash, that refuses every offload."""
     vault, page, header = custody
     note = vault / "Knowledge Base" / folder / "a-note.md"
     note.parent.mkdir(exist_ok=True)
