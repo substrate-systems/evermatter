@@ -121,9 +121,9 @@ Rejected:
 - An unknown result leaves the time where it is, so nothing newer leaves the volume.
 - A count above zero removes the time until a later check counts zero.
 - A restore from an older snapshot removes it too.
-- No result changes `eviction_enabled`, because the drain needs that key on (`add-cloud-media-store` D12), and an operator wants the drain most after an attack. `cellctl` therefore renders it on, with the margin and the idle age, for every cell whose store is turned off, selected or not. The drain itself needs no checked time.
+- No result changes `eviction_enabled`, because the drain needs that key on (`add-cloud-media-store` D12), and an operator wants the drain most after an attack. `cellctl` therefore renders it on, with the margin and the idle age, for every such cell whose store is turned off, selected or not. The drain itself needs no checked time.
 
-The cell records when its store confirmed each original. An original from before this release has no such time and counts as confirmed when the cell first starts on this release.
+The cell records when its store confirmed each original. An original from before this release has no such time and counts as confirmed at the start that finds it.
 
 This wait also covers what the minimum idle age does not. That age counts from the last owner read, and an original that nobody has opened has none.
 
