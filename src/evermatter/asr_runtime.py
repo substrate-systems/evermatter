@@ -65,6 +65,9 @@ class ASRExceedsGpu(RuntimeError):
     """A recording ran out of GPU memory although the card had about all of it free, so no wait can help."""
 
 
+EXCEEDS_GPU_ACTION = "set EVERMATTER_ASR_DEVICE to auto, so that the recording can run on the CPU, then retry it"
+
+
 class ASROutOfMemory(RuntimeError):
     """A speech stage ran out of GPU memory after its model loaded, so this process's device context is suspect.
 
@@ -347,7 +350,7 @@ def _admit_after_out_of_memory(free_mib: int | None, held_mib: int | None) -> No
     if probe.total_mib is not None and needed_mib >= probe.total_mib:
         raise ASRExceedsGpu(
             f"the recording ran out of GPU memory twice with {free_mib} MiB free, and the GPU has {probe.total_mib} MiB "
-            "in total; set EVERMATTER_ASR_DEVICE to auto, so that it can run on the CPU, then retry it"
+            "in total"
         )
     raise ASRJobNeedsRoom(out_of_memory_wait(free_mib, now_mib))
 

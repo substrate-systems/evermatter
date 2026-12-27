@@ -3972,9 +3972,13 @@ def test_a_recording_that_needs_more_than_the_whole_gpu_fails_with_its_reason_an
     store, job_id, page = _speech_job(vault, "too-long-for-the-card.m4a")
     for _child in range(3):
         gpu["run"](vault)
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
 
     failed = store.get(job_id)
     assert failed.state == media_jobs.FAILED and "8000 MiB in total" in failed.last_error
+    shown = _parsed_frontmatter(page)  # the page says so too, not only the queue
+    assert shown["processing_state"] == "failed" and "8000 MiB in total" in shown["processing_error"]
+    assert "EVERMATTER_ASR_DEVICE" in page.read_text(encoding="utf-8")
     assert media_jobs.status(vault)["gpu_wait"] is None
 
     gpu["sequential_fits"] = True

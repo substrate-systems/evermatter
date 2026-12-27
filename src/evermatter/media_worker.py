@@ -1802,6 +1802,22 @@ class MediaWorker:
             blocked_context=context,
         )
 
+    def publish_exceeds_gpu(self, job: _Job, error: str) -> bool:
+        """Show on the page that the recording needs more memory than the whole GPU has."""
+        expected_sidecar = _content_digest(job.sidecar_path)
+        expected_binary = self._identity(job)
+        if expected_sidecar is None or expected_binary is None:
+            return False
+        self._discard_speech_progress(job)
+        return self._commit_processing_failure(
+            job,
+            expected_sidecar=expected_sidecar,
+            expected_binary=expected_binary,
+            state=FAILED,
+            error=error,
+            next_action=asr_runtime.EXCEEDS_GPU_ACTION,
+        )
+
     def publish_crash_block(self, job: _Job, error: str, context: str) -> bool:
         """Show that the file crashed the media process the stop limit of times.
 
@@ -4583,7 +4599,8 @@ def run_child(
                 log.info("media worker: deferred %s after model admission refusal", job.binary_path)
                 return _TRANSIENT_EXIT_CODE
             except asr_runtime.ASRExceedsGpu as exc:
-                fail(job, str(exc))
+                if not worker.publish_exceeds_gpu(job, str(exc)):
+                    fail(job, str(exc))
                 if not needs_room:
                     store.clear_gpu_wait()
                 log.warning("media worker: %s does not fit on the GPU: %s", job.binary_path.name, exc)

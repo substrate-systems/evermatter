@@ -88,7 +88,7 @@ SECTION_BYTE_CEILINGS = {
     "records_planning": 6_600,
     # Raised from 12,600 to 12,800 for the read door's Source lookup by web address and its catalog
     # route under `capture` (add-link-capture).
-    # Raised from 13,000 to 13,100 for the catalog line of `manage_voice_prints`
+    # Raised from 12,800 to 13,100 for the catalog line of `manage_voice_prints`
     # (name-voices-and-terms-in-recordings).
     "routing": 13_100,
     "adoption": 7_200,
