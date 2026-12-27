@@ -1137,6 +1137,6 @@ def write_prominence(value: str) -> Path:
             f"unknown prominence: {value!r} "
             f"(expected one of {CANON} or an alias {tuple(_ALIASES)})"
         )
-    data = mode.read_config()
-    data.update(schema=1, prominence=canonical)
-    return mode.write_config(data)
+    with mode.changed_config() as data:
+        data.update(schema=1, prominence=canonical)
+    return mode.config_path()
