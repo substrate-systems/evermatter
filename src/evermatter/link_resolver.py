@@ -24,7 +24,7 @@ from yt_dlp.cookies import SUPPORTED_BROWSERS, YoutubeDLCookieJar
 from yt_dlp.utils import clean_html
 
 from . import semantic_segments
-from .link_values import line
+from .link_values import line, moment
 
 RESOLVE_TIMEOUT_SECONDS = 60
 _MAX_FOLLOWED_RESULTS = 3
@@ -262,13 +262,9 @@ def published_date(raw: dict[str, Any], notes: list[str]) -> str | None:
         with contextlib.suppress(ValueError):
             published = dt.datetime.strptime(raw["upload_date"], "%Y%m%d").date().isoformat()
     if published is None and isinstance(raw.get("timestamp"), int | float):
-        try:
-            published = dt.datetime.fromtimestamp(raw["timestamp"], dt.UTC).date().isoformat()
-        except (
-            ValueError,
-            OverflowError,
-            OSError,
-        ):  # a hostile or garbage time (nan, 1e30) is no date
+        if (posted := moment(raw["timestamp"])) is not None:
+            published = posted.date().isoformat()
+        else:  # a hostile or garbage time (nan, 1e30) is no date
             notes.append("the post's publish time is not a valid date and was left out")
     return published
 
