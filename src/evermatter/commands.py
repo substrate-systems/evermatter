@@ -8018,11 +8018,13 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
             "The dimension filter ran only on the best matches and kept "
             f"{kept} {'match' if kept == 1 else 'matches'}; more may exist."
         )
-    elif not hits and during_parser_pass:
+    elif hits:
+        summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
+    elif during_parser_pass:
         # An empty list is no proof that nothing matches while pages are still being re-read.
         summary = "Found no matches so far."
     else:
-        summary = _search_hit_summary(len(hits))
+        summary = "Found no matches."
     groups = envelope.get("dimension_groups")
     if groups and hits:
         # Each requested group leads with its label and counts, which the hit count repeats.
@@ -8042,6 +8044,7 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
 
 
 def _search_hit_summary(count: int) -> str:
+    """What `_agent_search_reply` says of ``count`` hits and of nothing else, for the read door's comparison."""
     return f"Found {count} {'match' if count == 1 else 'matches'}." if count else "Found no matches."
 
 
