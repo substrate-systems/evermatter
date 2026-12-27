@@ -32,3 +32,4 @@ The Job can stop one cell. The normal restore history starts at the clean backup
 - Personal servers. Their backup and authority boundaries differ.
 - Single rows. Row history follows the collection contract.
 - An item that is only in Trash. Its restore comes first.
+- An item whose text a record holds, in its current or an earlier version. Record history cannot be edited, so the plan refuses and names the record. A record that only refers to the item is no obstacle.
