@@ -600,8 +600,12 @@ pub(crate) fn origins(body: &str) -> Vec<Span> {
 }
 
 /// `vault.find_body_wikilinks`: each `[[target]]` or `[[target|alias]]` on one line, outside fenced and inline code.
-fn links_outside_code(text: &str) -> Vec<Span> {
-    links_in(&without_code(text))
+pub fn links_outside_code(text: &str) -> Vec<Span> {
+    if text.contains('`') || text.contains("~~~") {
+        links_in(&without_code(text))
+    } else {
+        links_in(text.as_bytes())
+    }
 }
 
 /// `vault.iter_wikilinks`: the same in a text that has no code, in linear time.
@@ -663,22 +667,21 @@ fn without_code(text: &str) -> Vec<u8> {
 /// Blanks each run of backticks, other text on the same line, and as many backticks again.
 pub fn blank_inline_code(masked: &mut [u8]) {
     let mut at = 0;
-    while at < masked.len() {
-        let run = masked[at..].iter().take_while(|byte| **byte == b'`').count();
-        if run == 0 {
-            at += 1;
+    while let Some(open) = masked[at..].iter().position(|byte| *byte == b'`') {
+        let open = at + open;
+        let inside = open + masked[open..].iter().take_while(|byte| **byte == b'`').count();
+        let Some(close) = masked[inside..].iter().position(|byte| matches!(byte, b'`' | b'\n')) else { break };
+        let close = inside + close;
+        if masked[close] == b'\n' {
+            at = close + 1;
             continue;
         }
-        let inside = at + run;
-        let close = masked[inside..].iter().position(|byte| matches!(byte, b'`' | b'\n')).map(|found| inside + found);
-        match close {
-            Some(close) if close > inside && masked[close..].iter().take_while(|byte| **byte == b'`').count() >= run => {
-                masked[at..close + run].fill(b' ');
-                at = close + run;
-            }
-            // A shorter run may still open here, one backtick on.
-            _ => at += 1,
-        }
+        let closing = masked[close..].iter().take_while(|byte| **byte == b'`').count();
+        // If the opening run is too long, Python retries at its suffix. An unused
+        // suffix of the closing run is still free to open the next span.
+        let paired = (inside - open).min(closing);
+        masked[inside - paired..close + paired].fill(b' ');
+        at = close + paired;
     }
 }
 

@@ -36,5 +36,16 @@
   {"text": "takes `Höhe 釉薬` and [[Slip]] now", "links": [["[[Slip]]", ""]]},
   {"text": "see [workshop [notes](Notes/Guide.md) now", "links": [["[notes](Notes/Guide.md)", "notes"]]},
   {"text": "see \\[workshop](Notes/Guide.md) now", "links": []},
-  {"text": "a rule: file: and 10:30 and note:this now", "links": []}
+  {"text": "a rule: file: and 10:30 and note:this now", "links": []},
+  {"text": "Velnora `[[nelvori]]` and [[nelvori#Raveli|Sovren]] now", "links": [["[[nelvori#Raveli|Sovren]]", "Sovren"]], "rendered": "Velnora `[[nelvori]]` and [[Velnora#Raveli|Sovren]] now"},
+  {"text": "Velnora ``[[nelvori|Dovrel]]`` and [[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora ``[[nelvori|Dovrel]]`` and [[Velnora]] now"},
+  {"text": "Velnora ``[[nelvori|Dovrel]]` and [[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora ``[[nelvori|Dovrel]]` and [[Velnora]] now"},
+  {"text": "Velnora `[[nelvori|Dovrel]]`` then [[nelvori|Dovrel]]` and [[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora `[[nelvori|Dovrel]]`` then [[nelvori|Dovrel]]` and [[Velnora]] now"},
+  {"text": "Velnora ~~~ and [[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora ~~~ and [[Velnora]] now"},
+  {"text": "Velnora\n   ~~~\n[[nelvori|Dovrel]]\n~~\n```\n~~~~ \n[[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora\n   ~~~\n[[nelvori|Dovrel]]\n~~\n```\n~~~~ \n[[Velnora]] now"},
+  {"text": "````\n[[nelvori|Dovrel]]\n```\n[[nelvori|Dovrel]]\n````\t\n[[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "````\n[[nelvori|Dovrel]]\n```\n[[nelvori|Dovrel]]\n````\t\n[[Velnora]] now"},
+  {"text": "Velnora\n    ~~~\n[[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora\n    ~~~\n[[Velnora]] now"},
+  {"text": "Velnora\n\t~~~\n[[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora\n\t~~~\n[[Velnora]] now"},
+  {"text": "``` [[nelvori]]", "links": [], "rendered": "``` [[nelvori]]"},
+  {"text": "Vélnora `[[nelvori]]` and [[nelvori|Sovren `r[0]`]] now", "links": [["[[nelvori|Sovren `r[0]`]]", "Sovren `r[0]`"]], "rendered": "Vélnora `[[nelvori]]` and [[Velnora|Sovren `r[0]`]] now"}
 ]

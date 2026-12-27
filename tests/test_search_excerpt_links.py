@@ -102,6 +102,16 @@ def test_a_cut_leaves_out_half_of_a_link_that_closes_and_of_nothing_else(case):
             assert shown == plain(text + keep, at, len(text + keep)), at
 
 
+@pytest.mark.parametrize("case", [case for case in CASES if "rendered" in case])
+def test_title_rendering_leaves_code_as_written(case, tmp_path):
+    from evermatter.page_names import _without_cut_link
+
+    (tmp_path / "nelvori.md").write_text("# Velnora\n", encoding="utf-8")
+    resolver = vault.WikilinkResolver(tmp_path)
+    shown = vault.render_title_links(_without_cut_link(case["text"]), tmp_path, resolver=resolver)
+    assert shown.text == case["rendered"]
+
+
 def test_the_wikilinks_are_those_that_the_vault_reads():
     """One definition of a wikilink: the preview changes exactly where `iter_body_wikilinks` has one."""
     pieces = ["[[", "]]", "[", "]", "|", "`", "``", "```", "~~~", "\n", "\n\n", " ", "!", "glaze", "slip", "[[slip|glaze]]"]
