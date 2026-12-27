@@ -740,7 +740,12 @@ def _lacking(message: str, wanted: str, found: Catalogue) -> list[str]:
 
     It reads only the columns released to the caller, so a withheld column is told like one never declared.
     """
-    if not message.startswith(_NO_SUCH_COLUMN) or "should this be a string literal" in message:
+    if not message.startswith(_NO_SUCH_COLUMN):
+        return []
+    # SQLite offers a double-quoted name as a possible text; it is a column where some relation has it.
+    if "should this be a string literal" in message and not any(
+            wanted.casefold() == column.name.casefold()
+            for relation, _ in found.tables.values() for column in relation.columns):
         return []
     named = {alias: name for name, alias in found.titled.items()}
     without = dict.fromkeys(

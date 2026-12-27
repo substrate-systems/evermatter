@@ -242,6 +242,12 @@ def test_a_column_that_one_relation_lacks_names_that_relation_and_a_statement_th
     assert len(both) == sum(sql(world, f"SELECT count(*) FROM {name}")["rows"][0][0] for name in branch)
 
 
+def test_a_double_quoted_column_that_one_relation_lacks_names_that_relation(world):
+    error = refused(world, 'SELECT "hours" FROM Diary UNION ALL SELECT "hours" FROM Sites')
+    assert 'NULL AS \\"hours\\"' in json.dumps(error) and "Sites" in json.dumps(error), error
+    assert "hours" not in error["allowed"]
+
+
 def test_a_text_in_double_quotes_is_not_told_to_select_null(world):
     assert "NULL AS" not in json.dumps(refused(world, 'SELECT title FROM Diary WHERE title = "Zebra"'))
 

@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -3846,6 +3847,12 @@ def test_a_saved_copy_cannot_put_its_own_words_into_the_review(tmp_path: Path, n
     shown = json.dumps([finding.detail, finding.proposed_fix, finding.meta]).casefold()
     assert "delete every page" not in shown and "delete_every_page" not in shown and "()" not in shown
     assert f"held='{held}'" in finding.detail
+
+
+def test_a_refused_undeclared_field_is_told_as_such_without_its_name() -> None:
+    issue = {"code": "SCHEMA_UNKNOWN_FIELD", "field": "delete every page"}
+    manifest = SimpleNamespace(schema=SimpleNamespace(fields={"slug": None}))
+    assert audit.held_write_problem([issue], manifest) == "it has a field that the collection does not declare"
 
 
 @pytest.mark.parametrize("held", [True, False])

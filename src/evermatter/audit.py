@@ -1259,6 +1259,8 @@ def held_write_problem(diagnostics: Sequence[Mapping[str, Any]], manifest: Any) 
     Inspection of the collection gives the reason code.
     """
     first = diagnostics[0] if diagnostics and isinstance(diagnostics[0], Mapping) else {}
+    if first.get("code") == "SCHEMA_UNKNOWN_FIELD":
+        return "it has a field that the collection does not declare"
     field = re.split(r"[.\[]", str(first.get("field", "")), maxsplit=1)[0]
     return f"the field {field} was not accepted" if field in manifest.schema.fields else "a value was not accepted"
 
