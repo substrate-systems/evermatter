@@ -356,14 +356,17 @@ class Guard:
     """
 
     def __init__(self, texts: list[str]) -> None:
-        parsed = [_Source(sql) for sql in texts]
-        self.name = next(name for name in map("__is_number{}".format, itertools.count())
-                         if not any(name in word for source in parsed for word in source.words))
         #: How many arguments the check stands around.
         self.calls = 0
         self.totals: list[tuple[int, list[str]]] = []
         #: The text and the name of a result column that the check cannot keep, because the name may mean another one.
         self.unclear: tuple[int, str] | None = None
+        self.name, self.sent = "", texts
+        if not any(total in _folded(sql) for sql in texts for total in TOTALS):
+            return  # a statement without a total needs no parse
+        parsed = [_Source(sql) for sql in texts]
+        self.name = next(name for name in map("__is_number{}".format, itertools.count())
+                         if not any(name in word for source in parsed for word in source.words))
         for which, source in enumerate(parsed):
             calls = list(_calls(source))
             if calls:

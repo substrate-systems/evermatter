@@ -501,7 +501,7 @@ class _Run:
             self.stopped = _invalid(
                 "QUERY_SQL_INVALID", f"a total in {self._view(which)} reads {why}",
                 "Repair that view so that it converts the text or leaves those rows out, or query the collection "
-                "directly. Until then each statement that reads the view is refused.") if which else _invalid(
+                "directly. Until then a statement that reads the view can be refused.") if which else _invalid(
                 "QUERY_SQL_INVALID", f"{' or '.join(map(_short, spelled))} reads {why}",
                 "Read the distinct values of the column first. Then write the conversion of that text in the "
                 "statement, for example hours and minutes into minutes, or leave those rows out with WHERE and tell "

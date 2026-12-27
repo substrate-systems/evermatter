@@ -26,7 +26,7 @@
 
 ### Requirement: The refusal of a total names what to repair
 
-The refusal SHALL give the total that failed as the caller wrote it, with a long one cut. In a compound SELECT that orders by a total, it MAY give each total of that function. For a total in the caller's own statement, the repair SHALL start with reading the distinct values of the column. A total inside a saved view SHALL be named by the name of the view that holds it, also when another view reads that one, and nothing else of a view's statement SHALL show.
+The refusal SHALL give the total that failed as the caller wrote it, with a long one cut. In a statement with a compound SELECT that orders by a total, it MAY give each total of that function. For a total in the caller's own statement, the repair SHALL start with reading the distinct values of the column. A total inside a saved view SHALL be named by the name of the view that holds it, also when another view reads that one, and nothing else of a view's statement SHALL show.
 
 #### Scenario: Several totals in one statement
 
@@ -36,11 +36,11 @@ The refusal SHALL give the total that failed as the caller wrote it, with a long
 #### Scenario: A saved view with such a total
 
 - **WHEN** a saved view totals text that is not a number in one of its columns
-- **THEN** each statement that reads the view is refused until the view is repaired, also one that reads another column, and the refusal names the view
+- **THEN** each statement for which SQLite computes that total is refused until the view is repaired, also one that reads another column, and the refusal names the view
 
 ### Requirement: The check on totals never shows
 
-A statement that runs without the check, whose totals read no text that is not a number and that stays within its time limit SHALL give the same names and values with it, unless its answer hangs on a row order that it leaves open. The check SHALL NOT show in a result, a plan or a message, and no name SHALL cause an exception.
+A statement that runs without the check, whose totals read no text that is not a number and that stays within its time limit with the check too SHALL give the same names and values with it, unless its answer hangs on a row order that it leaves open or the next requirement refuses a name in it. The check SHALL NOT show in a result, a plan or a message, and no name SHALL cause an exception.
 
 #### Scenario: A collection whose title reads like a total
 
