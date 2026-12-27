@@ -621,6 +621,42 @@ def test_a_legacy_order_on_a_derived_collection_leaves_out_empty_text(derived):
         assert sorted(row["position"] for row in found["rows"]) == expected, op
 
 
+@pytest.mark.parametrize(("declared", "values", "bound", "below", "above"), [
+    ("{type: enum, enum: [1, 2, 3], filterable: true}", [1, 2, 3], 2, [0], [2]),
+    ("{type: number, filterable: true}", [1, 2, 3], 2, [0], [2]),
+])
+def test_a_legacy_order_on_numbers_never_meets_the_empty_text(derived, declared, values, bound, below, above):
+    """Defect: the rule for empty text reached an enum of numbers, and the typed engine refused the bound it added."""
+    text = _mixed_manifest(location_key=False).replace("numeric: {type: number, filterable: true}", f"numeric: {declared}")
+    writer, job = derived("legacy-numbers", {"samples/mixed.json": {"days": [{"day": "2026-11-01", "values": values}]}},
+                          text=text.replace("numeric: [sum, max]", "position: [sum, max]"), mapping=MIXED_MAPPING)
+    finish(writer, job)
+
+    for op, expected in (("lt", below), ("lte", [*below, 1]), ("gt", above), ("gte", [1, *above])):
+        found = _legacy_read(writer, filters=[{"column": "numeric", "op": op, "value": bound}], columns=["position"])
+        assert sorted(row["position"] for row in found["rows"]) == expected, op
+
+
+@pytest.mark.parametrize(("column", "value", "sent"), [
+    ("text", "b", {"op": "between", "value": {"lower": "", "include_lower": False, "upper": "b", "include_upper": False}}),
+    ("word", "b", {"op": "between", "value": {"lower": "", "include_lower": False, "upper": "b", "include_upper": False}}),
+    ("text", 7, {"op": "lt", "value": 7}),
+    ("level", 2, {"op": "lt", "value": 2}),
+    ("day", "2026-11-02", {"op": "lt", "value": "2026-11-02"}),
+    ("inner", "b", {"op": "lt", "value": "b"}),
+    ("nowhere", "b", {"op": "lt", "value": "b"}),
+])
+def test_only_a_text_bound_on_a_text_field_starts_after_empty_text(column, value, sent):
+    from evermatter.collection_store import derived_query
+    from evermatter.structured_collections import FieldSpec
+
+    text = FieldSpec(type="string")
+    fields = {"text": text, "day": FieldSpec(type="date"), "word": FieldSpec(type="enum", enum=("a", "b")),
+              "level": FieldSpec(type="enum", enum=(1, 2)), "inner": FieldSpec(type="object", properties={"text": text})}
+
+    assert derived_query._leaves({"column": column, "op": "lt", "value": value}, fields) == [{"field": column, **sent}]
+
+
 def test_a_legacy_order_on_text_stays_one_seekable_condition(derived):
     """Defect: leaving out empty text took a second condition, so the planner lost the index interval and charged the
     whole collection, and a caller's 33 text filters passed the limit of 64 conditions."""

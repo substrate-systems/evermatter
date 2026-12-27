@@ -23,6 +23,17 @@ _SPELLED = frozenset({"filters", "columns", "sort_by", "descending", "limit", "c
                       "date_from", "date_to", "date_column"})
 
 
+def _holds_text(column: object, fields: Mapping[str, Any]) -> bool:
+    """Whether the typed engine compares the field that ``column`` names as text."""
+    # A filter names a top-level field: a derived collection serves no filter inside an object.
+    spec = fields.get(column) if isinstance(column, str) else None
+    if spec is None:
+        return False
+    if spec.type == "enum":
+        return all(isinstance(value, str) for value in spec.enum)
+    return spec.type in ("string", "link")  # nosemgrep: ep-word-membership -- the schema's text field types
+
+
 def _leaves(predicate: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str, Any]]:
     """One legacy filter as typed predicates that must all hold.
 
@@ -40,10 +51,9 @@ def _leaves(predicate: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dic
     leaf = {"field": predicate["column"], "op": op, **value}
     if op in ("ne", "nin"):
         return [{"any": [leaf, {"field": predicate["column"], "op": "missing"}]}]
-    # A column that is no text names no field; the typed validation refuses it by its place.
-    field = fields.get(predicate["column"]) if isinstance(predicate["column"], str) else None
-    # nosemgrep: ep-word-membership -- the query grammar's ordered operators and the schema's text field types
-    if "value" in predicate and op in ("gt", "gte", "lt", "lte") and field is not None and field.type in ("string", "enum", "link"):
+    # A value of another type goes on as it was sent, so the typed validation refuses it by its own place.
+    # nosemgrep: ep-word-membership -- the query grammar's ordered operators
+    if op in ("gt", "gte", "lt", "lte") and isinstance(predicate.get("value"), str) and _holds_text(predicate["column"], fields):
         if op in ("lt", "lte"):  # nosemgrep: ep-word-membership -- the query grammar's two upper bounds
             return [{"field": predicate["column"], "op": "between", "value": {
                 "lower": "", "include_lower": False,
@@ -82,6 +92,8 @@ def typed_query(manifest, item_key: object, arguments: Mapping[str, Any]) -> dic
         query["page"]["after"] = arguments["continuation"]
     leaves = [leaf for predicate in json.loads(shaped.filters_json)
               for leaf in _leaves(predicate, manifest.schema.fields)]
+    # SQLite seeks on the first lower bound of a column, so a bound the caller sent goes before the empty text's.
+    leaves.sort(key=lambda leaf: leaf.get("op") == "between")
     if leaves:
         query["where"] = {"all": leaves}
     if shaped.columns:

@@ -1006,8 +1006,8 @@ def _links_of_added(new_collection: Any, names: Any, references: Any) -> Any:
 def _key_types(vault_root: Path, targets: Mapping[str, Mapping[str, Any]] | None, carried: Mapping[str, Any]) -> dict[str, str]:
     """The type of the target's key field for each field that a reference maps to it, where the sent text fits it.
 
-    A text that does not fit keeps its inferred type, and an unreadable target gives none: the create's own reference
-    check answers both, so no reply before it tells anything about a target that the caller cannot read.
+    A text that does not fit keeps its inferred type, and a target that the caller may not write whole gives none: the
+    create's own reference check answers both, so no reply before it tells anything about a target the caller cannot read.
     """
     types: dict[str, str] = {}
     for target in (targets or {}).values():
