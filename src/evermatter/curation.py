@@ -1542,6 +1542,9 @@ def _read_page(
             if resolve is not None
             else memory_refs.resolve_identifier_read_only(vault_root, raw)
         )
+        named, keep = memory_refs.parse_memory_ref(str(raw).strip()), _caller_view(Path(vault_root))
+        if named is not None and keep is not None and not keep(path):
+            raise memory_refs.not_found(named)
     except memory_refs.ReferenceError as error:
         raise _error(error.code, error.reason) from error
     path = normalize_target_path(path, field="work_item.path")

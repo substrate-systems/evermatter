@@ -210,6 +210,25 @@ def test_refused_leaf_never_leaves_a_witness(vault: Path) -> None:
     assert not curation.CurationStore(vault).evidence_dir(proposed["run_id"]).exists()
 
 
+def test_a_work_item_answers_an_id_that_the_caller_may_not_know_like_one_that_no_page_holds(vault: Path) -> None:
+    from evermatter import curation
+    from evermatter.governance.principal import request_scope
+
+    held, free = (f"6f1f3a52-3c55-4d0b-9a53-00000000000{number}" for number in (1, 2))
+    page = vault / "Knowledge Base/Private/kept.md"
+    page.parent.mkdir(parents=True)
+    page.write_text(f"---\ntitle: Kept\ntype: note\nexomem_id: {held}\n---\n\nKept text.\n", encoding="utf-8")
+    _withhold_from_external(vault, "Private/**")
+
+    def answer(identity: str) -> str:
+        with request_scope(RESTRICTED_WRITER), pytest.raises(curation.CurationError) as refused:
+            curation.work_item(vault, refs=[f"evermatter://memory/{identity}"])
+        return f"{refused.value.code} {refused.value}".replace(identity, "<id>")
+
+    assert answer(held) == answer(free)
+    assert "Kept text." in curation.work_item(vault, refs=[f"evermatter://memory/{held}"])["pages"][0]["content"]
+
+
 def test_work_item_refuses_an_ancestor_symlink_without_reading_external_bytes(
     vault: Path, tmp_path: Path
 ) -> None:

@@ -2098,6 +2098,11 @@ def drift(vault_root: Path) -> list[dict[str, str]]:
 _T = TypeVar("_T")
 
 
+def not_found(exomem_id: str) -> ReferenceError:
+    """The error for an ID that no page holds, or none that the caller may know of."""
+    return ReferenceError("REFERENCE_NOT_FOUND", f"memory id not found: {exomem_id}")
+
+
 def _one_owner(vault_root: Path, exomem_id: str, rows: list[str]) -> str:
     """The one page that holds ``exomem_id``, or the error that says why there is not one.
 
@@ -2117,7 +2122,7 @@ def _one_owner(vault_root: Path, exomem_id: str, rows: list[str]) -> str:
             f"memory id {exomem_id} appears in {len(rows)} pages",
         )
     if not rows:
-        raise ReferenceError("REFERENCE_NOT_FOUND", f"memory id not found: {exomem_id}")
+        raise not_found(exomem_id)
     return rows[0]
 
 
