@@ -34,7 +34,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
-from . import cli_ops, read_door, read_engine_client, read_gate, request_budget, runtime_state
+from . import cli_ops, read_door, read_engine_client, read_gate, request_budget, runtime_state, state_paths
 
 log = logging.getLogger(__name__)
 
@@ -158,26 +158,37 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
 
 def serve_cell(attempt: read_door.Attempt, command: Any, root: Path, arguments: dict[str, Any],
                origin: Any) -> dict[str, Any]:
-    """The worker holds its own lease for just this read. No control link or second sign-in."""
-    from . import writer_lease
+    """The worker holds its own lease for just this read. No control link or second sign-in.
+
+    The worker's bulk work gives way and the vault's places are resolved once, as for a dispatched command: beside a
+    busy thread, each file call gives up the interpreter lock and waits for it again."""
+    from . import foreground_priority
 
     if not _places.take(long=False):
         raise Pass("slots")
     try:
-        granted = writer_lease.get_manager().door_lease(1)
-        if granted is None:
-            raise Pass("no_lease")
-        try:
-            granted.report(time.monotonic())
-            with read_gate.window(root, read_gate.directory(), granted.lease) as window:
-                if window is None:
-                    raise Pass("gate_closed")
-                read_engine_client.open_store()
-                return _serve(attempt, window, granted.lease, command, root, arguments, cell_origin=origin)
-        finally:
-            granted.end()
+        with foreground_priority.request_foreground(), state_paths.resolution_scope():
+            return _serve_leased(attempt, command, root, arguments, origin)
     finally:
         _places.give_back(long=False)
+
+
+def _serve_leased(attempt: read_door.Attempt, command: Any, root: Path, arguments: dict[str, Any],
+                  origin: Any) -> dict[str, Any]:
+    from . import writer_lease
+
+    granted = writer_lease.get_manager().door_lease(1)
+    if granted is None:
+        raise Pass("no_lease")
+    try:
+        granted.report(time.monotonic())
+        with read_gate.window(root, read_gate.directory(), granted.lease) as window:
+            if window is None:
+                raise Pass("gate_closed")
+            read_engine_client.open_store()
+            return _serve(attempt, window, granted.lease, command, root, arguments, cell_origin=origin)
+    finally:
+        granted.end()
 
 
 def hand_back(reason: str) -> None:
@@ -457,6 +468,7 @@ def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[st
                 yield (member, index, name), row[name]
 
 
+@state_paths.outside_resolution_scope()  # It decides by the host's configuration as it is now.
 def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
     """The release check (D10): the store, the writer, the connector configuration, the governance and the replaced
     Sources are still the ones that the reply was read under, and nothing is withheld from the caller."""
@@ -629,6 +641,7 @@ def _records_frame(root: Path, given: dict[str, Any], waits_until: float, *,
                    in_worker: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads records by. ``waits_until`` ends every wait, and Python then
     answers: the engine gives a whole answer or none."""
+    from . import foreground_priority
     from .collection_store import runtime
     from .command_surface import serves_no_rendered
 
@@ -640,7 +653,9 @@ def _records_frame(root: Path, given: dict[str, Any], waits_until: float, *,
     while saves := owed(root, given.get("collection")):
         if time.monotonic() >= waits_until:
             raise Pass("saves_pending")
-        time.sleep(SAVES_LOOK_SECONDS)
+        # The store thread's saves may need bulk work, which would otherwise wait for this very read.
+        with foreground_priority.awaiting_bulk():
+            time.sleep(SAVES_LOOK_SECONDS)
     if saves is None:
         raise Pass("saves_unknown")
     return given, {"records": read_engine_client.records_frame_state(
