@@ -182,7 +182,7 @@ impl Index {
                 page = path.to_owned();
             }
             // Python writes a whole page, numbered from zero. The offset is its stable key in this snapshot.
-            if row.get::<_, usize>(1).map_err(fail)? != codes.len() {
+            if row.get::<_, i64>(1).map_err(fail)? != codes.len() as i64 {
                 return Err(Reason::VectorLane);
             }
             let bytes = row.get_ref(2).map_err(fail)?.as_blob().map_err(|_| Reason::VectorLane)?;
@@ -317,7 +317,7 @@ impl Index {
         let mut rows = Vec::with_capacity(part.len());
         while let Some(row) = found.next().map_err(fail)? {
             check(control)?;
-            let at = row.get::<_, usize>(0).map_err(fail)?;
+            let at = usize::try_from(row.get::<_, i64>(0).map_err(fail)?).map_err(|_| Reason::VectorLane)?;
             let item = part.get(at).ok_or(Reason::VectorLane)?;
             let blob = row.get_ref(1).map_err(fail)?.as_blob().map_err(|_| Reason::VectorLane)?;
             if seen[at] || Code::read(blob, &self.mean)? != *item.code {

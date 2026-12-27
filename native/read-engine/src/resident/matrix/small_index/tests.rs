@@ -108,7 +108,7 @@ fn hidden_matches_cannot_consume_either_cut_or_force_an_incomplete_result() {
         .execute(
             "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i < ?)
          INSERT INTO chunks SELECT 'outside', i, ? FROM n",
-            params![FIRST, bytes(&axis(1))],
+            params![FIRST as i64, bytes(&axis(1))],
         )
         .unwrap();
     let mut best = [0.001; WIDTH];

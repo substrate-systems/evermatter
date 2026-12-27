@@ -16,7 +16,7 @@ module_tests() {
 
 echo 'Red control: leave out the second ranking in the disposable test build'
 sed -i 's/item.rank = item.code.estimate(\&table);/let _ = item.code.estimate(\&table);/' "$src"
-if module_tests both_rankings > "$T/bits" 2>&1; then
+if module_tests both_rankings 2>&1 | tee "$T/bits"; then
   tail -20 "$T/bits"; exit 1
 fi
 tail -24 "$T/bits" | cut -c1-220
@@ -27,7 +27,7 @@ restore_sources
 sed -i -e 's/if !admitted(path)? {/if !admitted(path)? \&\& false {/' \
   -e '/fn batch(/,$s/if snapshot(\&tx, \&self.source)? != self.token {/if false {/' \
   -e 's/if seen\[at\] || Code::read(blob, \&self.mean)? != \*item.code {/if seen[at] {/' "$src"
-if module_tests '' > "$T/rows" 2>&1; then
+if module_tests '' 2>&1 | tee "$T/rows" | cut -c1-220; then
   tail -20 "$T/rows"; exit 1
 fi
 grep -E 'panicked at|^    resident::|test result:' "$T/rows" | cut -c1-190
