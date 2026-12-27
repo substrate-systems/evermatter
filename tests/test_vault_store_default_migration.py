@@ -1070,6 +1070,14 @@ def test_the_command_that_a_refusal_prints_moves_a_vault_without_collections(vau
     assert mode.store_mode_active(vault_root)
 
 
+@pytest.mark.reads_repository_docs
+def test_deployment_guide_explains_which_collections_the_owner_move_imports():
+    guide = (Path(__file__).resolve().parents[1] / "docs/deployment.md").read_text(encoding="utf-8")
+    _, _, steps = guide.partition("3. Run `evermatter store-mode migrate --apply")
+    move_step, _, _ = steps.partition("4. Run `evermatter store-mode status`")
+    assert "moves each collection it can" in move_step
+
+
 def test_a_vault_in_the_store_needs_no_credential_to_be_reported_as_such(vault_root, monkeypatch, tmp_path):
     """Defect: without `operator.env` its owner read at every upgrade that the vault stays in files."""
     init_vault(vault_root)
