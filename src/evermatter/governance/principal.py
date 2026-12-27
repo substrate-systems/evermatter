@@ -31,6 +31,7 @@ resolved here.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import re
 from collections.abc import Callable, Iterator, Mapping
@@ -307,6 +308,16 @@ def most_restrictive_principal(*, surface: str) -> RequestPrincipal:
     )
 
 
+def _is_service_key(credential: str) -> bool:
+    """Whether a bearer is the key that this service itself was given.
+
+    The one bearer that a server without sign-in can check: `server.local_http_allowed`
+    requires the key, and `/api/*` takes the same one.
+    """
+    key = os.environ.get("EVERMATTER_REST_API_KEY", "").strip()
+    return bool(key) and hmac.compare_digest(credential.encode(), key.encode())
+
+
 def _mcp_identity_claims() -> tuple[dict[str, Any] | None, str | None]:
     """`(claims, expectation)` for the live FastMCP request.
 
@@ -351,7 +362,7 @@ def _mcp_identity_claims() -> tuple[dict[str, Any] | None, str | None]:
         return None, "authenticated"
     authorization = str(headers.get("authorization", "")).strip()
     scheme, separator, credential = authorization.partition(" ")
-    if separator and scheme.lower() == "bearer" and credential.strip():
+    if separator and scheme.lower() == "bearer" and _is_service_key(credential.strip()):
         return {"sub": credential.strip(), "iss": "bearer"}, None
     return None, "authenticated"
 
@@ -422,6 +433,20 @@ def _verified_access_token() -> object | None:
         return get_access_token()
     except (LookupError, RuntimeError, TypeError):
         return None
+
+
+def sign_in_allows_writes() -> bool:
+    """Whether the live request may write as far as its sign-in decides: the scopes that the person approved.
+
+    Only this install's own durable session carries that decision. A local client, a key, a hosted or cell
+    credential and a call without a request keep what they have.
+    """
+    token = _verified_access_token()
+    if token is None:
+        return True
+    from ..session_oauth import EvermatterSessionAccessToken
+
+    return not isinstance(token, EvermatterSessionAccessToken) or token._may_write
 
 
 def _is_bound_remote_owner(token: object, binding: RemoteOwnerBinding | None) -> bool:

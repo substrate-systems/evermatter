@@ -153,13 +153,15 @@ def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> 
 def field_count(fields: Mapping[str, collections.FieldSpec], *, imported: frozenset[str] = frozenset()) -> int:
     """Every declared item field that a saved import does not fill (`imported`): each one counts, and so does each
     property of an object field or of an array's items. A top-level field that declares a reference does not count:
-    the bound is on content every later row carries, and a child collection needs its link to the parent besides."""
+    the bound is on content every later row carries, and a child collection needs its link to the parent besides.
+    Neither does the row's own `sensitivity` list, so the bound never costs a row its label."""
 
     def nested(spec: collections.FieldSpec) -> int:
         return field_count(spec.properties) + (nested(spec.items) if spec.items is not None else 0)
 
     return sum(1 + nested(spec) for name, spec in fields.items()
-               if name not in imported and spec.references is None)
+               if name not in imported and spec.references is None
+               and not (name == sensitivity_classes.FIELD and spec.type == "array"))
 
 
 def imported_fields(front: Mapping[str, Any]) -> frozenset[str]:
@@ -198,6 +200,19 @@ def _is_calendar_date(value: str) -> bool:
         return dt.date.fromisoformat(value).isoformat() == value
     except ValueError:
         return False
+
+
+def _label_type(name: str, value: Any) -> dict[str, Any] | None:
+    """The declaration of a row's own `sensitivity` field, or None for any other field or value.
+
+    It is the one list that a row carries by contract, so one row does declare it: a refused label would be left out,
+    and the row would be stored as if nobody had judged it. An empty list declares it too, so a later row can use it.
+    One class written as a string is a list of one, which the row's write then stores (`record_memory._as_row_call`).
+    """
+    named = [value] if isinstance(value, str) else value
+    if name != sensitivity_classes.FIELD or not isinstance(named, list) or not all(isinstance(key, str) for key in named):
+        return None
+    return {"type": "array", "items": {"type": "string"}}
 
 
 def _field_type(value: Any, vault_root: Path | None = None) -> str | dict[str, Any] | None:
@@ -317,15 +332,15 @@ def creates_from_row(action: Any, collection: Any, new_collection: Any) -> bool:
 
 def minimal_manifest(
     vault_root: Path, title: str, item: Mapping[str, Any], natural_key: Sequence[str],
-    references: Mapping[str, str] | None = None,
+    references: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> MinimalCollection:
     """The minimal Records collection that holds `item` as its first row.
 
     One field per key of `item`, typed from its value; the declared natural key is required, so a row
     without a complete key is refused by the ordinary validation and a repeated row updates its own. A key
     that `item` does not carry is declared as a string, so that same validation names it. No views,
-    rollups or derived rows; `references` maps a field to the id of the collection it refers to, which the create's
-    own reference check then judges. Storage is what this vault creates: sqlite beside a collection
+    rollups or derived rows; `references` maps a field to the reference it declares (the target's id, and the key it
+    maps for a target with several key fields), which the create's own reference check then judges. Storage is what this vault creates: sqlite beside a collection
     store, Markdown items without one (`records.require_create_storage` is the authority). The bounds
     stay `require_bounds` and the daily count's: this only drafts.
     """
@@ -335,16 +350,8 @@ def minimal_manifest(
         )
     fields: dict[str, str | dict[str, Any]] = {}
     for name, value in item.items():
-        field_type = _field_type(value, vault_root)
+        field_type = _label_type(name, value) or _field_type(value, vault_root)
         if field_type is None and name not in natural_key and name not in (references or {}):
-            if name == sensitivity_classes.FIELD:
-                # The one list field a row may carry by contract: one row cannot declare its governed type.
-                raise collections.CollectionError(
-                    "INVALID_ITEM",
-                    f"{name!r} is the governed list of sensitivity classes, which new_collection cannot declare "
-                    "from one row: leave it out of this row, or create the collection with records.create and "
-                    f"declare {name!r} as an array of strings",
-                )
             raise collections.CollectionError(
                 "INVALID_ITEM",
                 f"field {name!r} holds null, a list or an object, which new_collection cannot type from one row: "
@@ -354,7 +361,7 @@ def minimal_manifest(
     for name in natural_key:
         fields.setdefault(name, "string")
     for name, target in (references or {}).items():
-        fields[name] = {"type": "string", "references": {"collection": target}}
+        fields[name] = {"type": "string", "references": dict(target)}
     manifest = _minimal_front(title, memory_refs.new_id(), create_storage(vault_root), natural_key, fields)
     return MinimalCollection(
         manifest_path(vault.sanitize_title_filename(title)), manifest_text(manifest), tuple(natural_key), fields
@@ -471,23 +478,23 @@ def _refuse_fields(bound: str, reason: str, **details: Any) -> Never:
 
 def fields_to_add(
     manifest: collections.CollectionManifest, values: Mapping[str, Any], vault_root: Path | None = None,
-    references: Mapping[str, str] | None = None,
+    references: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, str | dict[str, Any]]:
     """The fields `values` names that `manifest` does not declare yet, each typed from its value.
 
     A name the collection already declares adds nothing, so a replayed call is the same call, and the row's own
     validation judges its value against the declared type: `new_fields` never retypes a field. A new field whose
     value gives no scalar type (null, a list, an object other than `{value, unit}`) cannot be typed from one row.
-    `references` maps a new field to the id of the collection it refers to.
+    `references` maps a new field to the reference it declares, as in `minimal_manifest`.
     """
     added: dict[str, str | dict[str, Any]] = {}
     for name, value in values.items():
         if name in manifest.schema.fields:
             continue
         if name in (references or {}):
-            added[name] = {"type": "string", "references": {"collection": references[name]}}
+            added[name] = {"type": "string", "references": dict(references[name])}
             continue
-        field_type = _field_type(value, vault_root)
+        field_type = _label_type(name, value) or _field_type(value, vault_root)
         if field_type is None:
             _refuse_fields(
                 "field_type", f"field {name!r} holds null, a list or an object, which new_fields cannot type from one row",
@@ -533,7 +540,8 @@ def require_field_bounds(
         )
     imported = imported_fields(vault.parse_frontmatter(manifest_text)[0])
     total = field_count(manifest.schema.fields, imported=imported) + sum(
-        1 for spec in added.values() if not (isinstance(spec, Mapping) and "references" in spec))
+        1 for name, spec in added.items()
+        if not (isinstance(spec, Mapping) and "references" in spec) and name != sensitivity_classes.FIELD)
     if total > MAX_FIELDS and created_automatically(vault_root, manifest.collection_id, store_created=store_created):
         _refuse_fields(
             "fields",

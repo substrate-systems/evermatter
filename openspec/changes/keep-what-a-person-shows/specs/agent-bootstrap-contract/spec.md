@@ -21,7 +21,12 @@ The capture predicate for what the person says about themselves SHALL cover what
 
 ### Requirement: A picture the person shares is kept with its meaning
 
-When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes as a Source in that turn, under `proactive_capture`, unless it shows a secret. When a later session would need what the picture means, the agent SHALL save that meaning too, as the next requirement states. For a picture with nothing lasting, keeping the file is optional, and the picture SHALL get no note and no page other than the Source page of a kept file.
+When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes in that turn, as Evidence when it is proof and else as a Source, under `proactive_capture`, unless it shows a secret. When a later session would need its meaning, the agent SHALL save that too, as the next requirement states. For a picture with nothing lasting, keeping the file is optional, and it SHALL get no note and no page but that of a kept file.
+
+#### Scenario: A picture that is proof
+
+- **WHEN** the person pastes a picture of a receipt, and the client can hand over the file
+- **THEN** the agent keeps the picture's bytes as Evidence
 
 #### Scenario: A joke picture gets no note
 
@@ -59,11 +64,11 @@ What a picture means SHALL be saved as who is in it, when, why the person showed
 
 ### Requirement: The prompt hook asks for a pasted picture's bytes and meaning
 
-While the level that it knows is `balanced` or `maximal`, the prompt hook SHALL add one text, in its modes `mcp` and `working_set`, to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. At another level or an unknown one, in another mode, or without the mark, it SHALL NOT add it.
+While the level that it knows is `balanced` or `maximal`, the prompt hook of Claude Code and Codex SHALL add one text, in its modes `mcp` and `working_set`, to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. At another level or an unknown one, in another mode, or without the mark, it SHALL NOT add it.
 
 #### Scenario: The whole prompt is a picture
 
-- **WHEN** at `balanced`, in the mode `mcp`, the person sends a pasted picture and no words
+- **WHEN** the hook knows that the level is `balanced`, its mode is `mcp`, and the person sends a pasted picture and no words
 - **THEN** the hook adds the picture text to that prompt
 
 #### Scenario: The hook runs in its default mode
@@ -73,7 +78,7 @@ While the level that it knows is `balanced` or `maximal`, the prompt hook SHALL 
 
 #### Scenario: The level is not known
 
-- **WHEN** the hook of a Cloud plugin holds no level that the account's server reported, or only one that is too old to count, and the person sends a pasted picture
+- **WHEN** the hook of a Cloud plugin holds no level that the account's server reported, or only one that is too old to count, no variable sets one, and the person sends a pasted picture
 - **THEN** the hook does not add the picture text
 
 #### Scenario: The person limits the hook
@@ -88,12 +93,17 @@ While the level that it knows is `balanced` or `maximal`, the prompt hook SHALL 
 
 ### Requirement: The answer to a sent picture names its meaning as the next step
 
-The answer to a completed upload for a `save_source` or `save_evidence` call that saved a picture as a page SHALL hold a next step. The step SHALL ask for the picture's meaning on the pages of the people and work it concerns, unless it is saved already, as capture allows, and SHALL give the link to the kept picture. An answer about another file, or one that names no page, SHALL hold no such step.
+The answer to a completed upload for a `save_source` or `save_evidence` call that saved a picture as a page SHALL hold a next step. The step SHALL ask for the picture's meaning on the pages of the people and work it concerns, unless it is saved already, as capture allows, and SHALL give the link to the kept picture, or name its page where the picture's name cannot stand in a link. An answer about another file, or one that names no page, SHALL hold no such step.
 
 #### Scenario: The task was long
 
 - **WHEN** an agent sends a pasted picture after several other calls
 - **THEN** the answer asks for the meaning and gives the link to put into it
+
+#### Scenario: A picture's name could speak as the step
+
+- **WHEN** the kept picture's name holds a bracket, a bar, a heading or block mark, or a character that does not print
+- **THEN** the step holds nothing of that name, and asks for a link to the page that the answer names
 
 ### Requirement: The hook's own connection is the server whose tools its install names
 

@@ -55,7 +55,7 @@ A running client keeps its old server for a time after such a change, but the ho
 
 At level `off` it adds only the level, and it asks at most once in five minutes. The start text comes when the level is on again. When the service gave no start text, the hook asks for it once more, at the next message and not at the calls between. A client that ends the hook for its time thus makes the person wait twice at most. The short line about the level is written in the retrieve hook, beside the texts for each level.
 
-**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sent eight messages that need a recall, each on another subject with its own made-up note, in two conversations, one of them after a long piece of other work. If the assistant had missed more than one, the full text would come at each message, found as decision 2 says. It passed, so the rule stays.
+**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sent messages that need a recall, each on another subject with its own made-up note, in two conversations, one of them after a long piece of other work. Had the assistant missed recalls, the full text would come at each message, found as decision 2 says. It passed, so the rule stays.
 
 ### 2. One module translates, the shared hooks decide
 
@@ -130,7 +130,7 @@ Claude Code lets no reminder continue a scripted run, because only the last mess
   - self-hosted, the saved level when a conversation goes on after days, and `off` that another client saved;
   - a plugin of another server or vault than this machine's service: no question to that service, no start text, and only the level that its own server told;
   - only the level at `off`; a hook that crashes leaves the conversation alone.
-- **The live run** used the real model, eight made-up notes on different subjects and one save. It passed and settled decision 1. The notes are deleted after such a run.
+- **The live run** used the real model, made-up notes on different subjects and one save. It passed and settled decision 1. The notes are deleted after such a run.
 
 ## Risks / Trade-offs
 

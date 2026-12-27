@@ -618,6 +618,111 @@ def test_displacement_crash_with_missing_stage_restores_predecessor_then_flushes
     assert (result.commit_seq, result.head_hash) == expected
 
 
+def _killed_at(root, writer, monkeypatch, leaf_part, *, after):
+    """A second publication whose process dies before or after it renames the leaf holding ``leaf_part``."""
+    assert _publish(root, writer).status == "published"
+    expected = _commit(writer)
+    filesystem_type = _filesystem_type(root)
+    original = filesystem_type.rename
+
+    def interrupted(filesystem, source, parent, leaf, **kwargs):
+        if leaf_part in leaf and not after:
+            raise SystemExit("killed before the rename")
+        result = original(filesystem, source, parent, leaf, **kwargs)
+        if leaf_part in leaf:
+            raise SystemExit("killed after the rename")
+        return result
+
+    with monkeypatch.context() as injection:
+        injection.setattr(filesystem_type, "rename", interrupted)
+        with pytest.raises(SystemExit):
+            _publish(root, writer)
+    pending = json.loads(_metadata(writer)[schema.META_PENDING_REPLICA_PUBLICATION])
+    assert pending["phase"] == "ready"
+    return expected, pending
+
+
+def _restore_from_a_copy(root):
+    """Put a copy of the vault and its state back at the same paths, as a restore does: every inode is new."""
+    for held in (root, connection.store_path(root).parent):
+        taken = held.with_name(held.name + ".taken")
+        held.rename(taken)
+        shutil.copytree(taken, held, symlinks=True)
+
+
+@pytest.mark.parametrize(("leaf_part", "after"), [
+    ("replica-aside", False), ("replica-aside", True), (connection.STORE_FILENAME, True)])
+def test_a_copy_taken_during_a_publication_publishes_again_after_it_is_restored(
+        store, monkeypatch, leaf_part, after):
+    """Defect: the intent named the workspace by its inode, so each start of a restored cell refused."""
+    root, writer = store
+    (sequence, head), pending = _killed_at(root, writer, monkeypatch, leaf_part, after=after)
+    writer.close()
+    _restore_from_a_copy(root)
+
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as restored:
+        result = _publish(root, restored)
+        assert (result.status, result.commit_seq, result.head_hash) == ("published", sequence, head), result
+        kept = _metadata(restored)
+    assert schema.META_REPLICA_DIVERGENCE not in kept and schema.META_PENDING_REPLICA_PUBLICATION not in kept
+    target = replica.replica_path(root)
+    assert not (target.parent / pending["workspace_leaf"]).exists()
+    with closing(connection.open_reader(target)) as reader:
+        assert reader.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def test_a_scan_beside_a_restored_publication_does_not_call_its_replica_lost(store, monkeypatch):
+    """Defect: while a scan excludes name changes, the set-aside replica of a restored copy counted as gone, and the
+    store recorded a divergence that only its owner can clear."""
+    from evermatter.writer_lease import active_manager
+
+    root, writer = store
+    (sequence, _), _ = _killed_at(root, writer, monkeypatch, "replica-aside", after=True)
+    writer.close()
+    _restore_from_a_copy(root)
+    held, release = threading.Event(), threading.Event()
+
+    def inventory_scan():
+        with active_manager().reserved_identity_guard(
+                root, domains={reserved_paths.REPLICA_DESCRIPTOR_ID}, exclusive=True):
+            held.set()
+            release.wait(20)
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        yield restored, lambda: True
+
+    scanner = threading.Thread(target=inventory_scan)
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as restored:
+        scanner.start()
+        try:
+            assert held.wait(5)
+            settled = replica.publish_replica_concurrently(
+                root, step=step, deadline=time.monotonic() + 10, stage_new=False)
+            assert settled.status == "retry_pending", settled
+            assert schema.META_REPLICA_DIVERGENCE not in _metadata(restored)
+        finally:
+            release.set()
+            scanner.join(10)
+        result = _publish(root, restored)
+        assert (result.status, result.commit_seq) == ("published", sequence), result
+
+
+def test_a_restored_publication_whose_stage_holds_other_bytes_is_not_installed(store, monkeypatch):
+    """The content proves a restored stage; the inode no longer does."""
+    root, writer = store
+    _, pending = _killed_at(root, writer, monkeypatch, "replica-aside", after=False)
+    writer.close()
+    _restore_from_a_copy(root)
+    target = replica.replica_path(root)
+    published = target.read_bytes()
+    (target.parent / pending["workspace_leaf"] / pending["stage_leaf"]).write_bytes(b"other bytes")
+
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as restored:
+        assert _publish(root, restored).status == "diverged"
+    assert target.read_bytes() == published
+
+
 @pytest.mark.parametrize("read_only", [False, pytest.param(True, marks=pytest.mark.skipif(
     os.name != "posix" or os.geteuid() == 0, reason="requires unprivileged POSIX permissions"
 ))])
@@ -792,6 +897,37 @@ def test_every_name_that_a_publication_makes_is_in_the_change_log_before_the_fil
     assert names[0] == folder.name and names.count(target.name) == 2
     assert any("replica-aside" in name for name in names) and any(name.startswith(".foreign-") for name in names)
     assert [name for name, was_logged in made if not was_logged] == []
+
+
+@pytest.mark.parametrize("made", [True, False], ids=["fails after its effect", "is refused"])
+@pytest.mark.parametrize("foreign", [True, False], ids=["a file set aside", "the replica"])
+def test_a_name_that_a_publication_does_not_record_ends_the_list_of_private_files(store, monkeypatch, foreign, made):
+    """Catches a list that counts as proved and lacks a private file, because the publication failed between the new
+    name and its record. Also catches a walk of the vault for each refused try."""
+    root, writer = store
+    target = replica.replica_path(root)
+    if foreign:
+        assert _publish(root, writer).status == "published"
+        _commit(writer)
+        target.write_bytes(b"foreign replica")
+    filesystem_type = _filesystem_type(root)
+    rename, drop = filesystem_type.rename, reserved_paths.invalidate_identity_catalogue
+    failed, ended = [], []
+
+    def failing(filesystem, source, into, leaf, **how):
+        if not (leaf.startswith(".foreign-") if foreign else leaf == target.name):
+            return rename(filesystem, source, into, leaf, **how)
+        if made:
+            rename(filesystem, source, into, leaf, **how).require()
+        failed.append(leaf)
+        return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "the disk went away"))
+
+    monkeypatch.setattr(filesystem_type, "rename", failing)
+    monkeypatch.setattr(reserved_paths, "invalidate_identity_catalogue", lambda vault: (ended.append(vault), drop(vault)))
+    assert _publish(root, writer).status != "published"
+    assert len(failed) == 1
+    assert (target.parent / failed[0]).exists() == made
+    assert bool(ended) == made
 
 
 def _clock(injection):
@@ -1225,7 +1361,8 @@ def test_a_filesystem_whose_renames_do_not_flush_gets_each_rename_flushed_before
         unflushed.discard("workspace")
         unflushed.add("replica")
 
-    flush, bookkeeping, probe = filesystem_type.flush_directory, replica._Publisher.bookkeeping, held_fs.probe
+    backend = held_fs._backend()
+    flush, bookkeeping, probe = filesystem_type.flush_directory, replica._Publisher.bookkeeping, backend.probe
 
     def flushed(filesystem, directory):
         result = flush(filesystem, directory)
@@ -1250,7 +1387,7 @@ def test_a_filesystem_whose_renames_do_not_flush_gets_each_rename_flushed_before
     monkeypatch.setattr(filesystem_type, "unlink_directory", changes(filesystem_type.unlink_directory, removed))
     monkeypatch.setattr(filesystem_type, "flush_directory", flushed)
     monkeypatch.setattr(replica._Publisher, "bookkeeping", recorded)
-    monkeypatch.setattr(held_fs, "probe", probed)
+    monkeypatch.setattr(backend, "probe", probed)
     assert _publish(root, writer).status == "published"
     assert [name for name, _ in ordered].count("rename") == 2
     assert [(name, waiting) for name, waiting in ordered if waiting] == []

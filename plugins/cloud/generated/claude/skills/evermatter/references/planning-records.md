@@ -110,10 +110,9 @@ move. An explicit intent change is a status move with the same guards and an aud
 completed outcome is `edit_plan_item(collection=..., plan_item=..., status="completed", why=...)`. A candidate
 becomes planned only with considering or committed intent and a non-inbox horizon. Set `status`, `commitment` and
 `horizon` together in one call, for example
-`changes={"status": "planned", "commitment": "considering", "horizon": "quarter"}`. Completion requires
-committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. An inbox item
-with no parent that the person reports done takes one call:
-`status="completed", changes={"commitment": "committed", "horizon": "week", "lifecycle": "archived"}`. Inspect the
+`changes={"status": "planned", "commitment": "considering", "horizon": "quarter"}`. Committed work-items and
+initiatives also need their declared parent. An item that the person reports done takes one call from any
+commitment and horizon, the inbox included: `status="completed", changes={"lifecycle": "archived"}`. Inspect the
 collection contract before you choose fields. A Records outcome alone never changes Planning. Never infer a
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
@@ -319,7 +318,11 @@ to collections that already exist, and no saved views or rollups. You author no 
   row. Write a measurement as `{"value": 3.92, "unit": "kg"}`: its field becomes a number in that unit, and
   `{"value": null, "unit": "g"}` declares a measurement that is still to come. When a row belongs to a row of an
   existing collection (a batch of a recipe run), add `"references": {<field>: <that collection's title>}` to
-  `new_collection`, and give the parent row's key as the field's value.
+  `new_collection`, and give the parent row's key as the field's value. When several fields together identify the
+  parent row, such as a fruit and a batch, name the field of your row that holds each:
+  `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`. When
+  one of those fields is in `natural_key`, put them all there. A title alone is refused for such a parent, nothing is saved, and the refusal
+  proposes a `key`: check that each field it fills in holds the same thing before you send it.
 - `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
   `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
 - `off`: initiate nothing. A creation the user asks for is served as before.
@@ -529,4 +532,5 @@ Examples:
 - `query_records(timeline={field, value?, at? or from?/to?, changes?})` answers what one field held at a time or
   over a period, as spans with the times each value held from and to. On `TIMELINE_WARMING`, retry after
   `retry_after_ms` or narrow the rows with `filters`. File-canonical, dataset and derived collections refuse
-  these arguments with `TIMELINE_UNAVAILABLE`.
+  these arguments with `TIMELINE_UNAVAILABLE`. There, keep the date in a field of the row: a new row that holds it
+  takes the same `effective_at` too.

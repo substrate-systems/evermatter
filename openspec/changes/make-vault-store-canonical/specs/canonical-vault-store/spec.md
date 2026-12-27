@@ -476,11 +476,16 @@ In store mode, once stage 2 ships, every stored file SHALL carry a canonicity re
 - **THEN** it sees the file's origin, hash, size, format and derivation
 
 ### Requirement: Migration into the store is verified and reversible
-Until file mode retires (design D15), a migration SHALL be reversible by rollback; after that, a backup restore is the undo. Exomem SHALL migrate a file-mode vault into store mode offline. The migration SHALL load every page's exact bytes, copy the lexical rows, and stage the graph and reference rows from one fresh derivation of the files, in the derivation's row order and with its row ids. It SHALL verify before activation that every staged row equals that derivation, that a projection of every page reproduces the original bytes, and that no loaded file changed since it was loaded. It SHALL report how many graph rows were present in only one of the graph sidecar and the derivation, with the first differing keys, and SHALL NOT refuse for that difference. It SHALL report the same for the reference rows and the reference sidecar, and SHALL NOT refuse for that difference. It SHALL neither refuse nor fail when the reference sidecar is absent, unreadable, without a version stamp or at another schema version, and its result SHALL then say that the reference sidecar was not checked and why. Reverting to file mode SHALL first project every queued intent, including a full projection when projection was off. It SHALL refuse while held corrections or held deletions remain, unless they are exported for review. Exporting a held item SHALL move the person's held bytes into the export and project the store's version of that file, so the rebuild does not apply the held edit. It SHALL export the audit trail, the canonicity records and the stored relationships' history, which file mode has no tables for. After those steps, stopping the store and rebuilding the file-mode sidecars from the projected Markdown SHALL restore file mode with the same pages.
+Until file mode retires (design D15), a migration SHALL be reversible by rollback; after that, a backup restore is the undo. Exomem SHALL migrate a file-mode vault into store mode offline. The migration SHALL load every page's exact bytes, bring a present lexical index up to the files and copy its rows, and stage the graph and reference rows from one fresh derivation of the files, in the derivation's row order and with its row ids. It SHALL verify before activation that every staged row equals that derivation, that a projection of every page reproduces the original bytes, and that no loaded file changed since it was loaded. It SHALL report how many graph rows were present in only one of the graph sidecar and the derivation, with the first differing keys, and SHALL NOT refuse for that difference. It SHALL report the same for the reference rows and the reference sidecar, and SHALL NOT refuse for that difference. It SHALL neither refuse nor fail when the graph or the reference sidecar is absent, unreadable, without a version stamp or at another schema version, and its result SHALL then say that this sidecar was not checked and why. Reverting to file mode SHALL first project every queued intent, including a full projection when projection was off. It SHALL refuse while held corrections or held deletions remain, unless they are exported for review. Exporting a held item SHALL move the person's held bytes into the export and project the store's version of that file, so the rebuild does not apply the held edit. It SHALL export the audit trail, the canonicity records and the stored relationships' history, which file mode has no tables for. After those steps, stopping the store and rebuilding the file-mode sidecars from the projected Markdown SHALL restore file mode with the same pages.
 
 #### Scenario: Migration preserves every page byte
 - **WHEN** a vault is migrated and then fully projected to an empty directory
 - **THEN** every projected file is byte-identical to the file it was migrated from, apart from one managed relations block
+
+#### Scenario: A late or older lexical index does not refuse the migration
+- **WHEN** a vault is migrated whose lexical index misses the last edit of a page, or holds a row that an earlier release wrote without its body offset
+- **THEN** the migration repairs those rows from the files and installs
+- **AND** a row that still differs from a page's unchanged file refuses the migration
 
 #### Scenario: A stale graph sidecar does not refuse the migration
 - **WHEN** an operator migrates a file-mode vault whose graph sidecar keeps a page's edges to a page that has left the catalogue
@@ -493,6 +498,11 @@ Until file mode retires (design D15), a migration SHALL be reversible by rollbac
 - **THEN** the migration installs, and the store's reference rows equal a fresh derivation from the files
 - **AND** the result reports how many reference rows were present in only one of the sidecar and the derivation, with the first differing keys
 - **AND** a dry run says that it did not check the sidecar against the files, and the apply will
+
+#### Scenario: A vault that moves inside an update brings the last release's graph sidecar
+- **WHEN** a vault is migrated whose graph sidecar is absent, unreadable or at an earlier schema version
+- **THEN** the migration installs, and the store's graph rows equal a fresh derivation from the files
+- **AND** the result says that the graph sidecar was not checked, and why
 
 #### Scenario: An absent reference sidecar neither refuses nor fails the migration
 - **WHEN** an operator migrates a file-mode vault whose reference sidecar is absent or at another schema version
@@ -630,7 +640,7 @@ A store-mode vault SHALL import a collection that still lives in files through t
 - **THEN** it refuses and names `collections migrate`
 
 ### Requirement: A change to the schema overlay settles the registry state in the background
-In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
+A store commit that may change page rows through a schema overlay or access rule SHALL record its revision and return. The store thread SHALL derive pages again in bounded batches without taking the vault mutation boundary, only when no derivation intent is due. Each batch and cursor SHALL commit together and resume after interruption. The last batch SHALL record the reflected revision. Status SHALL count overlay paths awaiting projection or held.
 
 #### Scenario: A policy change returns before its rows and the job then settles them
 - **WHEN** a commit changes the access policy of a store-mode vault
@@ -640,7 +650,11 @@ In store mode, a commit that changes a source of the schema overlay (a page unde
 #### Scenario: A kill inside a batch leaves the rows behind the store
 - **WHEN** the process is killed inside a batch of the job
 - **THEN** no derived row is ahead of the recorded overlay revision
-- **AND** the next start resumes the job and ends with the rows of a fresh derivation
+- **AND** the next start resumes the job on the store thread without adding a thread and ends with the rows of a fresh derivation
+
+#### Scenario: The recorded revisions decide status
+- **WHEN** the store checks its overlay against the revision its rows reflect
+- **THEN** status reports `current` when caught up, `rebuilding` with the target revision when behind, and `unknown` when the reflected record is missing or either record is unreadable
 
 #### Scenario: A write does not wait for the job
 - **WHEN** a governed write commits between two batches of the job
@@ -650,6 +664,47 @@ In store mode, a commit that changes a source of the schema overlay (a page unde
 - **WHEN** this build opens a store-mode vault whose store an older build set up without the inbound-link tables
 - **THEN** status reports `unknown` with `owner_schema` as `behind`, and `list_inbound_links` and the inbound check of a move or delete refuse with `VAULT_STORE_DERIVED_BEHIND` until the job finishes, between its batches as well, instead of an empty or partial list
 - **AND** after the job finishes, status reports `current`, the tables equal a fresh derivation, and a rollback drops them
+
+### Requirement: Adding unused relations leaves the page rows and structural corpus current
+
+A save that only adds relations SHALL keep both overlay revisions and the structural corpus when the store proves that no row can change. The proof SHALL preserve all existing definitions, inherited behaviours, aliases, directions and field bindings. It SHALL exclude uses of new spellings in raw parser candidates, bound fields, stored relationships and collection links. The writer transaction SHALL check the proof without scanning pages. Any doubt SHALL keep the background pass.
+
+#### Scenario: An unused relation inherits sensitivity
+- **WHEN** a save adds a relation that carries sensitivity and the store proves its spellings unused
+- **THEN** the store carries the current sensitivity proof forward and starts no page pass
+- **AND** the structural corpus advances past the save, its history and its log without reading every page again
+
+#### Scenario: A new spelling gives an old bullet meaning
+- **WHEN** a new key or alias matches an old bullet after normalisation, even on a page without graph rows
+- **THEN** the store runs the pass and the rows match a cold derivation
+
+#### Scenario: The proof cannot cover the change
+- **WHEN** an alias changes, a parent changes, the save also edits a note or an access rule, or the proof is incomplete or stale
+- **THEN** the store records the overlay change and keeps the background pass
+
+### Requirement: Semantic saves use the published structural corpus
+
+With worker writes and caching enabled the structural key SHALL include access rules, note types and the store audit point, and exclude both registry revisions. Write verdicts SHALL still check both. A semantic save on the store thread SHALL first advance a corpus that is behind, within the bounded limit. If none is current then, it SHALL request a build and refuse before building a resolver. Publication and a registry commit SHALL request writer enrichment off the store thread.
+
+#### Scenario: A refused edit keeps the version that it meant
+- **WHEN** an edit without a content hash is refused because the corpus is behind, and another save then changes the page
+- **THEN** the kept edit is refused as changed when it is redeemed, and the later text stays
+- **AND** an edit of a missing page, or with a stale content hash, hears that instead of `MUTATION_WARMING`
+- **AND** so does an edit of text that the page does not hold, unless the page's links must first be read by title
+
+#### Scenario: Another page landed in between
+- **WHEN** an edit finds the corpus a few pages behind and the last advance was declined
+- **THEN** the edit advances the corpus, lands, and reads only the changed pages
+
+#### Scenario: A save arrives before publication
+- **WHEN** an edit requires the corpus and no advance makes one current
+- **THEN** the store thread reports `MUTATION_WARMING` without reading pages to build a resolver
+- **AND** a caller that only needs the resolver can still use it
+
+#### Scenario: A relation gives an old page new meaning
+- **WHEN** the registry commit changes interpretation and the background page pass finishes
+- **THEN** the worker keeps the parsed corpus across both revision changes
+- **AND** the next edit uses the prepared interpretation after checking its dependencies
 
 ### Requirement: Store-mode graph and link reads answer at the request's snapshot
 In store mode, every reader of graph rows SHALL read the store's rows through the request's one snapshot, and SHALL NOT open the file-built graph sidecar, prove its readiness or schedule a rebuild. The snapshot revision and the registry state SHALL be the whole readiness model. Each derivation SHALL write the inbound-link rows of the pages its commit gave bytes to or removed by the scan rule of file mode's inbound-link index, so `list_inbound_links`, the inbound check of a move or delete, and the commit's guard on the linking pages answer by one rule. A page that only the store holds SHALL count as a linking page and as a link target, whether or not its file exists. While the registry job runs or its state is unknown, a graph or link reader SHALL serve its snapshot's rows with the registry notice, except that a link reader SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` while the store's owner-object version is behind this build's. For the same page bytes, a store-mode graph or link reader SHALL match file mode's page-derived answers for the owner and for a restricted caller. Stored relationships extend those answers in store mode after Stage 2 activates. For inbound links, an inbound list SHALL hold the same links, which store mode lists in path order and file mode in the order of its walk. A typed link to a page path that the store holds no page at SHALL derive as unresolved, even while a removed page's file waits for the projector.

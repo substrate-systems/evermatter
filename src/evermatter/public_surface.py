@@ -779,8 +779,11 @@ def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path 
         parents = registry.find("kind", kind).attributes["parents"]
         allowed = ", ".join(dict.fromkeys(parents)) if parents else "no parent"
         parent_rules.append(f"{kind}: {allowed}")
-    agreed = next(name for name in fields[COMMITMENT_FIELD] if registry.find(COMMITMENT_FIELD, name).attributes.get("agreed"))
-    way = inbox_way(registry, {"lifecycle": "active", COMMITMENT_FIELD: agreed})
+    # A vault entry can take `agreed` from every commitment value; the help then says nothing about the inbox.
+    agreed = next(
+        (name for name in fields[COMMITMENT_FIELD] if registry.find(COMMITMENT_FIELD, name).attributes.get("agreed")), None,
+    )
+    way = None if agreed is None else inbox_way(registry, {"lifecycle": "active", COMMITMENT_FIELD: agreed})
     inbox = "" if way is None else (
         f"Without a parent, save a commitment with {COMMITMENT_FIELD} {agreed}, horizon {way[0]} and status "
         f"{' or '.join(way[1])}, and its dates in window_start and window_end. "
