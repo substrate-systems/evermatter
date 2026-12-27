@@ -41,5 +41,8 @@ def test_only_the_cell_whose_owner_enabled_erasure_receives_the_policy(monkeypat
     # The runtime reads this exact object; any other cell keeps erasure off and its running pod.
     assert json.loads(_policy_env(ENABLED, selected)) == {"enabled_systems": ["records-a", "records-b"]}
     assert _policy_env(OTHER, selected) is None
+    # Admission closes the names that cell-init may carry, and the policy is not one of them.
+    pod = render_statefulset(_spec(source_erasure_policy="{}"))["spec"]["template"]["spec"]
+    assert not any(entry["name"].endswith("SOURCE_ERASURE_POLICY") for entry in pod["initContainers"][0]["env"])
     assert _digest(ENABLED, selected) != _digest(ENABLED, unselected)
     assert _digest(OTHER, selected) == _digest(OTHER, unselected)

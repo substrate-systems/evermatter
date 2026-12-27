@@ -78,7 +78,8 @@ def test_an_identity_row_from_a_pages_bytes_equals_the_row_that_the_sidecar_hold
     index = memory_refs.ReferenceIndex(tmp_path)
     index.rebuild_all()
     with sqlite3.connect(index.path) as connection:
-        held = {row[0]: row for row in connection.execute("SELECT * FROM identities")}
+        rows = connection.execute("SELECT path, exomem_id, raw_id, source_hash, status FROM identities")
+        held = {row[0]: row for row in rows}
 
     from_bytes = {rel: memory_refs.identity_row(tmp_path, rel, raw) for rel, raw in pages.items()}
 
