@@ -4715,13 +4715,13 @@ def _served_rows(
         projection_token,  # a refresh and a build replace these last two
         review_token,
     )
-    monotonic = time.monotonic()
     # The suite's inline seam runs a refresh inside the call that scheduled it,
     # so a stale answer there would only hide a write from the read after it.
     reuse_stale = not _sync_due_state_warm()
     with _SERVE_LOCK:
+        monotonic = time.monotonic()
         hit = _SERVE_CACHE.get(key)
-        borrowed = hit is None and reuse_stale
+        borrowed = hit is None and key not in _SERVE_CACHE and reuse_stale
         if borrowed:
             hit = _newest_served_build(key)
             borrowed = hit is not None
@@ -4802,6 +4802,8 @@ def _newest_served_build(key: tuple[Any, ...]) -> dict[str, Any] | None:
     slot = _serve_slot(key)
     newest = None
     for other, entry in _SERVE_CACHE.items():
+        if entry is None:
+            continue
         if _serve_slot(other) == slot and (newest is None or entry["built"] > newest["built"]):
             newest = entry
     return newest
@@ -4906,6 +4908,11 @@ def _build_served(
             role_state=role_state,
         )
     with _SERVE_LOCK:
+        # A restore can make an earlier content key an exact hit again.
+        # An expired exact key must still rebuild inline instead of borrowing.
+        for other, entry in _SERVE_CACHE.items():
+            if entry is not None and built - entry["built"] >= _SERVE_CACHE_STALE_SECONDS:
+                _SERVE_CACHE[other] = None
         if len(_SERVE_CACHE) >= _SERVE_CACHE_CAP:
             _SERVE_CACHE.pop(next(iter(_SERVE_CACHE)), None)
         _SERVE_CACHE[key] = {
@@ -5092,8 +5099,8 @@ def _content_token(
 
 
 #: One served build per (vault, audience, session, purpose, day, projection
-#: file, review-state file); see `served_entries`.
-_SERVE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+#: file, review-state file). None holds the key of a released, expired build.
+_SERVE_CACHE: dict[tuple[Any, ...], dict[str, Any] | None] = {}
 #: Served-content identity per projection or review file version.
 _CONTENT_TOKENS: dict[tuple[str, Any], str] = {}
 _SERVE_LOCK = threading.Lock()
