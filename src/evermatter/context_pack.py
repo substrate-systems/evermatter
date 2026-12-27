@@ -44,7 +44,6 @@ from . import (
     find_results,
     provenance,
     recall_policy,
-    recall_space,
     semantic_index,
     semantic_units,
     source_corrections,
@@ -610,6 +609,60 @@ def _in_fill_order(units: list[semantic_units.SemanticUnit]) -> list[semantic_un
 # ----------------------------- neighbourhood -----------------------------
 
 
+class _PackLinks:
+    """Resolves the links of one pack: those in its pages' bodies and those to the pages that replace them.
+
+    With the store, one resolver over the pages that these links can name serves both. Its cost follows these links
+    and the pages that share a name with one, and also the files that the store does not own, whose names have no
+    key. It stops at the pack's deadline.
+    """
+
+    def __init__(self, vault_root: Path, pages: Sequence[ParsedPage], expired: Callable[[], bool] | None) -> None:
+        self._vault_root = vault_root
+        self._pages = pages
+        self._expired = expired or (lambda: False)
+        self._made: vault_module.WikilinkResolver | None = None
+        self._asked = False
+
+    def resolver(
+        self, visible: Callable[[str], bool] | None, *, borrow: bool, schedule_rebuild: bool = True,
+    ) -> tuple[vault_module.WikilinkResolver | None, bool]:
+        """The resolver, and whether what the links name is unknown now.
+
+        It holds pages that a reader may not see, so each lookup takes the reader's view. A file-mode vault lends
+        the resident resolver to a caller that may only `borrow`, and None to one that builds its own.
+        """
+        from . import lexstore
+
+        if not lexstore.store_rows_serve(self._vault_root):
+            if not borrow:
+                return None, False
+            resident = find_module.borrow_query_resolver(
+                self._vault_root, visible, schedule_rebuild=schedule_rebuild
+            )
+            return resident, resident is None
+        if not self._asked:
+            self._asked = True
+            self._made = self._from_store()
+        return self._made, self._made is None
+
+    def _from_store(self) -> vault_module.WikilinkResolver | None:
+        from . import epistemic_graph
+        from .vault_store import link_names
+        from .vault_store import read as store_read
+
+        targets = {target for page in self._pages for target in find_results.wikilink_targets(page.body)}
+        targets.update(
+            link for page in self._pages for raw in page.superseded_by for link in epistemic_graph.frontmatter_links(raw)
+        )
+        try:
+            return link_names.resolver_for(self._vault_root, targets, self._expired)
+        except OpError as error:
+            if error.code != store_read.DERIVED_BEHIND:
+                raise
+            return None
+
+
 def _neighborhood(
     vault_root: Path,
     packed_pages: list[ParsedPage],
@@ -619,6 +672,7 @@ def _neighborhood(
     # Required: a view built without the request's declared purpose admits what a purpose rule withholds.
     purpose: str | None,
     deadline_reached: Callable[[], bool] | None = None,
+    links: _PackLinks | None = None,
 ) -> tuple[list[dict], int, list[str]]:
     """1-hop inbound+outbound wikilink neighbours of the packed notes, packed notes
     excluded, ranked by co-citation (distinct packed notes linked), capped.
@@ -629,9 +683,11 @@ def _neighborhood(
     view is built under the `purpose` the request declares, as the hits' view is:
     a rule that withholds a page only for a purpose must withhold it here too.
 
-    A server request never builds the inbound index or the link resolver: it
-    borrows the published ones, and on a miss leaves that side's neighbours out
-    and records demand for the background owner. A stale edge costs nothing here,
+    A store-mode vault answers both sides from the store's rows, without a map
+    of every page (`_PackLinks`). In a file-mode vault a server
+    request never builds the inbound index or the link resolver: it borrows the
+    published ones, and on a miss leaves that side's neighbours out and records
+    demand for the background owner. A stale edge costs nothing here,
     because every neighbour is re-checked live below and no link context leaves
     this function.
     """
@@ -662,12 +718,13 @@ def _neighborhood(
     # Without a watcher owner (an offline caller) nothing would recover the
     # index or the resolver, so that caller keeps the synchronous lookups.
     borrow = vault_module.inbound_recovery_available(vault_root)
-    resolver = find_module.borrow_query_resolver(vault_root, **view) if borrow else None
+    links = links or _PackLinks(vault_root, packed_pages, deadline_reached)
+    resolver, unknown = links.resolver(visible, borrow=borrow)
     incomplete: list[str] = []
     for page in packed_pages:
         if deadline_reached is not None and deadline_reached():
             return [], 0, incomplete
-        if borrow and resolver is None:
+        if unknown:
             if OUTBOUND_INCOMPLETE_TRUNCATION not in incomplete:
                 incomplete.append(OUTBOUND_INCOMPLETE_TRUNCATION)
         else:
@@ -766,7 +823,7 @@ def _wikilink_target(raw: str) -> str:
 
 def _supersession_edges(
     vault_root: Path, packed_pages: list[ParsedPage], deadline_reached: Callable[[], bool],
-    *, purpose: str | None = None,
+    *, purpose: str | None = None, links: _PackLinks | None = None,
 ) -> list[dict]:
     """Recorded supersession edges among the set, read straight from frontmatter."""
     from . import epistemic_graph
@@ -775,7 +832,8 @@ def _supersession_edges(
     if not any(page.superseded_by for page in packed_pages):
         return []
     visible = egress.reader_view(vault_root, purpose=purpose)
-    resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
+    links = links or _PackLinks(vault_root, packed_pages, deadline_reached)
+    resolver, _unknown = links.resolver(visible, borrow=True, schedule_rebuild=False)
     by_canon = {corpus_aware._canon(p.rel_path): p.rel_path for p in packed_pages}
     edges: list[dict] = []
     for page in packed_pages:
@@ -873,7 +931,6 @@ class _Tension(NamedTuple):
     dropped: int
     embeddings_available: bool
     uncovered: int
-    matrix_loading: bool
 
 
 def _tension_pairs(
@@ -894,26 +951,22 @@ def _tension_pairs(
     embedding not yet landed, or the page moved since): they contributed no proximity
     pair this time, and the caller reports that rather than leaving it silent.
 
-    `matrix_loading` is True when a managed service's corpus matrix was still loading,
-    so no proximity pair could be read; the caller reports that too.
-
     A pair that is both authored and in band appears once, as asserted."""
     if deadline_reached():
-        return _Tension([], 0, False, 0, False)
+        return _Tension([], 0, False, 0)
     floor = corpus_aware._contradiction_floor()
     ceiling = corpus_aware._dup_threshold()
     by_canon = {corpus_aware._canon(p.rel_path): p.rel_path for p in packed_pages}
     declared = _asserted_tension(vault_root, by_canon, deadline_reached)
     if declared is None:
-        return _Tension([], 0, False, 0, False)
+        return _Tension([], 0, False, 0)
     asserted, asserted_keys = declared
     shown_asserted = asserted[:max_tension] if max_tension > 0 else asserted
-    asserted_only = _Tension(shown_asserted, len(asserted) - len(shown_asserted), False, 0, False)
+    asserted_only = _Tension(shown_asserted, len(asserted) - len(shown_asserted), False, 0)
     pair_best: dict[frozenset[str], float] = {}
     embeddings_available = False
 
     uncovered = 0
-    matrix_loading = False
     if floor < ceiling:
         # Proximity among the packed pages comes from the vectors the embedding
         # pass already published for them, never from re-encoding their bodies:
@@ -935,10 +988,7 @@ def _tension_pairs(
             chunked.append((page.rel_path, chunks))
         if deadline_reached():
             return asserted_only
-        try:
-            scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(vault_root, chunked)
-        except recall_space.CorpusMatrixCold:
-            scores, covered, matrix_loading = {}, set(), True
+        scores, covered = corpus_aware.pairwise_best_cosine_from_sidecar(vault_root, chunked, deadline_reached)
         if deadline_reached():
             return asserted_only
         embeddings_available = bool(covered)
@@ -980,7 +1030,7 @@ def _tension_pairs(
     pairs = asserted + proximity
     shown = pairs[:max_tension] if max_tension > 0 else pairs
     dropped = len(pairs) - len(shown)
-    return _Tension(shown, dropped, embeddings_available, uncovered, matrix_loading)
+    return _Tension(shown, dropped, embeddings_available, uncovered)
 
 
 # ----------------------------- assembly -----------------------------
@@ -1346,12 +1396,13 @@ def assemble_pack(
                     f"{plan.page.rel_path}: {plan.dropped_fields} semantic-unit field value(s) omitted by bounds"
                 )
 
+    links = _PackLinks(vault_root, packed_pages, deadline_reached)
     neighborhood: list[dict] = []
     if not deadline_reached():
         with find_module._span(timings, "pack.neighborhood"):
             neighborhood, n_dropped, incomplete = _neighborhood(
                 vault_root, packed_pages, max_neighbors, under_strip=under_strip,
-                purpose=purpose, deadline_reached=deadline_reached,
+                purpose=purpose, deadline_reached=deadline_reached, links=links,
             )
         truncation.extend(incomplete)
         if n_dropped > 0:
@@ -1361,19 +1412,15 @@ def assemble_pack(
             )
 
     superseded: list[dict] = []
-    measured = _Tension([], 0, False, 0, False)
+    measured = _Tension([], 0, False, 0)
     if not deadline_reached():
         with find_module._span(timings, "pack.tension"):
             superseded = _supersession_edges(
-                vault_root, packed_pages, deadline_reached, purpose=purpose
+                vault_root, packed_pages, deadline_reached, purpose=purpose, links=links
             )
             measured = _tension_pairs(vault_root, packed_pages, max_tension, deadline_reached)
     tension, t_dropped = measured.pairs, measured.dropped
     embeddings_available, uncovered = measured.embeddings_available, measured.uncovered
-    if measured.matrix_loading:
-        truncation.append(
-            "the embedding matrix is still loading; no proximity pair computed"
-        )
     if uncovered > 0:
         truncation.append(
             f"{uncovered} packed page(s) had no current embedding rows; "
