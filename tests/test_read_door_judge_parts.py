@@ -370,7 +370,7 @@ def test_a_word_of_any_page_that_a_filter_removed_is_no_leak_elsewhere():
     for line, verdict in (("note", "worker_cut"), ("2030-01-02", "worker_cut"), ("Basalt", "differs"), (B, "differs")):
         new = {"hits": [{"path": A, "type": "insight"}, {"path": "Knowledge Base/Notes/chalk.md", "type": line}]}
         found = compare(old, new, [CUT, *removed(line)], release_paths=pages)
-        assert (found.verdict, reply_judge.GOVERNANCE in found.classes) == (verdict, verdict == "differs"), line
+        assert (found.verdict, reply_judge.GOVERNANCE in forbidding(found.verdict, found.classes)) == (verdict, verdict == "differs"), line
 
 
 @pytest.mark.parametrize("extra", [{"vocabulary_delta": {"entries": [{"label": "Agate"}]}},

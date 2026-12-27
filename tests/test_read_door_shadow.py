@@ -1463,8 +1463,10 @@ def led(why, *more, **others):
 
 
 def summarised(**parts):
-    """A recall as its caller gets it, with the summary and the limits that its parts give it, and the marks that this leaves."""
+    """A recall as its caller gets it, with the summary and the limits that its parts give it, and the marks that this leaves.
+    It has no receipt, because the judge looks for that in the store."""
     packet, marks = summary_packet(**parts), []
+    del packet["served_context_id"]
     token = read_door._LEFT.set(marks)
     try:
         recall_summary.attach(packet)
@@ -1498,7 +1500,7 @@ def test_a_whole_recall_judges_the_reply_that_a_cut_one_could_not(recalled, monk
     asyncio.run(recalled.read(worker[0], tool="recall_context"))
     found = recalled.counted("activate_context")
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
-    assert found["not_wholly_compared"]["count"] == ("worker_cut" in counts)
+    assert found["not_wholly_compared"]["count"] == ("same" not in counts)
     assert found["undecided"] == ("worker_cut" in counts), "a lead that only the engine names, and that nobody confirmed"
     assert (len(recalled.asked), len(recalled.repeats)) == (1, 1), "the first reply is judged, after one more recall of the worker"
 
