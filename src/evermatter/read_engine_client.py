@@ -162,8 +162,16 @@ def file_identity(path: str | os.PathLike[str]) -> str:
     return f"{info.st_dev}:{info.st_ino}"
 
 
+def _cell_frames() -> bool:
+    from . import cloud_cell
+
+    return cloud_cell.cloud_mode_enabled()
+
+
 def _send(sock: socket.socket, frame: dict[str, Any]) -> None:
     body = json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if _cell_frames() and len(body) > 8 << 20:
+        raise EngineFailure("reply_too_large")
     sock.sendall(_HEADER.pack(len(body)) + body)
 
 
@@ -188,6 +196,8 @@ def _receive_exactly(sock: socket.socket, size: int, deadline: float) -> bytes:
 
 def _receive(sock: socket.socket, deadline: float) -> dict[str, Any]:
     (length,) = _HEADER.unpack(_receive_exactly(sock, _HEADER.size, deadline))
+    if _cell_frames() and length > 8 << 20:
+        raise EngineFailure("reply_too_large")
     if length > MAX_REPLY_BYTES:
         raise EngineFailure("engine_protocol")
     try:
@@ -310,11 +320,13 @@ def _listening(path: Path) -> bool:
     return True
 
 
-def probe(path: str | os.PathLike[str], timeout: float = 1.0) -> dict[str, Any]:
+def probe(path: str | os.PathLike[str], timeout: float = 1.0, *, release: str | None = None) -> dict[str, Any]:
     """Handshake and read the engine's status on a fresh connection. Raises ``EngineFailure``."""
     deadline = time.monotonic() + timeout
     connection = _connect(Path(path), deadline)
     try:
+        if release is not None and connection.release != release:
+            raise EngineFailure("engine_version")
         answer = connection.call({"op": "status", "id": "status"}, deadline)
         return {**answer, "pid": connection.pid}
     finally:
@@ -498,11 +510,12 @@ class ReadEngineClient:
 
     # -- the store grant ---------------------------------------------------------------------------------
 
-    def reopen_store(self, epoch: int) -> None:
+    def reopen_store(self, epoch: int, *, on_checkout: bool = False) -> None:
         """Grant the engine reads at ``epoch``. An engine that is not reachable now takes it at its handshake."""
         with self._grant_lock:
             self._epoch = epoch
-            self._control({"op": "reopen", "id": "grant", "epoch": epoch}, CLOSE_BOUND_SECONDS)
+            if not on_checkout:
+                self._control({"op": "reopen", "id": "grant", "epoch": epoch}, CLOSE_BOUND_SECONDS)
 
     def close_store(self, epoch: int, bound: float = CLOSE_BOUND_SECONDS) -> bool:
         """Withdraw the grant and prove no engine reader remains. True once proven.
@@ -583,11 +596,15 @@ class ReadEngineClient:
 
 _client: ReadEngineClient | None = None
 _client_lock = threading.Lock()
+# The cell owns its socket for one HTTP lifespan. Store replacement must close this client too.
+cell_client: ReadEngineClient | None = None
 
 
 def client() -> ReadEngineClient | None:
     """This process's client, when the manager supervises an engine for it and the switch allows one."""
     global _client
+    if cell_client is not None:
+        return cell_client
     path = os.environ.get(SOCKET_ENV)
     if not path:
         return None
@@ -615,7 +632,11 @@ def open_store() -> None:
     """Grant the engine the store. The worker repeats it with each lease renewal, so a restarted engine, or one
     that ``close_store`` closed, opens again; the engine reads nothing while the read gate is closed."""
     current = client()
-    if current is not None:
+    if current is not None and current is cell_client:
+        # A cell opens a fresh connection inside each gate window. Its handshake sends the
+        # grant if needed, under the read's own deadline, including after a child restart.
+        current.reopen_store(_EPOCH, on_checkout=True)
+    elif current is not None:
         current.reopen_store(_EPOCH)
 
 
@@ -632,6 +653,8 @@ def close_store() -> None:
 
 def status() -> dict[str, Any]:
     """The engine as this process sees it: absent, off, or its client's state and counters."""
+    if cell_client is not None:
+        return cell_client.status()
     found = availability()
     if found.state is not None:
         return found.status()

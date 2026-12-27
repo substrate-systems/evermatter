@@ -437,6 +437,11 @@ def register_health_routes(
 
             payload["traffic"] = {**payload.get("traffic", {}), **cell_traffic.readiness_fields()}
             cell_traffic_module.schedule_flush(cell_traffic)
+            from . import cell_read_engine
+
+            if cell_read_engine.asked_for():
+                # The worker can serve every command while the optional child restarts, so this decides nothing.
+                payload["read_engine"] = cell_read_engine.status()
         payload["proof_age_seconds"] = round(age, 3)
         status_code = 200 if payload["status"] == "ready" else 503
         return JSONResponse(
