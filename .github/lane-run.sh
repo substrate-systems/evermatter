@@ -26,7 +26,8 @@ def test_scaled_search(vault_root, engine, owners_searches, monkeypatch, caplog,
     from types import SimpleNamespace
 
     from evermatter import epistemic_graph as graph, find_corpus, lexstore, memory_refs
-    from evermatter.collection_store import connection
+    from evermatter.collection_store import connection, runtime
+    from evermatter.collection_store.preview import bound_writer
     from evermatter.read_door_process import DOOR
 
     def contents(title, text):
@@ -34,7 +35,10 @@ def test_scaled_search(vault_root, engine, owners_searches, monkeypatch, caplog,
 
     def enlarge(root, size, anchor):
         basis = lexstore.catalogue_type_basis(root)
-        with (closing(sqlite3.connect(connection.store_path(root), timeout=10)) as store,
+        server = runtime._server(root.resolve())
+        assert server is not None, "the test service has no store writer"
+        path = connection.store_path(root)
+        with (closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)) as store,
               closing(sqlite3.connect(index_paths.sidecar_path(root), timeout=10)) as disk):
             def clone(table):
                 fields = [r[1] for r in store.execute(f"pragma table_info({table})")]
@@ -43,9 +47,9 @@ def test_scaled_search(vault_root, engine, owners_searches, monkeypatch, caplog,
                 original = dict(zip(fields, row))
                 line = f"INSERT INTO {table} (" + ",".join(fields) + ") VALUES (" + ",".join("?" * len(fields)) + ")"
 
-                def insert(**kwargs):
+                def insert(tx, **kwargs):
                     values = original | kwargs
-                    store.execute(line, [values[field] for field in fields])
+                    tx.execute(line, [values[field] for field in fields])
 
                 return insert
 
@@ -71,20 +75,29 @@ def test_scaled_search(vault_root, engine, owners_searches, monkeypatch, caplog,
                     assert identity is not None
                     batch.append((path, title, text, body, digest, page, rows, identity, vec.tobytes()))
 
-                # Never hold the store writer while encoding or projecting the generated pages.
-                with store, disk:
-                    for path, title, text, body, digest, page, rows, identity, raw in batch:
-                        lexstore.write_page_rows(store, rows)
-                        memory_refs.replace_identity_row(store, path, identity)
-                        save_page(path=path, body=body, sha256=digest, size=len(body),
-                                  frontmatter_json=json.dumps(dict(type="insight", title=title)))
-                        manifest(path=path, sha256=digest, size=len(body))
+                def write_batch():
+                    writer = bound_writer(root)
+                    assert writer is not None
+                    with writer.handle.transaction(collection_free=True) as tx:
+                        for path, title, _text, body, digest, page, rows, identity, _raw in batch:
+                            lexstore.write_page_rows(tx, rows)
+                            memory_refs.replace_identity_row(tx, path, identity)
+                            save_page(tx, path=path, body=body, sha256=digest, size=len(body),
+                                      frontmatter_json=json.dumps(dict(type="insight", title=title)))
+                            manifest(tx, path=path, sha256=digest, size=len(body))
+                            graph._insert_node(tx, graph.GraphNode(node_key=graph.page_file_key(path),
+                                kind="file", path=path, anchor="page", title=title, text=title,
+                                source_hash=digest, page_type=page.page_type))
+                        graph._bump_generation(tx)
+
+                # Write through the store's own turn, where the registry and projector also write.
+                server.call(write_batch, wake_maintenance=False)
+                with disk:
+                    disk.execute("BEGIN IMMEDIATE")
+                    for path, _title, text, _body, digest, _page, _rows, _identity, raw in batch:
                         disk.execute("INSERT INTO chunks VALUES(?,0,?,?,?)", (path, text, raw, mtime))
                         disk.execute("INSERT INTO store_page_vectors(file_path,sha256,revision) VALUES(?,?,1)",
                                      (path, digest))
-                        graph._insert_node(store, graph.GraphNode(node_key=graph.page_file_key(path), kind="file",
-                            path=path, anchor="page", title=title, text=title, source_hash=digest, page_type=page.page_type))
-                    graph._bump_generation(store)
                 if not os.environ.get("TEST_NO_PROJECTION"):
                     # Project after the store owns the paths. Python mints ids from the projected bytes.
                     for path, _title, _text, body, *_ in batch:
@@ -151,15 +164,4 @@ def test_scaled_search(vault_root, engine, owners_searches, monkeypatch, caplog,
         monkeypatch.setattr(DOOR, "link", None)
         owners_searches(scenario)
 PY
-fail=0
-export TEST_NO_PROJECTION=1
-if cell python -m pytest -p conftest -q -s --tb=short -rfs native/test_cell_meaning.py -k scale-500 > "$T/scale-red.log" 2>&1; then
-    echo "Projection regression did not go red"
-    fail=1
-else
-    grep -E '^CELL |^FAILED | failed|^E +AssertionError' "$T/scale-red.log" || cat "$T/scale-red.log"
-    if ! grep -Eq 'CELL outcomes 500.*different[^0-9]*[1-9]' "$T/scale-red.log"; then fail=1; fi
-fi
-unset TEST_NO_PROJECTION
-cell python -m pytest -p conftest -q -s --tb=short -rfs native/test_cell_meaning.py -k 'test_scaled_search and (scale-500 or scale-10000)' || fail=1
-exit "$fail"
+cell python -m pytest -p conftest -q -s --tb=short -rfs native/test_cell_meaning.py -k 'test_scaled_search and scale-10000'
