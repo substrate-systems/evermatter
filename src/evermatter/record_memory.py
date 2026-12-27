@@ -391,11 +391,11 @@ def record_memory(
 
         if action == "create" and automatic:
             automatic_collection.require_bounds(vault_root, manifest_path, manifest_text)
-        if references is not None and new_fields is None:
-            _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
         if action == "save_view":
             return _save_view(vault_root, values)
         starts = automatic_collection.creates_from_row(action, collection, new_collection)
+        if references is not None and new_fields is None and not starts:
+            _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
         if new_fields is not None and not starts:
             with named_row:
                 return _with_new_fields(vault_root, action, values, new_fields, references)

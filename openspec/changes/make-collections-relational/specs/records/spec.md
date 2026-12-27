@@ -278,7 +278,42 @@
 - **WHEN** an automatic collection declares 24 content fields and `new_fields` adds one field that `options.references` maps to a readable store collection
 - **THEN** the field is added and the row commits
 
+### Requirement: Records authoring is self-describing and safely preflightable
+
+The Records product command SHALL expose `describe` and `validate` actions in addition to collection inspection and mutation. Without a `collection`, `describe` SHALL be content-free and SHALL return the complete supported manifest contract, all closed enum values, exact open constraints, and generic minimal and nested-measurement examples. It SHALL state that `item_key` is the internal UUID identity and that item identity derives from the declared natural key when `item_key` is omitted.
+
+#### Scenario: Generic client creates the first collection without guessing
+- **GIVEN** an empty sample vault and a client with no repository, skill, or fixture-manifest access
+- **WHEN** the client calls `describe`, authors a manifest only from that response, and calls `validate`
+- **THEN** validation succeeds without any guessed field name or enum value
+- **AND** the same manifest can be created, inspected, and appended through the public command
+
+#### Scenario: Laboratory example teaches nested observed measurements
+- **WHEN** a client requests the Records authoring contract
+- **THEN** the complete example shows a panel date, provenance link, and child analytes with values, inequalities, units, ranges, cancellation, and specimen qualifiers
+- **AND** it contains no diagnosis, interpretation, private identity, or domain-specific storage engine
+
+#### Scenario: Validation performs no mutation
+- **WHEN** a valid or invalid manifest is submitted to `validate`
+- **THEN** no manifest, source, directory scaffold, activity event, governance receipt, or writer-lease mutation is produced
+
+#### Scenario: Refusal names every failing field
+- **WHEN** an append supplies two schema-invalid values and one undeclared field
+- **THEN** one refusal lists all three field paths, each with its reason and received value class
+
+#### Scenario: Natural-key value supplied as item key
+- **WHEN** `item_key` carries a value equal to one of the candidate's natural-key field values, or any non-UUID while the candidate's natural key is complete
+- **THEN** the refusal keeps `INVALID_RECORD_ID`, and its details name the declared natural key, state that `item_key` is the internal UUID, and say to omit it
+
 ## ADDED Requirements
+
+### Requirement: Records validation is a complete check without effects
+
+`validate` SHALL run the binding parser, Records-profile rule, safe-path rules, create-only checks, and scaffold checks without requiring a mutation reason, acquiring writer authority, writing an audit event, or changing the vault. Item validation refusals SHALL name every failing field path with its reason and received value class in one response.
+
+#### Scenario: A manifest is checked before a create
+- **WHEN** a manifest that `create` would refuse is sent to `validate` without a reason
+- **THEN** `validate` refuses it and the vault is unchanged
 
 ### Requirement: A described collection shows how to link to it
 

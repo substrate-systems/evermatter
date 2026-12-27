@@ -974,10 +974,11 @@ def test_new_fields_beside_new_collection_is_only_redundant(file_vault):
     assert {row["title"]: row.get("shade") for row in rows} == {"first": None, "second": "blue"}
 
 
-def test_a_link_beside_new_fields_in_a_call_that_starts_the_collection_is_sent_to_new_collection(file_vault):
+@pytest.mark.parametrize("named", [{}, {"new_fields": [*ROW]}])
+def test_a_link_beside_the_row_that_starts_the_collection_is_sent_to_new_collection(file_vault, named):
     with pytest.raises(OpError, match=r"put the links in new_collection\.references"):
         commands.op_record_memory(file_vault, "append", collection="Ledger", item=ROW, why=WHY, new_collection=NEW,
-                                  new_fields=[*ROW], references={"title": "Ledger"})
+                                  references={"title": "Ledger"}, **named)
     assert not list(file_vault.rglob("Ledger"))
 
 
