@@ -331,6 +331,40 @@ def test_a_change_after_the_decision_withholds_the_page_it_decided(service, monk
     assert normalised(reply) == normalised(queued)
 
 
+@pytest.mark.parametrize("slip, attempts_made", [("closed: [Private]\n", 2), ("", 1)], ids=["a faulty file", "a sound file"])
+def test_the_kept_access_rules_count_at_the_release_only_beside_a_fault(service, monkeypatch, slip, attempts_made):
+    """Beside a fault the rules in force also come from the copy that another process keeps. The release compared the
+    stat of the file alone, so a folder that the copy closed after the first phase still left in that page. A file that
+    reads well decides alone, and a new copy withholds nothing there."""
+    import json
+
+    from test_collection_store_service import manifest_path
+
+    from evermatter import state_paths
+    from evermatter.kbdir import managed_split
+
+    root, server = service.root, runtime._server(service.root)
+    an_access_file_past_its_size_cap(root)
+    path = access.access_config_path(root)
+    path.write_text(slip + path.read_text(encoding="utf-8"), encoding="utf-8")
+    copy = state_paths.vault_state_dir(root) / access.KEPT_RULES_FILENAME
+
+    def another_process_closes_the_collection():
+        staged = copy.with_name("staged")
+        staged.write_text(json.dumps({"fingerprint": "other", "readonly": [], "excluded": [managed_split(manifest_path())]}),
+                          encoding="utf-8")
+        os.replace(staged, copy)
+
+    read = reply_or_refusal(lambda: read_as(root, GUEST, QUERY))
+    attempts = change_before_disclosure(monkeypatch, another_process_closes_the_collection)
+    reply = read()
+    queued, _, _, _ = read_on(server, monkeypatch, "queue", read)
+
+    assert len(attempts) == attempts_made
+    assert normalised(reply) == normalised(queued)
+    assert ("Canonical" in str(reply)) is not bool(slip)
+
+
 def test_a_rule_rewritten_in_place_before_the_first_phase_withholds_the_page_it_decided(service, monkeypatch):
     """The receipt's recheck stats the kind folders, not the files in them, so only the first phase's walk sees a rule
     rewritten in place (design D4). A rewrite between the decision and that walk withholds the page decided under the

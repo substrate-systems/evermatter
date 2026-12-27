@@ -420,6 +420,32 @@ def test_a_restricted_caller_renames_no_page_whose_title_hides_something_from_th
     assert not (root_vault / page).is_file()
 
 
+def test_a_page_renamed_to_a_right_guess_of_its_hidden_title_answers_like_a_wrong_guess(root_vault: Path) -> None:
+    """A caller can move a page. "Unchanged" for a page whose name follows its title confirmed the guess."""
+    with library_scope():
+        page = _write(root_vault, "Old plan", note_type="procedure")
+        text = (root_vault / page).read_text(encoding="utf-8").replace("title: Old plan", f'title: "{LINKED_TITLE}"')
+        note_type = relocate.note_types.Basis(root_vault).resolve("procedure").require()
+        right = relocate.title_stem(root_vault, page, note_type, LINKED_TITLE)
+        assert right and right != "Old plan"
+        (root_vault / page).unlink()
+    _withhold_from_external(root_vault, "Insights/Harbour budget.md", "Private/**")
+
+    def answers(stem: str) -> str:
+        named = (root_vault / page).with_name(f"{stem}.md")
+        named.write_text(text, encoding="utf-8")
+        find.clear_cache()
+        with request_scope(RESTRICTED_WRITER):
+            summary = _relocation(root_vault, named.relative_to(root_vault).as_posix())["summary"]
+            listing = writer_lease.invoke_command(NAME_DRIFT, root_vault)
+        named.unlink()
+        rows = [(row.get("code"), row.get("reason")) for row in listing["pages"]]
+        return str(([(row["code"], row["reason"]) for row in summary["refused"]["shown"]], summary["unchanged"], rows))
+
+    assert answers(right) == answers("Old plan")
+
+
+
 @pytest.mark.parametrize("title", [LINKED_TITLE, PATH_TITLE], ids=["link", "path"])
 def test_a_restricted_caller_applies_no_plan_that_creates_a_page_with_a_title_they_do_not_read_whole(
     root_vault: Path, title: str
@@ -658,8 +684,8 @@ def test_a_restricted_caller_imports_no_file_whose_title_hides_something_from_th
     assert (journal_vault / outcome["note"]["target_path"]).is_file()
 
 
-def test_a_plan_a_restricted_caller_made_is_refused_stale_when_the_owner_applies_it(journal_vault: Path) -> None:
-    """The owner's leaf takes no suffix, so it cannot land on the planned name; it says so without naming a withheld page."""
+def test_the_owner_applies_the_plan_that_a_restricted_caller_made(journal_vault: Path) -> None:
+    """The plan records the identity that its name took the suffix from, so the name is the same whoever applies it."""
     with library_scope():
         assert _write(journal_vault, "Entry", note_type="insight") == "Insights/Entry.md"
     _withhold_from_external(journal_vault, "Insights/Entry.md")
@@ -669,10 +695,11 @@ def test_a_plan_a_restricted_caller_made_is_refused_stale_when_the_owner_applies
     with library_scope():
         applied = _apply_journal(journal_vault, run_id, planned["plan"]["plan_id"])
 
-    refusal = applied["outcomes"]["Coll/Journal/entry.md"]
-    assert "PLAN_STALE" in str(refusal)
-    assert "Insights/Entry.md" not in str(refusal)
-    assert not (journal_vault / _planned_note(planned)["target_path"]).exists()
+    planned_note = _planned_note(planned)
+    outcome = applied["outcomes"]["Coll/Journal/entry.md"]
+    assert outcome["note"].get("target_path") == planned_note["target_path"], outcome
+    written = (journal_vault / planned_note["target_path"]).read_text(encoding="utf-8")
+    assert memory_refs.identity_from_markdown(written) == planned_note["identity"]
 
 
 def test_an_unrestricted_adoption_plan_records_no_identity_and_keeps_its_numbered_name(journal_vault: Path) -> None:
