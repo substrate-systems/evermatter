@@ -7,6 +7,8 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Error, Serialize, SerializeMap, SerializeSeq, Serializer};
 
+use crate::links::emitted;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum J {
     Null,
@@ -32,6 +34,16 @@ impl J {
                 .map(|(key, value)| (key.to_owned(), value))
                 .collect(),
         )
+    }
+
+    /// Write every reference in the scheme that a reply uses (`context_refs.emitted_values`).
+    pub fn emit_references(&mut self) {
+        match self {
+            J::Str(text) => *text = emitted(text),
+            J::Arr(items) => items.iter_mut().for_each(J::emit_references),
+            J::Obj(entries) => entries.iter_mut().for_each(|(_, item)| item.emit_references()),
+            _ => {}
+        }
     }
 }
 

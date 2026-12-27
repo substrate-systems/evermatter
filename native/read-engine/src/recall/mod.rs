@@ -29,10 +29,12 @@ mod short_name;
 mod slice;
 mod state;
 mod text;
+mod token;
 mod tokens;
 mod trail;
 mod turn;
 mod units;
+pub mod view;
 mod work;
 
 use std::collections::HashMap;
@@ -156,6 +158,16 @@ struct Stamp {
 }
 
 impl Stamp {
+    /// The stamp at the revision that Python's snapshot has: a page's commit moves it, unlike the `commit_seq` of the
+    /// collections.
+    fn of(&self, reader: &Reader) -> Result<String, Reason> {
+        let revision = reader
+            .conn
+            .query_row("SELECT revision FROM store_mode WHERE id = 1", [], |row| row.get(0))
+            .map_err(reader.fail(Reason::StoreError))?;
+        self.written(reader, revision)
+    }
+
     /// `working_set_runtime._key_text(snapshot.projection_key("kb"))`: a sidecar with this stamp has folded in
     /// every page of this snapshot.
     fn written(&self, reader: &Reader, revision: i64) -> Result<String, Reason> {
@@ -280,20 +292,11 @@ impl Recall<'_> {
         format!("{}\n{}", self.asked.turn, self.frame.conversation.focus)
     }
 
-    /// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the
-    /// generation of the collection.
     fn revision(&self, path: &str) -> Result<i64, Reason> {
         if let Some(trail) = &self.trail {
             trail.unmoved(path)?;
         }
-        if !self.pages.in_layer(path)? {
-            return self.pages.revision(path);
-        }
-        self.reader
-            .conn
-            .prepare_cached("SELECT generation FROM collections WHERE manifest_path = ?")
-            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
-            .map_err(self.reader.fail(Reason::StoreError))
+        revision(self.reader, self.pages, path)
     }
 
     /// Refuse a line that is not as the store has it, in its row or in the page that its state quotes.
@@ -325,6 +328,19 @@ impl Recall<'_> {
         draft.records.push(Record { path: row.path.clone(), unit, revision, fragment: line, whole: false });
         Ok(())
     }
+}
+
+/// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the generation of
+/// the collection.
+fn revision(reader: &Reader, pages: &Pages, path: &str) -> Result<i64, Reason> {
+    if !pages.in_layer(path)? {
+        return pages.revision(path);
+    }
+    reader
+        .conn
+        .prepare_cached("SELECT generation FROM collections WHERE manifest_path = ?")
+        .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
+        .map_err(reader.fail(Reason::StoreError))
 }
 
 /// A recall the engine may serve once its window opens.
@@ -426,12 +442,7 @@ pub fn serve(
     if anchors.rows.is_empty() {
         return Err(Reason::IndexMissing);
     }
-    // The revision that Python's snapshot has: a page's commit moves it, unlike the `commit_seq` of the collections.
-    let revision: i64 = reader
-        .conn
-        .query_row("SELECT revision FROM store_mode WHERE id = 1", [], |row| row.get(0))
-        .map_err(reader.fail(Reason::StoreError))?;
-    let stamp = frame.stamp.written(&reader, revision)?;
+    let stamp = frame.stamp.of(&reader)?;
     let current = catalogue::Current {
         freshness_key: &stamp,
         activation_token: &anchors.token.written(),

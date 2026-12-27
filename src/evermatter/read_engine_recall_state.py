@@ -436,3 +436,40 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             # A second encoder makes vectors that the engine has no copy of.
             "shares_encoder": embeddings.activation_encoder_is_shared(),
         }
+
+
+def _view_token(root: Path) -> dict[str, Any]:
+    """What a token for the next part of the map says of the map and of its caller (``context_views._mint``)."""
+    from . import context_views
+
+    return {
+        "version": context_views._TOKEN_VERSION,
+        "view": context_views._token_view(context_views.MAP_REF),
+        "caller": context_views.CallerView.current(root).binding,
+        "seconds": context_views.CONTINUATION_TTL_SECONDS,
+        "most_chars": context_views.CONTINUATION_MAX_CHARS,
+    }
+
+
+def map_frame_state(root: Path, *, managed: bool) -> dict[str, Any]:
+    """The frame's ``state.view``, for the owner's read of the vault map. The frame carries ``state.search`` too.
+
+    ``managed`` says whether the worker is a service. A service folds no change inside a read, and it tells the reader
+    of the map that the rows may be older than the vault, also when they are not (``context_catalogue._advance_delta``).
+    """
+    from . import context_catalogue, context_views, working_set_index
+    from .vault_store import read
+
+    with read.request_snapshot(root), basis(root) as schema:
+        return {
+            "schema": schema,
+            "files": {"activation": working_set_index.SIDECAR_NAME, "catalogue": context_catalogue.SIDECAR_NAME},
+            "stamp": _stamp(root),
+            "placement": _placement(root),
+            "map": _map(),
+            "anchors": _anchors(),
+            "states": _states(root),
+            "token": _view_token(root),
+            "page": context_views.VIEW_PAGE_SIZE,
+            "stale": managed,
+        }

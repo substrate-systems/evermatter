@@ -121,6 +121,12 @@ pub enum Reason {
     DueStateBehind,
     /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
+    /// The token of a view's next page is not valid now, for this caller or for this view. Python says so.
+    TokenInvalid,
+    /// The view changed since the token was made. Python says so.
+    TokenStale,
+    /// The catalogue has no key yet to sign such a token with. Python makes it.
+    TokenKeyMissing,
     /// Python shows stored links for this page or unit, or reports that it could not check the unit.
     UnitLinks,
 }
@@ -190,6 +196,9 @@ impl Reason {
             Reason::EpisodeDue => "episode_due",
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
+            Reason::TokenInvalid => "token_invalid",
+            Reason::TokenStale => "token_stale",
+            Reason::TokenKeyMissing => "token_key_missing",
             Reason::UnitLinks => "unit_links",
         }
     }

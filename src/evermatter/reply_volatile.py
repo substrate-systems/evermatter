@@ -171,6 +171,22 @@ def align_warnings(left: Any, right: Any, windows: tuple[Window | None, Window |
         right["disk_warning"] = left["disk_warning"]
 
 
+def _place(token: Any, window: Window | None) -> Any:
+    """The place that a view's next-page token holds, without the time that it was made at and the signature over it
+    (`context_views._mint`). A token of another form, or one that was not made in this window, keeps all its bytes."""
+    if window is None or not isinstance(token, str):
+        return token
+    try:
+        body, _, mac = token.partition(".")
+        place = json.loads(bytes.fromhex(body))
+    except ValueError:
+        return token
+    made = place.get("minted") if isinstance(place, dict) else None
+    if type(made) is not int or len(mac) != 64 or not int(window[0]) <= made <= int(window[1]):
+        return token
+    return {**place, "minted": None}
+
+
 def _strip(value: Any, path: Path, window: Window | None) -> Any:
     if isinstance(value, dict):
         stripped = {key: _strip(item, (*path, key), window) for key, item in value.items()
@@ -192,6 +208,8 @@ def _strip(value: Any, path: Path, window: Window | None) -> Any:
                 if summary.count(phrase) == 1:
                     stripped["summary"] = summary.split(phrase)
         if path == ("reply",):
+            if "continuation" in value and "generation" in value:
+                stripped["continuation"] = _place(value["continuation"], window)
             if "rendered" in value:
                 text = value["rendered"]
                 stripped["rendered"] = _rendered(text, window) if isinstance(text, str) else {"literal": text}

@@ -623,6 +623,40 @@ The core SHALL name each page and file that a search reply shows, a hit or besid
 - **WHEN** a search finds a value in a file of which the caller may see an excerpt only
 - **THEN** the value does not leave
 
+### Requirement: The vault map reads the same from both processes
+
+The core SHALL answer a read of the vault map, and of each next part of it, with the items, the order, the generation and the next-page token that Python gives at the same second. A token that either process made SHALL go on in the other one. The core SHALL answer only from an index and a catalogue that follow the store, and SHALL hand every other read of the map to Python with a reason.
+
+#### Scenario: A token of the other process
+
+- **WHEN** Python served the first part of the map, and the owner asks the core for the next part with Python's token
+- **THEN** the core answers the part that Python would answer
+
+#### Scenario: The map changed between two parts
+
+- **WHEN** a page of the map changed after a token was made
+- **THEN** the core hands the read to Python, and Python says that the map changed
+
+#### Scenario: A token that is not good here
+
+- **WHEN** a token is too old, was made for another caller, another view or another vault, or was changed
+- **THEN** the core hands the read to Python, and Python refuses the token in its own words
+
+#### Scenario: Two processes made the token at two moments
+
+- **WHEN** the shadow compares two equal parts whose tokens differ only in the time that they were made at
+- **THEN** the read counts as equal
+- **AND** a token with another place, or with a time outside its own read, counts as a difference
+
+### Requirement: The release of every page that a map names is decided
+
+The core SHALL name to the release step each page that a part of the vault map speaks of: the page of an item, the page that its state quotes, and the page that lent it a date. When one of them may not leave, or a page of the part is not named, Python SHALL serve the read whole.
+
+#### Scenario: A page of the map is closed
+
+- **WHEN** a part of the map speaks of a page that may not leave now
+- **THEN** no part of the core's reply leaves, and Python answers
+
 ### Requirement: A search that Python cut short is no measure of the core
 
 When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. What both replies say of a hit that both hold SHALL still be compared. A recall that Python cut short SHALL count as not compared when the two replies differ, unless the core states the same gap of its own reply. A difference in what a caller may see SHALL count in every case.

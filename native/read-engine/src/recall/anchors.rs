@@ -52,6 +52,14 @@ pub struct Anchors {
     pub term_counts: HashMap<String, i64>,
 }
 
+impl Anchor {
+    /// `working_set_resolve.anchor_ref`: what a reply calls it.
+    pub fn name(&self) -> &str {
+        let names = [self.reference.as_deref().unwrap_or_default(), &self.path, &self.id];
+        names.into_iter().find(|name| !name.is_empty()).unwrap_or_default()
+    }
+}
+
 impl Anchors {
     pub fn get(&self, id: &str) -> Option<&Anchor> {
         self.at.get(id).map(|&at| &self.rows[at])

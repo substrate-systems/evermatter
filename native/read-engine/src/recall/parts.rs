@@ -260,15 +260,7 @@ impl Draft {
     /// Write every reference in the scheme that a reply uses (`context_refs.emitted_values`): a sidecar keeps the one that
     /// its page was indexed under.
     pub fn emit_references(&mut self) {
-        fn each(value: &mut J) {
-            match value {
-                J::Str(text) => *text = emitted(text),
-                J::Arr(items) => items.iter_mut().for_each(each),
-                J::Obj(entries) => entries.iter_mut().for_each(|(_, item)| each(item)),
-                _ => {}
-            }
-        }
-        self.packet.iter_mut().for_each(|(.., value)| each(value));
+        self.packet.iter_mut().for_each(|(.., value)| value.emit_references());
         self.records.iter_mut().for_each(|record| record.unit = emitted(&record.unit));
     }
 

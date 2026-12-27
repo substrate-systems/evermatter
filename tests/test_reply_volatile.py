@@ -1,6 +1,7 @@
 """What the comparison of two replies does not count: the clock fields of a coverage, while they follow from a time that
 it does count."""
 
+import json
 from datetime import datetime
 
 import pytest
@@ -132,3 +133,20 @@ def test_a_disk_warning_keeps_its_cause_and_only_the_time_that_could_have_passed
     assert reply_judge.classify(before, {"reply": {"disk_warning": "A queued save has waited 41 minutes."},
                                          "intents": {}}, observed=times)
     assert before == warning(2, 40) and after == warning(3, 41)
+
+
+def _map(minted, *, mac="a" * 64, when=1000, **place):
+    """A part of the vault map whose next token was made at `minted`, as a read at `when` saw it."""
+    held = {"generation": "1f", "offset": 40, "v": 1, **place, "minted": minted}
+    token = f"{json.dumps(held, sort_keys=True, separators=(',', ':')).encode().hex()}.{mac}"
+    return {"reply": {"generation": "1f", "items": [], "continuation": token}, "intents": {}, "observed": (when, when + 1.5)}
+
+
+def test_a_place_on_the_map_is_the_same_whenever_its_token_was_made():
+    """Catches a map that differs from itself because two processes made its next token at two moments, and a token that
+    nobody compares any more."""
+    ours = _map(1000)
+    assert not reply_judge.classify(ours, _map(1002, mac="b" * 64, when=1001))
+    for wrong in (_map(1002, mac="b" * 64, when=1001, offset=41), _map(1002, mac="b" * 64, when=1001, generation="2f"),
+                  _map(990, mac="b" * 64, when=1001), _map(1002, mac="b", when=1001), _map("1002", mac="b" * 64, when=1001)):
+        assert reply_judge.classify(ours, wrong) and reply_judge.classify(wrong, ours)

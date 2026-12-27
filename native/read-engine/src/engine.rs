@@ -16,7 +16,7 @@ use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::listing::KEPT;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
-use crate::recall;
+use crate::recall::{self, view};
 use crate::records;
 use crate::resident::Resident;
 use crate::search;
@@ -251,6 +251,7 @@ impl Engine {
 /// An operation whose decisions before any store work are taken.
 enum Admitted {
     Read(Box<read::Admitted>),
+    View(Box<view::Admitted>),
     Records(Box<records::Admitted>),
     Search(search::Admitted),
     Recall(recall::Admitted),
@@ -260,6 +261,7 @@ enum Admitted {
 /// shape the port renders, refuses here.
 fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     match request.op {
+        Op::Read if view::asked(request) => view::admit(request).map(|admitted| Admitted::View(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
@@ -278,6 +280,7 @@ fn run(
     window.check()?;
     match admitted {
         Admitted::Read(admitted) => read::serve(request, admitted, window),
+        Admitted::View(admitted) => view::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
         Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),

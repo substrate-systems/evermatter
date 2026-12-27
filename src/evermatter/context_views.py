@@ -2925,7 +2925,7 @@ class _Served:
     the block's own fields and the packet character limits that the block was budgeted for.
     """
 
-    rows: tuple[Row | ProfileLine, ...]
+    rows: tuple[Row | ProfileLine | _Compiled, ...]
     states: dict[str, Any] | None
     missing: tuple[dict[str, Any], ...] = ()
     block: dict[str, Any] | None = None
@@ -2991,6 +2991,25 @@ def served_items(
         else:
             store[key] = None
     return _items(served)
+
+
+@dataclass(frozen=True, slots=True)
+class _Compiled:
+    """One item as the read engine compiled it, with its state."""
+
+    fields: dict[str, Any]
+
+    def item(self) -> dict[str, Any]:
+        return copy.deepcopy(self.fields)
+
+
+def keep_compiled(vault_root: Path, response: Mapping[str, Any]) -> None:
+    """Keep the items of a view that the read engine compiled for this invocation, as `served_items` keeps its own."""
+    store = principal_module.invocation_served()
+    if store is not None:
+        caller = CallerView.current(vault_root)
+        key = _served_key(vault_root, response["ref"], caller, response["generation"], response["continuation"])
+        store[key] = _Served(tuple(_Compiled(item) for item in response["items"]), None)
 
 
 def _record(

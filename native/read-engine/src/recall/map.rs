@@ -162,6 +162,11 @@ impl Spelling {
         chars - length(&self.description) - 1
     }
 
+    /// The reference of the map itself.
+    pub fn map_ref(&self) -> &str {
+        &self.reference
+    }
+
     pub fn reference(&self, row: &Row) -> String {
         if row.kind == TOPIC {
             format!("{}{}", self.topic_prefix, row.reference)

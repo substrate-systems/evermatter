@@ -251,6 +251,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     from . import (
         call_ledger,
         published_admission,
+        read_door_map,
         read_door_recall,
         read_door_search,
         source_corrections,
@@ -266,6 +267,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     records, search, recall = (command.name == name for name in (
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
     asks = _asks(command.name)
+    view = read_door_map.asked(command.name, arguments)
     held = _Held(
         window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root),
         source_corrections.receipts_stamp(root))
@@ -298,13 +300,15 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                                          for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
                 reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
-                if asks is None and not records:
+                if view:
+                    read_door_map.compiled(root, answer)
+                elif asks is None and not records:
                     # The first record is the page that was asked for. It bears the page's path when the page has no ref.
                     collector.refs = {page["path"]: page["unit"] for page in answer.records[:1]
                                       if page.get("unit", page["path"]) != page["path"]}
                 # A header names its page by title and id alone. The filter decides and receipts a page by its path, which the
                 # worker's reply still has when it is filtered. A unit names its page as its parent, and the filter reads that.
-                unnamed = asks is None and not records and not {"path", "unit_ref"} & reply.keys() and bool(answer.records)
+                unnamed = asks is None and not records and not view and not {"path", "unit_ref"} & reply.keys() and bool(answer.records)
                 shown_to_filter = {"path": answer.records[0]["path"], **reply} if unnamed else reply
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
                     result = egress.postfilter(command.name, shown_to_filter, root, request_kwargs=arguments)
@@ -318,7 +322,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             if not isinstance(result, dict) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
                 raise Pass("refused")
-            if not answer.records and not records and asks is None:
+            if not answer.records and not records and not view and asks is None:
                 # Nothing names what the reply holds, so nothing here could decide its release.
                 raise Pass("unrecorded")
             if not records and _refuses_file(answer):
@@ -488,7 +492,13 @@ def kept_ms(command: str | None) -> int:
 def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, arguments: dict[str, Any],
          started: float) -> read_engine_client.EngineReply:
     """The engine's answer to one read of the owner's, or ``Pass``."""
-    from . import deferred_index, read_door_recall, read_door_search, read_engine_recall_day
+    from . import (
+        deferred_index,
+        read_door_map,
+        read_door_recall,
+        read_door_search,
+        read_engine_recall_day,
+    )
     from .collection_store import connection
     from .governance.principal import effective_principal
 
@@ -510,6 +520,9 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         if _asks(command.name) is not None:
             # A recall searches too.
             state["search"], more = read_door_search.frame_state(root)
+        if read_door_map.asked(command.name, arguments):
+            state["search"], _ = read_door_search.frame_state(root)
+            state["view"], more = read_door_map.frame_state(root)
         if command.name == read_door_recall.COMMAND:
             # The engine takes no recall without its turn, and the empty one of a hook's session fetch is a default.
             args.setdefault("turn", "")
