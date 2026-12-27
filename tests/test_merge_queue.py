@@ -337,41 +337,50 @@ def _verdict_env(monkeypatch, branch, candidate, members, *, result="success", r
         monkeypatch.setenv(key, value)
 
 
-@pytest.mark.parametrize("change", ["none", "disabled", "new head", "draft", "stale arm", "check failed", "closed"])
+@pytest.mark.parametrize("change", [
+    "none", "rerun", "disabled", "new head", "draft", "stale arm", "check failed", "closed", "never marked", "in another run", "main moved",
+])
 def test_a_batch_passes_only_while_each_member_can_still_land(monkeypatch, change):
     main, candidate, tree = "a" * 40, "b" * 40, "c" * 40
     branch = f"merge-queue/{main[:12]}-7"
-    first, second = _pull(1), _pull(2)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    own = "https://github.com/owner/repo/actions/runs/9" if change == "rerun" else queue.candidate_url(branch)
+    testing = replace(_status("pending", "testing on main aaaaaaa with #1 #2"), target_url=own)
+    first, second = _pull(1, status=testing), _pull(2, status=testing)
     _verdict_env(monkeypatch, branch, candidate, f"batch 1@{first.head} 2@{second.head}")
-    testing = {"context": queue.CONTEXT, "state": "pending", "description": "testing on main aaaaaaa with #1 #2"}
+    left = {
+        "disabled": replace(second, auto_merge=None),
+        "new head": replace(second, head="d" * 40, queue=None),
+        "draft": replace(second, draft=True),
+        "stale arm": replace(second, head_since=NOW),
+        "check failed": replace(second, checks_passed=False),
+        "never marked": replace(second, queue=_status("pending", "retest alone: the batch failed twice")),
+        "in another run": replace(second, queue=replace(testing, target_url=queue.candidate_url(f"{branch}0"))),
+    }
+    pulls = [first] if change == "closed" else [first, left.get(change, second)]
     responses = {
         f"git/commits/{candidate}": {"tree": {"sha": tree}},
-        "git/ref/heads/main": {"object": {"sha": main}},
-        f"commits/{first.head}/statuses": [testing],
-        f"commits/{second.head}/statuses": [testing],
         f"git/refs/heads/{branch}": None,
+        **{f"commits/{pull.head}/statuses": [
+            {"context": queue.CONTEXT, "state": pull.queue.state, "description": pull.queue.description},
+        ] for pull in pulls if pull.queue},
     }
-    now = {
-        "none": [second],
-        "disabled": [replace(second, auto_merge=None)],
-        "new head": [replace(second, head="d" * 40)],
-        "draft": [replace(second, draft=True)],
-        "stale arm": [replace(second, head_since=NOW)],
-        "check failed": [replace(second, checks_passed=False)],
-        "closed": [],
-    }[change]
     posted = []
-    monkeypatch.setattr(queue, "open_pulls", lambda: (main, [first, *now]))
+    monkeypatch.setattr(queue, "open_pulls", lambda: ("e" * 40 if change == "main moved" else main, pulls))
     monkeypatch.setattr(queue, "api", lambda path, **kwargs: responses[path])
     monkeypatch.setattr(queue, "set_status", lambda head, state, description, url: posted.append((head, state, description)))
     monkeypatch.setattr(queue, "wake", lambda: None)
 
     assert queue.verdict() == 0
 
-    # The one that left goes back too: a "testing" status that stays would keep the queue busy for hours.
-    expected = ("success", f"passed on main aaaaaaa; tree {tree}") if change == "none" else (
-        "pending", "queued again: a member left during the run")
-    assert posted == [(pull.head, *expected) for pull in (first, second)]
+    if change in ("none", "rerun"):
+        assert posted == [(pull.head, "success", f"passed on main aaaaaaa; tree {tree}") for pull in (first, second)]
+    elif change == "main moved":
+        assert posted == [(pull.head, "pending", "queued again: main moved during the queue run") for pull in (first, second)]
+    else:
+        # One that left with this run's mark goes back too: a "testing" status that stays would keep the queue busy for hours.
+        back = (first, second) if change in ("disabled", "draft", "stale arm", "check failed") else (first,)
+        assert posted == [(pull.head, "pending", "queued again: a member left during the run") for pull in back]
 
 
 def test_a_batch_whose_members_cannot_be_read_gets_no_verdict(monkeypatch):
@@ -379,7 +388,7 @@ def test_a_batch_whose_members_cannot_be_read_gets_no_verdict(monkeypatch):
     main, candidate = "a" * 40, "b" * 40
     first, second = _pull(1), _pull(2)
     _verdict_env(monkeypatch, f"merge-queue/{main[:12]}-7", candidate, f"batch 1@{first.head} 2@{second.head}")
-    responses = {f"git/commits/{candidate}": {"tree": {"sha": "c" * 40}}, "git/ref/heads/main": {"object": {"sha": main}}}
+    responses = {f"git/commits/{candidate}": {"tree": {"sha": "c" * 40}}}
 
     def unreadable():
         raise subprocess.CalledProcessError(1, ["gh", "api", "graphql"])

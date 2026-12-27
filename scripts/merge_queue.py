@@ -503,6 +503,10 @@ def run_id(url: str) -> str:
     return url.rstrip("/").rsplit("/", 1)[-1]
 
 
+def candidate_url(branch: str) -> str:
+    return f"https://github.com/{repository()}/actions/workflows/ci.yml?query=branch%3A{branch}"
+
+
 def queue_run(url: str) -> dict | None:
     """The run behind a testing status: advance() links its branch's runs, and verdict() the run itself."""
     branch = parse_qs(urlsplit(url).query).get("query", [""])[0].removeprefix("branch:")
@@ -877,7 +881,7 @@ def advance() -> int:
     run("gh", "workflow", "run", "ci.yml", "--repo", repository(), "--ref", branch, "-f", f"queue={queue}")
     others = " ".join(f"#{pull.number}" for pull in members)
     label = "alone" if len(members) == 1 else f"with {others}"
-    url = f"https://github.com/{repository()}/actions/workflows/ci.yml?query=branch%3A{branch}"
+    url = candidate_url(branch)
     for pull in members:
         set_status(pull.head, "pending", f"{TESTING} on main {main[:7]} {label}", url)
     print(f"Testing {others} on {branch}.")
@@ -950,14 +954,17 @@ def verdict() -> int:
     base = branch.removeprefix(BRANCH_PREFIX).split("-", 1)[0]
     attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
     url = f"{os.environ['GITHUB_SERVER_URL']}/{repository()}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-    main = api("git/ref/heads/main")["object"]["sha"]
     result = os.environ["RESULT"]
     left = False
     if result == "success" and len(members) > 1:
-        # A failed read fails this job, and advance() reruns a run that ended without its verdict.
-        _, pulls = open_pulls()
-        landing = {(pull.number, pull.head) for pull in pulls if not pull.draft and pull.checks_passed and armed_on_head(pull)}
+        # One read shows main and every member. A failed read fails this job, and advance() reruns a run that ended
+        # without its verdict.
+        main, pulls = open_pulls()
+        mine = [pull for pull in pulls if _is(pull.queue, "pending", TESTING) and pull.queue.target_url in (candidate_url(branch), url)]
+        landing = {(pull.number, pull.head) for pull in mine if not pull.draft and pull.checks_passed and armed_on_head(pull)}
         left = not landing.issuperset(members)
+    else:
+        main = api("git/ref/heads/main")["object"]["sha"]
     cause = ""
     if result == "failure" and attempt >= 2:
         try:
@@ -976,7 +983,7 @@ def verdict() -> int:
     if left:
         # The others would land on a tree that no run tested. The one that left goes back too: its "testing" status would
         # keep the queue busy.
-        outcome = [(head, "pending", f"{QUEUED}: a member left during the run") for _, head in members]
+        outcome = [(pull.head, "pending", f"{QUEUED}: a member left during the run") for pull in mine]
     for head, state, description in outcome:
         # Only a member the controller put into this kind of run can get its verdict.
         statuses = api(f"commits/{head}/statuses")
