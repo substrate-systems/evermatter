@@ -37,14 +37,28 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 - **THEN** the plan lists and marks that copy, the owner approves it, and the run removes it
 - **AND** no reply of the service names it
 
+### Requirement: One definition decides what copied text is
+
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. A phrase that also occurs in a filing older than the item SHALL count nowhere.
+
+#### Scenario: The item quotes an older page of the owner
+
+- **WHEN** the item holds eight words of a page that is older than the item
+- **THEN** the older page, its Trash copies and its history stay, and the plan does not name them as copies
+
 ### Requirement: The owner can free an item that a page cites
 
-The plan SHALL list every blocking citation and the edit that frees the item. A kept history entry of a staying page that holds text of the item SHALL go with the item, after the owner approved it in the plan.
+The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item after the owner approved it in the plan: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. A record version is not such a copy.
 
 #### Scenario: An old Source has provenance and a plain link
 
 - **WHEN** one page cites the Source as provenance and another merely links to it
 - **THEN** the plan refuses and names the provenance edit while preserving the plain link
+
+#### Scenario: The owner deletes the page that quotes the item
+
+- **WHEN** that page is in Trash and holds the quote
+- **THEN** the plan lists the Trash copy with its date, and it goes with the item once approved
 
 #### Scenario: The owner edits a quote out of a page
 
@@ -83,6 +97,7 @@ The Job SHALL build the new state from a closed list of carried state without th
 
 - **WHEN** a run removes an item from an account that switched face search on
 - **THEN** face search is still on after the run, with its consent record
+- **AND** no vector of a face from the removed item is left, also not as the centre of a group
 
 #### Scenario: A file is on no list
 
