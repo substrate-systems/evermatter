@@ -253,9 +253,10 @@ vision = [
 # Interactive terminal UI (`evermatter tui`). Optional so lean/server installs never
 # carry a UI stack; the subcommand degrades to a clear install hint when the
 # extra is absent. Textual builds on rich (already an indirect dependency),
-# stays pure-Python, and renders on Windows Terminal, WSL, macOS, and Linux.
+# stays pure-Python, and renders on Windows Terminal, WSL, macOS, and Linux. The app
+# cleans every drawn line in `App.get_line_filters`, which Textual calls from 6.0.
 tui = [
-    "textual>=5.0",
+    "textual>=6.0",
 ]
 
 [dependency-groups]
