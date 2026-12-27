@@ -496,3 +496,17 @@ def test_a_stuck_row_for_a_page_that_is_never_embedded_is_retired(vault: Path, m
         assert [row.rel_path for row in deferred_index.snapshot(vault)] == [rel]
 
     assert deferred_index.snapshot(vault) == []
+
+
+def test_a_parked_page_gets_a_turn_when_topic_segments_are_switched(vault: Path, monkeypatch) -> None:
+    """Whether a timed transcript fits depends on the switch, so the switch is part of the policy."""
+    from evermatter import semantic_drain
+
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    off = semantic_drain.preparation_policy(vault)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    on = semantic_drain.preparation_policy(vault)
+
+    assert on != off
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
+    assert semantic_drain.preparation_policy(vault) == off
