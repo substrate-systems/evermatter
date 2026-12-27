@@ -45,9 +45,10 @@ from evermatter import (
 from evermatter.governance import principal
 
 TURN = "how do i price a commissioned vase for the spring fair"
-# The smallest successful fixture reply needs room for the mandatory durable sentence.
-SIZES = (1820, 2500, 6000, 8000)
+SIZES = (1650, 2500, 6000, 8000)
 SUFFIX = "(personal Evermatter)"
+#: What the key `durable` adds to the shortest form of the saving policy. Whatever goes before it needs that much more.
+DURABLE_ROOM = len(json.dumps({"durable": DURABLE_SENTENCE}))
 
 
 def _skill(name: str, summary: str) -> dict[str, Any]:
@@ -174,7 +175,7 @@ def test_a_reply_never_exceeds_the_size_that_the_caller_asked_for(vault: Path, r
     assert reply["store"] == serving_vault.block(vault)
 
 
-@pytest.mark.parametrize("size", (1920, *SIZES[1:]))
+@pytest.mark.parametrize("size", (1750, *SIZES[1:]))
 def test_escaped_and_non_latin_text_is_measured_as_it_is_sent(vault: Path, reply_text, size: int) -> None:
     """A bound that counts a page's own characters misses the escapes that JSON adds to quotes, tabs and newlines."""
     body = 'Glasuur "tume"\t\\ kihid\n計画を確認 öö 🏺 ' * 5
@@ -191,7 +192,7 @@ def test_escaped_and_non_latin_text_is_measured_as_it_is_sent(vault: Path, reply
     assert "error" not in json.loads(text)
 
 
-@pytest.mark.parametrize("size", (2500, 6000))
+@pytest.mark.parametrize("size", (2500 + DURABLE_ROOM, 6000))
 def test_a_number_is_measured_as_the_transport_writes_it(vault: Path, reply_text, size: int) -> None:
     """The transport writes the reply again when it adds its line, and spells some numbers longer than the tool did."""
     packet = _packet(positions=None, task_context=None, map=None, agenda=None)
@@ -206,7 +207,7 @@ def test_a_number_is_measured_as_the_transport_writes_it(vault: Path, reply_text
     assert len(sent) <= size
 
 
-@pytest.mark.parametrize("size", (6000, 8000))
+@pytest.mark.parametrize("size", (6000 + DURABLE_ROOM, 8000))
 def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, reply_text, size: int) -> None:
     """A chat client learns of the owner's skills only here, so cutting the list whole hid the one skill it needed."""
     packet = _packet()
@@ -393,7 +394,7 @@ def test_the_first_lead_is_held_wherever_it_fits_beside_the_short_status(vault: 
     replies = {size: reply for size, reply in replies.items() if "error" not in reply}
     needs = _first_lead_needs(vault, replies)
 
-    assert min(replies) < 1920 < needs + 500
+    assert min(replies) < 1750 < needs + 500
     told = set()
     for size, reply in replies.items():
         assert _found(reply) or size < needs, (size, needs, reply["user_summary"])
@@ -430,7 +431,7 @@ def test_the_engines_own_items_for_the_turn_come_first(vault: Path, reply_text) 
     packet = _packet()
     packet["skills"]["turn_items"] = [_skill("Fee table", "Rates for the studio's outside work.")]
 
-    reply = json.loads(reply_text(packet, max_chars=6000))
+    reply = json.loads(reply_text(packet, max_chars=6000 + DURABLE_ROOM))
 
     assert reply["skills"]["turn_items"][0]["name"] == "Fee table"
 
@@ -475,7 +476,7 @@ def test_the_default_size_holds_every_kind_of_thing_that_the_turn_reached(vault:
 
 def test_room_that_a_large_block_leaves_goes_back_to_the_blocks_cut_before_it(vault: Path, reply_text) -> None:
     """The policy is one large block, so cutting it left room unused while the preferences cut before it stayed out."""
-    reply = json.loads(reply_text(_packet(map=None), max_chars=6170))
+    reply = json.loads(reply_text(_packet(map=None)))
 
     assert "capture_policy" in reply["omitted"]
     assert reply["stance"]["items"] and "stance" not in reply["omitted"]
@@ -488,7 +489,7 @@ def test_the_agenda_gives_up_its_rows_only_when_the_turn_would_get_nothing(vault
         {"title": f"Load kiln {n} and note the shelf order", "in": "Studio plan", "state": "open"} for n in range(16)]
     packet["agenda"]["counts"]["today"] = 17
 
-    reply = json.loads(reply_text(packet, max_chars=2500))
+    reply = json.loads(reply_text(packet, max_chars=2500 + DURABLE_ROOM))
 
     assert reply["turn_slice"]["items"]
     # The sixteen rows that left join the one that the agenda had already cut.
@@ -532,41 +533,66 @@ def test_a_cut_reply_leaves_a_mark_for_each_page_that_it_no_longer_names(vault: 
         read_door.mark({"kind": read_door.CUT_OUT, "name": name}) for name in gone}
 
 
+def _policies(vault: Path, reply_text, disposition: str, sizes: range) -> dict[int, tuple[dict[str, Any], dict[str, Any]]]:
+    """Each reply at these sizes with the saving policy that it holds."""
+    packet = _small(capture_policy=prominence.capture_policy(disposition, "advisory"))
+    replies = {size: json.loads(reply_text(packet, max_chars=size)) for size in sizes}
+    return {size: (reply, reply["capture_policy"]) for size, reply in replies.items() if "error" not in reply}
+
+
 @pytest.mark.parametrize("disposition", ("off", "advisory", "silent"))
-def test_the_saving_policy_keeps_durable_in_every_form_except_off(vault: Path, reply_text, disposition: str) -> None:
+def test_the_saving_policy_shortens_to_its_first_sentence_and_never_goes(vault: Path, reply_text, disposition: str) -> None:
+    """The whole block or nothing: with no room for 3,000 characters a chat client was told nothing of what it may save.
+
+    Each form but the shortest says where durable material is found."""
     whole = prominence.capture_policy(disposition, "advisory")
-    # A caller with no agenda still gets a policy at 1,600 characters.
-    packet = _small(capture_policy=whole, agenda=None)
-    forms = []
-    for size in (1600, 6000, 8000):
-        reply = json.loads(reply_text(packet, max_chars=size))
-        held = reply["capture_policy"]
-        assert held["disposition"] == disposition and held["say"].startswith(f"proactive_capture is {disposition}: ")
-        assert ("capture_policy" in reply.get("omitted", ())) is (held != whole), size
+    held = _policies(vault, reply_text, disposition, range(1600, 8001, 400))
+    forms = set()
+    assert min(held) == 1600 and max(held) == 8000
+    for size, (reply, policy) in held.items():
+        assert policy["disposition"] == disposition and policy["say"].startswith(f"proactive_capture is {disposition}: ")
+        assert ("capture_policy" in reply.get("omitted", ())) is (policy != whole), size
         # A lowered setting outranks what the agent holds elsewhere, so its shortest form says that too.
-        assert disposition == "silent" or "outranks" in held["say"]
+        assert disposition == "silent" or "outranks" in policy["say"]
         # The rest has a place, in words, and a block with nothing left out names none.
-        assert ("response_detail='full'" in held["say"]) is (held != whole), size
-        if disposition == "off":
-            assert "durable" not in held
+        assert ("response_detail='full'" in policy["say"]) is (policy != whole), size
+        if "link_acceptance" in policy:
+            assert policy["durable"] == DURABLE_SENTENCE, size
+        assert DURABLE_SENTENCE not in policy["say"]
+        forms.add(tuple(policy))
+    assert held[8000][1] == whole
+    if disposition != "off":
+        assert {("disposition", "link_acceptance", "say", "durable"), tuple(whole)} <= forms
+        assert tuple(whole) == ("disposition", "link_acceptance", "say", "durable", "rules")
+
+
+@pytest.mark.parametrize("disposition", ("advisory", "silent"))
+def test_the_shortest_saving_policy_says_where_durable_material_is_found_where_that_fits(
+    vault: Path, reply_text, disposition: str,
+) -> None:
+    """The sentence was status, so a small reply that had no room for it was refused."""
+    forms = set()
+    for size, (reply, policy) in _policies(vault, reply_text, disposition, range(1600, 3001, 50)).items():
+        if "link_acceptance" in policy:
+            continue
+        forms.add(tuple(policy))
+        if "durable" in policy:
+            assert policy["durable"] == DURABLE_SENTENCE, size
         else:
-            assert held["durable"] == DURABLE_SENTENCE
-        assert DURABLE_SENTENCE not in held["say"]
-        forms.append(tuple(held))
-    if disposition == "off":
-        assert forms == [("disposition", "say")] * 3
-    else:
-        assert forms == [
-            ("disposition", "say", "durable"),
-            ("disposition", "link_acceptance", "say", "durable"),
-            ("disposition", "link_acceptance", "say", "durable", "rules"),
-        ]
+            assert len(json.dumps(reply, ensure_ascii=False, separators=(",", ":"))) + DURABLE_ROOM > size - _line(vault), size
+            assert not any("durable" in limit for limit in reply["limits"]), size
+    assert forms == {("disposition", "say"), ("disposition", "say", "durable")}
+
+
+def test_no_saving_policy_that_is_off_says_where_durable_material_is_found(vault: Path, reply_text) -> None:
+    held = _policies(vault, reply_text, "off", range(1600, 8001, 400))
+    assert {tuple(policy) for _, policy in held.values()} == {("disposition", "say")}
 
 
 @pytest.mark.parametrize("setting", ("off", "advisory", "confirm-shortcut"))
 def test_the_shortest_policy_keeps_the_owners_setting_for_queued_relations(vault: Path, reply_text, setting: str) -> None:
     """"Save without asking" beside no word on relations reads as leave to accept them, and no tool refuses that."""
-    packet = _small(capture_policy=prominence.capture_policy("silent", setting), agenda=None)
+    packet = _small(capture_policy=prominence.capture_policy("silent", setting))
 
     held = json.loads(reply_text(packet, max_chars=1600))["capture_policy"]
 
@@ -842,7 +868,7 @@ def test_a_cut_block_is_not_recorded_as_delivered(vault: Path, reply_text) -> No
 
 
 def test_a_whole_block_stays_attested_beside_a_cut_one(vault: Path, reply_text) -> None:
-    reply = json.loads(reply_text(_packet(map=None), max_chars=6170))
+    reply = json.loads(reply_text(_packet(map=None)))
 
     assert "stance" not in reply["omitted"]
     held = working_set_runtime.decode_continuity(reply["continuity"])

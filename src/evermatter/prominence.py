@@ -953,7 +953,7 @@ def capture_lead(disposition: str) -> dict[str, str]:
     """The capture disposition, what it means and, where it holds back, its precedence.
 
     The whole block under `off`. The shortest reply for other dispositions adds `link_lead` to `say`
-    and carries `durable` beside it.
+    and, where it has room, carries `durable` beside it.
     """
     from . import envelope
 

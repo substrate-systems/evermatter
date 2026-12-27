@@ -46,10 +46,12 @@ _ABOUT, _USE, _OWN, _HALF, _BRIEF, _LEAD, _NO_RULE, _GONE = "about", "use", "own
 _POLICY, _RULES, _LEADS, _STANCE, _PROFILES = "capture_policy", "standing_rules", "task_context", "stance", "domain_profiles"
 #: The parts of a block that have a place of their own in the order, each named by its block: the profiles that the caller
 #: holds, with the block when it owes none; the meanings of the categories; the agenda's rows beyond the day; the count of
-#: its agreed follow-ups where it has no row of them; what its rows for the day say beside title, state and id; and the
-#: sentence that counts the owed lines which the reply lacks. The caller lacks no line without the first two.
+#: its agreed follow-ups where it has no row of them; what its rows for the day say beside title, state and id; the
+#: sentence that counts the owed lines which the reply lacks; and the key `durable` beside the shortest form of the saving
+#: policy, because each longer form holds it. The caller lacks no line without the first two.
 _KNOWN, _MEANINGS = f"{_PROFILES}.unchanged", f"{_PROFILES}.category_definitions"
 _LATER, _AGREED, _DETAILS, _COUNTED = "agenda.later", f"agenda.{agenda.AGREED_UNDATED}", "agenda.details", "limits.counted"
+_DURABLE = f"{_POLICY}.{prominence.CAPTURE_DURABLE_KEY}"
 #: The optional parts in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
 _STEPS: tuple[tuple[str, str | int], ...] = (
@@ -65,9 +67,9 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
     ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), (_LEADS, 3), (_AGREED, _GONE), (_LATER, _GONE),
     # A profile is of this very subject, and the first lines of the stance are for every chat. So the half of the stance
     # that gives way to the profile comes on the next call, which owes no profile. A line reads without its meaning, and
-    # an item for the day without its dates and its plan.
-    (_MEANINGS, _GONE), (_DETAILS, _GONE), (_STANCE, _HALF), (_LEADS, 2), (_PROFILES, _GONE), (_STANCE, _GONE),
-    (_COUNTED, _BRIEF), (_LEADS, 1),
+    # an item for the day without its dates and its plan. Where durable material is found is a hint for the agent.
+    (_MEANINGS, _GONE), (_DETAILS, _GONE), (_STANCE, _HALF), (_LEADS, 2), (_PROFILES, _GONE), (_DURABLE, _GONE),
+    (_STANCE, _GONE), (_COUNTED, _BRIEF), (_LEADS, 1),
     # That no rule is in force is worth a later lead, and never the only one.
     (_RULES, _NO_RULE), (_LEADS, _GONE),
     (_COUNTED, _GONE), (_RULES, _GONE), ("anchors", _GONE), ("ambiguity", _GONE), ("turn_slice", _GONE),
@@ -303,7 +305,7 @@ class _Cutting:
         #: The profiles whose lines the caller does not hold, each by its place.
         self.owed = [place for place, entry in enumerate(self.profiles)
                      if entry.get("lines") and entry.get("state") != recall_summary._UNCHANGED]  # noqa: SLF001
-        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED)
+        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED, _DURABLE)
         self.full = {part: level for part in parts if (level := self._fullest(part))}
         ordered = {part for part, _ in _STEPS}
         self.steps: list[tuple[str, str | int]] = [(name, _GONE) for name in self.named if name not in ordered] + [
@@ -336,6 +338,8 @@ class _Cutting:
             return int(_day_in_short(block) != block)
         if part == _COUNTED:
             return _SHORT if self.owed or _STANCE in self.named else 0
+        if part == _DURABLE:
+            return int(_POLICY in self.named and prominence.CAPTURE_DURABLE_KEY in block)
         items = max(len(_items(block, part)), 1)
         # A rules block has one level above its rules: beside its whole text, not only the sentence that replaces it.
         return items + (part == _RULES and len(str(block.get("about") or "")) > len(_RULES_USE))
@@ -406,10 +410,11 @@ class _Cutting:
 
     def _after_dates(self, levels: Mapping[str, int]) -> list[int]:
         """What a reply holds of all that goes after the dates of the day, to compare two replies by: of the part that each
-        step takes, how much is there, the last step first. The sentence on missing lines is none of it."""
+        step takes, how much is there, the last step first. The sentence on missing lines is none of it, nor is the key
+        `durable`: the dates do not go for it."""
         there, amounts, dates = dict(self.full), [], self.steps.index((_DETAILS, _GONE))
         for place, (part, how) in enumerate(self.steps):
-            if place > dates and part != _COUNTED:
+            if place > dates and part not in (_COUNTED, _DURABLE):
                 amounts.append(min(levels[part], there[part]))
             there[part] = min(there[part], self._floor(part, how))
         return amounts[::-1]
@@ -439,11 +444,12 @@ class _Cutting:
             back.sort(key=lambda step: not self._frees(levels, step, form))
         full = self._put_back(levels, back, form)
         if form == _SHORT and self.reached and not self._held(full)[0]:
-            # An owed line is no find, so it does not take the room of the only one, and gives it up when no step has
-            # taken the line yet.
+            # An owed line is no find, and neither is the key `durable`. So they do not take the room of the only one, and
+            # give it up when no step has taken them yet.
             stance, profiles = levels.get(_STANCE, 0), levels.get(_PROFILES, 0)
             standing = [(part, to) for part, to in (
-                (_STANCE, min(stance, self.half)), (_PROFILES, profiles), (_STANCE, stance)) if to]
+                (_STANCE, min(stance, self.half)), (_DURABLE, levels.get(_DURABLE, 0)), (_PROFILES, profiles),
+                (_STANCE, stance)) if to]
             for base, more in ((levels, []), (levels | {part: 0 for part, _ in standing}, standing)):
                 found = self._put_back(base, sorted([*more, *back], key=lambda step: step[0] not in self.reached), form)
                 if self._held(found)[0] and self._chars(found, form) <= self.limit:
@@ -514,6 +520,9 @@ class _Cutting:
             return self._profiles(block, levels)
         if name not in self.full or levels[name] == self.full[name]:
             return block
+        if name == _POLICY and levels[name] == 1 and levels.get(_DURABLE):
+            key = prominence.CAPTURE_DURABLE_KEY
+            return {**self._at(name, block, 1), key: block[key]}
         return self._at(name, block, levels[name]) if levels[name] else None
 
     def _profiles(self, block: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str, Any] | None:
@@ -667,15 +676,14 @@ def _found_no_room(packet: Mapping[str, Any]) -> bool:
 def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
     """The forms of a block that shortens by form, the shortest first; none for any other block.
 
-    `rest` ends each shorter form of the policy: it says where the rest is.
+    `rest` ends each shorter form of the policy: it says where the rest is. The shortest one stands here without the key
+    `durable`, which has a step of its own.
     """
     if name == _POLICY:
         lead = prominence.capture_lead(block["disposition"])
         if setting := block.get("link_acceptance"):
             # A second setting of the owner: without it, "save without asking" would seem to allow accepting relations.
             lead = {**lead, "say": f"{lead['say']} {prominence.link_lead(setting)}"}
-        if prominence.CAPTURE_DURABLE_KEY in block:
-            lead[prominence.CAPTURE_DURABLE_KEY] = block[prominence.CAPTURE_DURABLE_KEY]
         shorter = (lead,
                    {key: value for key, value in block.items() if key != prominence.CAPTURE_RULES_KEY})
         return [{**form, "say": form["say"] + rest} for form in shorter if form != block] + [block]

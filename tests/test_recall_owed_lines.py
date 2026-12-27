@@ -319,7 +319,8 @@ ORDER = (
     "unnamed", "empty rules' text", "owner_page", "related", "domain_registers", "skills list", "map", "learning",
     "vocabulary_delta", "episode_due", "long policy", "held profile", "relevant_due_refs", "own skills", "rules' text",
     "records", "subject_records", "positions", "later leads", "follow-ups' count alone", "other agenda rows", "definitions",
-    "the day's dates", "rest of the stance", "third lead", "owed profiles", "first half of the stance", "second lead", "empty rules",
+    "the day's dates", "rest of the stance", "third lead", "owed profiles", "durable", "first half of the stance", "second lead",
+    "empty rules",
     "approaches", "first lead", "rules", "anchors", "ambiguity", "turn_slice",
 )
 
@@ -369,6 +370,7 @@ def _amounts(reply: dict[str, Any], half: int) -> dict[str, int]:
         "empty rules' text": bool(rules and not rules["items"] and "about" in rules),
         "rules' text": bool(rules and rules["items"] and len(rules["about"]) > 200),
         "skills list": "items" in skills, "own skills": bool(skills), "long policy": prominence.CAPTURE_RULES_KEY in policy,
+        "durable": prominence.CAPTURE_DURABLE_KEY in policy,
         "held profile": any(entry["state"] == "unchanged" for entry in shown.get("profiles", ())),
         "definitions": bool(shown.get("category_definitions")), "owed profiles": len(_entries_of(reply)),
         "later leads": max(leads - 3, 0), "third lead": leads > 2, "second lead": leads > 1, "first lead": leads > 0,
@@ -403,6 +405,8 @@ def test_the_parts_go_in_the_order_of_the_design(monkeypatch: pytest.MonkeyPatch
             assert set(now) == set(ORDER)
             changed = [name for name in ORDER if before and now[name] < before[name]]
             assert not before or all(now[name] <= before[name] for name in ORDER)
+            # Each longer form of the policy says where durable material is found.
+            assert now["durable"] or not now["long policy"]
             gone += sorted(changed, key=order.index)
             before = now
         absent = {"rules' text", "rules"} if not rules else {"empty rules' text", "empty rules"}
@@ -740,9 +744,10 @@ def test_the_dates_of_the_day_give_way_to_owed_lines_alone(blocks: dict[str, Any
 
 
 def _rank(reply: dict[str, Any], half: int) -> tuple[int, ...]:
-    """How much a reply holds of each part that the order lets go after the day's dates, the last to go first."""
+    """How much a reply holds of each part that the order lets go after the day's dates, the last to go first. The key
+    `durable` does not count: the dates do not go for it."""
     amounts = _amounts(reply, half)
-    return tuple(int(amounts[name]) for name in reversed(ORDER[ORDER.index("the day's dates") + 1:]))
+    return tuple(int(amounts[name]) for name in reversed(ORDER[ORDER.index("the day's dates") + 1:]) if name != "durable")
 
 
 @pytest.mark.parametrize("rules", (2, 0))
@@ -812,6 +817,86 @@ def test_a_whole_profile_outlives_the_third_lead_and_the_rest_of_the_stance_besi
         # The sentences on what is missing may take a few characters more.
         assert recall_fit.text_chars(instead) + 60 > size, (size, lines, leads)
     assert ("short", kept, 2) in traded, traded
+
+
+def _durable_of(reply: dict[str, Any]) -> bool:
+    return prominence.CAPTURE_DURABLE_KEY in reply["capture_policy"]
+
+
+def _with_durable(reply: dict[str, Any], packet: dict[str, Any]) -> dict[str, Any]:
+    key = prominence.CAPTURE_DURABLE_KEY
+    return {**reply, "capture_policy": {**reply["capture_policy"], key: packet["capture_policy"][key]}}
+
+
+@pytest.mark.parametrize("wishes", (WISHES, ()), ids=("all wishes there", "nothing is owed"))
+def test_the_dates_of_the_day_stay_and_the_key_durable_goes(wishes: tuple[str, ...]) -> None:
+    """The key is a hint for the agent, and the hours of the day can be what the person asked for."""
+    packet = _busy_day(capture_policy=prominence.capture_policy("silent", "advisory"), **({"stance": _stance(*wishes)} if wishes else {}))
+    traded = set()
+    for size, reply in _cuts(packet, range(1500, 6000, 10), stance_half=2000):
+        dates, lines = _dates_of(reply), len(_stance_of(reply))
+        if _durable_of(reply) or lines < len(wishes) or dates == "gone":
+            continue
+        assert dates == "whole", size
+        # Without the dates the key would fit: they did not go for it.
+        instead = {**_with_durable(reply, packet), "agenda": _without_dates(reply["agenda"])}
+        traded.add(recall_fit.text_chars(instead) + 120 <= size)
+    assert True in traded, traded
+
+
+@pytest.mark.parametrize("words, key_in_the_way", ((16, False), (1, True)), ids=("too long without the key", "the key took its room"))
+def test_the_dates_of_the_day_go_for_an_owed_line_beside_the_key_durable(words: int, key_in_the_way: bool) -> None:
+    """A line after the first half goes before the key does, and the dates go for the line in each case."""
+    policy = prominence.capture_policy("silent", "advisory")
+    bare = {name: text for name, text in policy.items() if name != prominence.CAPTURE_DURABLE_KEY}
+    blocks = {"stance": _stance(*(f"Wish number {n} for every single chat" + " and every letter" * words + "." for n in range(4)))}
+    half = 2 * (len(stance.item_line(blocks["stance"]["items"][0])) + 1)
+    packet, plain, seen = _busy_day(capture_policy=policy, **blocks), _busy_day(capture_policy=bare, **blocks), 0
+    without = dict(_cuts(plain, range(1500, 6000, 10), stance_half=half))
+    for size, reply in _cuts(packet, range(1500, 6000, 10), stance_half=half):
+        if _dates_of(reply) != "short" or not _durable_of(reply) or len(_stance_of(reply)) != 4:
+            continue
+        if (_dates_of(without[size]) == "whole" and len(_stance_of(without[size])) == 4) is not key_in_the_way:
+            continue
+        # The same reply with the dates and the key has no room for the line that the dates went for.
+        assert recall_fit.text_chars(_with_dates(reply, packet)) > size, size
+        seen += 1
+    assert seen
+
+
+def test_a_missing_key_durable_is_no_missing_line() -> None:
+    """`limits` counts the lines of the person. The key is none, and `omitted` names the policy whenever the key is gone."""
+    packet = _busy_day(stance=_stance(*WISHES), capture_policy=prominence.capture_policy("silent", "advisory"))
+    seen = set()
+    for size, reply in _cuts(packet, range(1500, 6000, 10), stance_half=2000):
+        all_there = len(_stance_of(reply)) == len(WISHES)
+        said = [limit for limit in _limits(reply) if recall_fit._EVERY_CHAT in limit]
+        assert not (all_there and said) and not any("durable" in limit for limit in _limits(reply)), size
+        if not _durable_of(reply):
+            assert "capture_policy" in _omitted(reply), size
+            seen.add(all_there)
+    assert True in seen, seen
+
+
+@pytest.mark.parametrize("found", ("records", "positions"))
+def test_the_key_durable_gives_its_room_to_the_only_find(found: str) -> None:
+    """In the shortest status all that the turn reached comes back before the key, also where no step has taken the key."""
+    blocks = {
+        "records": {"state": "ready", "omitted": 0, "entries": [
+            {"state": "ready", "summary": "Bills: 7 rows match. " + "Row: paid at the counter, 24 crowns. " * 20}]},
+        "positions": {"state": "ready", "items": [
+            {"title": "The kiln", "text": "Fire the glaze below 1200 degrees. " * 12, "ref": "evermatter://memory/kiln#u1"}]}}
+    policy = prominence.capture_policy("silent", "advisory")
+    bare = {name: text for name, text in policy.items() if name != prominence.CAPTURE_DURABLE_KEY}
+    with_key, without = (_packet(task_context=None, capture_policy=block, **{found: blocks[found]}) for block in (policy, bare))
+    seen = set()
+    for size in range(500, _size(without), 5):
+        plain, fitted = _fit(without, size), _fit(with_key, size)
+        assert (plain is None) == (fitted is None), size
+        if fitted is not None:
+            assert (found in fitted.reply) == (found in plain.reply), size
+            seen.add(_durable_of(fitted.reply))
+    assert seen == {True, False}
 
 
 def test_a_day_without_dates_has_no_short_form() -> None:

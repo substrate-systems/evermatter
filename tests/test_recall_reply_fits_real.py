@@ -220,11 +220,12 @@ def test_every_reply_says_what_may_be_saved_unasked(recall) -> None:
     policy, quieted = whole["capture_policy"], whole["capture_scopes"]
     placed = set()
     assert policy["disposition"] == "silent" and policy["rules"] and "health" in quieted["say"]
-    for size in (1820, 2500, 3000, 6000, 8000):
+    for size in (1650, 2500, 3000, 6000, 8000):
         reply = recall(KILN, size)
         held = reply["capture_policy"]
         assert held["disposition"] == policy["disposition"], size
-        assert held["durable"] == policy["durable"], size
+        # Only the shortest form, which names no setting for relations in a field of its own, can lack the sentence.
+        assert held.get("durable") == policy["durable"] or ("durable" not in held and "link_acceptance" not in held), size
         lead, _, rest = held["say"].partition(" Rest: ")
         assert lead and policy["say"].startswith(lead), size
         # What was left out has a place, in words, where that place holds it: the same recall in full.
