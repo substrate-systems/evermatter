@@ -51,7 +51,7 @@
 
 ### Requirement: Exact-title lookup reports admitted coverage
 
-The lookup SHALL prove collection-wide row admission before seeking titles, independently of current rows or holds. Coverage SHALL distinguish complete, partial and unavailable reads of the visible native Records collections. Not fully checked is one stored as files, for the owner one outside the current index of names, for others one without a readable declaration. A reply that a retry cannot change SHALL name the change that would. Ownership intake SHALL be bounded before manifest bodies are read.
+The lookup SHALL prove collection-wide row admission before seeking titles, independently of current rows or holds. Coverage SHALL distinguish complete, partial and unavailable reads of the visible native Records collections. Not fully checked are those stored as files, for the owner those outside the current name index, and for others those without a readable declaration. A reply that no retry can change SHALL name the change that would. Ownership intake SHALL be bounded before manifests are read.
 
 #### Scenario: A visible collection has mixed row access
 
