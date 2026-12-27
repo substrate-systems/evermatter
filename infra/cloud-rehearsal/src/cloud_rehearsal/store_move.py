@@ -1036,6 +1036,11 @@ class StoreMove:
             record.evidence["the_backup_holds_the_half_publication"] = bool(left.stdout.strip())
             if not left.stdout.strip():
                 raise StepFailure("the backup does not hold the publication that the copy was taken in")
+            # The store's marker names a generation that only the cell's own coordinator database knows.
+            state = await asyncio.to_thread(run, ["sudo", "find", restored, "-name", "writer-leases.sqlite", "-size", "+0"])
+            record.evidence["the_backup_holds_the_coordinator_database"] = bool(state.stdout.strip())
+            if not state.stdout.strip():
+                raise StepFailure("the backup lacks the cell's coordinator database")
             await asyncio.to_thread(ctx.kubectl, "scale", "statefulset/cell", "--namespace", scratch, "--replicas=1")
             # The pages and plan items of the last stage were saved after this backup.
             pages = {title: marker for title, marker in self.pages["C"].items() if "after a backup from a save" not in title}

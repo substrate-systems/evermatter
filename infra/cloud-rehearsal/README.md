@@ -303,6 +303,8 @@ Three cells hold pages, a record collection and a plan on the published image th
 - Cell A, the canary, moves inside its own update.
 - Cell C is named while it waits for the update and moves inside it, in one stop. It then restarts, takes a nightly backup, goes back to files, and moves again on the image it runs.
 
+Step 25 then proves the backup of a cell that is saving. The runner copies cell C's volume at the moment when the collection store's copy in the vault is between two versions, and puts that copy in place before the next backup reads it. Cell C goes on from the copy. The backup is also restored into a scratch namespace, together with the cell's coordinator database, and the restored cell starts twice. Both cells must serve every page, row and plan item that cell C had acknowledged by then.
+
 Each cell also holds two pages whose front matter does not parse, and every move and the way back must keep their bytes. Before the first move of A and C and the last attempt of B, the harness writes two more states into the stopped cell's volume: a page that the word index has no row for, and an index row without its body offset, as an earlier release wrote it. `<cell>_before_the_attempt` in the step's evidence shows them.
 
 The mode names one cell at a time, as an operator does. After every step it reads each page, record and plan item the cell ever acknowledged, then saves one more of each. `holds` in the report lists every hold of every cell; an attempt that no proof asked for fails the run.
