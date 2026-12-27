@@ -2,7 +2,7 @@
 
 ### Requirement: The owner can remove any saved Source
 
-A personal server in store mode SHALL offer `sources.remove` for any Source, whatever saved it and whether or not another page cites it. A vault in file mode and a Cloud cell SHALL refuse it with a plain reason and change nothing. One rule SHALL decide whether an install offers removal, and each feature that depends on removal SHALL ask it. An ordinary delete SHALL keep moving a page to Trash.
+A personal server in store mode that has its own web address and an owner sign-in SHALL offer `sources.remove` for any Source, whatever saved it and whether or not another page cites it. A vault in file mode and a Cloud cell SHALL refuse it with a plain reason and change nothing. One rule SHALL decide whether an install offers removal, and each feature that depends on removal SHALL ask it. An ordinary delete SHALL keep moving a page to Trash.
 
 #### Scenario: A cited Source
 - **WHEN** the owner removes a Source that another page cites
@@ -35,7 +35,7 @@ The operation SHALL change nothing by itself. It SHALL return a plan and a singl
 
 ### Requirement: The person confirms exactly what they see
 
-The confirmation page SHALL show the Source's title and the set that will go, read from the store. A long list SHALL show its first entries and its full count. The removal SHALL take exactly that set. When the set has changed since it was shown, the service SHALL remove nothing and SHALL show the new set.
+The confirmation page SHALL show the Source's title and the set that will go, read from the store. A long list SHALL show its first entries and its full count. The removal SHALL take exactly that set. When the set, or what the store and the imports keep of it, has changed since it was shown, the service SHALL remove nothing and SHALL show the new list.
 
 #### Scenario: The set changes after the page was shown
 - **WHEN** the Source gets a comments page after the person opened the confirmation page and before they confirm
@@ -43,15 +43,53 @@ The confirmation page SHALL show the Source's title and the set that will go, re
 
 ### Requirement: The plan says what will go and what will stay
 
-The plan SHALL list the pages and files that go, the files that stay because another page uses them, the pages that hold copied text, the pages that cite the Source, and each backup that holds it with its end date. A list with many entries SHALL be bounded and SHALL state its full count.
+The plan and the confirmation page SHALL list the pages and files that go, the pages that hold copied text, the pages that cite the Source, and each entry of the list of what stays. A list with many entries SHALL be bounded and SHALL state its full count.
 
 #### Scenario: A shared original
 - **WHEN** two Sources keep the same original file and the owner asks to remove one
 - **THEN** the plan says that the file stays and names the other Source
 
+### Requirement: One list says what stays
+
+The commit that removes a Source SHALL write one list of what stays on the marker, and the plan, the confirmation page and every reply SHALL read it. The list SHALL name:
+
+- each original that another Source also files;
+- each folder of an open import that holds a file of the set;
+- each Records collection with rows that cite the Source;
+- each kept copy on this machine or in a media store without a delete;
+- the vault's backups, when one is configured or was made earlier.
+
+#### Scenario: A shared original after the removal
+- **WHEN** the owner removes one of two Sources that keep the same original file
+- **THEN** the reply says that another Source keeps the file and names it, at the commit and after the work has ended
+
+#### Scenario: A file that waits for an import
+- **WHEN** the folder of an import that is not filed to the end holds a copy of the removed file
+- **THEN** the copy stays, and the plan and the reply name the folder until the copy is gone
+
+#### Scenario: A finished import
+- **WHEN** every file of an import was filed, and its folder still holds the file that the Source was made from
+- **THEN** the plan lists that copy among the files that go, and the removal deletes it and no other file of the folder
+
+#### Scenario: Records rows
+- **WHEN** two Records rows cite the Source
+- **THEN** the rows stay as written, and the plan and the reply name their collection and say that two rows cite the Source
+
+### Requirement: An entry leaves the list only after a check
+
+An entry SHALL leave the list of what stays only when a check of the thing itself finds nothing there. No date and no changed setting SHALL take an entry off the list. A build in which a registry entry says that a place stays, and the list has no check for it, SHALL fail its tests.
+
+#### Scenario: The other Source goes too
+- **WHEN** the owner removes the second of two Sources that keep the same original file
+- **THEN** the file is deleted, and the entry leaves the list of the first removal
+
+#### Scenario: Backups past their end
+- **WHEN** the day has passed by which the keep rules would have dropped the last backup with the Source, or the backup's settings are gone
+- **THEN** the reply still names the backups and says that they were not checked
+
 ### Requirement: A closed folder hides nothing from the person who confirms
 
-A page or file in a folder that `_access.yaml` excludes SHALL go with its Source like any other. The replies of the operation SHALL be those of a vault without what the folder holds, and SHALL say that closed folders are left out whenever the access file closes one. The confirmation page SHALL list the whole set, closed folders included. A Source whose own page is in a closed folder SHALL be answered as one that does not exist.
+A page or file in a folder that `_access.yaml` excludes SHALL go with its Source like any other. The replies of the operation SHALL be those of a vault without what the folder holds, and SHALL say that closed folders are left out whenever the access file closes one. The confirmation page SHALL list the whole set and all of what stays, closed folders included. A Source whose own page is in a closed folder SHALL be answered as one that does not exist.
 
 #### Scenario: The comments are in a closed folder
 - **WHEN** the owner asks to remove a Source whose comments page is in a closed folder
@@ -62,9 +100,22 @@ A page or file in a folder that `_access.yaml` excludes SHALL go with its Source
 - **WHEN** the owner asks to remove a Source whose page is in a closed folder, or opens a link that was made before the folder was closed
 - **THEN** the answer is the one for a Source that does not exist, and nothing is removed
 
+### Requirement: No reply tells what a closed folder holds
+
+A reply SHALL give no path, no old name and no count from a closed folder. This holds for the plan, for each answer while the work runs and after it, and for a refusal. While a folder is closed, no reply SHALL say "The Source is removed." for the whole vault.
+
+#### Scenario: The old name of a page in a closed folder
+- **WHEN** a removal took a page, its folder is closed, and the owner asks for the page by its old path or reference
+- **THEN** the answer is the one for a page that never existed
+
+#### Scenario: What stays lies in a closed folder
+- **WHEN** another Source keeps the original, or a Records collection cites the Source, and that Source or collection lies in a closed folder
+- **THEN** the plan and the reply say nothing of it, and the first sentence speaks only for the folders that are open
+- **AND** the confirmation page names it, and the reply names it when the folder is open again
+
 ### Requirement: A Source goes with everything that belongs to it
 
-Removal SHALL take every page of the Source's correction chain, its copies in Trash, the further parts of its text, the pages and originals of its frames and members, its original, its previews, its search rows and the retained earlier texts of its pages. It SHALL clear the Source's text from a recording that copied it, and keep that recording.
+Removal SHALL take every page of the Source's correction chain, its copies in Trash, the further parts of its text, the pages and originals of its frames and members, its original, its copies in the folders of finished imports, its previews, its search rows and the retained earlier texts of its pages. It SHALL clear the Source's text from a recording that copied it, and keep that recording.
 
 #### Scenario: A corrected Source
 - **WHEN** the owner removes a Source that replaced an earlier version
@@ -78,17 +129,17 @@ Removal SHALL take every page of the Source's correction chain, its copies in Tr
 - **WHEN** the owner removes a transcript whose text a recording's page holds
 - **THEN** the recording stays without that text
 
-### Requirement: The pages kept with a Source go with it
+### Requirement: The comments pages of a Source go with it
 
-Removal SHALL take each page that names the Source as the one it is kept with, such as a recording. It SHALL take each comments page that only this Source names, and one that a job filed and did not link yet. The commit that removes the Source SHALL read these links, Trash included. The removal of such a page alone SHALL leave the Source, its other pages and each open job of its address.
+Removal SHALL take each comments page that only this Source names, and one that a job filed and did not link yet. The commit that removes the Source SHALL read these links, Trash included. The removal of such a page alone SHALL leave the Source, its other pages and each open job of its address.
 
 #### Scenario: Several comments pages
 - **WHEN** the owner removes a Source that names two comments pages, and a job has filed a third one without its link
 - **THEN** all three are removed
 
-#### Scenario: Only the recording
-- **WHEN** the owner removes the recording of a saved video while its comments load
-- **THEN** the video's Source stays, and its comments still arrive
+#### Scenario: Only the comments
+- **WHEN** the owner removes one comments page of a saved video while a job reads newer comments
+- **THEN** the video's Source stays, and the newer comments still arrive
 
 ### Requirement: A filed comments page stays findable
 
@@ -136,7 +187,7 @@ In each store that can delete, the service SHALL delete a replica version of a r
 
 ### Requirement: One commit removes, and the rest finishes by itself
 
-One store commit SHALL remove the Source's pages. The same commit SHALL write a marker with the reference, the date, the work left and digests, and no content. When the work has ended, the marker SHALL hold no readable path or title. A stop before that commit SHALL leave everything as it was. After it, the service SHALL finish the remaining work without another call, also after a restart.
+One store commit SHALL remove the Source's pages. The same commit SHALL write a marker with the reference, the date, the work left and digests, and no content. When the work has ended, the marker SHALL hold no readable path or title of the Source. A stop before that commit SHALL leave everything as it was. After it, the service SHALL finish the remaining work without another call, also after a restart.
 
 #### Scenario: A stop during the work
 - **WHEN** the service stops after the commit and before the original is deleted
@@ -154,6 +205,14 @@ One store commit SHALL remove the Source's pages. The same commit SHALL write a 
 - **WHEN** the service stops after the person confirmed and before the commit
 - **THEN** the Source is unchanged, and the person can use the link again until it expires
 
+### Requirement: A question about a removal reads its marker first
+
+The service SHALL answer how far a removal is from its marker and from the places on the marker's lists. It SHALL NOT read every page of the vault for that answer.
+
+#### Scenario: How far is it
+- **WHEN** the owner asks for the Source again while the work runs or after it
+- **THEN** the reply gives the state of the removal, and the service has not looked for the set again
+
 ### Requirement: A removed Source answers with its date
 
 Reading a removed reference SHALL tell the owner that the Source was removed and when. A link in a citing page SHALL lead to the same answer. Any other caller SHALL get the ordinary not-found answer.
@@ -164,7 +223,7 @@ Reading a removed reference SHALL tell the owner that the Source was removed and
 
 ### Requirement: Old copies do not bring a Source back
 
-The store SHALL refuse a page or an original of a removed Source that comes from outside the service, from a save accepted before the removal, or from a job started before it. It SHALL refuse the same content as a held outside edit, in a migration into store mode and when an original is fetched from a replica. This holds in place of the store's rule that it adopts a file that returns. The service SHALL record that a file returned and SHALL let the owner delete it or keep it as new.
+The store SHALL refuse a page or an original of a removed Source that comes from outside the service, from a save accepted before the removal, or from a job started before it. It SHALL refuse the same content as a held outside edit, in a migration into store mode and when an original is fetched from a replica. The service SHALL record that a file returned and SHALL let the owner delete it or keep it as new.
 
 #### Scenario: A restored file
 - **WHEN** a sync tool puts the removed Source's file back in the vault
@@ -182,6 +241,14 @@ The store SHALL refuse a page or an original of a removed Source that comes from
 - **WHEN** a comments job of the Source ends after the removal
 - **THEN** no discussion page is filed
 
+### Requirement: A file that returns is known by its bytes or its reference
+
+An outside file SHALL count as one of the removed Source when it has the bytes of a removed page or file. It SHALL also count when it carries the reference of a removed page, at any path and whatever its other bytes. An edit of a page that the store already holds SHALL NOT count. A returned file that the owner keeps SHALL get a new reference.
+
+#### Scenario: A copy with a new name and other bytes
+- **WHEN** a sync tool puts an edited copy of the removed page into another folder under another name
+- **THEN** the service adds it neither to the store nor to a search index, and the owner is told that it returned
+
 #### Scenario: The same path in other letters
 - **WHEN** the removed Source's file returns at its path in another letter case
 - **THEN** the service does not add it to the store
@@ -190,9 +257,17 @@ The store SHALL refuse a page or an original of a removed Source that comes from
 - **WHEN** a person puts a different file at the removed Source's path
 - **THEN** the service adds it as an ordinary page
 
+### Requirement: A removal is an exception to two rules of the vault store
+
+The rules by which a store-mode vault adopts an outside file, holds an outside edit and takes a file into a migration SHALL NOT apply to a file of a removed Source. A limit on the time for which one write may hold the store SHALL NOT count a removal, because a removal writes each full-text index again as a whole.
+
+#### Scenario: A file that the store would adopt
+- **WHEN** a file of a removed Source lies at a path that the store does not hold
+- **THEN** the service neither adopts the file nor holds it as an edit, and it changes no byte of the file
+
 ### Requirement: The owner can save the same thing again
 
-A save that the service accepts after the removal SHALL succeed, also for the same address or the same bytes, and SHALL make a new Source with a new reference.
+A save that the service accepts after the removal SHALL succeed, also for the same address or the same bytes, and SHALL make a new Source with a new reference. An outside copy of the new Source SHALL count as a file of the new Source.
 
 #### Scenario: A change of mind
 - **WHEN** the owner removes a Source and saves the same link the next day
@@ -200,7 +275,7 @@ A save that the service accepts after the removal SHALL succeed, also for the sa
 
 ### Requirement: Every place has a known way to be cleared
 
-Each table of the store, each table of a sidecar index and each file in the service's state directory SHALL have a registry entry that says how removal clears it and how its absence is checked. An entry MAY say instead that the place holds nothing that comes from a Source, or that it is a kept copy. A build that adds a place without an entry SHALL fail its tests.
+Each table of the store, each table of a sidecar index and each file in the service's state directory SHALL have a registry entry that says how removal clears it and how its absence is checked. An entry MAY say instead that the place holds nothing that comes from a Source, that it is a kept copy, or that it stays by design. Each of the last two SHALL come on the list of what stays. A build that adds a place without an entry SHALL fail its tests.
 
 #### Scenario: A new index
 - **WHEN** a developer adds a table that holds page text and does not classify it
@@ -208,7 +283,7 @@ Each table of the store, each table of a sidecar index and each file in the serv
 
 ### Requirement: The reply claims only what was checked
 
-The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, no row and no search result. `remaining` SHALL give the end date, or say that there is none or that it is unknown. An index that waits for an update SHALL read `remaining`. The first sentence SHALL name every place that still holds a copy or could not be checked. It SHALL say that the Source is removed without naming a place only when none is left.
+The reply SHALL give each place one state from `removed`, `remaining` and `unknown`. `removed` SHALL mean that a check found no file, no row and no search result. `remaining` SHALL say that there is no end date or that the end is not known yet. An index that waits for an update SHALL read `remaining`. Backups SHALL read `unknown`, because the service does not ask the backup repository.
 
 #### Scenario: A broken index
 - **WHEN** one index cannot be read during a removal
@@ -219,16 +294,29 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 - **THEN** the first sentence says that a copy remains in that store and has no end date
 
 #### Scenario: A backup
-- **WHEN** a backup made before the removal still exists
-- **THEN** the reply names it with its end date and says that restoring it brings the Source back
+- **WHEN** the work of a removal has ended and a backup is configured
+- **THEN** the reply says that backups can still hold a copy, that this was not checked, and by which day the keep rules drop it if backups run
+- **AND** it says that restoring such a backup brings the Source back
 
 #### Scenario: A backup made during the work
 - **WHEN** a backup is made after the commit and before the indexes are written again
-- **THEN** the reply names it as a copy that still holds the text, with its end date unknown until the cleaning ends
+- **THEN** the reply names the backups and gives no day until the cleaning has ended
 
 #### Scenario: A kept copy inside the backups
 - **WHEN** a kept copy of the store lies where new backups read it
-- **THEN** the reply gives no end date for the backups and says which copy the owner must delete first
+- **THEN** the reply gives no day for the backups and says which copy the owner must delete first
+
+### Requirement: The first sentence names what is left
+
+The first sentence of a reply SHALL name every place that still holds something of the Source or could not be checked. It SHALL be "The Source is removed." only when the list of what stays is empty, every step is done and no folder is closed.
+
+#### Scenario: Nothing is left
+- **WHEN** every step is done, nothing is on the list of what stays and no folder is closed
+- **THEN** the reply begins with "The Source is removed."
+
+#### Scenario: Everything done, and a backup configured
+- **WHEN** every step is done and the vault has a backup configured
+- **THEN** the reply begins by saying that the Source is removed from Evermatter and that backups can still hold a copy
 
 ### Requirement: An index is written again after the last old write
 
@@ -286,5 +374,5 @@ Every connection that writes the store, a sidecar or a state database SHALL over
 
 #### Scenario: A scan of the files
 - **WHEN** a removal has finished
-- **THEN** a byte search of the vault, the state directory and the original pool finds no text that only the Source held, outside the kept copies that the reply lists and the database files
+- **THEN** a byte search of the vault, the state directory and the original pool finds no text that only the Source held, outside what the reply lists and the database files
 - **AND** no row of those databases holds that text, and no search finds it
