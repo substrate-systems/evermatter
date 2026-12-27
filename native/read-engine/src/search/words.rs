@@ -167,7 +167,7 @@ fn word_unit(word: &str, query: bool) -> Unit {
     Unit { stems, run: false }
 }
 
-fn run_unit(run: &[char]) -> Unit {
+pub(crate) fn run_unit(run: &[char]) -> Unit {
     let mut characters: Vec<String> = Vec::new();
     for c in run {
         match characters.last_mut() {
