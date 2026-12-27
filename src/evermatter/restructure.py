@@ -47,6 +47,9 @@ STEP_PARAMETERS: Mapping[str, tuple[str, ...]] = {
 # for a target of several key fields), `enum` lists the values that an enum field allows, and `items` declares what a
 # list of plain values holds, such as a row's sensitivity labels.
 _DECLARED_WITH_TYPE = ("unit", "references", "enum", "items")
+# What a step kind takes beside its parameters, each optional. `was` is the key that a `rekey` starts from: where
+# another call changed the key meanwhile, the step is refused and replaces nothing.
+_OPTIONAL: Mapping[str, tuple[str, ...]] = {"add_field": _DECLARED_WITH_TYPE, "rekey": ("was",)}
 # Only an inverse uses these kinds. Undoing an addition drops the field, or retires it where anything still holds it.
 # `unmerge` undoes a merge and `rejoin` a split; `resplit` undoes a rejoin. `folded` lists each source row that folded
 # into an existing target row as [source key, target key, fields it filled], and `added` the fields the target gained.
@@ -91,7 +94,8 @@ _OCCURRENCE_CUE = (
 _RESHAPE_ACT: Mapping[str, str] = {
     "silent": (
         "Saving needs no question here: when the user says that two lists overlap or that a list no longer fits, "
-        "reshape it now with automatic true, then keep the new fact. Ask one question only when values disagree."
+        "reshape it now with automatic true, then keep the new fact. Ask one question only when values disagree, or when more than one shape fits and the "
+        "choice changes what the user gets, such as lists that they keep apart on purpose."
     ),
     "advisory": "Propose the change first. Keep the new fact now if the user agrees to save it, with new_fields for a detail that its list lacks.",
     "off": "Do this only when the user asks for it.",
@@ -253,7 +257,7 @@ def parse_steps(raw: Any, *, allow_inverse: bool = False) -> tuple[dict[str, Any
                 allowed=sorted(STEP_PARAMETERS),
             )
         parameters = allowed[kind]
-        optional = _DECLARED_WITH_TYPE if kind == "add_field" else ()
+        optional = _OPTIONAL.get(kind, ())
         # A recorded inverse puts back a field's whole declaration, whatever it held; the manifest's parser checks it.
         surplus = [] if kind == "add_field" and allow_inverse else sorted(set(step) - {"step", *parameters, *optional})
         missing = [name for name in parameters if name not in step and name != "mapping"]
@@ -667,12 +671,20 @@ def _key_fields(edit: ManifestEdit, index: int, step: Mapping[str, Any]) -> list
     return names
 
 
+#: The `cause` of a refused `rekey` that its caller can act on: another call moved the key, or a row cannot take it.
+KEY_CHANGED = "key_changed"
+NO_VALUE = "no_value"
+
+
 def _rekey(world: _World, index, step, titles):
     cid = world.home
     edit, rows = world.edits[cid], world.rows[cid]
     old, new = _key(edit), _key_fields(edit, index, step)
     if not old:
         raise _refused(index, step, "the collection has no natural key, so each row keeps the identity it was given")
+    if step.get("was", old) != old:
+        raise _refused(index, step, "another call changed the collection's key meanwhile; send the same call again",
+                       cause=KEY_CHANGED)
     if new == old:
         raise _refused(index, step, f"the collection is already keyed by {', '.join(new)}")
     for name in dict.fromkeys([*old, *new]):
@@ -685,7 +697,7 @@ def _rekey(world: _World, index, step, titles):
     if missing := keyed.pop(None, []):
         raise _refused(
             index, step, f"{len(missing)} row(s) hold no value under the new key: {', '.join(missing[:_ROWS_NAMED])}",
-            rows=missing[:_ROWS_NAMED], rows_total=len(missing),
+            rows=missing[:_ROWS_NAMED], rows_total=len(missing), cause=NO_VALUE,
         )
     if shared := [key for keys in keyed.values() if len(keys) > 1 for key in keys]:
         raise _refused(

@@ -358,7 +358,8 @@ and its value, so a correction never disappears. A write that names an undeclare
 An item can occur again: a second service of one part, a second visit to one place. Each occurrence is a row of its
 own, and changing the earlier row's date would lose it. Name the fields that tell the two apart in the same call:
 `add_record` with `options={"occurrence_by": [<fields of item, such as its date>]}`. The server keeps both rows,
-asks nothing under `silent`, and needs no reshape from you. A new value of the same fact, such as a corrected
+asks nothing under `silent`, and needs no reshape from you. When it may not change the list on its own, it saves
+nothing and says so: ask the user, and start no second list unless the refusal names that way. A new value of the same fact, such as a corrected
 price, is a change to the row: `edit_record`.
 
 ### Reshaping a collection

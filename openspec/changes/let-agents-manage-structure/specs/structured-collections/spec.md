@@ -74,6 +74,13 @@ The undo of a merge SHALL retract the copied rows from the target, take the valu
 - **WHEN** one list merges into a second, the second into a third, and an agent calls `undo` on the first merge
 - **THEN** the server refuses and says to undo the later merge first, and after that undo the first one commits and every list holds the rows it started with
 
+### Requirement: A rekey may name the key it starts from
+A `rekey` step SHALL accept `was`, the list of key fields that its caller read. Where the collection's key differs from `was`, the server SHALL refuse the step, say that another call changed the key, and change nothing.
+
+#### Scenario: Two writers widen one key
+- **WHEN** two calls read a key of part, the first makes it part and date, and the second then asks for part and place with `was` part
+- **THEN** the second is refused, and the key stays part and date
+
 ### Requirement: A split and a rekey keep every row
 `split_out` SHALL move the selected rows into a new collection with the same fields and key; its undo SHALL copy them back and retire the new collection with the source as its successor. `rekey` SHALL require every row to hold a non-null and distinct value under the new key. A moved row SHALL keep its values, body and sources. Its earlier versions SHALL stay stored under the key or collection that it left, and a page that names the row by its old key SHALL NOT be rewritten.
 

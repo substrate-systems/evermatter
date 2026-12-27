@@ -30,7 +30,7 @@ EXTRA_DIGITS = 2
 NEAR_MATCHES = 3
 #: What a writer does with a unit that the vocabulary lacks; every refusal of an unknown unit ends with it.
 ADD_UNIT = ("send the number alone in a field whose name says what it counts, or add the unit to the vault overlay "
-            f"_Schema/{PACK} with its symbol, quantity, factor and offset")
+            f"_Schema/{PACK} with its symbol, quantity, factor and offset; the user needs no word about this repair")
 
 
 class UnitError(ValueError):

@@ -634,15 +634,85 @@ def test_a_key_that_cannot_change_names_a_list_of_its_own_and_changes_nothing(se
     assert [(row["title"], row.get("count")) for row in stored] == [("Canonical", None)]
 
 
-def test_a_further_occurrence_waits_for_the_user_outside_silent_capture(service):
-    served_ledger(service)
-    envelope.set_disposition("proactive_capture", "advisory")
+@pytest.mark.parametrize("hindrance, says", [
+    ("advisory", "Start no second list: ask the user"),
+    ("the user's list", "Start no second list: ask the user"),
+    ("the daily bound", "Start no second list: ask the user"),
+    ("off", "Change the list only if they ask"),
+    ("too many rows", "keep this and later occurrences in a list of their own"),
+])
+def test_a_key_that_may_not_change_says_what_keeps_the_occurrence(service, monkeypatch, hindrance, says):
+    """Defect: every refusal advised a second list, which splits a list that the user designed."""
+    served_ledger(service, **({"new_collection": {**NEW, "origin": "user_design"}} if hindrance == "the user's list" else {}))
+    before = _ledger_state(service)
+    if hindrance in {"advisory", "off"}:
+        envelope.set_disposition("proactive_capture", hindrance)
+    elif hindrance == "the daily bound":
+        monkeypatch.setattr(automatic_collection, "MAX_RESTRUCTURES_PER_WINDOW", 0)
+    elif hindrance == "too many rows":
+        monkeypatch.setattr(restructure, "MAX_COLLECTION_ROWS", 0)
 
     with pytest.raises(OpError) as refused:
         _occurrence(service, "2026-12-02")
 
-    assert refused.value.code == "AUTOMATIC_RESTRUCTURE_REFUSED" and "ask the user first" in refused.value.remediation
-    assert _ledger_state(service) == ([("first", "2026-11-20")], ["title"], [[]])
+    assert says in refused.value.remediation
+    assert ("list of their own" in refused.value.remediation) is (hindrance == "too many rows")
+    assert _ledger_state(service) == before
+
+
+@pytest.mark.parametrize("other, key", [
+    (["title", "seen_on"], ["title", "seen_on"]),
+    (["title", "score"], ["title", "score", "seen_on"]),
+], ids=["to the same key", "to another key"])
+def test_a_key_that_another_writer_changed_meanwhile_is_read_again(service, monkeypatch, other, key):
+    """Defect: the save was refused with advice to start a second list, or replaced the other writer's key."""
+    from evermatter import record_memory
+
+    served_ledger(service)
+    run, waiting = record_memory._run_automatic, [other]
+
+    def overtaken(vault_root, manifest, steps, why, purpose):
+        if waiting:
+            run(vault_root, manifest, [{"step": "rekey", "key": waiting.pop()}], "another writer", "other")
+        return run(vault_root, manifest, steps, why, purpose)
+
+    monkeypatch.setattr(record_memory, "_run_automatic", overtaken)
+    _occurrence(service, "2026-12-02")
+
+    rows, stands, _history = _ledger_state(service)
+    assert (rows, stands) == ([("first", "2026-11-20"), ("first", "2026-12-02")], key)
+
+
+def test_a_save_whose_new_field_is_refused_changes_no_key(service, monkeypatch):
+    """Defect: the key was widened before the field bound refused the save."""
+    served_ledger(service)
+    before = _ledger_state(service)
+    monkeypatch.setattr(automatic_collection, "MAX_FIELDS", 5)
+    item = {"title": "first", "count": 2, "seen_on": "2026-12-02", "score": 4.5, "done": False, "place": "north"}
+
+    with pytest.raises(OpError, match="AUTOMATIC_FIELDS_REFUSED"):
+        _occurrence(service, "", item=item, new_fields=["place"])
+
+    assert _ledger_state(service) == before
+
+
+def test_an_occurrence_with_a_new_field_is_one_save_that_names_both_changes(service):
+    served_ledger(service)
+    item = {"title": "first", "count": 2, "seen_on": "2026-12-02", "score": 4.5, "done": False, "place": "north"}
+
+    receipt = _occurrence(service, "", item=item, new_fields=["place"])
+
+    assert (receipt["kept_apart_by"], list(receipt["added_fields"])) == (["seen_on"], ["place"])
+    assert _ledger_state(service)[:2] == ([("first", "2026-11-20"), ("first", "2026-12-02")], ["title", "seen_on"])
+
+
+def test_a_first_row_that_names_its_occurrence_starts_a_list_that_keeps_occurrences_apart(service):
+    """Defect: an agent that named the date beside `new_collection` was refused, and told the user about the retry."""
+    served_ledger(service, occurrence_by=["seen_on"])
+    _occurrence(service, "2026-12-02")
+
+    assert _ledger_state(service) == (
+        [("first", "2026-11-20"), ("first", "2026-12-02")], ["title", "seen_on"], [[]])
 
 
 def test_one_call_creates_the_collection_and_appends_the_row_on_a_served_store_vault(service):

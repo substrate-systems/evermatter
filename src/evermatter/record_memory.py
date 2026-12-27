@@ -241,8 +241,9 @@ def record_memory(
             proposal. A declared field is never retyped, renamed or removed this way.
         occurrence_by: append only, the item fields that tell this occurrence of an item from an earlier one, such as
             its date. When a stored row already has the key, the server lets the key also hold these fields, as an
-            automatic `rekey` under the automatic bounds, then writes the row, in one call; both rows stay. A key that
-            is free, or a stored row with the same values in these fields, changes no key.
+            automatic `rekey` under the automatic bounds, then writes the row, in one call; both rows stay, and the
+            reply names the fields in `kept_apart_by`. A key that is free, or a stored row with the same values in
+            these fields, changes no key. With `new_collection` the fields join the new collection's key.
         references: with new_fields only, `{<added field>: <collection title or ref>}`: the added field
             declares a reference to that existing collection. A target the caller cannot read is refused
             exactly as a missing one.
@@ -438,11 +439,17 @@ def record_memory(
             _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
         if action == "save_view":
             return _save_view(vault_root, values)
+        kept_apart: Callable[[], tuple[str, ...]] = tuple
         if occurrence_by is not None:
-            _keep_apart(vault_root, values, occurrence_by, new_fields, new_collection)
+            _require_occurrence_fields(values, occurrence_by)
+            if new_collection is not None:
+                new_collection = _keyed_apart(new_collection, occurrence_by)
+            else:
+                kept_apart = partial(_keep_apart, vault_root, values, occurrence_by, new_fields)
         if new_fields is not None:
             with named_row:
-                return _with_new_fields(vault_root, action, values, new_fields, new_collection, references)
+                return _with_new_fields(vault_root, action, values, new_fields, new_collection, references, kept_apart)
+        key_gained = kept_apart()
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection, *unfinished)
         values, conversions = _as_row_call(
@@ -457,7 +464,7 @@ def record_memory(
             selected, result = store_preview.dispatch(vault_root, "records", action, values)
         if isinstance(result, dict) and result.get("named_item_hash") is not None:
             result = {**result, "applied_to_current": _applied_to_current(result)}
-        result = _naming_conversions(result, conversions)
+        result = _naming_key(_naming_conversions(result, conversions), key_gained)
         if selected:
             return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
         if action == "query" and view is not None and limit is not None:
@@ -831,18 +838,31 @@ _KEY_TAKEN_REMEDY = (
 )
 #: The remedy when `occurrence_by` came with the row and a stored row still has its key.
 _STILL_TAKEN_REMEDY = (
-    "A stored row has the same key and the same values in occurrence_by, or the list is kept in files, whose key stays. "
-    "If this row corrects the stored one, change that row instead. If it is a further occurrence, name in occurrence_by "
-    "the field that differs between the two; for a list kept in files, keep this and later occurrences in a list of "
-    "their own: add_record with new_collection, a title of its own and a natural_key that holds the date too."
+    "A stored row, which may be one that you cannot read, has the same key and the same values in occurrence_by, or "
+    "the list is kept in files, whose key stays. If this row corrects the stored one, change that row instead. If it "
+    "is a further occurrence, name in occurrence_by the field that differs between the two; for a list kept in files, "
+    "keep this and later occurrences in a list of their own: add_record with new_collection, a title of its own and a "
+    "natural_key that holds the date too."
 )
-#: The remedy when the list cannot take the key that would keep both rows.
+#: The remedy when the list itself cannot take the key that would keep both rows: too large, or a row without a value.
 _OWN_LIST_REMEDY = (
     "The row is not saved and the list is unchanged. Under silent capture keep this and later occurrences in a list "
     "of their own: add_record with new_collection, a title of its own and a natural_key that holds the date too. "
-    "Under advisory ask the user first, in plain words, whether to keep each occurrence separately; once they agree, "
-    "run records.restructure with origin user_choice and steps [{step: rekey, key: [every key field]}], then add the row."
+    "Under advisory ask the user first, in plain words, whether to keep them so. Under off do it only if they ask."
 )
+#: The remedy when a bound leaves the change to the user. A second list would split the one they know.
+_ASK_REMEDY = (
+    "The row is not saved and the list is unchanged. Start no second list: ask the user, in plain words, whether to "
+    "keep each occurrence separately. Once they agree, run records.restructure with origin user_choice and steps "
+    "[{step: rekey, key: [every key field, and those in occurrence_by]}], then add the row."
+)
+#: The same under `off`, where the agent proposes nothing.
+_OFF_REMEDY = (
+    "The row is not saved and the list is unchanged. Tell the user in plain words that this list keeps one entry for "
+    "each item, so this one is not saved. Change the list only if they ask for it."
+)
+#: How often one save looks again after another writer changed the key, before it answers with that refusal.
+_KEY_READS = 3
 
 def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any],
                      unfinished: str | None = None) -> dict[str, Any]:
@@ -1313,6 +1333,7 @@ def _held_reader(
 
 def _with_new_fields(
     vault_root: Path, action: str, values: dict[str, Any], names: Any, new_collection: Any, references: Any = None,
+    kept_apart: Callable[[], tuple[str, ...]] = tuple,
 ) -> dict[str, Any]:
     """`add_record` or `edit_record` with `new_fields`: add the fields the call names, typed from its values, then run the write.
 
@@ -1322,7 +1343,8 @@ def _with_new_fields(
     commit before the row, so the row is checked first under the manifest they make (`_refuse_row_save`): a row that
     its save refuses declares no field. A refusal that only the row's commit sees leaves them declared, and the save
     ends as that refusal, not as saved: the fields are a preparatory step (`writer_lease.mutation_step`), and the retry
-    adds nothing twice.
+    adds nothing twice. `kept_apart` is the key change of `occurrence_by`. It runs once the fields are known to be
+    allowed and before they are added, so a refusal of either leaves the other undone.
     """
     current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
     carried = _validate_new_fields(
@@ -1347,32 +1369,24 @@ def _with_new_fields(
                 refusal.code, refusal.reason,
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
             ) from refusal
+        key_gained = kept_apart()
         revised = _add_fields(vault_root, manifest, added, values["why"])
         # The addition moved the container hash. A caller's guard that named the hash it started from now names the
         # revised one, and a guard from an older state stays and refuses the write as stale.
         if values["expected_container_hash"] == revised["before_container_hash"]:
             values = {**values, "expected_container_hash": revised["after_container_hash"]}
-    reply = record_memory(vault_root, action, **values)
+    else:
+        key_gained = kept_apart()
+    reply = _naming_key(record_memory(vault_root, action, **values), key_gained)
     return {**reply, "automatic": True, "added_fields": added} if added else reply
 
 
-def _keep_apart(
-    vault_root: Path, values: Mapping[str, Any], names: Any, new_fields: Any, new_collection: Any,
-) -> None:
-    """Before an append with `occurrence_by`: when a stored row has the row's key, let the key also hold `names`.
+def _naming_key(reply: dict[str, Any], gained: Sequence[str]) -> dict[str, Any]:
+    """`reply` with the fields that `occurrence_by` added to the list's key, for whoever reviews the change."""
+    return {**reply, "automatic": True, "kept_apart_by": list(gained)} if gained else reply
 
-    The change is an automatic `rekey` under the bounds in `automatic_collection`, with its shape-history entry. It is
-    a preparatory step of the save, as an addition of `new_fields` is, so the save's own answer is the row's. The key
-    changes only when it is taken and the stored row holds other values in `names`: else the append itself saves the
-    row, answers it as a replay or refuses it, and a row that its save refuses changes no key. A file collection takes no new key, so its append answers alone.
-    """
-    from .collection_store import preview
 
-    if new_collection is not None:
-        _invalid_arguments("occurrence_by keeps rows of an existing collection apart, and new_collection starts one")
-    for name in ("held", "item_key", "expected_container_hash"):
-        if values[name] is not None:
-            _invalid_arguments(f"occurrence_by finds the stored row by the item's own key, so it takes no {name}")
+def _require_occurrence_fields(values: Mapping[str, Any], names: Any) -> None:
     item = values["item"]
     if not (
         isinstance(names, list) and names and all(isinstance(name, str) and name for name in names)
@@ -1380,29 +1394,70 @@ def _keep_apart(
         and all(item.get(name) not in (None, "") for name in names)
     ):
         _invalid_arguments('occurrence_by is a list of distinct fields that the item holds a value for, such as ["visited_on"]')
+
+
+def _keyed_apart(new_collection: Any, names: list[str]) -> Any:
+    """`new_collection` with `names` in its key, so the first row's list already keeps later occurrences apart."""
+    key = new_collection.get("natural_key") if isinstance(new_collection, Mapping) else None
+    if not isinstance(key, list):
+        return new_collection
+    return {**new_collection, "natural_key": [*key, *(name for name in names if name not in key)]}
+
+
+def _keep_apart(vault_root: Path, values: Mapping[str, Any], names: list[str], new_fields: Any) -> tuple[str, ...]:
+    """Before an append with `occurrence_by`: when a stored row has the row's key, let the key also hold `names`.
+
+    Return the fields that the key gained. The change is an automatic `rekey` under the bounds in
+    `automatic_collection`, with its shape-history entry. It is a preparatory step of the save, as an addition of
+    `new_fields` is, so the save's own answer is the row's. The key changes only when it is taken and the stored row
+    holds other values in `names`: else the append itself saves the row, answers it as a replay or refuses it, and a
+    row that its save refuses changes no key. A file collection takes no new key, so its append answers alone. The
+    `rekey` names the key it starts from, so a key that another writer changed meanwhile is read again.
+    """
+    from .collection_store import preview
+
+    for name in ("held", "item_key", "expected_container_hash"):
+        if values[name] is not None:
+            _invalid_arguments(f"occurrence_by finds the stored row by the item's own key, so it takes no {name}")
     if new_fields and set(new_fields) & set(names):
         _invalid_arguments("occurrence_by names a field that new_fields adds, which no earlier row holds a value for")
-    manifest, _text, store_created = _current_manifest(vault_root, values["collection"], "append")
-    key = manifest.schema.natural_key
-    further = [name for name in names if name not in key]
-    if not further or store_created is None:
-        return
-    probe = {**values, "collection": manifest.collection_id,
-             "item": {name: value for name, value in item.items() if name not in (new_fields or ())}}
-    probe, _conversions = _as_row_call(vault_root, "append", probe, lambda: manifest)
-    if preview.row_save_refusal(vault_root, "records", "append", dict(probe), released_manifest=manifest) is not None:
-        return
-    stored = record_memory(
-        vault_root, "query", collection=manifest.collection_id, limit=1,
-        filters=[{"column": name, "op": "eq", "value": probe["item"].get(name)} for name in key])["rows"]
-    if not stored or all(stored[0].get(name) == probe["item"][name] for name in further):
-        return
-    steps = [{"step": "rekey", "key": [*key, *further]}]
-    try:
-        _run_automatic(vault_root, manifest, steps, values["why"], "occurrence")
-    except CollectionError as refusal:
-        raise OpError(refusal.code, refusal.reason, _OWN_LIST_REMEDY,
-                      details=_json_safe_details(refusal.details)) from refusal
+    for attempt in range(1, _KEY_READS + 1):
+        manifest, _text, store_created = _current_manifest(vault_root, values["collection"], "append")
+        key = manifest.schema.natural_key
+        further = tuple(name for name in names if name not in key)
+        if not further or store_created is None:
+            return ()
+        probe = {**values, "collection": manifest.collection_id,
+                 "item": {name: value for name, value in values["item"].items() if name not in (new_fields or ())}}
+        probe, _conversions = _as_row_call(vault_root, "append", probe, lambda current=manifest: current)
+        if preview.row_save_refusal(vault_root, "records", "append", dict(probe), released_manifest=manifest) is not None:
+            return ()
+        stored = record_memory(
+            vault_root, "query", collection=manifest.collection_id, limit=1,
+            filters=[{"column": name, "op": "eq", "value": probe["item"].get(name)} for name in key])["rows"]
+        if not stored or all(stored[0].get(name) == probe["item"][name] for name in further):
+            return ()
+        steps = [{"step": "rekey", "key": [*key, *further], "was": list(key)}]
+        try:
+            _run_automatic(vault_root, manifest, steps, values["why"], "occurrence")
+            return further
+        except CollectionError as refusal:
+            if refusal.details.get("cause") == restructure.KEY_CHANGED and attempt < _KEY_READS:
+                continue
+            remedy = _occurrence_remedy(refusal)
+            if remedy is None:
+                raise
+            raise OpError(refusal.code, refusal.reason, remedy, details=_json_safe_details(refusal.details)) from refusal
+    raise AssertionError("the last read returns or raises")
+
+
+def _occurrence_remedy(refusal: CollectionError) -> str | None:
+    """What keeps the occurrence after the key could not change, or None where the refusal names its own way."""
+    if refusal.code == "AUTOMATIC_RESTRUCTURE_REFUSED":
+        return _OFF_REMEDY if refusal.details.get("disposition") == "off" else _ASK_REMEDY
+    if refusal.code == "RESTRUCTURE_TOO_MANY_ROWS" or refusal.details.get("cause") == restructure.NO_VALUE:
+        return _OWN_LIST_REMEDY
+    return None
 
 
 def _declared_with(

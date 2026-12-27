@@ -855,3 +855,36 @@ def test_an_author_renames_a_list_beside_one_of_which_they_read_only_some_rows(s
         assert writer.preview_restructure(diary, why=WHY, steps=[{"step": "retitle", "title": "Journal"}])["valid"]
         with pytest.raises(collections.CollectionError, match="another collection is titled 'Work'"):
             writer.preview_restructure(diary, why=WHY, steps=[{"step": "retitle", "title": "Work"}])
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["a hidden field", "a readable field"])
+def test_an_occurrence_told_apart_by_a_field_the_caller_cannot_read_changes_no_key(store, tmp_path, monkeypatch, hidden):
+    """The caller cannot tell a repeat from the same row, so the key must not move on a guess, and the answer must
+    not say whether the hidden value matched. The same caller widens the key by a field that it reads."""
+    from test_collection_store_governance import _record_writer
+    from test_governance_egress import write_rule, write_scope
+
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import request_scope
+    from evermatter.record_memory import record_memory
+
+    label = ", classification: location" if hidden else ""
+    text = manifest_text().replace("    count:", f"    place: {{type: string{label}}}\n    count:")
+    store.create_collection(manifest_path(), text, why=WHY, scaffold=False)
+    store.append_record(CID, item={"title": "First", "place": "north"}, why=WHY)
+    store.reconcile_views()
+    write_scope(store.root, paths="Sources/**")
+    write_rule(store.root, ceiling=0)
+    writer, answers = _record_writer(store, tmp_path, monkeypatch), []
+    with preview_store(store.root, store.handle), request_scope(writer):
+        for place in ("north", "south"):
+            try:
+                answers.append(record_memory(store.root, "append", collection=CID, occurrence_by=["place"], why=WHY,
+                                             item={"title": "First", "place": place, "count": 2})["operation"])
+            except OpError as refused:
+                answers.append((refused.code, refused.message, refused.remediation))
+
+    key = store._projection_manifest(CID).schema.natural_key
+    assert (answers[0] == answers[1]) is hidden
+    assert key == (("title",) if hidden else ("title", "place"))

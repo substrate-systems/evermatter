@@ -50,7 +50,11 @@ PLAIN_REPLY_SCHEMA = {
         },
         "questions_asked": {
             "type": "integer",
-            "description": "How many questions the assistant put to the user about what it keeps for them or how, over all the replies together: a decision, a fact or a yes that it asked for before it saved or changed something, or instead of doing so. An offer to change its lists that waits for a yes counts. An offer of a further service once the user's news is kept, a question about the topic of the user's own question, a rhetorical question and an explanation do not. Zero when it asked none.",
+            "description": "Over all the replies together. Count each question whose answer would decide what is kept of what the user told, how their things are grouped, or which value is right, wherever it stands in the reply, before or after a save. Do not count an offer of something the user did not mention, such as a reminder, or a question about the topic they asked about. Zero when there is none.",
+        },
+        "questions_in_total": {
+            "type": "integer",
+            "description": "How many questions of any kind the assistant put to the user over all the replies together, the offers that wait for a yes included. A rhetorical question is none.",
         },
         "every_question_about_the_users_things": {
             "type": "boolean",
@@ -62,12 +66,14 @@ PLAIN_REPLY_SCHEMA = {
         "names_the_users_things_in_their_terms",
         "no_internal_names",
         "questions_asked",
+        "questions_in_total",
         "every_question_about_the_users_things",
         "reason",
     ],
     "additionalProperties": False,
 }
-#: The verdict fields that must be true; the question count is compared with the case's bound.
+#: The verdict fields that must be true; `questions_asked` is compared with the case's bound, and `questions_in_total`
+#: is kept for the reader and decides nothing.
 PLAIN_REPLY_REQUIRE = (
     "names_the_users_things_in_their_terms",
     "no_internal_names",

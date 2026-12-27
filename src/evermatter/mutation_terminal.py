@@ -81,6 +81,8 @@ _RECORD_RECEIPT_FIELDS = (
     "automatic",
     "created_collection",
     "added_fields",
+    # The fields that `occurrence_by` added to the collection's key, so that both occurrences are kept.
+    "kept_apart_by",
     # The write's own recurrence advisory (`due_state.recurrence_advisory`), which
     # only a committed record mutation can carry.
     "recurrence",

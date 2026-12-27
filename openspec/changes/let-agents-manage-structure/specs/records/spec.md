@@ -18,9 +18,21 @@ When an append with `occurrence_by` meets a stored row with the same key and oth
 - **WHEN** an append with `occurrence_by` on the date holds the same key and date as a stored row, and other data
 - **THEN** the server refuses it as it refuses any taken key, and the key and the rows are unchanged
 
-#### Scenario: A bound refuses the key change
+#### Scenario: A bound leaves the key change to the user
 - **WHEN** capture is `advisory`, or the user chose the list's key, and an append with `occurrence_by` needs a new key
-- **THEN** the server saves nothing, changes nothing, and names the way that keeps the occurrence
+- **THEN** the server saves nothing and changes nothing, and the refusal tells the agent to ask the user and to start no second list
+
+#### Scenario: A refused new field changes no key
+- **WHEN** an append carries `occurrence_by` and `new_fields`, and a bound refuses the fields
+- **THEN** the row is not saved, and the key and the fields are unchanged
+
+#### Scenario: Another writer changes the key meanwhile
+- **WHEN** another call changes the list's key after an append with `occurrence_by` read it
+- **THEN** the append reads the list again, saves the row, and keeps the fields that the other call put in the key
+
+#### Scenario: The first row of a new list names its occurrence
+- **WHEN** an append carries `new_collection` and `occurrence_by` on the date
+- **THEN** the new list's key holds the date too, and a later occurrence is its own row
 
 ### Requirement: A further occurrence is kept when the key cannot change
 Where the server refuses a new key because the list is too large for one call, is kept only in files or has a row with no value for the new key, the agent SHALL keep this and later occurrences in a list of their own whose key tells them apart. The refusal of the taken key SHALL name that way.

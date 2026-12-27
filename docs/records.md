@@ -88,7 +88,8 @@ without a value for it, and reports `added_fields` in the reply. Under `advisory
 when an automatic collection would pass 24 fields that no saved import fills, the call is refused with a proposal and the
 confirmed `revise` that makes the change: under `advisory` the agent proposes it first, and
 under `off` it makes it only if you asked. When something in a list happens again, such as a second service of
-one part, `options: {"occurrence_by": ["serviced_on"]}` keeps the new entry beside the earlier one. `new_fields` never renames, retypes or
+one part, `options: {"occurrence_by": ["serviced_on"]}` keeps the new entry beside the earlier one, and the reply names
+what now tells the two apart in `kept_apart_by`. `new_fields` never renames, retypes or
 removes a field: that is a `restructure`, below.
 
 An automatic creation, whether through `new_collection` or `records.create` with
