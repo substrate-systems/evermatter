@@ -147,11 +147,14 @@ def scored(score: float) -> dict:
      ("$.refused.COLLECTION_STORE_BUSY",)),
     (mcp({"error": {"code": "QUERY_BUSY", "message": "ask again"}}), mcp(REPLY), "worker_unavailable",
      ("$.refused.QUERY_BUSY",)),
+    (mcp(None, error="Error calling tool 'query_records': QUERY_COST_LIMIT: running the statement passed the time limit"),
+     mcp({"rows": [{"id": "a"}]}), "worker_unavailable", ("$.refused.QUERY_COST_LIMIT",)),
     (mcp({"error": {"code": "NOT_FOUND", "message": "no such page"}}), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
 ], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "a-fraction", "places-as-fractions",
         "places-as-yes-and-no", "a-fraction-in-a-list", "a-score-without-its-fraction", "a-fraction-in-the-text", "refused", "busy", "no-time", "no-session",
-        "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns", "busy-in-a-reply", "no-time-in-a-reply", "refused-in-a-reply"])
+        "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns", "busy-in-a-reply", "no-time-in-a-reply", "a-statement-out-of-time",
+        "refused-in-a-reply"])
 def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdict, classes):
     found = compare(worker, door)
     assert found.verdict == verdict

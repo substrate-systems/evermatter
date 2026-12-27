@@ -88,9 +88,10 @@ _FILE_TICK_SECONDS = 0.01
 #: The code that a refusal's text begins with. What follows it may quote the vault.
 _CODE = re.compile(r"(?:Error calling tool '\w+': )?([A-Z][A-Z0-9_]+)(?::|$)")  # nosemgrep: ep-word-regex -- an error's own form
 #: The refusals of a worker that had no time for the read. Every other refusal is a decision about the read, the caller or
-#: the store, so an engine that answered all the same differs from it.
+#: the store, so an engine that answered all the same differs from it. ``QUERY_COST_LIMIT`` is both: Python stops a statement
+#: with it at the time limit and at a bound such as the number of rows, and only the words after the code say which.
 _NO_TIME = frozenset({  # nosemgrep: ep-word-set -- the product's own error codes
-    "LINK_INDEX_WARMING", "QUERY_BUSY", "QUERY_TIMEOUT", "RETRIEVAL_INDEX_WARMING",
+    "LINK_INDEX_WARMING", "QUERY_BUSY", "QUERY_COST_LIMIT", "QUERY_TIMEOUT", "RETRIEVAL_INDEX_WARMING",
 })
 
 #: The refusal of a worker whose store has an unfinished change, such as the create of a collection. It counts apart: an
