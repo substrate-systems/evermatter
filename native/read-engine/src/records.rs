@@ -258,6 +258,11 @@ struct Spec {
     _depends_on: Option<IgnoredAny>,
     #[serde(rename = "description")]
     _description: Option<IgnoredAny>,
+    /// Both ask the store for an index, which the published projection names.
+    #[serde(rename = "filterable")]
+    _filterable: Option<IgnoredAny>,
+    #[serde(rename = "sortable")]
+    _sortable: Option<IgnoredAny>,
 }
 
 impl Spec {
