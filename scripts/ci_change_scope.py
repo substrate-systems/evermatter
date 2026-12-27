@@ -78,7 +78,8 @@ _DOCS_TREES = ("docs", "openspec")
 # `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` names a path that is missing.
 NATIVE_PATHS = (
     "native/", "benchmarks/read_conformance/",
-    "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "src/evermatter/cell_read_engine.py", "src/evermatter/read_door", "src/evermatter/read_engine",
+    "src/evermatter/read_gate.py", "src/evermatter/reply_",
     "src/evermatter/collection_store/connection.py", "src/evermatter/deferred_index.py",
     "src/evermatter/governance/principal.py", "src/evermatter/runtime_state.py", "src/evermatter/session_emission.py",
     "src/evermatter/vocabulary/packs/core/note-types.yaml",

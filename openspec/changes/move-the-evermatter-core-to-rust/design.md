@@ -328,7 +328,45 @@ The release publishes the package in jobs that no other job needs. A wheel on th
 
 Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, or the wheels on PyPI before the main package, which would both make the main package wait for the engine's builds, and a build that waits for a runner has no time limit; the engine among the service's own packages, which would put its files on the service's import path.
 
-The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. Hosted images need a build step that installs the wheel.
+The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. The Cloud image builds the same binary from its own release (D12).
+
+### D12. A Cloud cell keeps its HTTP worker and runs the engine as a child
+
+The cell serves one vault in one container. The worker keeps the listener, sign-in, writer lease and save queue.
+A separate door would keep another Python runtime and copies of the vault's file names and pending saves.
+A read can wait for the worker's interpreter lock. Reconsider that trade if overlapping requests miss the warm budget.
+
+The image builds the locked engine for its target architecture and includes its dependency notices.
+Only the serving worker in store mode reads `EVERMATTER_CLOUD_READ_ENGINE=on` at start.
+It grants the engine 256 MiB including the request reserve, and keeps the socket and writer gate in a private directory under `/tmp`.
+This route needs no second copy of the models. The child receives no service credentials.
+
+The worker offers page reads and row queries after Cloud authentication. It keeps the verified origin and principal throughout D10's release checks.
+The process switch alone serves nothing natively. Each command follows its own switch,
+`EVERMATTER_READ_DOOR_READ_MEMORY` or `EVERMATTER_READ_DOOR_RECORD_MEMORY`, default `off`.
+In `shadow` Python answers, and a cell compares nothing.
+Only `on` may release a native reply. A rollback can withdraw either command independently.
+The gate and the pending-custody mark live beside the private socket. A lost mark never proves that custody is settled.
+It reads pending writes directly from the store queue. A restricted caller, a bearer without a verified origin,
+an unsupported read, a timeout or a change of authority leaves the whole command to Python.
+Search and recall stay in Python. The cell switch does not turn on the managed installation's switches.
+A command goes to `on` in cells after one rehearsal on the image that they will run. `native/rehearse_cell_engine.py` starts that image
+as a cell with a few thousand invented pages and collections. It sends the same signed requests to the worker's own MCP door with the
+engine off and on, over the same frozen volume. It asks at least 1,000 requests of at least 100 kinds, and the engine must answer at least 100
+different ones of each command itself. The repository's judge compares each pair of answers. A second run without the engine shows which
+fields change by themselves. The rehearsal ends the engine during a read, saves between reads, starts the cell again and takes the way back.
+It reports the memory and the slowest 5 % of the requests with the engine off and on. A person weighs these numbers, and no fixed bound decides.
+
+In a cell this rehearsal replaces D10's shadow, its night, its evidence of the service itself and its sample of served replies. All of them need a
+second answer to a customer's own read, inside a container with little memory to spare. The price is that a cell never notices a wrong
+reply by itself, and a fault that only an unusual vault shows can reach a reader. The corpus, which holds such vaults, therefore still
+decides (D3), and the way back is one setting: `EVERMATTER_CLOUD_READ_ENGINE` off and a restart, with nothing to convert.
+
+The worker probes and replaces a failed child with growing delays. Readiness says whether it is attached, why not, and each command's mode.
+An engine failure leaves a capable worker ready, so that a restart never cuts off saves or Python reads.
+The HTTP lifespan stops the child and drains the worker on shutdown.
+Setting `off`, omitting the setting or starting an image without the binary keeps the cell on Python.
+No choice changes the store format or enrols a vault in store mode.
 
 ## Risks / Trade-offs
 
@@ -342,7 +380,7 @@ The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Wi
 
 1. A piece merges with its switch `off`.
 2. The switch goes to `shadow` for reads. Writes complete the twin-vault comparison and the takeover drill.
-3. A service switches to `on` when it has the three results of D10.
+3. A service switches to `on` when it has the three results of D10. A Cloud cell needs the corpus and the rehearsal of D12 instead.
 4. To undo at once, the owner withdraws the command (D10). To undo for good, set the switch to `off` and restart the service. Python then serves every request. This holds until the retirement is approved, also after the protocol piece: a setting then brings the Python listener and its filter back. After a write command's undo, Python rebuilds the derived rows of every page that the core wrote.
 5. The retirement piece removes a command's Python path after its soak.
 

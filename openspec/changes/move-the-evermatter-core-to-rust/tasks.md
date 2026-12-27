@@ -108,6 +108,17 @@ Each task closes when its piece's own change archives. That change holds the pie
     `tests/test_read_door_shadow.py`.
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
 
+## Cloud cells (design D12)
+
+- [x] C1 Build the matching engine and notices into the Cloud image. Check an offline start under the pod restrictions.
+- [x] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.
+- [x] C3 Exercise child failure, readiness, shutdown during a save and rollback. Measure the worker, engine and whole cell under load.
+- [ ] C4 Before rollout, wire the settings through the platform and pass the rehearsal on the serving image.
+  - `native/rehearse_cell_engine.py` is the rehearsal. Run it in the published image with the limits of a cell. A later image that changes the engine or a read runs it again.
+  - Bound the engine's memory with a limit that the kernel enforces, such as `RLIMIT_AS` with room for its mapped files. Today the supervisor only compares the resident memory with the grant at each probe.
+  - The engine's temporary SQLite files share the cell's in-memory `/tmp` with the gate. `PRAGMA temp_store=MEMORY` is left out: a sort would then hold all its rows in the engine's memory, and nothing keeps that within the grant. Decide it together with the limit above, or give those files a small volume of their own.
+  - Before `record_memory` is `on` in any cell, measure it at saturation with overlapping queries and saves, and measure there what a native try costs when Python answers in the end.
+
 ## 6. Closure
 
 - [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.

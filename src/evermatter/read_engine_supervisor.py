@@ -57,6 +57,8 @@ def resident_bytes(pid: int) -> int | None:
 class ReadEngineSupervisor:
     #: What this supervises, as logs and status name it. ``read_door_supervisor`` supervises the door the same way.
     NAME = "engine"
+    #: Where the child's stderr goes: the service's own journal, unless a subclass reads it (``_started``).
+    STDERR: int | None = None
 
     def __init__(
         self,
@@ -194,6 +196,8 @@ class ReadEngineSupervisor:
             await asyncio.gather(task, return_exceptions=True)
         try:
             await self._end()
+            if self.process is not None:
+                log.warning("read %s is still ending", self.NAME)
         except Exception:  # noqa: BLE001 - the unit's cgroup cleanup takes what is left
             log.warning("read %s did not stop cleanly", self.NAME, exc_info=True)
 
@@ -237,6 +241,7 @@ class ReadEngineSupervisor:
                 env=self._environment(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
+                stderr=self.STDERR,
                 start_new_session=True,
             )
 
@@ -263,7 +268,11 @@ class ReadEngineSupervisor:
             # One thread blocks in waitid for the engine's life, as asyncio's own child watcher does without pidfd.
             threading.Thread(target=reap, name=f"read-{self.NAME}-reaper", daemon=True).start()
             self.process, self._exited = process, exited
+        self._started(process)
         return exited
+
+    def _started(self, process: subprocess.Popen) -> None:
+        """Act on a new child. The engine's needs nothing."""
 
     async def _run_once(self, binary: Path) -> str:
         """Start one engine and watch it; return why it ended."""
@@ -275,7 +284,10 @@ class ReadEngineSupervisor:
         process = self.process
         try:
             outcome = await self._watch(process, exited, binary)
+            self.state, self.reason = "restarting", outcome  # No read goes to a child that is being ended.
         finally:
+            await self._end()
+        while self.process is process:  # Never a second engine beside one that the kernel still holds.
             await self._end()
         self.last_exit = {"reason": outcome, "returncode": process.returncode}
         self.engine = None
@@ -311,7 +323,11 @@ class ReadEngineSupervisor:
                 return "release_changed"
 
     async def _end(self) -> None:
-        """End the engine: close its stdin so it exits, then kill its process group if it has not."""
+        """End the engine: close its stdin so it exits, then kill its process group if it has not.
+
+        Neither wait is without a limit: a process stuck in the kernel outlasts SIGKILL. ``process`` then still names it,
+        and the reaper's thread waits on.
+        """
         process, exited = self.process, self._exited
         if process is None or exited is None:
             return
@@ -327,7 +343,8 @@ class ReadEngineSupervisor:
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-            await exited
+            if not (await asyncio.wait({exited}, timeout=STOP_SECONDS))[0]:
+                return
         if self.process is process:
             self.process, self._exited = None, None
 
