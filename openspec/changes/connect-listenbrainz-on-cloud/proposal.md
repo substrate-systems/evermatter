@@ -5,9 +5,9 @@ A person on a personal server keeps a listening history: Evermatter fetches thei
 ## What Changes
 
 - In Home, a signed-in person connects ListenBrainz with the token from their ListenBrainz settings. Home checks the token with ListenBrainz, keeps the account name and forgets the token.
-- After that, `refresh_source` and its schedule work on Cloud for that account. The platform's broker makes the requests, on the route that `serve-connected-sources-on-cloud` adds.
+- The newest plays then arrive at once, and new ones by schedule, without a word in a chat. `refresh_source` works on Cloud for that account. The platform's broker makes the requests, on the route that `serve-connected-sources-on-cloud` adds.
 - Home shows the connection and ends it. An ended connection stays ended, also when the vault is restored from a backup.
-- One queue for all cells keeps to the provider's limit. A person's own request goes first, and schedules keep a share.
+- One queue for all cells keeps to the provider's limit. Cells take turns.
 
 ## Out of scope
 
@@ -28,5 +28,5 @@ None.
 ## Impact
 
 - Evermatter: the broker's provider route gains the source role; `source_refresh.py`, `source_runs.py`, `source_schedule.py`, `connected_sources.py` and the pack change. A personal server behaves as before.
-- Substrate: one table, a form and a disconnect button in Home, a permit that the gateway signs, one address where the broker asks whether a connection is live, and a sentence on the privacy page.
+- Substrate: one table, a form and a disconnect button in Home, the connection's identifier in a header of the gateway, one address where the broker asks whether a connection is live, and a sentence on the privacy page.
 - Rollback: turn the provider off on the broker. The rows that were saved stay.

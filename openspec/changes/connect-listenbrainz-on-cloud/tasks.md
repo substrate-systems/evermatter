@@ -1,24 +1,26 @@
 ## 1. Substrate
 
-- [ ] 1.1 Add the table of connections, with one live row for each cell and provider. Erase the rows with the person.
-- [ ] 1.2 Add the form in Home: check the token once, show the account name, connect. Test that no log, error, row or event holds the token.
-- [ ] 1.3 Add the disconnect in Home, with what stays and what stops.
-- [ ] 1.4 Sign the permit for `records.refresh_source` at the gateway, with an audience of its own and test vectors that both repositories share.
-- [ ] 1.5 Add the address that answers whether a permit's connection is live, with a rate limit.
-- [ ] 1.6 Name ListenBrainz on the privacy page.
+- [ ] 1.1 Add the table of connections, with one live row for each tenant and provider. Erase the rows with the person.
+- [ ] 1.2 Add the form in Home. One request checks the token and makes the row. Test that no log, error, row or event holds the token, and that a posted account name changes nothing.
+- [ ] 1.3 Start the refresh and its schedule after a connection, with the question about a new name, the reach of the first refresh and the way to import older plays.
+- [ ] 1.4 Add the disconnect, with what stays and what stops, and the notice before the year ends.
+- [ ] 1.5 Pass the identifier from the gateway for `records.refresh_source` only, and tell a failed lookup from no connection.
+- [ ] 1.6 Add the address that answers for an identifier, with its limit for unknown ones.
+- [ ] 1.7 Name ListenBrainz on the privacy page.
 
 ## 2. The broker
 
-- [ ] 2.1 Add the source role to the provider route: the row's two addresses only, and the permit checked for each fetch.
-- [ ] 2.2 Ask whether the connection is live, and keep the answer as design D2 says. Test an ended, replaced and expired connection, a failure of Substrate, and each grant in place of another.
-- [ ] 2.3 Add the queue of design D4. Test turns between cells, three in a row, the wait limit and the pace with an injected clock.
+- [ ] 2.1 Add the source role to the provider route: the row's two addresses only, the account and the cell from Substrate's answer.
+- [ ] 2.2 Test an ended, replaced, expired and unknown connection, a failure of Substrate, another account or cell, and a refused cell.
+- [ ] 2.3 Add the queue of design D5. Test the turns, the time left and the pace with an injected clock.
 
 ## 3. The cell
 
-- [ ] 3.1 Add the `ownership` attribute, the Cloud cadences and their loader rules, and switch the row's `hosted` column on.
-- [ ] 3.2 Refresh through the broker on Cloud, keep the permit with the schedule, and refuse with the address in Home. Prove that an export holds no permit.
-- [ ] 3.3 Run a schedule again after the named wait, spread the first runs, and stop the schedule when the connection ended or the account is unknown.
-- [ ] 3.4 Test a restore of the same cell with an old permit and with a pending import.
+- [ ] 3.1 Add the `ownership` attribute with its one value `home_connection`, the Cloud cadences and their loader rules, and switch the row's `hosted` column on.
+- [ ] 3.2 Refresh through the broker on Cloud, keep the identifier with the schedule, and refuse with the address in Home. Prove that an export holds no identifier.
+- [ ] 3.3 Take `renamed_from`. Refuse it when it differs from the recorded name.
+- [ ] 3.4 Run a schedule again after a wait or a cut that the broker named. Stop it when the connection ended or the account is unknown, and start it again with a new connection. Test that a personal server keeps its waits.
+- [ ] 3.5 Test a restore of the same cell with an old identifier and with a pending import.
 
 ## 4. Text and live
 

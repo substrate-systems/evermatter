@@ -10,61 +10,69 @@ So the proof protects no secret of the provider. It keeps the service from colle
 
 ### D1: Home holds the connection and never the token
 
-Substrate keeps one row for each connection: a random identifier, the person, the cell, the provider, the account name, when it was made, when it runs out and when it ended. The person enters the token in Home. Substrate sends it once to `validate-token` over TLS, takes the account name from the answer and drops the token. The token enters no log, error, row or analytics event. It is never a tool argument, because a chat provider keeps its transcript.
+Substrate keeps one row for each connection: a secret random identifier, the person's tenant, the provider, the account name, when it was made, when it runs out and when it ended. The person enters the token in Home. One request does everything: Substrate sends the token once to `validate-token` over TLS, takes the account name from the answer, makes the row and drops the token. The browser never sends an account name. The token enters no log, error, row or analytics event. It is never a tool argument, because a chat provider keeps its transcript.
 
-A new check replaces the row of the same cell and provider: the old one ends and a new identifier starts. A connection runs out after one year.
+One tenant has at most one live connection for each provider. A new check ends the old row and makes a new identifier. A connection runs out after one year. Home and the refresh replies say so from 30 days before. The row names the tenant and not the cell, so it stays right when a person moves to a new cell.
 
-### D2: The permit is signed, and Home can end it at once
+### D2: The cell holds only the identifier, and Home can end it at once
 
-When a call asks for `records.refresh_source`, the gateway looks for a live connection of that person's cell. If there is one, it signs a permit with the operation `refresh_source`, the cell, the provider, the account name, the connection's identifier and its end. It uses the key and the header of the other grants, but an audience of its own, so no permit passes for a grant and no grant for a permit. The cell keeps the permit beside the schedule in its run state. Home needs no way into the cell.
+When a call asks for `records.refresh_source`, the gateway looks up the tenant's live connection once, before it contacts the cell, and passes its identifier in a header of its own. No other call gets that lookup. A client that sends the header itself is refused, as for the other internal headers. When the lookup fails, the gateway says so in the header, and the cell answers `retry_later`. The person then reads no false "not connected".
 
-The permit alone is not enough. The broker sends it to one Substrate address, which verifies it again and answers whether that connection is live. The permit is the only credential of that question, so the broker needs no new secret. The answer holds no account data. The broker keeps a yes for five minutes and a no for one minute. When Substrate cannot be reached, a yes counts for one hour more. After that, the fetch waits and the reply says when to try again.
+The cell keeps the identifier in its run state for the schedule and sends it with each fetch. The broker asks one Substrate address about it and gets the answer live or not, with the provider, the account name and the tenant's present cell. It keeps a yes for five minutes. It applies its switch, the refused cells and the limits to the cell in that answer, never to a name in the request. When Substrate cannot be reached and no answer is kept, the fetch waits: the reply is `retry_later`.
 
-This settles four cases:
+The identifier is the only credential of that question, as a bearer is. It has 256 random bits, Substrate stores its digest beside an encrypted copy for the gateway, and the address limits unknown identifiers and not the broker's own calls. Whoever steals an identifier can learn one account name and have public listens fetched until the connection ends.
 
-- **Disconnect.** The row ends. Within five minutes no fetch goes out, or within 65 minutes when Substrate cannot be reached.
-- **Restore of the same cell.** The old permit returns with the run state, but its connection ended or was replaced. The row lives in Substrate's database and does not return with a vault.
-- **Restore to another cell, or a copy.** The permit names another cell. The broker takes the cell from the permit and never from the request, so a copied permit could still fetch those public listens until the connection ends. It opens nothing else.
+A permit signed by the gateway was considered. It needs the same question to Substrate, because a signature cannot be taken back. It adds a format that two repositories share, and a permit for a year would keep an old signing key in use for a year.
+
+This settles these cases:
+
+- **Disconnect.** The row ends, and no fetch goes out after five minutes.
+- **A restore of the same cell.** The old identifier returns with the run state, but its row ended or was replaced. Rows live in Substrate's database and do not return with a vault.
+- **A copy or a move of the vault.** The identifier works only while the connection is live, for the tenant's present cell.
 - **An erased account.** Its rows go with the other rows of the person.
 
-A permit that the gateway renews every few hours would need a call of the person, and a schedule has none. A renewal by the broker would hand a signing key to the broker.
+### D3: Connecting starts the refresh
 
-### D3: What the proof does not promise
+After the row is made, Home sends `records.refresh_source` with a schedule through the gateway, the way in that Home already uses. The history then arrives without a word in a chat. The same call replaces the identifier in the run state and starts a schedule again that stopped because its connection ended. If the call fails, Home says that the account is connected and offers to try again.
 
-A reset token does not end the connection, because the service keeps nothing to notice it with. That is acceptable: the listens stay public, and the person ends the connection in Home. The text beside the form says both.
+The first refresh of an empty collection fetches the newest plays only, one page. Home says this and points to the import of the ListenBrainz export for the older ones.
 
-A renamed account answers 404 under its old name. The broker passes that on, the schedule stops, and the reply sends the person to Home. If the provider gave the old name to someone else, the vault would receive that person's plays until the connection ends or runs out. The provider's rules on old names were not found. This risk stays, with the year as its limit.
+A person may have a new account name. The collection names the old one, so the refresh refuses, as it does today for another account. Home then asks whether this is the same listener under a new name. On a yes it sends `renamed_from` with the old name. The refresh takes the new name for that collection when `renamed_from` equals the recorded name. On a no nothing changes, and Home says that this vault follows the old account.
 
-### D4: One queue for all cells
+### D4: What the proof does not promise
 
-All cells share one address and one second for each request, so the broker keeps one queue for each provider.
+A reset token does not end the connection, because the service keeps nothing to notice it with. The listens stay public, and the person ends the connection in Home. The text beside the form says both.
 
-- A person's own request goes before a scheduled one. At most three go in a row while a scheduled one waits. Within each kind, the cells take turns, one page each.
-- One cell has at most one refresh in the queue, and a refresh has at most ten pages.
-- When a page cannot go out within 20 seconds, the broker sends nothing and names the seconds to wait. The cell answers `retry_later`.
-- A scheduled refresh that must wait runs again after the named time, not a whole cadence later. It keeps its failure count. This changes `_next` in `source_schedule.py` for a personal server too, for a wait that is shorter than its cadence.
-- The start of a schedule on Cloud is spread over the cadence by a digest of the cell, so that a release does not make all cells due together.
+A renamed account answers 404 under its old name. The schedule stops, and the reply sends the person to Home. If the provider gave the old name to someone else, the vault would receive that person's plays until the connection ends or runs out. The provider's rules on old names were not found. This risk stays, with the year as its limit.
+
+### D5: One queue for all cells
+
+All cells share one address and one start of a request for each second, so the broker keeps one queue for each provider. The cells take turns, one request each. That alone keeps one cell from holding up the others. A person's own request gets no precedence: the broker has only the cell's word for who asks.
+
+- The cell names the time that its refresh has left. When a request cannot go out within it, the broker sends nothing and names the seconds to wait.
+- A refresh that stops there saves the pages that it has. The reply says that more plays will follow and when to ask again.
+- A scheduled run that the broker cut short or held back runs again after the named wait, not a whole cadence later, and counts no failure. This holds for waits that the broker names. A personal server keeps its rules, and so does the provider's own 429.
 - On Cloud the default cadence is six hours and the shortest is one hour, as attributes of the row.
 
-At one page a second and at most eleven requests for a refresh, six hours hold about 1,900 scheduled refreshes when every one is full. The ordinary refresh has two requests. The broker reports the length of its queue as a metric without content, and the design is opened again when schedules wait longer than one hour.
+An ordinary refresh has two requests. A full one has eleven and is rare after the first day. The provider's pace allows 21,600 requests in six hours. The broker reports the length of its queue as a metric without content. The design is opened again when a schedule waits longer than one hour.
 
-### D5: What a disconnect leaves
+### D6: What a disconnect leaves
 
 The saved plays stay, because they are the person's. The schedule stops at its next run, when the broker answers that the connection ended. A page that was fetched before the disconnect is still saved. Home names the three facts before the person confirms.
 
 An import that was pending when the vault was backed up may finish after a restore. It holds plays that were fetched while the connection was live, and it fetches nothing.
 
-### D6: Order and switch
+### D7: Order and switch
 
-The code that saves pages and records is under a freeze while saves move to Rust, so this change merges after that. The order is: Substrate's table and address, the broker and the gateway with the provider off, the cells, the test cell, then all cells. Nothing in Home shows ListenBrainz before the switch for that cell is on.
+The code that saves pages and records is under a freeze while saves move to Rust. The parts in Substrate and in the broker touch none of it and go first. The cell's part merges after the freeze. The order live is: Substrate, the broker with the provider off, the cells, the test cell, then all cells. Home shows ListenBrainz only to a person whose cell is on.
 
 MetaBrainz runs ListenBrainz and asks companies to support it with a monthly amount by their size. Its page names datasets and not the API, and its API page names no rule for companies. The operator settles this with MetaBrainz before the switch. The broker's `User-Agent` names Evermatter, its version and a contact address, as the API requires.
 
 ## Risks / Trade-offs
 
-- **The broker depends on Substrate.** Only for this provider, and a yes outlasts a short failure. Lists and attachments do not ask.
+- **The broker depends on Substrate.** Only for a source, and a schedule catches up after a failure. Lists and attachments do not ask.
 - **One address for all cells.** A block by the provider stops the refresh for everyone. The rows that were saved stay, and each reply says when the last plays arrived.
-- **A person pastes the wrong token.** Any valid token connects the account that it belongs to. Home shows the account name before the first fetch.
+- **A person pastes the wrong token.** Any valid token connects the account that it belongs to. Home shows the account name, and a disconnect ends it. The plays of the first page may be saved by then.
 
 ## Open Questions
 
