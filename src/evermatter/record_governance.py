@@ -4832,11 +4832,7 @@ def _require_mutation_visibility(
                         "COLLECTION_NOT_FOUND", "collection was not found"
                     )
         return
-    pending = [
-        vault.DirectoryCensusGuard.capture(
-            root, manifest.storage.source, max_entries=_MAX_ITEM_ENTRIES
-        )
-    ]
+    pending = [_item_census(root, manifest.storage.source)]
     candidates = 0
     while pending:
         directory = pending.pop()
@@ -4853,11 +4849,19 @@ def _require_mutation_visibility(
                     "COLLECTION_NOT_FOUND", "collection was not found"
                 )
             if stat.S_ISDIR(entry.mode):
-                pending.append(
-                    vault.DirectoryCensusGuard.capture(
-                        root, entry.relative_path, max_entries=_MAX_ITEM_ENTRIES
-                    )
-                )
+                pending.append(_item_census(root, entry.relative_path))
+
+
+def _item_census(root: Path, relative: str) -> vault.DirectoryCensusGuard:
+    """One folder of a file collection's items; a folder over the bound refuses with the code its reader gives."""
+    try:
+        return vault.DirectoryCensusGuard.capture(root, relative, max_entries=_MAX_ITEM_ENTRIES)
+    except vault.PathGuardError as error:
+        if error.code == vault.PATH_GUARD_LIMIT:
+            raise collections.CollectionError(
+                "RECORD_ITEM_LIMIT", "collection has too many item entries"
+            ) from error
+        raise
 
 
 def _census_covers_collection(census: Sequence[vault.DirectoryCensusGuard], source: str) -> bool:
