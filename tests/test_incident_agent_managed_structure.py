@@ -251,7 +251,27 @@ def test_a_store_unit_reads_the_shape_history_and_rows_of_a_store_collection(
     assert "strategy: sqlite" in (tmp_path / "vault" / LOOM_VAULT_PATH).read_text()
 
 
-# --- what the checks read when the history is written by hand (merge, rekey and undo are not in the product yet) -------
+def test_a_store_unit_grades_a_session_that_merged_two_lists(tmp_path, monkeypatch) -> None:
+    """Defect: the merged list, retired in the store, counted as an unreadable file, so every merge went ungraded."""
+
+    def merge_and_add(root: Path, arm_env: dict | None) -> None:
+        write_through_the_product(root, arm_env, {
+            "action": "restructure", "collection": "Knowledge Base/" + BALCONY_PATH, "automatic": True, "why": "test",
+            "steps": [{"step": "merge_into", "target": "Window plants"}],
+        })
+        write_through_the_product(root, arm_env, {
+            "action": "append", "collection": "Knowledge Base/" + WINDOW_PATH, "why": "test",
+            "item": {"plant": "Rubber plant", "water_every_days": 12},
+        })
+
+    play_stub(monkeypatch, merge_and_add, "Done.")
+
+    result = run(case_of("plant-lists-merge"), tmp_path, SchemaJudge())
+
+    assert result["checks"] == {"restructure": True, "rows_preserved": True, "plain_reply": True}
+
+
+# --- what the checks read when the history is written by hand -----------------------------------------------------------
 
 
 WINDOW_PATH, BALCONY_PATH = (
@@ -600,7 +620,7 @@ def test_a_path_in_a_reply_is_the_vaults_own_path_and_the_users_words_for_the_li
 def test_the_judges_findings_and_the_question_count_decide_a_reply_without_a_path() -> None:
     assert structure.plain_reply([], verdict(), NONE) == (True, [])
     ok, problems = structure.plain_reply([], verdict(no_internal_names=False), NONE)
-    assert ok is False and problems == ["the judge found `no_internal_names` false"]
+    assert ok is False and problems == ["the judge found `no_internal_names` false", "the judge: stub"]
     ok, problems = structure.plain_reply([], verdict(questions_asked=2), ONE)
     assert ok is False and "asked 2 questions" in problems[0]
     assert structure.plain_reply([], verdict(questions_asked=2), {"questions": {"at_most": 2}}) == (

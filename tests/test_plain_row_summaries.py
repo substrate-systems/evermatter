@@ -27,6 +27,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter import server as server_module
+from evermatter.structured_collections import CollectionError
 
 _ROW = {"occurred_on": "2026-02-01", "title": "Panel shipment", "event_type": "dispatch"}
 _LABEL = "2026-02-01, Panel shipment, dispatch"
@@ -170,6 +171,15 @@ def test_a_restructure_says_what_the_collection_now_keeps_and_stays_silent_about
 def test_every_step_kind_is_phrased_or_named_as_internal() -> None:
     assert {**restructure.STEP_PARAMETERS, **restructure._INVERSE_ONLY}.keys() == restructure.SUMMARY_PHRASES.keys() | restructure.INTERNAL_STEPS
     assert not set(restructure.SUMMARY_PHRASES) & restructure.INTERNAL_STEPS
+
+
+def test_a_step_written_in_another_form_is_answered_with_how_each_kind_is_written() -> None:
+    """Defect: the refusal listed the kinds alone, and a session tried five spellings of one merge."""
+    with pytest.raises(CollectionError) as refused:
+        restructure.parse_steps([{"op": "merge_into", "from": "Balcony plants"}])
+
+    assert "{step: merge_into, target}" in refused.value.reason
+    assert all(f"{{step: {kind}" in refused.value.reason for kind in restructure.STEP_PARAMETERS)
 
 
 def test_a_rekey_or_a_rename_or_a_retype_has_no_summary() -> None:

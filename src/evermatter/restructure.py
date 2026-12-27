@@ -77,7 +77,8 @@ SUMMARY_PHRASES: Mapping[str, str] = {
 #: What the Records inventory tells an agent about reshaping, beside the route that runs it. The inventory is
 #: what a session reads before it writes a row, and a session that never loads bootstrap learns it nowhere else.
 RESHAPE_CUE = (
-    "A list that stops fitting is reshaped in one lossless, undoable call: merge_into joins two lists of one kind, "
+    "A list that stops fitting is reshaped in one lossless, undoable call with {collection, why, steps}: merge_into "
+    "joins two lists of one kind (steps: [{step: merge_into, target: the list that stays}]), "
     "split_out moves part of one into a list of its own, add_field keeps a new detail, and rekey lets the key hold a "
     "further occurrence. Lists of one kind need not hold the same details: a merge keeps the details of both, and "
     "refuses when a shared item's values disagree, so try it instead of asking whether it fits. "
@@ -227,6 +228,13 @@ def refuse(code: str, reason: str, **details: Any) -> collections.CollectionErro
     return collections.CollectionError(code, reason, details)
 
 
+def _step_forms() -> str:
+    """How a call writes each step kind, for a refusal that the caller can repair in one go."""
+    forms = (f"{{step: {kind}{''.join(f', {name}' for name in names if name != 'mapping')}}}"
+             for kind, names in STEP_PARAMETERS.items())
+    return "Write each step as one of " + ", ".join(forms)
+
+
 def parse_steps(raw: Any, *, allow_inverse: bool = False) -> tuple[dict[str, Any], ...]:
     """The steps of a call, each checked against the closed set and its parameters."""
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)) or not 0 < len(raw) <= MAX_STEPS:
@@ -237,7 +245,8 @@ def parse_steps(raw: Any, *, allow_inverse: bool = False) -> tuple[dict[str, Any
         kind = step.get("step") if isinstance(step, Mapping) else None
         if not isinstance(kind, str) or kind not in allowed:
             raise refuse(
-                "INVALID_RESTRUCTURE", f"step {index} names no step kind", step=index, allowed=sorted(STEP_PARAMETERS)
+                "INVALID_RESTRUCTURE", f"step {index} names no step kind. {_step_forms()}", step=index,
+                allowed=sorted(STEP_PARAMETERS),
             )
         parameters = allowed[kind]
         optional = _DECLARED_WITH_TYPE if kind == "add_field" else ()

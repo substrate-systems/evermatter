@@ -774,6 +774,9 @@ def collections(vault: Path) -> dict:
     with served_store(), request_scope(owner_principal(surface="mcp")):
         found, unreadable = structured_collections.discover_collections_with_errors(vault)
         inventory = record_memory(vault, action="inspect")
+        if inventory.get("retired_collections"):
+            # A retired store collection keeps its file, and only this inventory names it.
+            inventory = record_memory(vault, action="inspect", include_retired=True)
         listed = inventory.get("collections")
         if not isinstance(listed, list):
             return {"error": json.dumps({"inventory": inventory}, default=str)[:300]}
