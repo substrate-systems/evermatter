@@ -542,20 +542,25 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 ########################################################################
 # Build for the image's platform. The engine includes the release version
 # and the same vocabulary pack as the worker.
-FROM rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS cell-read-engine-source
+# The compiler is the one that the crate declares (tests/test_container_distribution.py).
+FROM rust:1.90.0-bookworm@sha256:3914072ca0c3b8aad871db9169a651ccfce30cf58303e5d6f2db16d1d8a7e58f AS cell-read-engine-compiler
 WORKDIR /build
+COPY native/read-engine/Cargo.toml native/read-engine/Cargo.lock native/read-engine/
+
+# The notices need a tool of their own, which never runs where the engine is compiled. They depend on no source file,
+# so a change to the engine builds none of this again. Cargo only asks that the main file is there.
+FROM cell-read-engine-compiler AS cell-read-engine-notices
 COPY LICENSE ./
 COPY src/evermatter/_licenses/Apache-2.0.txt src/evermatter/_licenses/
 COPY native/about.hbs native/about.toml native/notices.sh native/
-COPY native/read-engine/Cargo.toml native/read-engine/Cargo.lock native/read-engine/pyproject.toml native/read-engine/
+RUN mkdir native/read-engine/src \
+ && touch native/read-engine/src/main.rs \
+ && bash native/notices.sh native/read-engine
+
+FROM cell-read-engine-compiler AS cell-read-engine
+COPY native/read-engine/pyproject.toml native/read-engine/
 COPY src/evermatter/vocabulary/packs/core/note-types.yaml src/evermatter/vocabulary/packs/core/
 COPY native/read-engine/src/ native/read-engine/src/
-
-# The notices need a tool of their own, which never runs where the engine is compiled.
-FROM cell-read-engine-source AS cell-read-engine-notices
-RUN bash native/notices.sh native/read-engine
-
-FROM cell-read-engine-source AS cell-read-engine
 RUN cargo build --release --locked --manifest-path native/read-engine/Cargo.toml
 
 ########################################################################
