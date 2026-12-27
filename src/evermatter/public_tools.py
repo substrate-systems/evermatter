@@ -906,7 +906,7 @@ def _is_id(value: object) -> bool:
 
 class SupersedeNote(Wire):
     note: Page = Field(description="The note to replace.")
-    by: str | None = Field(default=None, description="An existing note that replaces it, by path, reference or short id, never title. Instead of title and content.")
+    by: str | None = Field(default=None, description="Existing note that replaces it: path, reference or short id, no title.")
     title: str | None = Field(default=None, validate_default=True)
     content: str | None = Field(default=None, validate_default=True)
     why: str

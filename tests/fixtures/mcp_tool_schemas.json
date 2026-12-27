@@ -1846,7 +1846,7 @@
         },
         "by": {
           "type": "string",
-          "description": "An existing note that replaces it, by path, reference or short id, never title. Instead of title and content."
+          "description": "Existing note that replaces it: path, reference or short id, no title."
         },
         "title": {
           "type": "string"
