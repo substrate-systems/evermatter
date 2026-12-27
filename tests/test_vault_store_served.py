@@ -5870,11 +5870,14 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
     assert status["receipt"]["hash"] == hashlib.sha256(LABEL).hexdigest(), status
     # The saved answer names the page of the save's own replay record, as the status does. The committed save
     # spent its hold, so the answer carries no file handle to redeem.
-    assert arrived.json() == {
+    answer = arrived.json()
+    (step,) = answer.pop("next")  # the step for a kept picture, which links that same page
+    assert step["step"] == "meaning" and f"[[{status['receipt']['path']}]]" in step["text"], step
+    assert answer == {
         "outcome": "Saved Withheld reply recording.",
         "diagnostics": {
             "status": reply["diagnostics"]["status"], "page": status["receipt"]["path"] + ".md", "ref": status["receipt"]["ref"]},
-    }, arrived.json()
+    }, answer
 
 
 @pytest.mark.parametrize(
