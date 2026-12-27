@@ -183,6 +183,29 @@ fn operand(context: &Context<'_>, memo: &Memo, fold: Option<Unicode>) -> Result<
     }
 }
 
+/// Register what the indexes of `table` over current rows are kept by, a folded one by its recorded version. A table
+/// without such an index needs nothing.
+pub fn register_for(connection: &Connection, table: &str) -> Result<()> {
+    let folded: Option<bool> = connection.query_row(
+        "SELECT max(instr(sql, ?1) > 0) FROM sqlite_schema \
+         WHERE type = 'index' AND tbl_name = ?3 AND (instr(sql, ?1) > 0 OR instr(sql, ?2) > 0)",
+        [TITLE_FOLD, OPERAND, table],
+        |row| row.get(0),
+    )?;
+    let unicode: Option<String> = match folded {
+        None => return Ok(()),
+        Some(false) => None,
+        Some(true) => connection.query_row(
+            "SELECT max(tree.atom) FROM query_projection_mappings plan, json_tree(plan.plan_json) tree \
+             WHERE tree.key = 'unicode' AND tree.path LIKE '$.indexes[%].keys[%]' \
+             AND ? LIKE '%' || replace(plan.collection_id, '-', '') || '~_' || plan.generation ESCAPE '~'",
+            [table],
+            |row| row.get(0),
+        )?,
+    };
+    register(connection, unicode.as_deref().and_then(Unicode::named))
+}
+
 /// Register both functions on a connection to the store file. `unicode` is the version that a folded index
 /// records; without one, a statement that needs the fold fails rather than folds by another version.
 pub fn register(connection: &Connection, unicode: Option<Unicode>) -> Result<()> {

@@ -163,13 +163,15 @@ registry names, then the folder with the most entries.
    spelling the layout declares, is listed for the owner to rename by hand and is never merged. A long list shows
    its first rows and its count. A remote preview runs as a maintenance job, whose receipt lists every row. The
    preview does not list the pages whose links each move rewrites.
-2. Show the owner the preview before the merge: it moves their files.
-3. Merge every split with `manage_memory(operation="maintenance.path_variants", arguments={"dry_run": false,
+2. Show the owner the preview. If a known blocker stops a merge that would open a new spelling, the preview
+   says nothing will move and omits apply.
+3. If the preview offers apply, merge with `manage_memory(operation="maintenance.path_variants", arguments={"dry_run": false,
    "plan_id": ..., "why": ...})`. Each file moves through the ordinary move, which rewrites the links to it. A
    remote merge runs as a maintenance job (above).
-4. Read the result. A move that the ordinary move refuses is skipped and listed with its reason; the preview
-   cannot foresee such a refusal. The merge then removes each other spelling that is left empty and logs the
-   removal. Preview again to see what is left.
+4. Read the result. In store mode, the merge skips a refused move only into a spelling the store already holds.
+   If the merge is interrupted, the result or job receipt names the moves it made and what is left.
+   Preview again and repeat the merge to finish the split. The merge removes each emptied spelling and logs
+   the removal. `remaining_splits` names each split the owner must rename by hand.
 
 The merge is one-way: bytes are kept, links are rewritten and each moved page's lineage names its old path, but
 nothing moves the files back.
