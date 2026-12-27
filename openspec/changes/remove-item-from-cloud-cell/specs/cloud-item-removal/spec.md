@@ -72,12 +72,17 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 
 ### Requirement: The owner can free an item that a page cites
 
-The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. A record version is not such a copy.
+The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner says that the words are their own.
 
 #### Scenario: An old Source has provenance and a plain link
 
 - **WHEN** one page cites the Source as provenance and another merely links to it
 - **THEN** the plan refuses and names the provenance edit while preserving the plain link
+
+#### Scenario: The item replaced another Source
+
+- **WHEN** the item is the successor of a replaced Source that stays
+- **THEN** the plan refuses and names that Source, which no reply starts to use again
 
 #### Scenario: The owner deletes the page that quotes the item
 
