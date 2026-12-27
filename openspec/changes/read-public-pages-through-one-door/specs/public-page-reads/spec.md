@@ -86,7 +86,7 @@ A reply SHALL come in parts of a bounded size, in the order of the site, and SHA
 
 ### Requirement: Words can be found in a reply
 
-A call with a read and words SHALL search page values and show matching passages, rarest matches first. A passage SHALL keep its transcript or item and name the free view that contains its words. The reply SHALL count passages with all the words, name missing words and point to the whole kept reply. A search of a kept reply SHALL cost nothing.
+A call with a read and words SHALL search page values, numbers and links included, and show matching passages, rarest matches first. A passage SHALL keep its transcript or item and name the free view that contains its words. The reply SHALL count passages with all the words, name missing words and point to the whole kept reply. A search of a kept reply SHALL cost nothing.
 
 #### Scenario: One sentence in a long transcript
 
@@ -107,6 +107,11 @@ A call with a read and words SHALL search page values and show matching passages
 
 - **WHEN** the words stand in an article and the list of the reply holds the comments under it
 - **THEN** the reply shows the sentences of the article around the words
+
+#### Scenario: The word is a price that the reply shows
+
+- **WHEN** an item shows a number or a link that holds the word
+- **THEN** the item is among the passages, and a number outside the list is shown with the name of its field
 
 #### Scenario: The words stand late in a long text
 
@@ -145,6 +150,7 @@ Each read SHALL reserve its charge before the request and settle the stated char
 
 - **WHEN** one read costs more than its known price
 - **THEN** that read closes and the operator is told, and other reads go on
+- **AND** on a personal server, which has no operator, the read opens again with the next UTC month
 
 #### Scenario: The operator buys credits
 

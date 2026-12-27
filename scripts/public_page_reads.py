@@ -387,7 +387,7 @@ def _digest(value: Any) -> str:
 
 
 def _without_examples(value: Any) -> Any:
-    # Examples describe page content. The rest of the operation, including extensions, can carry pricing terms.
+    # Examples describe page content.
     if isinstance(value, dict):
         return {key: _without_examples(inner) for key, inner in value.items() if key not in ("example", "examples")}
     if isinstance(value, list):
@@ -400,7 +400,8 @@ def price_inputs(operation: Mapping, rules: Rules) -> dict:
     # A default can change what an unchanged call costs, even when the caller never supplies that option.
     defaults = {key: facts["schema"]["default"] for key, facts in options.items()
                 if "default" in facts.get("schema", {})}
-    route = _without_examples({key: value for key, value in operation.items() if key != "parameters"})
+    # What a reply looks like and how the documentation is sorted carry no price. The rest can, also a field added later.
+    route = _without_examples({key: value for key, value in operation.items() if key not in ("parameters", "responses", "tags")})
     return {
         "read": _digest([route, defaults]),
         "options": {key: _digest(value) for key, value in options.items()},

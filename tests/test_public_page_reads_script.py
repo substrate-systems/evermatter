@@ -146,6 +146,15 @@ def test_price_digests_close_unreviewed_changes_in_every_input(field, earlier, l
     assert any("price input changed" in note for note in notes)
 
 
+def test_a_change_of_what_a_reply_looks_like_leaves_the_read_open():
+    def described(paths):
+        paths["/v1/birdsite/post/comments"]["get"].setdefault("responses", {})["200"] = {"description": "A list of comments"}
+
+    updated, notes = after(described)
+    assert updated["/v1/birdsite/post/comments"]["state"] == "open"
+    assert not any("price input changed" in note for note in notes)
+
+
 def test_an_option_default_change_closes_the_read_too():
     """Omitting an option can change the charge when the supplier changes that option's default."""
     def new_default(paths):

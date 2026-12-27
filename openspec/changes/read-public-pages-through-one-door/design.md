@@ -25,7 +25,7 @@ Each reply ends with the exact next call: the next part, which is free, or the n
 - which reply field fills which option of which read, and how the next page is formed (a returned token, or a counted page);
 - options that are always sent. The one that asks for a trimmed reply is among them only when a trimmed real reply still holds every mapped value.
 
-A script makes the next version from the supplier's published description and examples. It proposes mappings using the file's aliases, lists required options without a source, and shows unknown example fields for review. It records a digest of the original pricing inputs, including the summary, description, amounts, units and each option. A new read or a changed digest closes the affected read or option until review. A weekly job opens a pull request when the file changes.
+A script makes the next version from the supplier's published description and examples. It proposes mappings using the file's aliases, lists required options without a source, and shows unknown example fields for review. It records a digest of the original pricing inputs, including the summary, description, amounts, units and each option, but not what a reply looks like. A new read or a changed digest closes the affected read or option until review. A weekly job opens a pull request when the file changes.
 
 A read whose reviewed terms name no price costs one credit. A read that costs more than one credit is closed. An option that costs more, or has no upper limit, is closed too, and its read stays open without it. The reads of the supplier account are closed, and a test fails when one of them is open.
 
@@ -56,7 +56,7 @@ A part holds at most 12,000 characters. It ends between two items, or in a singl
 - When no passage holds any of the words, the reply names them, says that they do not stand in this reply as written and that captions spell names in their own way, and names the same free call. It never says that something was not said.
 - `words` without `read` or beside `item` is refused before any cost, and the refusal says what fits.
 
-Display, word search and context calls use the same ordered page values. Timed stretches stay within one transcript and replace that transcript's plain copy. A context call names the part that contains the quoted words.
+Display, word search and context calls use the same ordered page values. Numbers and links are searched too, field names are not, and the reply says so when a word is not found. A text is taken as markup only when its first tag is closed later on; any other text stays as written. Timed stretches stay within one transcript and replace that transcript's plain copy. A context call names the part that contains the quoted words.
 
 Three tests hold this for every reply shape that we have. Each mapped field is present in at least one item of a real reply, so a value that never arrives is noticed. Each text, each mapped value and each public link of an item is in the list or in the `item` view, except what rule 4 names. And the first part of a list holds at least five items, or all of them.
 
@@ -82,7 +82,7 @@ The numbers are settings. A personal server has the same allowance by default, b
 
 The ledger reserves the charge before the request leaves and settles what the reply states. An uncertain dispatch stays counted. Ordinary reads retire obsolete reservation details in bounded batches on personal servers too. A balance report subtracts only reservations still too recent to be reflected in it. Every successful call shows current UTC-month usage, even when it uses a kept reply or counts as no read.
 
-When a reply states more than was reserved, that one read closes, the operator hears it, and other reads go on. In the unmerged change this stopped all paid calls, so one wrong price would have stopped everybody.
+When a reply states more than was reserved, that one read closes, the operator hears it, and other reads go on. On Cloud the operator opens it again. A personal server has no operator, so the read opens again with the next UTC month, and one month can hold one such charge for each read. A refused key or an empty account counts as no read when the reply states no charge. In the unmerged change this stopped all paid calls, so one wrong price would have stopped everybody.
 
 **Buying credits.** The broker asks the supplier for the balance at start and each hour, which is free. When no call is on its way, it takes the reported balance less every open reservation as its new bound. So a purchase needs no step on the server. The operator is told when the balance covers less than 14 days at the rate of the last seven, and again at the floor. The supplier offers no automatic purchase that we know of, so buying a pack stays with the operator, and the alert says how many credits to buy for the next 60 days.
 

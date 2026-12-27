@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -29,6 +30,8 @@ from .page_read_spending import Limits, PageReader, PageReadRefused, Supplier
 from .public_page_reads import Read
 from .supplier_credit_ledger import CreditLedgerUnavailable
 
+_log = logging.getLogger(__name__)
+
 KEY_ENV = "EVERMATTER_SCRAPECREATORS_API_KEY"
 #: How many reads a personal server makes in a calendar month (UTC).
 ALLOWANCE_ENV = "EVERMATTER_PUBLIC_PAGE_READS_A_MONTH"
@@ -36,6 +39,8 @@ REPLIES = "public-page-replies"
 SPENDING = "public-page-spending"
 KEPT_SECONDS = 6 * 3600
 KEPT_BYTES = 20 * 1024 * 1024
+#: The most that `looking_for` takes: a long link with some words.
+LOOKING_FOR_CHARS = 2_000
 #: A personal server has one account.
 _ACCOUNT = "personal"
 _HANDLE = re.compile(r"@([0-9a-f]{6})-\d+")
@@ -102,6 +107,8 @@ def read_public_page(
 ) -> dict[str, Any]:
     if why := _why_not():
         raise ValueError(f"PUBLIC_PAGES_UNAVAILABLE: {why}")
+    if looking_for and len(looking_for) > LOOKING_FOR_CHARS:
+        raise ValueError(f"LOOKING_FOR: pass one link or a few words, in {LOOKING_FOR_CHARS:,} characters at most. Nothing was read or counted.")
     if read is None:
         if words is not None or not looking_for or part is not None or item is not None or options is not None:
             raise ValueError("READ_REQUIRED: pass looking_for with the link or a few words to find a read, or read with options to do one. words needs a read")
@@ -287,11 +294,14 @@ def _stem(read: Read, options: Mapping[str, str]) -> str:
 
 def _keep(vault_root: Path, read: Read, options: Mapping[str, str], reply: Mapping[str, Any]) -> _Kept:
     """Keep a reply before anything else is done with it, because it is paid for. Its name ends in the mark of its handles."""
-    store = private_state.store(vault_root, REPLIES)
-    private_state.write_record(
-        store, f"{_stem(read, options)}-{public_page_text.mark_of(reply)}",
-        {"read": read.name, "options": options, "reply": reply}, temp_suffix=".partial")
-    sweep(vault_root)
+    try:
+        private_state.write_record(
+            private_state.store(vault_root, REPLIES), f"{_stem(read, options)}-{public_page_text.mark_of(reply)}",
+            {"read": read.name, "options": options, "reply": reply}, temp_suffix=".partial")
+        sweep(vault_root)
+    except OSError as error:
+        # The page is paid for, so it is shown. Its other parts then need a new read.
+        _log.warning("the reply of a public page read could not be kept (%s)", type(error).__name__)
     return _Kept(read, options, reply, datetime.now(UTC))
 
 

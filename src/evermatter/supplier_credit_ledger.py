@@ -26,7 +26,7 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS reservation_age ON reservation (reserved_at, credits)",
     """CREATE TABLE IF NOT EXISTS balance (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1), available INTEGER NOT NULL, taken_at REAL NOT NULL)""",
-    "CREATE TABLE IF NOT EXISTS closed_read (read TEXT PRIMARY KEY, charged INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS closed_read (read TEXT PRIMARY KEY, charged INTEGER NOT NULL, month TEXT NOT NULL)",
 )
 #: After this time the supplier's own figure holds the charge of a read whose reply was lost, if there was one. The
 #: account and the day keep the count; only the balance stops subtracting it a second time.
@@ -107,9 +107,12 @@ class SupplierCreditLedger:
 
     def reserve(
         self, account: str, read: str, credits: int, *, month_cap: int, day_cap: int | None,
-        balance_floor: int | None, now: float,
+        balance_floor: int | None, now: float, closed_for_month: bool = False,
     ) -> Reservation:
-        """Hold `credits` for one read of `account`, or name the limit that refuses it. None is no limit."""
+        """Hold `credits` for one read of `account`, or name the limit that refuses it. None is no limit.
+
+        With `closed_for_month`, a read that closed in an earlier month is open again.
+        """
         if not account:
             raise ValueError("a paid read needs an account")
         today = _day(now)
@@ -120,7 +123,8 @@ class SupplierCreditLedger:
             day_used = _number(conn, "SELECT used FROM day WHERE day = ?", day) or 0
             available = _number(conn, "SELECT available FROM balance")
             refused = None
-            if _number(conn, "SELECT charged FROM closed_read WHERE read = ?", read) is not None:
+            if _number(conn, "SELECT charged FROM closed_read WHERE read = ? AND (month = ? OR NOT ?)",
+                       read, day[:7], closed_for_month) is not None:
                 refused = "read_closed"
             elif used + credits > month_cap:
                 refused = "allowance"
@@ -172,8 +176,9 @@ class SupplierCreditLedger:
                 _add(conn, held.account, held.day, charged - held.credits)
             if charged > held.credits:
                 conn.execute(
-                    "INSERT INTO closed_read VALUES (?, ?) ON CONFLICT (read) "
-                    "DO UPDATE SET charged = max(charged, excluded.charged)", (read, charged))
+                    "INSERT INTO closed_read VALUES (?, ?, ?) ON CONFLICT (read) "
+                    "DO UPDATE SET charged = max(charged, excluded.charged), month = excluded.month",
+                    (read, charged, _day(now).isoformat()[:7]))
             return _used(conn, held.account, _day(now).isoformat())
 
     def reopen(self, read: str) -> None:

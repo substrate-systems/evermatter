@@ -54,8 +54,11 @@ VALUE_CHARS = 80
 _COPY_CHARS = 40
 #: A line that holds a small object, or a short item with its fields.
 _LINE_CHARS = 160
-#: How the machine-readable descriptions of a video start, in the formats that players read.
-_MANIFESTS = ("#EXTM3U", "<?xml", "<MPD")
+#: The machine-readable descriptions of a video, in the two formats that players read: how one starts, and what it then holds.
+_MANIFESTS = (("#EXTM3U", "\n#EXT"), ("<?xml", "<MPD"), ("<MPD", "</MPD>"))
+#: The first tag of a text that is markup, after what may stand before it. A comment can start with "<T>" and be none.
+_FIRST_TAG = re.compile(r"(?s)(?>\s+|<\?xml[^>]*>|<!--.*?-->|<!doctype[^>]*>)*+<([a-z][\w:-]*)(?=[\s/>])", re.IGNORECASE)
+_COUNT = re.compile(r"\d[\d.,\s]*[a-z]?", re.IGNORECASE)
 _SIGNATURE_MARKS = str.maketrans("", "", "-_=.+/")
 #: A checksum and then a time, as the first folders of a path.
 _SIGNED_PATH = re.compile(r"^/[0-9a-f]{32}/[0-9a-f]{8}/")
@@ -109,7 +112,7 @@ def without_page(read: Read, status: int | None, *, no_page: bool, options: Iter
         return f"{read.label}: this read did not work. Try it again later, or look for another read of {read.site.label}."
     for name, facts in named:
         if "closed" in facts:
-            return f"{read.label}: this page needs the option `{name}`, which is closed: {facts['closed']}"
+            return f"{read.label}: this page needs the option `{name}`, which is closed: {facts['closed'].rstrip('.')}."
     return " ".join([f"{read.label}: the site did not accept the request. Change what is named here.",
                      *(f"`{name}`: {facts['text'].rstrip('.') or 'check the value'}." for name, facts in named)])
 
@@ -125,9 +128,14 @@ def handles(read: Read, reply: Mapping[str, Any], options: Mapping[str, Any], re
 
 
 def page_of(value: Any, *, top: bool = True) -> Any:
-    """Remove supplier envelope fields before a page crosses into the cell or its kept replies."""
+    """Remove supplier envelope fields before a page crosses into the cell or its kept replies.
+
+    A text that was cut inside an emoji holds half of one, which no reply can carry. A mark takes its place.
+    """
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     if isinstance(value, dict):
-        return {key: page_of(one, top=False) for key, one in value.items()
+        return {page_of(key): page_of(one, top=False) for key, one in value.items()
                 if key not in left_out() and (not top or key not in envelope_fields())
                 and not (top and _supplier_note(key, one))
                 and not (key in refusal().get("supplier_links", ()) and isinstance(one, str) and _is_link(one)
@@ -157,7 +165,10 @@ class _Value:
     depth: int
     field: str
     text: str
+    #: A text of its own, which can be a copy of another one.
     searchable: bool
+    #: What a search for words reads: also numbers and links.
+    searched: bool
     option: str | None
     opens: str | None
     was_markup: bool
@@ -251,8 +262,10 @@ class _Reply:
         for value in self.values:
             if value.option:
                 self._short(value.text)
-        for value in (*self.options.values(), *(self.following or {}).values()):
+        for value in self.options.values():
             self._short(value, keep_link=False)
+        for value in (self.following or {}).values():
+            self._short(value, keep_link=False, one_word=True)
 
     def _values(self) -> tuple[_Value, ...]:
         """Collect values once. Field labels and reply controls never become searchable text."""
@@ -281,12 +294,14 @@ class _Reply:
                 return
             searchable = (isinstance(value, str) and not _is_link(text) and field not in self.continuation
                           and (not option or len(text) <= VALUE_CHARS))
+            searched = (type(value) in (str, int, float) and field not in self.continuation
+                        and (not option or len(text) <= VALUE_CHARS or _is_link(text)))
             was_markup = isinstance(value, str) and value.lstrip().startswith("<") and text != value.strip()
             if searchable and not was_markup:
                 plain.setdefault(path[:-1], set()).add(_bare(text))
             if self.read.time and parent in item_number and field == self.read.fields[0]:
                 talks.setdefault(parent[:-1], []).append(_bare(text))
-            values.append(_Value(path, parent, item, depth, field, text, searchable, option,
+            values.append(_Value(path, parent, item, depth, field, text, searchable, searched, option,
                                  field if field in self.read.gives else None, was_markup, at))
 
         visit(self.reply, (), (), None, 0, None)
@@ -312,10 +327,14 @@ class _Reply:
             kept.append(value)
         return tuple(kept)
 
-    def _short(self, value: Any, *, keep_link: bool = True) -> str:
-        """A link stays a link. Long option values share a handle with the same value elsewhere in the reply."""
+    def _short(self, value: Any, *, keep_link: bool = True, one_word: bool = False) -> str:
+        """A link stays a link. Long option values share a handle with the same value elsewhere in the reply.
+
+        With `one_word`, words from the reply get a handle too, because the call stands outside the marks around them.
+        """
         text = str(value)
-        if len(text) <= VALUE_CHARS or keep_link and _is_link(text):
+        own = not one_word or len(text.split()) == 1 or text in map(str, self.options.values())
+        if len(text) <= VALUE_CHARS and own or keep_link and _is_link(text):
             return text
         if text not in self._handle_for:
             handle = f"@{self.mark}-{len(self.handles) + 1}"
@@ -482,18 +501,24 @@ class _Reply:
         seen_items = set()
         for part, piece in enumerate(self._whole, 1):
             for item, block in piece.blocks:
-                visible = tuple(run.text for run in block.runs if run.value is not None and run.value.searchable)
+                visible = tuple(run.text for run in block.runs if run.value is not None and run.value.searched)
                 if item is not None:
                     if item not in seen_items:
                         # Group a list item with all its replies, including text cut in the list view.
-                        text = "\n".join(value.text for value in self.by_item.get(item, ()) if value.searchable)
+                        text = "\n".join(value.text for value in self.by_item.get(item, ()) if value.searched)
                         passages.append((text, block.text.rstrip(), f"[item={item} shows all of it]", visible))
                         seen_items.add(item)
                 elif block.time is not None:
                     passages.append((" ".join(visible), block.time, f"[part={part} shows what is around it]", ()))
                 else:
+                    name = ""
                     for run in block.runs:
-                        if run.value is None or not run.value.searchable:
+                        if run.value is None:
+                            name = (name + run.text).rpartition("\n")[2]
+                            continue
+                        # A number says nothing without its name, which is shown and not searched.
+                        shown, name = "" if run.value.searchable else name.lstrip(" ,;|"), ""
+                        if not run.value.searched:
                             continue
                         starts_inside = not run.value.text.startswith(run.text)
                         ends_inside = not run.value.text.endswith(run.text)
@@ -501,7 +526,7 @@ class _Reply:
                             before = offset or starts_inside
                             after = offset + len(text) < len(run.text.rstrip()) or ends_inside
                             text = f"{'... ' if before else ''}{text}{' ...' if after else ''}"
-                            passages.append((text, "", f"[part={part} shows what is around it]", ()))
+                            passages.append((text, shown, f"[part={part} shows what is around it]", ()))
         held = [words.held(text) for text, _, _, _ in passages]
         chosen, told = words.best(held, further=self.following is not None)
         texts = []
@@ -526,7 +551,8 @@ class _Reply:
         elif self.read.items:
             total = next(iter(_at(self.reply, self.read.total)), None) if self.read.total else None
             first += f", with {_count(len(self.items))} in the order of the site"
-            first += f"; the site counts {total} in all" if total is not None else ""
+            # It stands outside the marks around the words of strangers, so only a number is shown.
+            first += f"; the site counts {total} in all" if total is not None and _COUNT.fullmatch(str(total)) else ""
         second = f"Part {part} of {parts}"
         if numbers:
             second += f" with items {numbers[0]} to {numbers[-1]}" if len(numbers) > 1 else f" with item {numbers[0]}"
@@ -544,7 +570,7 @@ class _Reply:
         if part < parts:
             calls.append(({**this, "part": part + 1}, "the next part, free"))
         if item is None and self.following is not None:
-            following = {key: self._short(val, keep_link=False) if isinstance(val, str) else val for key, val in self.following.items()}
+            following = {key: self._short(val, keep_link=False, one_word=True) if isinstance(val, str) else val for key, val in self.following.items()}
             calls.append(({**this, "options": following}, "the next page of the site, counts as one read"))
         if item is not None:
             calls.append(({**whole, "part": 1}, "back to the whole reply, free"))
@@ -612,11 +638,20 @@ def _visible(value: Any, path: _Path, *, mapped: bool) -> str | None:
     if not isinstance(value, str):
         return str(value) if mapped else json.dumps(value)
     text = value.strip()
-    if _is_link(text) and (_is_file(text) or not media().isdisjoint(path)) or text.startswith(_MANIFESTS):
+    if _is_link(text) and (_is_file(text) or not media().isdisjoint(path)):
         return None
-    if not mapped and text.startswith("<"):
-        text = to_text(text).text.strip()
+    if any(text.startswith(start) and part in text for start, part in _MANIFESTS):
+        return None
+    if not mapped and _is_markup(text):
+        # Markup without any text, such as one picture, is shown as it came.
+        return to_text(text).text.strip() or text
     return text or None
+
+
+def _is_markup(text: str) -> bool:
+    """Whether the first tag is closed later on. Words in angle brackets are words."""
+    first = _FIRST_TAG.match(text) if text.startswith("<") else None
+    return first is not None and f"</{first[1]}" in text[first.end():]
 
 
 def _bare(text: str) -> str:
