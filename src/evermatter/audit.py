@@ -129,7 +129,7 @@ import threading
 import unicodedata
 import weakref
 from collections import deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
@@ -149,6 +149,7 @@ from . import (
     foreground_priority,
     homes,
     indexes,
+    layout,
     lifecycle_statuses,
     logging_config,
     note_types,
@@ -1231,16 +1232,34 @@ def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFind
     return edit_back.attention_findings(vault_root)
 
 
+def held_write_problem(diagnostics: Sequence[Mapping[str, Any]], manifest: Any) -> str:
+    """What a refused write failed on: the code, and the field only when the collection declares it.
+
+    A plain-file copy is a page that anyone with the vault can edit, so no other text of it enters the sentence.
+    """
+    from . import record_governance
+
+    if not diagnostics or not isinstance(diagnostics[0], Mapping):
+        return ""
+    code, field = str(diagnostics[0].get("code", "")), str(diagnostics[0].get("field", ""))
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
+        return "its values did not fit the collection"
+    if code != "SCHEMA_UNKNOWN_FIELD" and field.split(".", 1)[0].split("[", 1)[0] not in manifest.schema.fields:
+        return code
+    return record_governance._diagnostics_summary(diagnostics)[:256]
+
+
 def held_write_finding(
     *, path: str, collection: str, collection_id: str, held_id: str, held_at: str, action: str, problem: str
 ) -> AuditFinding:
     """One write that a collection refused: it names the saved copy and the field at fault, never a value."""
+    step = {"append": "append", "update": "update of the row, named by its current item_id,"}.get(action)
     return AuditFinding(
         category="held_record_writes", severity="warn", path=path,
         # A review row shows this sentence and not the proposed fix, so the step that finishes the write is in it.
         detail=(
             f"A write to this collection was refused and is not in it ({problem}). This page is the saved copy. To "
-            f"finish it, repeat the {action} with held='{held_id}' and only the corrected field; a new write without "
+            f"finish it, repeat the {step or 'write'} with held='{held_id}' and only the corrected field; a new write without "
             "it leaves this copy open."
         ),
         proposed_fix=(
@@ -1249,7 +1268,7 @@ def held_write_finding(
             "held reference and only the corrected field. Otherwise ask the user; never guess a value."
         ),
         meta={"collection": collection, "collection_id": collection_id, "held_id": held_id, "held_at": held_at,
-              "attempted_action": action},
+              "attempted_action": action if step else None},
     )
 
 
@@ -1259,7 +1278,7 @@ def _check_held_record_writes(vault_root: Path) -> tuple[list[AuditFinding], str
 
     A store, a manifest or a saved copy that cannot be read leaves the queue's coverage unknown.
     """
-    from . import record_governance, records, structured_collections
+    from . import records, structured_collections
     from .collection_store import edit_back
 
     root = Path(vault_root)
@@ -1288,7 +1307,7 @@ def _check_held_record_writes(vault_root: Path) -> tuple[list[AuditFinding], str
             held_write_finding(
                 path=held.path, collection=str(manifest.path), collection_id=str(manifest.collection_id),
                 held_id=held.held_id, held_at=held.held_at, action=held.attempted_action,
-                problem=record_governance._diagnostics_summary(held.diagnostics),
+                problem=held_write_problem(held.diagnostics, manifest),
             )
             for held in census.candidates
         )
@@ -4128,15 +4147,23 @@ def _check_source_kind_missing(
 
     A vault can hold thousands from one import, so an item for each would hide every other finding. The recent
     count tells a backlog that only waits from one that grows. It counts only Sources that the caller may read.
+
+    A kind can be chosen only for a page under the Sources folder. The page of a scene frame or of a file from a
+    container takes its meaning from its parent, and moving it would part the two, so neither is counted.
     """
     today = today or dt.date.today()
     type_basis = note_types.Basis(vault_root)
     replaced = source_corrections.silence(vault_root)
     authorize = _release_filter(vault_root) or (lambda _path: True)
+    sources_root = f"{managed_join(source_taxonomy.SOURCES_ROOT, layout=layout.of(vault_root))}/"
     missing: list[tuple[dt.date, str]] = []
     for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
-        if not type_basis.selects(page.page_type, note_types.captured_source):
+        if not page.rel_path.startswith(sources_root) or not type_basis.selects(
+            page.page_type, note_types.captured_source
+        ):
+            continue
+        if page.frontmatter.get("parent_media") or page.frontmatter.get("container_member"):
             continue
         kind = str(page.frontmatter.get("source_type") or "").strip().casefold()
         if kind and kind not in source_taxonomy.UNCHOSEN_KINDS:

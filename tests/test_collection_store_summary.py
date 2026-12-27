@@ -22,7 +22,14 @@ from test_records_bulk_upsert import EVIDENCE, _evidence
 
 from evermatter import due_state, get_page, mutation_terminal, record_formats, records, vault
 from evermatter import structured_collections as collections
-from evermatter.collection_store import governance, legacy_import, typed_storage, writer
+from evermatter.collection_store import (
+    capability,
+    edit_back,
+    governance,
+    legacy_import,
+    typed_storage,
+    writer,
+)
 from evermatter.collection_store.preview import preview_store
 from evermatter.collection_store.reader import StoreAdapter
 from evermatter.governance.principal import owner_principal, request_scope
@@ -588,6 +595,59 @@ def test_summary_policy_varying_past_the_bound_refuses_with_its_typed_limit(stor
         inventory = _through_dispatcher(store.root, "record_memory", action="inspect")
     assert [(row["collection_id"], row["committed"], row["held"])
             for row in inventory["collections"]] == [(CID, None, None)]
+
+
+def test_a_refused_write_stays_in_review_when_the_rows_cannot_all_be_decided(store, monkeypatch):
+    """A release too large to decide row by row hid the refused write and counted it as none."""
+    create(store)
+    with pytest.raises(collections.CollectionError) as refused:
+        store.append_record(CID, item={"title": "Candidate", "count": "invalid"}, why="capture")
+    held = refused.value.details["held"]["held_id"]
+    bulk(store, [{"title": f"Row {n}"} for n in range(20)])
+    monkeypatch.setattr(governance, "MAX_SUMMARY_ROW_DECISIONS", 10)
+    key = store.connection.execute("SELECT item_key FROM items ORDER BY row_id LIMIT 1").fetchone()[0]
+    write_scope(store.root, paths="Notes/**")
+    scope = _gov_dir(store.root) / "scopes" / "patterns.yaml"
+    scope.write_text(scope.read_text() + f"refs: [exomem://record/{CID}/{key}]\n")
+    write_rule(store.root, ceiling=3, audience="owner")
+
+    def waiting():
+        with preview_store(store.root, store.handle):
+            findings, coverage = edit_back.attention_findings(store.root, refused=True)
+        return [finding.meta["held_id"] for finding in findings], coverage
+
+    assert waiting() == ([held], None)
+    # A release that does not serve the collection cannot show the write, and says that it does not know.
+    monkeypatch.setattr(capability, "summary_route_open", lambda root, manifest: False)
+    assert waiting() == ([], "unknown")
+
+
+def test_the_review_of_refused_writes_never_reads_the_rows_of_a_collection(store, monkeypatch):
+    """The default review decided every row of every collection once more, also where nothing was refused."""
+    store.create_collection(manifest_path(), manifest_text(), why="create")
+    with pytest.raises(collections.CollectionError):
+        store.append_record(CID, item={"title": "Candidate", "count": "invalid"}, why="capture")
+    visited = []
+    subjects = governance.iter_subjects
+
+    def counted(*args, **kwargs):
+        for subject in subjects(*args, **kwargs):
+            visited.append(subject)
+            yield subject
+
+    monkeypatch.setattr(governance, "iter_subjects", counted)
+
+    def cost():
+        visited.clear()
+        with preview_store(store.root, store.handle):
+            findings, coverage = edit_back.attention_findings(store.root, refused=True)
+        assert len(findings) == 1 and coverage is None
+        return len(visited)
+
+    before = cost()
+    for n in range(12):
+        store.append_record(CID, item={"title": f"Row {n}"}, why="observe")
+    assert cost() == before
 
 
 @pytest.mark.parametrize("population", ["empty", "uniform", "varying"])

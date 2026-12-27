@@ -106,7 +106,8 @@ rest, so never call that list complete while the count is above zero.
 2. When a row already holds these facts, discard the copy with
    `manage_memory(operation="records.discard", arguments={"collection": ..., "held": <meta.held_id>, "why": ...})`.
 3. When the correct value is known from the copy, the user or a saved page, repeat the attempted action with
-   `add_record(..., held=<meta.held_id>)` or `edit_record(..., held=<meta.held_id>)` and only the corrected field.
+   `add_record(..., held=<meta.held_id>)` or `edit_record(..., record=<the row's current item id>, held=<meta.held_id>)`
+   and only the corrected field.
 4. Otherwise leave the copy and ask the user. Never guess a value to close the item.
 
 ## Outside name advice

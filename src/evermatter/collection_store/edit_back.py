@@ -1085,8 +1085,8 @@ def attention_findings(vault_root, *, refused: bool = False) -> tuple[list, str 
 
     With ``refused`` it reports the writes that a collection's rules refused instead.
 
-    Returns the findings and None, or no findings and ``"unknown"`` when the store that
-    holds them cannot answer. Withheld corrections are absent, as if they did not exist.
+    Returns the findings and their coverage: None when they are complete, ``"unknown"`` when the store
+    or a collection in it cannot answer. Withheld corrections are absent, as if they did not exist.
     """
     root = Path(vault_root).resolve()
     from .preview import bound_writer
@@ -1095,46 +1095,61 @@ def attention_findings(vault_root, *, refused: bool = False) -> tuple[list, str 
     writer = bound_writer(root)
     try:
         if writer is not None:
-            return _findings(writer, refused), None
+            return _findings(writer, refused)
         server = _server(root)
         if server is None:
             return [], "unknown"
         connection.load_store_libraries()
         # A read of the last commit beside the store thread, so a held thread never makes the queue say "unknown".
-        return server.read_beside(lambda: _findings(bound_writer(root), refused), initial=None, progress=False, borrow=False), None
+        return server.read_beside(lambda: _findings(bound_writer(root), refused), initial=None, progress=False, borrow=False)
     except Exception:  # noqa: BLE001 - an unavailable store is reported as unknown, never as none
         return [], "unknown"
 
 
 def _findings(writer, refused):
-    from ..audit import AuditFinding, held_write_finding
-    from ..record_governance import _diagnostics_summary
-    from . import capability
+    """The held rows of one kind that the caller may see, and "unknown" when one could not be decided.
+
+    It decides a manifest and its held rows, each by its key, and never a collection's rows: a collection
+    that holds nothing costs nothing, and a release that cannot be decided for every row does not hide a hold.
+    """
+    from ..audit import AuditFinding, held_write_finding, held_write_problem
+    from . import capability, governance
 
     kind = "write-refusal" if refused else "view-correction"
-    findings = []
+    findings, coverage = [], None
     with writer.read_snapshot():
-        operation = writer._operation
-        for (cid,) in writer.connection.execute("SELECT collection_id FROM collections ORDER BY collection_id").fetchall():
+        operation, conn = writer._operation, writer.connection
+        for (cid,) in conn.execute(
+                "SELECT collection_id FROM collections c WHERE EXISTS (SELECT 1 FROM held_candidates h "
+                "WHERE h.collection_id=c.collection_id AND h.kind=?) ORDER BY collection_id", (kind,)).fetchall():
             try:
-                _, manifest, _ = writer._collection(cid)
-                if not capability.summary_route_open(writer.root, manifest):
-                    continue  # a collection this release does not serve has no actionable correction
-                released = operation.inspection_selection(cid).released
-            except (collections.CollectionError, connection.CollectionStoreError):
-                continue  # a collection the caller cannot see is absent, not an error
-            ids = sorted(subject.row_id for subject in released if isinstance(subject.row_id, str))
-            if not ids:
+                if operation.decision(operation.manifest_subject(cid)).level < 6:
+                    continue  # a collection the caller cannot see is absent, not an error
+                manifest, _ = writer._collection_manifest(writer._collection_row(cid))
+                served = capability.summary_route_open(writer.root, manifest)
+            except (collections.CollectionError, connection.CollectionStoreError, ValueError):
+                served = False
+            if not served:
+                coverage = "unknown"
                 continue
-            for held, path, code, held_at, diagnostics, candidate in writer.connection.execute(
+            connection.track_release_held(conn, cid)
+            for held, path, code, held_at, diagnostics, candidate in conn.execute(
                     "SELECT held_id,view_path,code,updated_at,diagnostics_json,candidate_json FROM held_candidates "
-                    "WHERE collection_id=? AND kind=? "
-                    "AND held_id IN (SELECT value FROM json_each(?)) ORDER BY held_id", (cid, kind, json.dumps(ids))):
+                    "WHERE collection_id=? AND kind=? ORDER BY held_id", (cid, kind)).fetchall():
+                try:
+                    subject = writer.handle.release_cache.point(governance.held_identity(cid, held))
+                    released = None if subject is None else operation.decision(subject).level >= 6
+                except (collections.CollectionError, connection.CollectionStoreError, ValueError, TypeError):
+                    released = None
+                if not released:
+                    # A withheld row is absent; one that nothing could decide is not known to be.
+                    coverage = "unknown" if released is None else coverage
+                    continue
                 if refused:
                     findings.append(held_write_finding(
                         path=path, collection=manifest.path, collection_id=cid, held_id=held, held_at=held_at,
                         action=json.loads(candidate or "{}").get("action", "update"),
-                        problem=_diagnostics_summary(json.loads(diagnostics or "[]")) or code,
+                        problem=held_write_problem(json.loads(diagnostics or "[]"), manifest) or code,
                     ))
                     continue
                 findings.append(AuditFinding(
@@ -1142,4 +1157,4 @@ def _findings(writer, refused):
                     detail=f"{code}: an owner edit of a collection view is held for review",
                     meta={"collection_id": cid, "held_id": held, "code": code},
                 ))
-    return findings
+    return findings, coverage
