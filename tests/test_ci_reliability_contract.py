@@ -1556,6 +1556,19 @@ def test_a_job_with_rights_pins_its_actions_to_commits() -> None:
     assert moving == own
 
 
+def test_a_release_job_that_can_identify_itself_runs_only_checked_downloads() -> None:
+    """Such a job can publish in the project's name, so a package or a tool that it fetches has a fixed checksum."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8"))["jobs"]
+    scripts = [
+        step["run"] for job in jobs.values() if (job.get("permissions") or {}).get("id-token") == "write"
+        for step in job["steps"] if "run" in step
+    ]
+    installs = [script for script in scripts if "pip install" in script]
+    fetches = [script for script in scripts if "curl " in script and "/releases/" in script]
+    assert installs and all("--require-hashes" in script for script in installs)
+    assert fetches and all("sha256sum --check --strict" in script and "/latest/" not in script for script in fetches)
+
+
 def test_the_two_pypi_jobs_never_share_an_environment() -> None:
     """PyPI refuses the token of a new project that it cannot create, for each job that matches its publisher."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())["jobs"]

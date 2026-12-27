@@ -58,7 +58,9 @@ jobs:
           persist-credentials: false
       - name: Install the registry lookup's one dependency
         # The version uv.lock pins.
-        run: python3 -m pip install --user packaging==26.2
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --user --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
       - name: Set the cell image and wait for the canary
         env:
           GH_TOKEN: ${{ github.token }}

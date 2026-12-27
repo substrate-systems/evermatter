@@ -68,7 +68,9 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Install distribution filename parser
-        run: python3 -m pip install packaging
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
 
       - name: Check which release artifacts are present
         id: plan
@@ -381,7 +383,9 @@ jobs:
           sparse-checkout: infra/scripts
 
       - name: Install distribution filename parser
-        run: python3 -m pip install packaging
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
 
       - name: Verify the checkout is the planned tag commit
         env:
@@ -606,7 +610,9 @@ jobs:
           sparse-checkout: infra/scripts
 
       - name: Install distribution filename parser
-        run: python3 -m pip install packaging
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
 
       - name: Fetch the wheel and sdist built from the tag
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -648,7 +654,9 @@ jobs:
           path: .release-tools
           sparse-checkout: infra/scripts
       - name: Install distribution filename parser
-        run: python3 -m pip install packaging
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
       - name: Qualify official Python bytes from this exact producer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -699,9 +707,15 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
 
       - name: Install mcp-publisher
+        env:
+          VERSION: v1.8.42
+          SHA256: f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
-            | tar -xz mcp-publisher
+          archive="$RUNNER_TEMP/mcp-publisher.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/$VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$SHA256  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" mcp-publisher
           chmod +x mcp-publisher
 
       - name: Authenticate via GitHub OIDC
@@ -922,7 +936,9 @@ jobs:
             src/evermatter/release_notes_format.py
 
       - name: Install distribution filename parser
-        run: python3 -m pip install packaging
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
@@ -1260,9 +1276,13 @@ jobs:
             scripts/image-licences
 
       - name: Install distribution filename parser
-        run: python3 -m pip install packaging
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
 
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: ${{ env.DRY_RUN != 'true' }}
@@ -1388,7 +1408,9 @@ jobs:
             infra/helm/platform/files/image-admission-v1.json
 
       - name: Install distribution filename parser
-        run: python3 -m pip install packaging
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
