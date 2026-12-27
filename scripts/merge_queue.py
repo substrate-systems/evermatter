@@ -89,6 +89,9 @@ TEST_STEP = "Run tests"
 #: ci.yml's core shard jobs start with this; a green main run must have run one
 #: to prove the tree's tests pass.
 CORE_JOB = "core tests"
+#: The names of ci.yml's read-engine jobs start with this. A queue run has no such job, so a red one on main
+#: says nothing about a candidate and holds none back. The gate stays red, so no release is cut from that commit.
+ENGINE_JOB = "read engine"
 #: ci.yml's junit artifact names end with this.
 JUNIT_SUFFIX = "-junit"
 #: A closed protocol token, like the status tokens: the one label that marks a
@@ -657,7 +660,7 @@ def queue_passed(sha: str) -> bool:
 
 
 def main_green(sha: str) -> bool:
-    """True when main's newest completed ci.yml run at `sha` passed and ran a core shard."""
+    """True when main's newest completed ci.yml run at `sha` ran a core shard and nothing but the read engine failed."""
     runs = [
         run_
         for run_ in api_items(
@@ -667,9 +670,13 @@ def main_green(sha: str) -> bool:
         # A Full dispatch cancels the push run at the same commit.
         if run_["conclusion"] != "cancelled"
     ]
-    if not runs or runs[0]["conclusion"] != "success":
+    if not runs:
         return False
     jobs = api_items(f"actions/runs/{runs[0]['id']}/jobs?filter=latest&per_page=100", "jobs")
+    if runs[0]["conclusion"] != "success":
+        red = {job["name"] for job in jobs if job["conclusion"] not in ("success", "skipped")} - {PR_GATE}
+        if not red or not all(name.startswith(ENGINE_JOB) for name in red):
+            return False
     # A docs-only push runs no shards; that green must not release a hold.
     return any(job["name"].startswith(CORE_JOB) and job["conclusion"] == "success" for job in jobs)
 
