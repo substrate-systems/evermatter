@@ -1,4 +1,8 @@
+import json
+from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_writer import store as store  # noqa: F401
@@ -79,6 +83,71 @@ def test_whole_names_in_turn_and_focus(library, monkeypatch):
         assert not entries(recall(library, turn)), turn
 
 
+@pytest.mark.parametrize("turn,piece,spelling,expected", json.loads(
+    (Path(__file__).parent / "fixtures/row_name_spellings.json").read_text(encoding="utf-8")))
+def test_a_stored_spelling_stands_in_the_turn_with_its_signs(turn, piece, spelling, expected):
+    at = turn.index(piece)
+    assert row_names.stands(turn, at, at + len(piece), spelling) is expected
+
+
+def labelled(store, monkeypatch, *labels, **other):  # noqa: F811
+    """A vault with one list, whose rows have these labels, and an alias each where `other` gives them."""
+    rows = [{"code": n, "label": label, "alias": alias}
+            for n, (label, alias) in enumerate(zip(labels, other.get("aliases") or labels, strict=True))]
+    root = filled(store, monkeypatch, {"shelf": {"title": "Shelf", "key": ["code"], "rows": rows, "fields": {
+        "code": "integer", "label": "string", "alias": "string"}}})
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    return root
+
+
+def test_names_that_share_a_key_are_told_apart_by_what_the_turn_writes(store, monkeypatch):  # noqa: F811
+    root = labelled(store, monkeypatch, "V", "V++", "Résumé", "Resume",
+                    "Tin V Lantern", "The Tin V++ Lantern", "Tin V++ Lantern")
+    for turn, expected in (
+        ("please explain V++", {"V++": 1}), ("please explain V", {"V": 1}),
+        ("compare Résumé and Resume", {"Résumé": 1, "Resume": 1}),
+        ("where is my tin v lantern?", {"tin v lantern": 1}),
+        # Case and the article make no other name, but the signs do.
+        ("where is my tin v++ lantern?", {"tin v++ lantern": 2}),
+        # No stored name is written so, and three real words find a name in any spelling.
+        ("where is my tin-v-lantern?", {"tin-v-lantern": 3}),
+    ):
+        entry, = entries(recall(root, turn))
+        found = entry["matched"].get("counts") or {entry["matched"]["words"][0]: entry["matched"]["rows"]}
+        assert found == expected and entry["matched"]["rows"] == len(entry["rows"]) == sum(expected.values()), turn
+
+
+def test_rows_of_one_name_in_two_fields_are_joined_before_the_bound_and_the_count(store, monkeypatch):  # noqa: F811
+    here, other = ["North Quay Inn"] * 4, [f"Else {n}" for n in range(4)]
+    root = labelled(store, monkeypatch, *here, *other, *here[:1], aliases=[*other, *here, *here[:1]])
+    settings = records_digest.settings_for(root)
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, rows=10, max_chars=12000))
+    entry, = entries(recall(root, "what about North Quay Inn?"))
+    assert entry["matched"]["rows"] == 9, "each row counts once, whichever field names it"
+    assert len(entry["rows"]) == row_names.MAX_ROWS
+
+
+def test_a_name_that_was_finished_survives_the_end_of_the_time(library, monkeypatch):
+    """The time ends while the second name is looked up in the index."""
+    clock, snapshot = [0.0], row_name_index.snapshot
+
+    @contextmanager
+    def watched(*args):
+        with snapshot(*args) as index:
+            index.db.set_trace_callback(
+                lambda sql: "FROM names" in sql and "'quillmere'" in sql and clock.__setitem__(0, 1e6))
+            yield index
+
+    monkeypatch.setattr(row_name_index, "snapshot", watched)
+    monkeypatch.setattr(row_name_recall, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    with request_scope(owner_principal(surface="mcp")), records_digest.open_reads(library) as reads:
+        names = row_name_recall.find(library, ("", "compare the Winter Lamp Stand and Quillmere"), reads, 60)
+    assert clock[0], "the time never ended"
+    assert [group.text for held in names.groups.values() for group in held] == ["Winter Lamp Stand"]
+    assert sum(map(len, names.found.matches.values())) == 1 and names.found.state == record_word_recall.INCOMPLETE
+
+
 def test_a_long_message_keys_few_stretches_by_themselves(library, monkeypatch):
     keyed, keys = [], row_names.keys
     monkeypatch.setattr(row_names, "keys", lambda text, stops: keyed.append(text) or keys(text, stops))
@@ -140,6 +209,12 @@ def test_a_recall_that_ran_out_of_time_says_that_first(library, turn):
     assert row_name_index.run_pass(library)
     packet = recall(library, turn, **late)
     assert packet["user_summary"].startswith(recall_summary._SUMMARY_UNFINISHED) and step(packet) == "unfinished"
+
+
+def test_a_row_found_by_name_does_not_hide_that_the_time_ran_out(library):
+    packet = recall(library, "have we watched Quillmere?", missing=[{"role": "relevant", "reason": "task_lookup_budget"}])
+    assert labels(packet) == ["Quillmere"]
+    assert packet["user_summary"].startswith(recall_summary._LIMIT_OUT_OF_TIME) and "Shelf" in packet["user_summary"]
 
 
 def test_a_whole_recall_holds_room_for_the_step_only_where_a_name_was_found(library, monkeypatch):

@@ -251,31 +251,22 @@ def _key_parts(session, lookup) -> tuple[str, ...] | None:
     return () if by_ref else tuple(natural)
 
 
-def _matched_names(names: Sequence[row_names.Group], stops: frozenset[str], served: Counter[str],
-                   row_count: int = 0) -> Matched:
-    # A shorter key covers every spelling under a longer key that strips to it.
-    if len(names) > 1:
-        held = {(name.field, name.key) for name in names}
-        names = [name for name in names if not any(
-            (name.field, alias) in held for alias in row_names.keys(name.text, stops)[1:])]
+def _matched_names(names: Sequence[row_names.Group], served: Counter[str], total: int) -> Matched:
+    # A title without its article covers the one with it, so its count alone is told.
+    names = [name for name in names if not any(len(other.key) < len(name.key) and other.covers(name) for other in names)]
     first = next((name for name in names if name.count > served[name.text]), names[0])
-    counts = {}
-    for name in names:
-        counts[name.text] = max(counts.get(name.text, 0), name.count)
-    total = max(row_count, *counts.values())
-    if len({name.field for name in names}) == 1 and any(name.counted for name in names):
-        total = sum(counts.values())
+    counts = {name.text: name.count for name in names}
     return Matched(total, tuple(counts), (), True, title=first.text,
                    counts=tuple(counts.items()) if len(counts) > 1 else ())
 
 
 def read_matching(session, collection_id: str, found: Sequence[record_words.Match],
                   words: Sequence[record_words.Word], *, rows: int, names: Sequence[row_names.Group] = (),
-                  stops: frozenset[str] = frozenset()) -> Read | None:
+                  total: int = 0) -> Read | None:
     """The first ``rows`` of the rows that the turn's words found, best first, or None when none may be shown.
 
     The index that found them can be behind. A row is served only while its current released values still hold the
-    words that it was found by. Its matching fields come first among its values.
+    words that it was found by. Its matching fields come first among its values. ``total`` counts the rows of ``names``.
     """
     lookup = session.admit_lookup(collection_id, visit_rows=False)
     manifest, plan = lookup.manifest, lookup.plan
@@ -287,10 +278,10 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
         return Read(HEADER, manifest.title, KEY_NOT_SHOWN if lookup.uniform else ROWS_NOT_READ)
     served: Counter[str] = Counter()
     if names:
-        if not lookup.uniform or any(group.field not in plan.whole_fields for group in names):
+        if not lookup.uniform or any(name not in plan.whole_fields for group in names for name in group.fields):
             return None
-        if not rows or all(group.counted for group in names):
-            matched = _matched_names(names, stops, served)
+        if not rows or not any(group.shown for group in names):
+            matched = _matched_names(names, served, total)
             reason = "One row matches this name." if matched.rows == 1 else f"{matched.rows} rows match."
             return Read(HEADER, manifest.title, reason, matched=matched)
     shown, beyond = _shown(manifest, plan, key_parts)
@@ -308,9 +299,8 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
             continue
         record = session.lookup_values(collection_id, row_id, {*key_parts, *shown, *named})
         if names:
-            current_names = [group for group in names if group.key in match.words
-                             and group.holds(record.get(group.field), stops)]
-            by_field = {group.field: () for group in current_names}
+            current_names = [group for group in names if group.key in match.words and group.held_in(record)]
+            by_field = {name: () for group in current_names for name in group.held_in(record)}
             if not by_field:
                 continue
             titles = dict.fromkeys(group.text for group in current_names)
@@ -339,8 +329,8 @@ def read_matching(session, collection_id: str, found: Sequence[record_words.Matc
     ages = _ages_held(session, lookup)
     unread = len(found) - len(best)
     if names:
-        checked = [group for group in names if group.counted or group.text in said or unread]
-        matched = _matched_names(checked, stops, served, len(row_ids) + unread)
+        checked = [group for group in names if not group.shown or group.text in said or unread]
+        matched = _matched_names(checked, served, total - (len(best) - len(row_ids)))
     else:
         ready = index_migrations.ready_plan(session.connection, collection_id)
         order = None if ready is None else _order_field(manifest, ready, readable=plan.whole_fields)

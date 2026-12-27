@@ -647,6 +647,9 @@ def _user_summary(
         # Everything was searched. Only rows with these words are not shown.
         unshown = _about_unshown(packet, _SUMMARY_WORDS_UNSHOWN)
         summary += f" {unshown}" if summary != unshown else ""
+    elif rows and "out_of_time" in fired:
+        # A row in the first sentence would hide that the pages were not searched.
+        summary = f"{_LIMIT_OUT_OF_TIME} {summary}"
     elif limits:
         summary += " " + _SUMMARY_INCOMPLETE
     return summary + _agenda_line(packet)

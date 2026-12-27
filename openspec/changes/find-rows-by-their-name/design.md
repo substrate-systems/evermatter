@@ -18,6 +18,8 @@ A real word is one that is no stopword. In text without spaces, each three chara
 
 When one found stretch lies inside another, only the longer counts.
 
+Names that differ only in their signs share a key, as "V", "V++" and "V#" do, because the key leaves signs out. The key alone cannot say which of them the turn means. So the stored spellings of the key are compared with the text around the stretch. Those that stand in the turn with their signs are meant, and at one place the longest of them. Only without such a spelling does a strong name mean all of them. The comparison of a strong name leaves out case, accents and apostrophes, and also a leading stopword that the turn leaves out, because they make no other name. A weak name still needs its exact spelling. The text decides this, and code holds no list of signs. A shared table of cases tests that both engines read the same spelling.
+
 The rule was counted without a model on real rows before this text was written, in both directions: how many ordinary messages get a row, and how many stored names are found in plain questions. Six forms were compared. This one gave no ordinary message a row and found most names. A form without the condition on two-word names found more and crossed into ordinary messages. Tasks 3.1 and 3.2 repeat both counts with the finished code, with pass marks.
 
 ## 3. The index
@@ -42,11 +44,11 @@ The file is registered with the other derived files, so that backup, reset and t
 
 The finds take the path of the word lookup: a read by row id under the caller's admission, a check that the current value still gives the key, and the reply form with `matched`.
 
-A row found by a strong name comes first, then one found by a weak name. Both come before rows that are only new, also inside one collection, and after the rows of another collection that the turn named. The block gives rows of a few collections only. Those found by name take their places right after those that the turn named, before any that was reached in another way. At most five rows for each name and three collections are served. The entry gives the count of the others and the `query_records` call that lists them.
+A row found by a strong name comes first, then one found by a weak name. Both come before rows that are only new, also inside one collection, and after the rows of another collection that the turn named. The block gives rows of a few collections only. Those found by name take their places right after those that the turn named, before any that was reached in another way. At most five rows for each name and three collections are served. The entry gives the count of the others and the `query_records` call that lists them. When several fields hold the name, their rows are joined first, and only then bounded and counted, so a row counts once.
 
 When the reply is too small for the rows, the collection's title and that call stay before any lead that only shares words with the turn. The next step of the reply is that call, unless one of the moves applies that the present requirements put before a read of Records.
 
-The lookup runs before the optional blocks and has its own share of the time. The word lookup after it keeps the time that it had before. When the share ends, recall serves what was found so far. When it was cut, or the index is behind for a collection, `limits` says that names in Records were not checked in full. A recall that ran out of time says that in its first sentence, before any sentence about names.
+The lookup runs before the optional blocks and has its own share of the time. The word lookup after it keeps the time that it had before. When the share ends, recall serves each name that was finished. The longest name goes first, so a cut never serves a name inside a longer one that it did not reach. When it was cut, or the index is behind for a collection, `limits` says that names in Records were not checked in full. A recall that ran out of time says that in its first sentence, before any sentence about names and before the rows that it found.
 
 ## 5. Title lookup
 
