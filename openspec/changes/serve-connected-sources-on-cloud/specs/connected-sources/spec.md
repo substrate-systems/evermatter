@@ -36,7 +36,7 @@ A source row that is `on` in the `hosted` or `business` column SHALL declare an 
 
 ### Requirement: A Cloud cell reaches a provider only through the platform
 
-A Cloud cell SHALL send a provider request to the platform's broker and never to the provider. The cell SHALL send a provider key and the fields of the row's role, and no URL, host, method, path or header for the provider. The broker SHALL build the request from its own shipped row, and SHALL validate every field again, its length and its number of values included, before it sends anything. It SHALL return only the answer fields that the row names, and a link only on the provider's own host. No cell network policy SHALL gain a public address for this.
+A Cloud cell SHALL send a provider request to the platform's broker and never to the provider. It SHALL send a provider key and the fields of the row's role, and nothing that names an address, a method or a header. No cell network policy SHALL gain a public address for this.
 
 #### Scenario: A list is delivered from Cloud
 - **WHEN** the owner of a cell with Soundiiz on calls `deliver_list` with a valid list
@@ -53,6 +53,18 @@ A Cloud cell SHALL send a provider request to the platform's broker and never to
 #### Scenario: The broker restarts during a delivery
 - **WHEN** the connection to the broker breaks after the cell sent a list
 - **THEN** the cell sends the list no second time by itself, and the reply says that the list may have arrived
+
+### Requirement: The broker builds the provider request itself
+
+The broker SHALL build each provider request from its own shipped row. Before it sends anything, it SHALL validate every field again, its length and its number of values included. It SHALL return only the answer fields that the row names, and a link only on the provider's own host.
+
+#### Scenario: A field is longer than the row allows
+- **WHEN** a cell sends a track name above the length limit
+- **THEN** the broker refuses the list and sends nothing
+
+#### Scenario: An answer holds more than the link
+- **WHEN** the provider's answer holds further fields, or a link on another host
+- **THEN** the cell receives no further field and no such link
 
 ### Requirement: The broker knows which cell asks
 

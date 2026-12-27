@@ -16,7 +16,7 @@ A separate service would isolate this traffic better. It would also need a new p
 
 For a call that a person makes, the cell forwards the origin proof that the gateway signed for that request. It names the cell, lives one minute, and the broker holds its public key. The broker accepts one provider request for each proof.
 
-The proof does not bind the list. A compromised cell can replace the content of a list, or send one list for a request that asked for something else, inside its limits. A grant that binds the content would tie the gateway to the shape of a tool's arguments. The gain is small, because the cell composes the list in any case.
+The proof names the cell, the account's grant and the client, but neither the tool nor the list. A compromised cell can replace the content of a list, or send one list for a request that asked for something else, inside its limits. A grant that binds the content would tie the gateway to the shape of a tool's arguments. The gain is small, because the cell composes the list in any case.
 
 So this route could carry text of a vault out as invented track names. That stays an accepted limit, made small by three rules: the broker caps the length and the number of the values in each field and refuses an unknown field, D3 limits how often a cell may send, and the broker returns only the fields that it knows, with a link only on the provider's own host.
 
