@@ -84,11 +84,12 @@ def _prime_graph(vault: Path) -> None:
     assert graph_sync.classify_epoch(vault).kind == "coherent"
 
 
-def _preserve_recordings(vault: Path, names: list[str]) -> list[tuple[Path, Path]]:
+def _preserve_recordings(vault: Path, names: list[str], hidden: tuple[str, ...] = ()) -> list[tuple[Path, Path]]:
     pairs = []
     for name in names:
         stub = preserve.preserve_bytes(
-            vault, scope="Rental", category="audio", filename=name, data=b"FAKEBYTES-" + name.encode()
+            vault, scope="Rental", category=".private" if name in hidden else "audio", filename=name,
+            data=b"FAKEBYTES-" + name.encode(),
         )
         pairs.append((vault / stub.path, vault / stub.sidecar_path))
     return pairs
@@ -136,9 +137,11 @@ def test_reprocess_that_creates_a_page_completes_the_graph_without_a_fallback(
     assert media_jobs.status(vault)["jobs"] == []
 
 
-def _recorded_results(vault: Path, names: list[str]) -> tuple[media_worker.MediaWorker, list[tuple[Path, Path]]]:
+def _recorded_results(
+    vault: Path, names: list[str], hidden: tuple[str, ...] = ()
+) -> tuple[media_worker.MediaWorker, list[tuple[Path, Path]]]:
     """Recordings whose child results are recorded but not yet published, on a built graph."""
-    pairs = _preserve_recordings(vault, names)
+    pairs = _preserve_recordings(vault, names, hidden)
     worker = media_worker.MediaWorker(vault, execution_mode="process")
     for binary, _sidecar in pairs:
         media_processing.reconcile_media(vault, binary, explicit=False)
@@ -187,6 +190,78 @@ def test_a_batch_of_results_takes_one_hold_advances_the_generation_once_and_land
     assert deferred_index.snapshot_full(vault) == []
     assert media_jobs.MediaJobStore(vault).pending_result_count() == 0
     assert media_jobs.status(vault)["jobs"] == []
+
+
+def test_a_batch_that_mixes_hidden_and_visible_pages_lands_whole(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The graph owes the visible page only, and the hidden page's result ends with it."""
+    _speech_engine(monkeypatch)
+    worker, pairs = _recorded_results(vault, ["open.mp3", "hidden.mp3"], hidden=("hidden.mp3",))
+
+    worker._drain_parent_results()
+
+    for _binary, sidecar in pairs:
+        assert media_processing.has_completed_transcript(sidecar.read_text(encoding="utf-8"), media_type="audio")
+    visible, hidden = (sidecar.relative_to(vault).as_posix() for _binary, sidecar in pairs)
+    assert "/.private/" in hidden
+    assert epistemic_graph.EpistemicGraphIndex(vault).indexed_paths([visible, hidden]) == {visible}
+    assert graph_sync.status(vault)["state"] == "current"
+    assert deferred_index.snapshot_full(vault) == []
+    assert media_jobs.MediaJobStore(vault).pending_result_count() == 0
+
+
+def test_a_crash_after_a_hidden_page_committed_ends_its_result_at_the_next_start(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _speech_engine(monkeypatch)
+    worker, ((_binary, sidecar),) = _recorded_results(vault, ["hidden.mp3"], hidden=("hidden.mp3",))
+
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("the process ended after the commit")
+
+    monkeypatch.setattr(worker, "_complete_deferred_graph_completion", crash)
+    worker._drain_parent_results()
+
+    committed = sidecar.read_text(encoding="utf-8")
+    assert media_processing.has_completed_transcript(committed, media_type="audio")
+    assert media_jobs.MediaJobStore(vault).pending_result_count() == 1
+
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    assert sidecar.read_text(encoding="utf-8") == committed
+    assert deferred_index.snapshot_full(vault) == []
+    assert media_jobs.MediaJobStore(vault).pending_result_count() == 0
+    assert graph_sync.status(vault)["state"] == "current"
+
+
+@pytest.mark.parametrize(("names", "accepted"), [
+    (["Notes/.private/a.md", "Notes/record.json"], True),
+    (["Notes/.private/a.md", "../outside.md"], False),
+    (["../.outside/a.md"], False),
+    (["Notes/record.json"], False),
+    ([], False),
+], ids=["hidden-page-and-record", "hidden-page-and-outside-page", "hidden-outside", "record-only", "empty"])
+def test_only_hidden_pages_of_the_vault_let_a_deferred_batch_go_without_an_epoch(tmp_path, names, accepted) -> None:
+    root = tmp_path / "vault"
+    writes = [vault_module.PlannedWrite(root / "Knowledge Base" / name if not name.startswith("..") else root / name, "x")
+              for name in names]
+
+    assert vault_module._only_hidden_pages(root, writes) is accepted
+
+
+def test_a_hidden_page_beside_a_visible_record_commits_without_an_epoch(vault) -> None:
+    folder = vault / "Knowledge Base" / "Notes"
+    writes = [
+        vault_module.PlannedWrite(folder / ".private" / "a.md", "# A\n"),
+        vault_module.PlannedWrite(folder / "record.json", "{}\n"),
+    ]
+
+    handoff = vault_module.batch_atomic_write(
+        writes, vault_root=vault, post_commit_fanout=False, defer_graph_completion=True
+    )
+
+    assert handoff.checkpoint is None
+    assert set(handoff.replaced) == {write.path for write in writes}
+    assert all(write.path.is_file() for write in writes)
 
 
 def test_a_batch_that_cannot_commit_rolls_back_whole_and_the_failing_result_is_bisected_out(

@@ -2551,7 +2551,7 @@ class MediaWorker:
             if publication_intents:
                 from . import file_watcher
 
-                file_watcher.finalize_publication_intents(publication_intents, succeeded=publication_intents)
+                file_watcher.finalize_publication_intents(publication_intents)
             return True
         completed = False
         index_reports: list[object] = []

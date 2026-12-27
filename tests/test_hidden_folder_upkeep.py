@@ -1,5 +1,6 @@
 """Upkeep and explicit recovery at the hidden-folder boundary."""
 
+import base64
 import hashlib
 from dataclasses import replace
 from pathlib import Path
@@ -11,15 +12,15 @@ import test_vault_store_read_write as read_write
 import test_vault_store_write_path as write_path
 from test_hidden_folders_stay_out_of_search import before_the_rule, found, save_page
 from test_managed_collections_migration import coordinator_url as coordinator_url
-from test_image_view import _photo
 from test_media_deletion_propagation import _FakeImg, _scene
+from test_media_publication_batch import _prime_graph
 from test_original_fixity import DAMAGED, TRANSCRIPT, _offer, _stored
 from test_vault_store_mode import _record_id, _set_mode, _store
 
 from evermatter import (
-    audit, audit_fix, backfill, create_file, delete_file, embeddings, eval_report, extract, get_page, index_sync,
-    lexstore, media_jobs, media_previews, media_worker, memory_refs, move_file, original_fixity, page_names, preserve,
-    reconcile, scene_frames,
+    audit, audit_fix, backfill, create_file, delete_file, embeddings, epistemic_graph, eval_report, extract, get_page,
+    index_sync, lexstore, media_jobs, media_previews, media_worker, memory_refs, move_file, original_fixity, page_names,
+    preserve, reconcile, scene_frames,
 )
 from evermatter.collection_store import preview
 from evermatter.collection_store.writer import CollectionWriter
@@ -101,6 +102,30 @@ def test_move_out_of_hidden_folder(plain_vault):
     assert not (vault / old).exists()
     assert (vault / new).is_file()
     assert new in found(vault, "strand")
+
+
+def test_a_page_moved_out_of_a_hidden_folder_reaches_the_graph_like_any_moved_page(plain_vault):
+    """A move queues the graph work of its page; the drain that a service runs by itself makes the row."""
+    root = plain_vault
+    moves = {
+        managed_join("Notes/.backup/Splice.md"): managed_join("Notes/Insights/Splice.md"),
+        managed_join("Notes/Insights/Knots.md"): managed_join("Notes/Insights/Tied.md"),
+    }
+    hidden, visible = moves
+    save_page(root, hidden)
+    create_file.create_file(
+        root, path=visible, content="# Knots\n\n## Observations\n\n- [constraint] Wet the cord first.\n",
+        frontmatter={"type": "insight", "title": "Knots", "status": "active"},
+        relation_disposition="reviewed_none", relation_review_reason="A standalone test page.",
+    )
+    _prime_graph(root)
+
+    for old, new in moves.items():
+        move_file.move_file(root, old_path=old, new_path=new)
+    index_sync.drain_deferred_work(root)
+
+    graph = epistemic_graph.EpistemicGraphIndex(root)
+    assert graph.indexed_paths([*moves, *moves.values()]) == set(moves.values())
 
 
 @pytest.fixture
@@ -188,7 +213,8 @@ def test_processing_a_video_again_replaces_its_pictures(upkeep_vault, monkeypatc
     monkeypatch.setattr(
         embeddings, "embed_video_scenes", lambda _path: ([(9.0, vector)], [(_scene(9.0), _FakeImg())]),
     )
-    job = replace(_saved_medium(root, category, "clip.mp4", b"video", text="A spoken line."), do_ocr=False, do_clip=True)
+    job = _saved_medium(root, category, "clip.mp4", b"video", text="A spoken line.")
+    job = replace(job, do_ocr=False, do_clip=True)
     scene_frames.write_scene_frames(root, job.binary_path, [(_scene(at), _FakeImg()) for at in (5.0, 75.0)])
     frames = scene_frames.frames_dir_for(job.binary_path)
     assert len(list(frames.glob("*.jpg"))) == 2
@@ -259,12 +285,18 @@ def test_a_page_that_the_owner_excluded_is_still_not_processed(plain_vault, monk
     assert job.sidecar_path.read_bytes() == before
 
 
+#: An 8 x 8 grey picture, so that this file needs no Pillow.
+JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5"
+    "PTgyPC4zNDL/wAALCAAIAAgBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z"
+)
+
+
 def test_a_picture_that_somebody_saves_in_a_hidden_folder_gets_its_preview(plain_vault, monkeypatch):
     monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
-    picture = _photo(64, 48)
-    job = _saved_medium(plain_vault, ".private", "picture.jpg", picture)
-    digest = hashlib.sha256(picture).hexdigest()
+    job = _saved_medium(plain_vault, ".private", "picture.jpg", JPEG)
+    digest = hashlib.sha256(JPEG).hexdigest()
 
     assert media_previews.enqueue(plain_vault, job.binary_path, expected_sha256=digest)
 

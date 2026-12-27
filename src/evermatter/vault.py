@@ -5930,10 +5930,15 @@ class DeferredGraphCompletion:
     predecessor: GraphSyncCheckpoint | None
 
 
-def _all_in_hidden_folders(vault_root: Path, writes: Iterable[PlannedWrite]) -> bool:
-    root = os.path.abspath(vault_root)
-    return all(
-        in_hidden_folder(Path(os.path.relpath(os.path.abspath(write.path), root)).as_posix()) for write in writes
+def _only_hidden_pages(vault_root: Path, writes: Iterable[PlannedWrite]) -> bool:
+    """Whether `writes` has a page, and each of its pages lies below a hidden folder of the vault.
+
+    Other files do not count: no graph reads them, so one beside a hidden page owes no epoch either.
+    """
+    root = Path(os.path.abspath(vault_root))
+    pages = [path for write in writes if (path := Path(os.path.abspath(write.path))).suffix.lower() == ".md"]
+    return bool(pages) and all(
+        page.is_relative_to(root) and in_hidden_folder(page.relative_to(root).as_posix()) for page in pages
     )
 
 
@@ -7166,7 +7171,7 @@ def _batch_atomic_write_locked(
             if not defer_graph_completion:
                 graph_checkpoint_path = checkpoint_write.path
             graph_debt_checkpoint = checkpoint_write
-        elif defer_graph_completion and not _all_in_hidden_folders(vault_root, caller_writes):
+        elif defer_graph_completion and not _only_hidden_pages(vault_root, caller_writes):
             raise ValueError("defer_graph_completion requires graph-relevant writes")
     _require_distinct_destinations(writes)
     for write in writes:
