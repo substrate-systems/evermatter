@@ -179,6 +179,31 @@ def test_same_owner_clients_have_different_nonbypassable_content(configured_boun
         "available": False, "reason": "audience_restricted"}
 
 
+@pytest.mark.parametrize("first", ["full", "limited"])
+def test_a_due_list_kept_for_one_client_serves_no_whole_vault_count_to_another(
+    configured_boundary, vault, monkeypatch, first,
+):
+    """Catches a kept list that one app of the owner built and that another app, with a ceiling, is answered from."""
+    from evermatter import due_state
+
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
+    _, authenticate = configured_boundary
+    due_state.reset_serve_cache()
+    due_state.reconcile(vault)
+
+    def counts(client):
+        rows = due_state.served_entries(vault, principal=authenticate(client))
+        return any(row["category"] == due_state.NAME_DRIFT for row in rows)
+
+    second = {"full": "limited", "limited": "full"}[first]
+    found = {client: counts(client) for client in (first, second, first)}
+    deadline = time.monotonic() + 10
+    while due_state._SERVE_REFRESHING and time.monotonic() < deadline:
+        time.sleep(0.01)
+    due_state.reset_serve_cache()
+    assert found == {"full": True, "limited": False}
+
+
 def test_an_owner_local_background_worker_reads_what_the_owner_reads(configured_boundary, vault, monkeypatch):
     """A background worker starts a thread with no principal bound, and under an armed boundary an unbound caller
     reads as the default connector context, so a drain would build over fewer pages than the owner holds."""
@@ -575,7 +600,53 @@ def test_capture_namespace_rejects_private_writes_even_from_unrestricted_owner(c
             vault_module.batch_atomic_write([
                 vault_module.PlannedWrite(target, "---\nproject: private-project\n---\nprivate body\n"),
             ], vault_root=vault)
+        from evermatter import save_targets
+
+        page = {"kind": "page", "path": target.relative_to(vault).as_posix()}
+        outside = {"kind": "page", "path": PUBLIC}
+        assert save_targets.allowed(vault, [page, outside]) == [outside]
     assert not target.exists()
+
+
+def test_a_row_goes_back_to_python_once_the_vault_has_a_scope(vault):
+    from evermatter import save_targets
+
+    collection = "Knowledge Base/Records/Invented moorings/_collection.md"
+    targets = [{"kind": kind, "path": collection} for kind in ("collection", "row")]
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        assert save_targets.allowed(vault, targets) == targets
+        scope = policy.governance_root(vault) / "scopes/boathouse.yaml"
+        scope.parent.mkdir(parents=True, exist_ok=True)
+        scope.write_text(f'governance_version: 1\nid: {SCOPE}\npaths: ["Boathouse/**"]\n', encoding="utf-8")
+        assert save_targets.allowed(vault, targets) == []
+
+
+def test_a_protected_original_is_refused_though_its_page_may_be_written(vault):
+    from evermatter import access, preserve, save_targets
+
+    kept = "Knowledge Base/Evidence/Harbor watch/Lamp logs/order.txt"
+    page, original = {"kind": "page", "path": f"{kept}.md"}, {"kind": "original", "path": kept}
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        assert save_targets.allowed(vault, [page, original]) == [page, original]
+        (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(
+            "readonly: ['Evidence/Harbor watch/Lamp logs/order.txt']\n", encoding="utf-8")
+        assert save_targets.allowed(vault, [page]) == [page]
+        with pytest.raises(preserve.PreserveError) as refused:
+            save_targets.allowed(vault, [page, original])
+    assert refused.value.code == "READONLY_PROTECTED"
+
+
+def test_an_original_beside_a_protected_name_goes_back_to_python(vault):
+    """Python asks about more names than a save writes: of a Source with a file, the page that it has without one."""
+    from evermatter import access, save_targets
+
+    folder = "Knowledge Base/Sources/App notes"
+    original = {"kind": "original", "path": f"{folder}/2026-03-10-winch-order.csv"}
+    page = {"kind": "page", "path": f"{original['path']}.md"}
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        for rule, allowed in (("Sources/Bells", [page, original]), ("Sources/App notes/2026-03-10-winch-order.md", [page])):
+            (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(f"readonly: ['{rule}']\n", encoding="utf-8")
+            assert save_targets.allowed(vault, [page, original]) == allowed
 
 
 def test_unresolved_configuration_stays_unavailable_to_reads_and_capture(configured_boundary, vault):
@@ -1109,3 +1180,63 @@ def test_no_writer_moves_protected_content_into_a_capture_namespace(configured_b
             commands.op_move_file(vault, old_path=PRIVATE, new_path="Knowledge Base/Capture/private.md")
     assert (vault / PRIVATE).exists()
     assert not (vault / "Knowledge Base/Capture/private.md").exists()
+
+
+def test_a_change_of_capture_folders_invalidates_a_save(configured_boundary, vault):
+    from evermatter import read_engine_client
+
+    config, _ = configured_boundary
+    before = read_engine_client.governance_digest(vault)
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data["capture_paths"].append("Knowledge Base/Notes")
+    config.write_text(json.dumps(data), encoding="utf-8")
+    assert read_engine_client.governance_digest(vault) != before
+
+
+def test_a_limited_caller_hears_no_name_of_a_folder_that_it_may_not_see(configured_boundary, vault):
+    """Defect: each write beside a folder split warned with the name of the other spelling, whoever asked."""
+    from evermatter import commands, state_migration
+    from evermatter import vault as vault_module
+    from evermatter.create_directory import create_directory
+    from evermatter.create_file import create_file
+    from evermatter.preserve import preserve
+    from evermatter.vault_store import case_check
+
+    capture, device = "Knowledge Base/Capture", "Knowledge Base/Evidence/Device"
+    config, authenticate = configured_boundary
+    data = json.loads(config.read_text())
+    data["capture_paths"].append(device)
+    config.write_text(json.dumps(data))
+    inbox = vault / "Knowledge Base/_Governance/scopes/inbox.yaml"
+    inbox.write_text(inbox.read_text().replace('["Capture/**"]', '["Capture/**", "Evidence/Device/**"]'))
+    stop = state_migration.assert_offline_migration_authority(source="limited twin stop window")
+    state_migration.arm_connector_boundary_offline(vault, authority=stop)
+    for folder in (capture, device):
+        for rel, project in (("Garden-Beds/a.md", "public"), ("Garden-Beds/b.md", "public"), ("garden_beds/c.md", "private")):
+            page = vault / folder / rel
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text(f"---\nproject: {project}-project\n---\ninformation\n", encoding="utf-8")
+
+    def heard(name):
+        """What a create, a new folder, a move, a preserve and each refusal text tell the caller."""
+        target, hidden = f"{capture}/Garden-Beds", f"{capture}/garden_beds"
+        made = create_file(vault, path=f"{target}/{name}.md", content="A new bed.\n")
+        folder = create_directory(vault, path=target)
+        moved = commands.op_move_file(vault, old_path=made.path, new_path=f"{target}/{name}-moved.md")
+        kept = preserve(vault, scope="Device", category="Garden-Beds", filename=f"{name}.txt", content=name)
+        barred = vault_module.barred_folder_reason(vault, f"{capture}/Garden_Beds", hidden)
+        twin = case_check.refusal(f"{capture}/Garden_Beds/", f"{hidden}/", vault)
+        return [made.warnings, folder.warnings, moved["warnings"], kept.warnings, barred, str(twin)]
+
+    with principal.request_scope(authenticate("limited")):
+        limited = heard("limited")
+        try:
+            merge = commands.op_maintain_memory(vault, mode="path-variants")
+        except ValueError as refused:
+            merge = refused
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        owner = heard("owner")
+        named = commands.op_maintain_memory(vault, mode="path-variants")
+
+    assert "garden_beds" not in str([*limited, str(merge)])
+    assert all("garden_beds" in str(answer) for answer in [*owner, named])
