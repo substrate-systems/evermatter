@@ -75,6 +75,8 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
     (_RULES, _NO_RULE), (_LEADS, _GONE),
     (_COUNTED, _GONE), (_RULES, _GONE), ("anchors", _GONE), ("ambiguity", _GONE), ("turn_slice", _GONE),
 )
+#: The steps that take a find or an owed line: the notices on earlier saves take a shorter form for these.
+_WANTED = (*_STEPS[_STEPS.index((_STANCE, _HALF)):], ("records", _LEAD))
 #: The blocks that hold what this turn reached.
 _REACHED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
     "records", "subject_records", "positions", "task_context", "standing_rules", "anchors", "ambiguity", "turn_slice",
@@ -172,12 +174,14 @@ class Fitted(NamedTuple):
     """A reply within its size, and the released packet less what the reply left out.
 
     `packet` is what the delivery records read, so that nothing cut counts as delivered. `cut` names each block that
-    the reply holds in part or not at all.
+    the reply holds in part or not at all. `lacks` compares the replies of one packet: the less is the better one, and
+    nothing is one that lacks no find and no owed line.
     """
 
     packet: dict[str, Any]
     reply: dict[str, Any]
     cut: tuple[str, ...] = ()
+    lacks: tuple[int, ...] = ()
 
 
 def uncut(one: Mapping[str, Any], other: Mapping[str, Any], also: tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
@@ -422,15 +426,27 @@ class _Cutting:
         return min(levels.get(_STANCE, 0), self.half), levels.get(_PROFILES, 0)
 
     def _after_dates(self, levels: Mapping[str, int]) -> list[int]:
-        """What a reply holds of all that goes after the dates of the day, to compare two replies by: of the part that each
-        step takes, how much is there, the last step first. The sentence on missing lines is none of it, nor is the key
-        `durable`: the dates do not go for it."""
-        there, amounts, dates = dict(self.full), [], self.steps.index((_DETAILS, _GONE))
-        for place, (part, how) in enumerate(self.steps):
-            if place > dates and part not in (_COUNTED, _DURABLE):
+        """What a reply holds of all that goes after the dates of the day, to compare two replies by."""
+        return self._by_step(levels, self.steps, self.steps.index((_DETAILS, _GONE)) + 1)
+
+    def _by_step(self, levels: Mapping[str, int], steps: list[tuple[str, str | int]], first: int) -> list[int]:
+        """Of the part that each step from the place `first` takes, how much a reply holds, the last step first. The
+        sentence on missing lines is none of it, nor is the key `durable`: neither the dates nor a notice goes for it."""
+        there, amounts = dict(self.full), []
+        for place, (part, how) in enumerate(steps):
+            if place >= first and part not in (_COUNTED, _DURABLE):
                 amounts.append(min(levels[part], there[part]))
             there[part] = min(there[part], self._floor(part, how))
         return amounts[::-1]
+
+    def _lacks(self, levels: Mapping[str, int], packet: Mapping[str, Any]) -> tuple[int, ...]:
+        """What a reply lacks, by the steps of the shortest status, where the first lead goes last: so what the cut keeps
+        longest decides first. Then the blocks that the turn reached, and their items and rows."""
+        first = next((at for at, step in enumerate(self.last) if step in _WANTED), len(self.last))
+        whole, held = (
+            (*self._by_step(at, self.last, first), *_reached_counts(of)) for at, of in ((self.full, self.packet), (levels, packet)))
+        lacks = tuple(there - here for there, here in zip(whole, held, strict=True))
+        return lacks if any(lacks) else ()
 
     def fitted(self, form: int, short: bool = False) -> tuple[Fitted, tuple[int, bool], dict[str, int]] | None:
         """The fullest reply with this form of the status, how much of what is wanted it holds, and its levels. Only a
@@ -468,7 +484,8 @@ class _Cutting:
                 if self._held(found)[0] and self._chars(found, form) <= self.limit:
                     full = found
                     break
-        return self._compose(full, form), self._held(full), full
+        reply = self._compose(full, form)
+        return reply._replace(lacks=self._lacks(full, reply.packet)), self._held(full), full
 
     def _frees(self, levels: Mapping[str, int], step: tuple[str, int], form: int) -> bool:
         """Whether the reply gets no longer when the block of rows that a step took comes back."""
@@ -742,6 +759,12 @@ def _items(block: Any, name: str) -> list[tuple[str, int]]:
         # The leads are read by the owner's approaches for the task, but none of those is a lead.
         items.insert(1, _APPROACHES)
     return items
+
+
+def _reached_counts(packet: Mapping[str, Any]) -> tuple[int, int]:
+    """How many blocks that the turn reached a packet holds, and how many items and rows are in them."""
+    rows = sum(len(entry.get("rows") or ()) for name in _ROWS for entry in (packet.get(name) or {}).get("entries") or ())
+    return sum(bool(packet.get(name)) for name in _REACHED), rows + sum(len(_items(packet.get(name), name)) for name in _REACHED)
 
 
 def _resets(packet: Mapping[str, Any]) -> bool:
