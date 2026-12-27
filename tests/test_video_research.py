@@ -15,7 +15,14 @@ import time
 import pytest
 from duplicate_fixtures import index, source_filing
 
-from evermatter import duplicates, link_acquisition, link_providers, media_text, video_research
+from evermatter import (
+    duplicates,
+    lexstore,
+    link_acquisition,
+    link_providers,
+    media_text,
+    video_research,
+)
 from evermatter.vocabulary import registry
 
 MAKER = "UC" + "a" * 22
@@ -42,7 +49,7 @@ class Site:
 
     def listing(self, row, kind, *, limit, scratch, stop, timeout, query=None, channel=None):
         self.asked.append((kind, query, channel))
-        answer = self.listings.get(kind, ({}, []))
+        answer = self.listings.get((kind, query), self.listings.get(kind, ({}, [])))
         if isinstance(answer, Exception):
             raise answer
         return answer[0], answer[1][:limit]
@@ -123,7 +130,18 @@ def test_a_failed_search_says_what_to_do_and_only_the_cause_that_was_reported(va
 
 
 def test_an_empty_search_suggests_broader_terms(vault, site):
-    assert "broader" in _find(vault, topic="tides")["next_step"]
+    reply = _find(vault, topic="tides")
+
+    assert "broader" in reply["next_step"] and reply["reason"] == "the search for the topic found nothing"
+
+
+def test_a_failed_search_beside_an_empty_one_is_named(vault, site):
+    """One search failed and the other found nothing, and the reply said only that no video was found."""
+    site.listings["videos", "kettle lid falls off, broken hinge"] = media_text.ReadFailed("timeout")
+
+    reason = _find(vault, topic="kettle lid falls off, broken hinge")["reason"]
+
+    assert reason == "the search for the whole topic failed; the search for its first words found nothing"
 
 
 def test_a_search_above_the_vaults_bound_is_refused_at_once(vault, site):
@@ -233,11 +251,31 @@ def test_a_maker_that_the_site_does_not_list_ends_the_call_with_no_video_read(va
     assert reply["outcome"] == "not_searched" and "No video was searched or read" in reply["user_summary"] and site.read == []
 
 
-def test_one_listing_of_a_maker_may_fail_and_the_reply_says_so(vault, site):
+@pytest.mark.parametrize(("kind", "answer", "said"), [
+    ("channel_videos", media_text.ReadFailed("extractor"), "the search for the topic failed; so these are the maker's recent uploads, not hits for the topic"),
+    ("channel_videos", ({}, []), "the search for the topic found nothing; so these are the maker's recent uploads, not hits for the topic"),
+    ("uploads", media_text.ReadFailed("extractor"), "the list of the maker's recent uploads failed"),
+    ("uploads", ({}, []), "the list of the maker's recent uploads is empty")])
+def test_a_listing_of_a_maker_that_gave_nothing_is_named(vault, site, kind, answer, said):
+    """A search inside the channel without a hit was silent, and unrelated recent uploads read as its results."""
     _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 5))
-    site.listings["channel_videos"] = media_text.ReadFailed("extractor")
+    site.listings[kind] = answer
 
-    assert "only its newest videos" in _find(vault, topic="tides", maker="big maker")["note"]
+    reply = _find(vault, topic="tides", maker="big maker")
+
+    assert reply["note"] == said and len(reply["videos"]) == (2 if kind == "channel_videos" else 1)
+
+
+def test_a_long_topic_is_also_searched_by_its_first_words_inside_a_channel(vault, site):
+    """Two more names in the topic, and the search inside the channel gave none of the videos that the short topic found."""
+    _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 5))
+    site.listings["channel_videos", "kettle lid falls off, broken hinge"] = ({}, [])
+    site.listings["channel_videos", "kettle lid falls off"] = ({}, [{"id": _id(7), "title": "Hit"}])
+
+    reply = _find(vault, topic="kettle lid falls off, broken hinge", maker="big maker")
+
+    assert [video["link"][-11:] for video in reply["videos"]] == [_id(7), _id(2), _id(1)]
+    assert reply["note"] == "the search for the whole topic found nothing"
 
 
 # --- passages --------------------------------------------------------------------------------------------------------
@@ -274,6 +312,10 @@ def test_a_long_topic_is_also_searched_by_its_first_words(vault, site, monkeypat
     reply = _find(vault, topic="kettle lid falls off, broken hinge")
 
     assert [video["link"][-11:] for video in reply["videos"]] == [_id(1), _id(3), _id(2), _id(4)]
+    assert "note" not in reply
+    hits["kettle lid falls off, broken hinge"] = []
+    assert _find(vault, topic="kettle lid falls off, broken hinge")["note"] == "the search for the whole topic found nothing"
+    site.asked = site.asked[:2]
     hits["kettle lid"] = [1]
     assert len(site.asked) == 2 and _find(vault, topic="kettle lid")["videos"] and len(site.asked) == 3
 
@@ -303,6 +345,26 @@ def test_the_reply_names_the_newest_statement_of_a_maker(vault, site, monkeypatc
     assert reply["passages"][0]["date"] == "2026-11-04"
     assert "2026-12-18" in reply["next_step"] and f"{_id(2)}, at=4:00" in reply["next_step"]
     assert "newest" not in _find(vault, topic="pegs", link=None, read=True).get("next_step", "")
+
+
+@pytest.mark.parametrize(("topic", "old", "new", "others"), [
+    ("price of ram", "the price of ram is up", "ram price is down", "one of them"),
+    ("ice maker leaks", "the ice maker leaks", "a maker that leaks", "ice in the glass"),
+    ("ram price drop prices", "the price of ram is up", "expect a drop for ram", "hello again")])
+def test_the_newest_statement_is_not_an_old_one_that_holds_a_common_word_or_two_forms_of_one(
+        vault, site, monkeypatch, topic, old, new, others):
+    """The step named the passage of 2024 as the newest one, and the one of 2026 in the same reply said the reverse."""
+    _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 5))
+    site.lists(1, 2, 3, 4, 5, kind="uploads")
+    talks = {_id(1): ("2024-01-01", old), _id(2): ("2026-01-01", new), **{_id(n): ("2025-01-01", others) for n in (3, 4, 5)}}
+    monkeypatch.setattr(media_text, "read_text", lambda row, address, **_: media_text.TextRead(
+        media_text.Details(title="A talk", published=talks[address[-11:]][0]),
+        media_text.Captions("automatic", "en", "video-language", _speech((60, talks[address[-11:]][1])))))
+
+    reply = _find(vault, topic=topic, maker="big maker", read=True)
+
+    assert {"2024-01-01", "2026-01-01"} <= {passage["date"] for passage in reply["passages"]}
+    assert "the newest dated one of the passages that match the most words of the topic, from 2026-01-01" in reply["next_step"]
 
 
 def test_no_passage_is_never_reported_as_nothing_said(vault, site):
@@ -693,6 +755,16 @@ def test_a_word_that_nearly_every_passage_holds_does_not_make_one_count():
     assert [passage.video for passage in ranking.passages] == [_id(9)] and ranking.too_common == ["of"]
 
 
+def test_two_forms_of_one_word_in_a_topic_weigh_as_one():
+    texts = {_id(1): _speech((0, "the price is up")), _id(2): _speech((0, "the ram is new"))}
+
+    one, two = (video_research.rank(texts, topic).passages for topic in ("ram price", "ram price prices pricing"))
+
+    assert one == two and [dict(passage.held) for passage in two] == [{"price": 1}, {"ram": 1}]
+    videos = [video_research.Video(_id(1), title="Price"), video_research.Video(_id(2), title="Drop ram")]
+    assert video_research.by_title(videos, "ram drop price prices pricing")[0].id == _id(2)
+
+
 def test_common_words_count_when_the_topic_holds_no_other_or_few_videos_were_read():
     assert video_research.rank(_texts(4, "one of them"), "of").passages
     assert video_research.rank(_texts(3, "the memory"), "memory").too_common == []
@@ -819,6 +891,17 @@ def test_a_long_passage_keeps_the_word_that_it_was_chosen_for(vault, site):
     text = _find(vault, topic="pegs", read=True)["passages"][0]["text"]
 
     assert "pegs" in text and text.startswith("…") and len(text) < video_research.MAX_PASSAGE_CHARS + 5
+
+
+def test_a_long_passage_is_cut_around_the_word_that_counts_and_not_a_common_one(vault, site):
+    """The excerpt began at "of", which every video says, and left out the word that the passage was chosen for."""
+    site.lists(*range(1, 6))
+    site.videos = {_id(n): text for n, text in enumerate(_texts(4, "one of them").values(), 1)}
+    site.videos[_id(5)] = _speech((0, "of " + "so " * 600 + "the price held"))
+
+    (passage,) = _find(vault, topic="price of", read=True)["passages"]
+
+    assert "price" in passage["text"]
 
 
 def test_filler_words_alone_make_no_passage_when_the_real_word_was_not_said(vault, site):
@@ -1004,10 +1087,18 @@ def test_a_returned_video_names_the_source_that_holds_it_and_claims_nothing_abou
     closed.unlink() if before is None else closed.write_text(before, encoding="utf-8")
     assert "already has 1" in video_research.find(vault, topic="pegs")["user_summary"]
 
+    # One lookup answers for every video of a reply.
+    lookups, paths_where = [], lexstore.LexicalStore.paths_where
+    monkeypatch.setattr(lexstore.LexicalStore, "paths_where", lambda *asked: lookups.append(asked) or paths_where(*asked))
+    for reply in (video_research.find(vault, topic="pegs")["passages"], _find(vault, topic="pegs")["videos"]):
+        assert len(reply) == 2 and len(lookups) == 1 and [row.get("saved") for row in reply].count(kept) == 1
+        lookups.clear()
+
     # An index that cannot answer, and a Source that the caller may not read, both name nothing.
-    monkeypatch.setattr(duplicates, "readable_page", lambda *_: None)
-    assert not any("saved" in row for row in video_research.find(vault, topic="pegs")["passages"])
-    monkeypatch.setattr(duplicates, "sources_by_url", lambda *_args, **_kwargs: (None, False))
+    with monkeypatch.context() as unread:
+        unread.setattr(duplicates, "readable_page", lambda *_: None)
+        assert not any("saved" in row for row in video_research.find(vault, topic="pegs")["passages"])
+    monkeypatch.setattr(lexstore, "source_urls_candidates", lambda *_: None)
     assert not any("saved" in row for row in video_research.find(vault, topic="pegs")["passages"])
 
 

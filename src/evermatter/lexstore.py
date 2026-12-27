@@ -6829,6 +6829,8 @@ def page_content_hashes(vault_root: Path, rel_paths: Iterable[str]) -> dict[str,
 #: The two derived-column lookups of the duplicate-handling index, oldest filing first.
 _PAYLOAD_PATHS_SQL = "SELECT path FROM {pages} WHERE payload_hash = ? ORDER BY mtime_ns, path"
 _SOURCE_URL_PATHS_SQL = "SELECT path FROM {pages} WHERE source_url = ? ORDER BY mtime_ns, path"
+_SOURCE_URLS_PATHS_SQL = (
+    "SELECT path FROM {pages} WHERE source_url IN (SELECT value FROM json_each(?)) ORDER BY mtime_ns, path")
 # A caller that needs the complete set needs no order. Sorting would read every match before LIMIT.
 _BOUNDED_SOURCE_URL_PATHS_SQL = "SELECT path FROM {pages} WHERE source_url = ? LIMIT ?"
 #: The same two columns as groups: every value that more than one page holds, with the pages that hold it.
@@ -6912,6 +6914,13 @@ def source_url_candidates(
         store.paths_where(_SOURCE_URL_PATHS_SQL, canonical_url) if limit is None
         else store.paths_where(_BOUNDED_SOURCE_URL_PATHS_SQL, canonical_url, limit)
     )
+    return None if found is None else tuple(found)
+
+
+def source_urls_candidates(vault_root: Path, canonical_urls: Iterable[str]) -> tuple[str, ...] | None:
+    """The paths that hold one of the URLs, oldest first, by one lookup; None when the index cannot answer."""
+    store = _duplicate_index_store(vault_root)
+    found = None if store is None else store.paths_where(_SOURCE_URLS_PATHS_SQL, json.dumps(list(canonical_urls)))
     return None if found is None else tuple(found)
 
 
@@ -15343,7 +15352,7 @@ class LexicalStore:
             return False
 
     def paths_where(self, sql: str, *parameters: str | int) -> list[str] | None:
-        """The paths one fixed `SELECT path FROM {pages} WHERE <derived column> = ?` returns, or None when the catalogue cannot answer.
+        """The paths one fixed `SELECT path FROM {pages}` on a derived column returns, or None when the catalogue cannot answer.
 
         Read-only and non-walking: one indexed lookup, never a parse. `sql` is one of this module's fixed
         statements, so no caller text reaches the statement.

@@ -25,7 +25,7 @@ import time
 import unicodedata
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -46,7 +46,7 @@ STATE = "video-captions"
 DEFAULT_LIMIT = 10
 #: The results that one search gives to a call; with a maker, the hits inside the channel come before its newest videos.
 READ_FROM_SEARCH = 8
-#: Without a maker, the site is asked for the whole topic and for this many of its first words.
+#: The site is asked for the whole topic and for this many of its first words.
 SHORT_QUERY_WORDS = 4
 MAX_VIDEOS = 16
 MAX_CHANNELS = 5
@@ -203,15 +203,6 @@ def _count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**12 else None
 
 
-def _listed_time(value: object) -> dt.datetime | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    try:
-        return dt.datetime.fromtimestamp(value, dt.UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
 def _age(listed: dt.datetime, now: dt.datetime | None = None) -> str:
     """The age that the site stated, from the time that the resolver made of it. It counts days and longer back from the
     nearest midnight, hours from the nearest hour and minutes from the nearest minute."""
@@ -251,7 +242,7 @@ def videos_in(row: link_providers.ProviderRow, entries: Iterable[Mapping[str, An
             id=item, title=link_values.line(entry.get("title")), channel=link_values.line(entry.get("channel")) or channel,
             seconds=link_values.seconds(entry.get("duration")), views=None if live else _count(entry.get("view_count")),
             watching=_count(entry.get("concurrent_view_count")) if live else None, live=live,
-            listed_at=_listed_time(entry.get("timestamp")))
+            listed_at=link_values.moment(entry.get("timestamp")))
     return list(found.values())
 
 
@@ -392,11 +383,22 @@ def _same_word(asked: str, said: str) -> bool:
     return not any(c.isdigit() for c in asked + said) and bm25.stem_word(asked) == bm25.stem_word(said)
 
 
+def _asked(topic: str) -> list[str]:
+    """The words of the topic. Of two forms of one word ("price", "prices") the first stands for both, so that one spoken
+    word never counts twice."""
+    asked: list[str] = []
+    for word in words(topic):
+        if not any(_same_word(word, other) and _same_word(other, word) for other in asked):
+            asked.append(word)
+    return asked
+
+
 @dataclass(frozen=True, slots=True)
 class Passage:
     video: str
     start: float
     text: str
+    #: How often each asked word is said in it. A chosen passage holds only the words that it was chosen for.
     held: Mapping[str, int]
 
 
@@ -459,7 +461,7 @@ def _excerpt(passage: Passage) -> str:
 
 def by_title(videos: Sequence[Video], topic: str) -> list[Video]:
     """The videos whose titles hold more of the topic's words first, rarer words before common ones."""
-    asked = list(dict.fromkeys(words(topic)))
+    asked = _asked(topic)
     held = {video.id: {ask for ask in asked if any(_same_word(ask, word) for word in words(video.title or ""))} for video in videos}
     times = Counter(ask for found in held.values() for ask in found)
     return sorted(videos, key=lambda video: -sum(math.log(1 + len(videos) / times[ask]) for ask in held[video.id]))
@@ -468,7 +470,7 @@ def by_title(videos: Sequence[Video], topic: str) -> list[Video]:
 def rank(texts: Mapping[str, str], topic: str, until: float = math.inf) -> Ranking:
     """The passages that hold a word of `topic`, rarer words first, from as many videos as hold one. `texts` maps a video's id to its timed lines.
     No further video is looked through after `until`, on the monotonic clock."""
-    asked = list(dict.fromkeys(words(topic)))
+    asked = _asked(topic)
     pool: list[Passage] = []
     left: list[str] = []
     for video, lines in texts.items():
@@ -495,6 +497,7 @@ def rank(texts: Mapping[str, str], topic: str, until: float = math.inf) -> Ranki
             if len(chosen) < MAX_PASSAGES and len(beside) < allowed and all(
                     abs(other.start - passage.start) >= PASSAGE_SECONDS for other in beside):
                 chosen.append(passage)
+    chosen = [replace(passage, held={word: passage.held[word] for word in counting if word in passage.held}) for passage in chosen]
     return Ranking(chosen, [word for word in asked if not holding[word]], common, left)
 
 
@@ -521,6 +524,14 @@ class _Reading:
     refused: bool = False
     working: int = 0
     changed: threading.Condition = field(default_factory=threading.Condition)
+
+
+def _searches(topic: str, **listing: Any) -> dict[str, dict[str, Any]]:
+    """The searches for a topic, by what the reply calls them: the whole topic, and its first words, because the other names
+    that help to find a passage lead the site's own search away from the subject."""
+    short = " ".join(topic.split()[:SHORT_QUERY_WORDS]).rstrip(",;:.")
+    queries = {"the topic": topic} if short == topic else {"the whole topic": topic, "its first words": short}
+    return {name: {**listing, "query": query} for name, query in queries.items()}
 
 
 class _Call:
@@ -612,36 +623,38 @@ class _Call:
         return listings
 
     def of_anyone(self, topic: str, limit: int) -> tuple[list[Video], list[str]]:
-        """The hits of the whole topic and of its first words: the other names that help to find a passage lead the
-        site's own search away from the subject. The first hits of both come in turn, then the others by their titles,
-        because the video that answers can stand far down the site's order."""
-        short = " ".join(topic.split()[:SHORT_QUERY_WORDS]).rstrip(",;:.")
-        asks = {query: {"kind": "videos", "limit": self.row.search.page_bound, "query": query}
-                for query in dict.fromkeys((topic, short))}
-        listings = self._beside(asks)
-        hits = [videos_in(self.row, entries) for _, entries in listings.values()]
-        in_turn = [video for turn in itertools.zip_longest(*hits) for video in turn if video is not None]
-        missing = ["one of the two searches gave nothing"] if len(listings) < len(asks) else []
-        found = list({video.id: video for video in in_turn}.values())
-        return (found[:READ_FROM_SEARCH] + by_title(found[READ_FROM_SEARCH:], topic))[:limit], missing
+        """The hits of the two searches, then the others by their titles, because the video that answers can stand far
+        down the site's order."""
+        asks = _searches(topic, kind="videos", limit=self.row.search.page_bound)
+        found, notes = self._hits(asks, self._beside(asks))
+        return (found[:READ_FROM_SEARCH] + by_title(found[READ_FROM_SEARCH:], topic))[:limit], notes
+
+    def _hits(self, asks: Iterable[str], listings: Mapping[str, tuple[Mapping[str, Any], list[Any]]],
+              channel: str | None = None) -> tuple[list[Video], list[str]]:
+        """The videos of the searches `asks` in turn, and a note for each search that failed or found nothing."""
+        hits = {name: videos_in(self.row, listings[name][1], channel) for name in asks if name in listings}
+        in_turn = [video for turn in itertools.zip_longest(*hits.values()) for video in turn if video is not None]
+        notes = [f"the search for {name} {'found nothing' if name in hits else 'failed'}" for name in asks if not hits.get(name)]
+        return list({video.id: video for video in in_turn}.values()), notes
 
     def of_maker(self, topic: str, channel: Channel, limit: int) -> tuple[list[Video], Channel, list[str]]:
-        """The hits of a search inside the channel, then its newest uploads. One of the two listings may fail."""
-        listings = self._beside({
-            "uploads": {"kind": "uploads", "limit": limit, "channel": channel.id},
-            "channel_videos": {"kind": "channel_videos", "limit": limit, "query": topic, "channel": channel.id}})
+        """The hits of the two searches inside the channel, then its newest uploads. The reply says which listing failed or
+        found nothing, because the newest uploads alone are no hits."""
+        asks = _searches(topic, kind="channel_videos", limit=limit, channel=channel.id)
+        listings = self._beside({"uploads": {"kind": "uploads", "limit": limit, "channel": channel.id}, **asks})
         for page, _ in listings.values():
             channel = Channel(channel.id, channel.name or link_values.line(page.get("channel")),
                               channel.handle or link_values.line(page.get("uploader_id")),
                               channel.followers if channel.followers is not None else _count(page.get("channel_follower_count")))
-        hits = videos_in(self.row, listings.get("channel_videos", ({}, []))[1], channel.name)
+        hits, notes = self._hits(asks, listings, channel.name)
         newest = videos_in(self.row, listings.get("uploads", ({}, []))[1], channel.name)
         first = hits[:READ_FROM_SEARCH]
         chosen = first + [video for video in newest if video.id not in {hit.id for hit in first}]
-        missing = [] if len(listings) == 2 else [
-            "the search inside the channel gave nothing, so only its newest videos were considered" if "uploads" in listings
-            else "the list of newest videos gave nothing, so only the hits of the search inside the channel were considered"]
-        return chosen[:limit], channel, missing
+        if not newest:
+            notes.append("the list of the maker's recent uploads " + ("is empty" if "uploads" in listings else "failed"))
+        elif not hits:
+            notes.append("so these are the maker's recent uploads, not hits for the topic")
+        return chosen[:limit], channel, notes
 
     # ----- captions
 
@@ -880,10 +893,11 @@ _UNREAD_REASONS = {
     NOT_SEARCHED: "its words were not looked through, because the captions of the others took too long"}
 
 
-def _saved(call: _Call, item: str) -> dict[str, str]:
-    """The Source of a video that the caller's memory holds already. An index that cannot answer names none."""
-    found, _ = duplicates.sources_by_url(call.vault_root, _link(call.row, item), limit=1)
-    return {"saved": found.sources[0].ref} if found is not None and found.sources else {}
+def _saved(call: _Call, items: Iterable[str]) -> dict[str, dict[str, str]]:
+    """The Source of each video that the caller's memory holds already. An index that cannot answer names none."""
+    links = {item: _link(call.row, item) for item in items}
+    found = duplicates.newest_source_by_url(call.vault_root, links.values())
+    return {item: {"saved": found[link].ref} if link in found else {} for item, link in links.items()}
 
 
 def _saved_note(marks: Iterable[dict[str, str]]) -> str:
@@ -918,15 +932,15 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
         else:
             videos, notes = call.of_anyone(topic, wanted)
     if not videos:
-        raise _NoAnswer("the search found no video", "try broader terms, or fewer words")
+        raise _NoAnswer("; ".join(notes), "try broader terms, or fewer words")
     if read:
         found = _passages(call, topic, videos, of_maker=maker is not None)
     else:
-        saved = [_saved(call, video.id) for video in videos]
+        saved = _saved(call, [video.id for video in videos])
         found = {
             "outcome": "found",
-            "user_summary": f"Found {len(videos)} videos. This call read and saved none, and it cost nothing.{_saved_note(saved)}",
-            "videos": [{**video.shown(row), **mark} for video, mark in zip(videos, saved, strict=True)],
+            "user_summary": f"Found {len(videos)} videos. This call read and saved none, and it cost nothing.{_saved_note(saved.values())}",
+            "videos": [{**video.shown(row), **saved[video.id]} for video in videos],
             "next_step": "call again without read=false for what they say"}
     if notes:
         found["note"] = "; ".join(notes)
@@ -1007,7 +1021,7 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     else:
         summary = (f"Read {count} video{plural}, and no passage matches a word of the topic as written. {_AS_WRITTEN} "
                    "Nothing was saved, and it cost nothing.")
-    saved = {item: _saved(call, item) for item in dict.fromkeys(passage.video for passage in ranking.passages)}
+    saved = _saved(call, dict.fromkeys(passage.video for passage in ranking.passages))
     summary += _saved_note(saved.values())
     reply: dict[str, Any] = {
         "outcome": "read" if count else "not_read", "user_summary": summary,
@@ -1038,7 +1052,8 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
 
 
 def _to_read(row: link_providers.ProviderRow, reading: _Reading, ranking: Ranking, *, of_maker: bool) -> str:
-    """What to read before an answer. Of one maker, the newest statement that fits the topic as well as the best counts most."""
+    """What to read before an answer. Of one maker, the newest statement that fits the topic as well as the best counts
+    most. The step says what was compared, because a newer passage can hold fewer words of the topic."""
     step = "read around a passage, with its `link` and `at`, before you quote it"
     best = max(len(passage.held) for passage in ranking.passages)
     dated = [passage for passage in ranking.passages
@@ -1046,5 +1061,6 @@ def _to_read(row: link_providers.ProviderRow, reading: _Reading, ranking: Rankin
     if not (of_maker and dated):
         return step
     newest = max(dated, key=lambda passage: reading.kept[passage.video].published or "")
-    return (f"{step}, and first around the newest one, from {reading.kept[newest.video].published}: "
+    return (f"{step}, and first around the newest dated one "
+            f"of the passages that match the most words of the topic, from {reading.kept[newest.video].published}: "
             f"link={_link(row, newest.video)}, at={media_text.clock(int(newest.start))}")
