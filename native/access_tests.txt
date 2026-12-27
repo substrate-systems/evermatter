@@ -1,0 +1,146 @@
+# The tests that compare what a caller may see between the read engine and Python. A pull request that builds the
+# engine runs each `run` line whatever it changes (`native/run_tests.py`), because a page that the engine shows and
+# Python withholds must not reach main. Main runs every test of the engine, those left out here too.
+#
+#   run TEST            a test, with all its cases, or a whole module
+#   no  TEST REASON     a test that the search finds, that compares something else
+#
+# `tests/test_engine_test_tiers.py` searches native/ for such tests, by the access file, governance, tombstones, callers
+# with fewer rights and replaced pages, and fails when it finds one that has no line here. Add a test that it does not
+# find by hand. When in doubt, write `run`.
+
+run native/test_folded_names_parity.py::test_a_folder_in_another_spelling_is_the_same_folder
+run native/test_folded_names_parity.py::test_a_recall_names_the_page_that_replaced_a_note_in_each_spelling
+run native/test_folded_names_parity.py::test_a_replaced_source_stays_silent_under_each_spelling_of_its_name
+run native/test_folded_names_parity.py::test_a_search_folds_the_names_of_pages_as_python_does
+run native/test_page_roles_parity.py::test_a_page_of_each_role_reads_as_python_shows_it
+run native/test_page_roles_parity.py::test_a_page_that_python_shows_a_part_of_reads_alike
+run native/test_page_roles_parity.py::test_a_page_with_a_mount_in_its_way_is_left_to_python
+run native/test_page_roles_parity.py::test_a_whole_file_leaves_the_door_only_as_python_sends_it
+run native/test_page_roles_parity.py::test_the_files_of_a_skill_are_listed_as_python_lists_them
+run native/test_query_records_parity.py::test_a_child_row_that_python_cannot_show_withholds_every_reply_of_its_collection
+run native/test_query_records_parity.py::test_a_frame_without_the_governance_that_it_was_read_under_is_refused
+run native/test_query_records_parity.py::test_a_query_is_pythons_while_the_access_file_cannot_be_used
+run native/test_query_records_parity.py::test_a_title_finds_its_rows_and_says_which_collections_were_not_searched
+run native/test_query_records_parity.py::test_a_withheld_row_leaves_no_trace
+run native/test_query_records_parity.py::test_links_show_as_python_shows_them_or_leave_the_reply_to_python
+run native/test_query_records_parity.py::test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_browse_left_out
+run native/test_query_records_parity.py::test_the_list_of_collections_is_pythons_list
+run native/test_read_door_recall.py::test_a_folder_that_the_owner_closes_leaves_the_recall_at_once
+run native/test_read_door_recall.py::test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door
+run native/test_read_door_recall.py::test_every_recall_is_the_workers_while_the_access_file_has_a_fault
+run native/test_read_door_recall.py::test_the_title_of_a_closed_page_does_not_leave_in_the_reason_of_a_link
+run native/test_read_door_search.py::test_a_folder_that_the_owner_closes_leaves_the_search_at_once
+run native/test_read_door_search.py::test_a_search_through_the_door_is_the_workers_reply
+run native/test_read_door_search.py::test_a_shadowed_search_gets_the_workers_reply_and_is_compared
+run native/test_read_door_search.py::test_every_search_is_the_workers_while_the_access_file_has_a_fault
+run native/test_read_door_search.py::test_the_title_of_a_closed_page_does_not_leave_in_a_link
+run native/test_read_door_service.py::test_a_caller_who_is_not_the_owner_gets_the_workers_answer
+run native/test_read_door_service.py::test_a_change_of_policy_or_session_holds_from_the_next_call
+run native/test_read_door_service.py::test_a_page_of_a_collection_gets_the_workers_reply
+run native/test_read_door_service.py::test_a_page_of_a_collection_that_is_withheld_does_not_leave
+run native/test_read_door_service.py::test_a_records_query_gets_the_workers_reply
+run native/test_read_door_service.py::test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply
+run native/test_read_door_service.py::test_a_shadowed_read_gets_the_workers_reply_and_is_compared
+run native/test_read_door_service.py::test_a_whole_file_that_holds_a_secret_is_refused_as_the_worker_refuses_it
+run native/test_read_engine.py
+run native/test_read_engine_store_swap.py::test_a_restore_replaces_the_store_under_an_idle_engine
+run native/test_read_engine_store_swap.py::test_a_takeover_replaces_the_store_under_an_idle_engine
+run native/test_read_page_parity.py::test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now
+run native/test_read_page_parity.py::test_the_engine_serves_the_owners_page_reads_exactly_as_python_does
+run native/test_read_units_parity.py::test_the_units_of_a_page_read_as_python_shows_them
+run native/test_recall_behind.py::test_a_page_closed_after_the_last_fold_leaves_in_no_reply_of_the_engine
+run native/test_recall_behind.py::test_python_shows_a_project_and_a_topic_as_they_are_now
+run native/test_recall_behind.py::test_random_saves_before_the_indexes_follow
+run native/test_recall_behind.py::test_the_recall_after_each_kind_of_save_is_pythons
+run native/test_recall_day_hunt.py::test_a_table_of_child_rows_is_left_to_python_wherever_its_header_declares_it
+run native/test_recall_hunt.py::test_a_block_that_adds_to_a_rule_of_another_page_replaces_nothing
+run native/test_recall_hunt.py::test_a_method_beside_a_block_that_replaces_one_of_another_page
+run native/test_recall_hunt.py::test_random_vaults_and_requests
+run native/test_recall_parity.py::test_a_caller_with_fewer_rights_gets_no_search_and_no_recall
+run native/test_recall_parity.py::test_a_source_replaced_since_the_index_gives_no_state
+run native/test_recall_units_parity.py::test_the_stance_and_the_rules_in_force_are_python_s
+run native/test_recall_work_parity.py::test_a_lead_is_the_newest_state_or_names_it
+run native/test_recall_work_parity.py::test_a_name_that_a_file_outside_of_the_store_has_is_left_to_python
+run native/test_recall_work_parity.py::test_a_replaced_source_appears_nowhere_in_a_recall
+run native/test_recall_work_parity.py::test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to
+run native/test_recall_work_parity.py::test_the_listing_offers_the_skills_and_collections_that_the_worker_offers
+run native/test_recheck_H1.py::test_a_change_of_each_other_setting_is_a_change_between_two_reads
+run native/test_recheck_H1.py::test_a_connector_setting_that_changes_while_the_engine_reads_holds_the_reply_back
+run native/test_recheck_L1.py::test_a_folder_that_may_no_longer_be_read_is_not_answered_from_memory
+run native/test_review_B1.py::test_a_removed_project_leaves_the_recall_with_the_index
+run native/test_review_B1.py::test_a_topic_does_not_bear_the_day_of_a_deleted_note
+run native/test_review_B1.py::test_random_changes_of_few_pages_among_many
+run native/test_review_H1.py::test_a_hidden_page_in_the_name_of_a_profile_does_not_wait_for_the_next_map
+run native/test_review_H1.py::test_a_recall_over_mcp_of_another_reader_is_passed_before_the_engine_is_asked
+run native/test_review_H1.py::test_a_registry_that_the_person_just_saved_is_no_page_that_they_may_not_see
+run native/test_review_H1.py::test_a_right_engine_keeps_its_command_when_the_person_changes_a_setting_between_two_reads
+run native/test_review_L1.py::test_a_root_that_may_no_longer_be_read_is_not_answered_from_memory
+run native/test_review_R1.py::test_a_source_that_is_replaced_between_two_turns_is_gone_from_the_next
+run native/test_review_R1.py::test_random_towns_and_talks
+run native/test_review_R2.py::test_a_long_chain_of_replaced_notes_ends_at_the_note_in_force
+run native/test_review_R2.py::test_a_rule_that_another_page_replaced_is_not_told_by_the_engine
+run native/test_review_R2.py::test_a_rule_that_names_itself_as_replaced_stays
+run native/test_review_R2.py::test_a_rule_that_was_replaced_by_a_tool_is_not_in_force
+run native/test_review_R2.py::test_a_source_that_was_just_corrected_leads_nowhere
+run native/test_review_R2.py::test_random_standing_facts_and_tasks
+run native/test_review_R2.py::test_the_links_of_a_lead
+run native/test_review_R3.py::test_a_generated_vault_that_changes_reads_the_same_on_both_sides
+run native/test_review_R4.py::test_a_film_shows_no_scene_that_was_replaced
+run native/test_review_R4.py::test_a_link_that_names_two_pictures_shows_neither
+run native/test_review_R4.py::test_a_note_shows_no_picture_that_was_replaced
+run native/test_review_R4.py::test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it
+run native/test_review_R4.py::test_a_read_of_a_note_shows_no_picture_that_was_replaced
+run native/test_review_R4.py::test_a_replaced_film_stops_no_search_with_a_filter
+run native/test_review_R4.py::test_generated_tables_corrections_and_rows_agree
+run native/test_review_R4.py::test_the_engine_shows_no_picture_that_was_replaced
+run native/test_search_hunt.py::test_a_dataset_that_no_longer_counts_is_not_shown
+run native/test_search_hunt.py::test_a_link_by_a_name_that_a_file_outside_of_the_store_has_is_left_to_python
+run native/test_search_hunt.py::test_a_status_that_is_no_text_is_no_status
+run native/test_search_hunt.py::test_generated_vaults_and_searches_agree
+run native/test_search_parity.py::test_a_search_for_someone_names_the_entities_that_python_names
+run native/test_search_parity.py::test_no_search_is_answered_from_a_source_that_another_page_replaced
+run native/test_search_parity.py::test_searches_over_files_links_and_collections_match_python
+run native/test_search_parity.py::test_the_engine_answers_the_owners_searches_exactly_as_python_does
+run native/test_vector_search_parity.py::test_the_engine_places_a_cited_recording_after_its_note_as_python_does
+run native/test_vector_search_parity.py::test_the_engine_ranks_by_vectors_as_python_does
+run native/test_vector_search_parity.py::test_the_engine_ranks_pictures_by_what_they_show_as_python_does
+
+no native/test_recall_behind.py::test_a_new_record_row_leaves_nothing_behind it compares what is said of an index that is behind
+no native/test_recall_day_parity.py::test_a_caller_gets_each_carried_block_once it compares how often a block is told
+no native/test_recall_day_parity.py::test_what_is_due_on_a_reached_page_is_pythons it compares what is due, for the owner alone
+no native/test_recall_hunt.py::test_a_follow_up_is_about_the_page_that_was_named_and_not_its_neighbour its vaults may hold a replaced page, but it compares which page a follow-up means
+no native/test_recall_hunt.py::test_a_note_without_front_matter_is_a_state_too its vaults may hold a replaced page, but it compares how a note without front matter is read
+no native/test_recall_hunt.py::test_a_page_named_in_part_is_found_by_the_words_that_sources_say_too its vaults may hold a replaced page, but it compares how a page is found by a part of its name
+no native/test_recall_hunt.py::test_a_page_with_its_tag_as_plain_text_keeps_its_rules_in_force its vaults may hold a replaced page, but it compares how a tag is written
+no native/test_recall_hunt.py::test_a_page_without_a_date_does_not_come_before_one_with_an_odd_date its vaults may hold a replaced page, but it compares the order by date
+no native/test_recall_hunt.py::test_a_question_word_in_an_earlier_message_does_not_name_a_collection its vaults may hold a replaced page, but it compares which collection a turn names
+no native/test_recall_hunt.py::test_a_refresh_finds_a_collection_by_its_short_name its vaults may hold a replaced page, but it compares how a collection is named
+no native/test_recall_hunt.py::test_a_rule_on_a_page_without_front_matter_stops_no_recall its vaults may hold a replaced page, but it compares how a rule without front matter is read
+no native/test_recall_hunt.py::test_a_turn_that_names_thirty_pages_counts_what_it_leaves_out its vaults may hold a replaced page, but it compares how many pages a reply leaves out
+no native/test_recall_hunt.py::test_a_vault_with_a_collection_lists_the_same_pages_for_a_title its vaults may hold a replaced page, but it compares the pages that share a title
+no native/test_recall_hunt.py::test_the_keys_of_a_refresh_stand_in_order its vaults may hold a replaced page, but it compares the order of the keys
+no native/test_recall_hunt.py::test_the_newest_note_is_the_state_though_it_has_no_title_property its vaults may hold a replaced page, but it compares which note is the newest
+no native/test_recall_hunt.py::test_the_origins_of_a_lead_stand_in_order its vaults may hold a replaced page, but it compares the order of the origins
+no native/test_recall_parity.py::test_a_null_that_python_refuses_is_not_answered_by_the_engine it compares refused arguments
+no native/test_recall_work_parity.py::test_a_lead_shows_the_rows_that_cite_its_page its vaults may hold a replaced page, but it compares the rows that cite a page
+no native/test_recall_work_parity.py::test_a_page_that_is_served_brings_what_keeps_going_wrong_with_it its vaults may hold a replaced page, but it compares what is told of faults that come back
+no native/test_recall_work_parity.py::test_a_recording_comes_with_the_entity_that_leads_as_the_worker_brings_it its vaults may hold a replaced page, but it compares the recording of an entity
+no native/test_recall_work_parity.py::test_a_recording_is_reported_as_the_worker_reports_it its vaults may hold a replaced page, but it compares what is said of a recording
+no native/test_recall_work_parity.py::test_a_turn_leads_to_the_collection_whose_claims_it_covers its vaults may hold a replaced page, but it compares which collection a turn is about
+no native/test_recall_work_parity.py::test_each_page_that_the_reason_of_a_link_names_has_a_record its vaults may hold a replaced page, but it compares the records of the pages that a link names
+no native/test_recall_work_parity.py::test_two_pages_with_one_text_lead_as_the_worker_ranks_them_or_the_turn_goes_back its vaults may hold a replaced page, but it compares the order of equal pages
+no native/test_recheck_L1.py::test_an_engine_that_may_read_a_folder_but_not_watch_it_walks it tests an engine without watches, which holds no listing
+no native/test_review_L1.py::test_a_kept_folder_can_still_be_locked it tests that another program can encrypt a folder
+no native/test_review_L1.py::test_an_engine_that_may_not_watch_walks_and_holds_nothing it tests an engine without watches, which holds no listing
+no native/test_review_R1.py::test_a_short_turn_means_what_was_said_before_it_and_only_then it compares what a word of a turn stands for
+no native/test_review_R4.py::test_a_change_of_the_captured_types_changes_which_tables_are_searched its vaults may hold a replaced page, but it compares which tables are searched
+no native/test_review_R4.py::test_a_number_as_it_was_asked_comes_before_the_same_number_run_together its vaults may hold a replaced page, but it compares the order of numbers
+no native/test_review_R4.py::test_a_value_in_a_few_of_many_tables_is_found_and_a_common_one_is_not its vaults may hold a replaced page, but it compares how common a value is
+no native/test_review_R4.py::test_half_the_words_of_a_search_are_as_much_as_pythons_sum_says its vaults may hold a replaced page, but it compares a sum over words
+no native/test_review_R4.py::test_the_vectors_are_read_anew_when_their_file_is_made_anew it removes a file of vectors and no page
+no native/test_search_hunt.py::test_a_dataset_filed_after_the_first_value_search_is_found its vaults may hold a replaced page, but it compares when a new table is searched
+no native/test_search_hunt.py::test_a_letter_that_python_does_not_know_is_left_to_python its vaults may hold a replaced page, but it compares letters that one side does not know
+no native/test_search_hunt.py::test_a_pasted_text_does_not_hold_the_engine_where_a_page_is_long its vaults may hold a replaced page, but it compares the time of a search
+no native/test_search_hunt.py::test_an_excerpt_of_a_dataset_keeps_a_link_as_it_is_recorded its vaults may hold a replaced page, but it compares how a link in an excerpt is written
+no native/test_search_hunt.py::test_an_excerpt_shows_the_title_of_a_link_however_an_ending_is_written its vaults may hold a replaced page, but it compares how a link in an excerpt is written
