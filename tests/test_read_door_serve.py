@@ -562,14 +562,16 @@ def test_a_read_inside_a_cells_worker_runs_ahead_of_its_bulk_work(ask, vault, mo
     def serve(attempt, window, held_lease, *_asked, **_how):
         bulk_runs.append(foreground_priority._bulk_may_run())
         look(vault)
-        with pytest.raises(read_door_serve.Pass, match="saves_unknown"):
+        with pytest.raises(read_door_serve.Pass) as unknown:
             read_door_serve._records_frame(vault, {"action": "query"}, time.monotonic() + 60, in_worker=True)
+        assert unknown.value.reason == "saves_unknown"
         held = SimpleNamespace(cell_origin=None, window=window, lease=held_lease, boundary="as it was")
         read_door_serve._recheck(attempt, held, vault)
 
     monkeypatch.setattr(read_door_serve, "_serve", serve)
-    with pytest.raises(read_door_serve.Pass, match="configuration_moved"):
+    with pytest.raises(read_door_serve.Pass) as moved:
         read_door_serve.serve_cell(read_door.Attempt(), None, vault, {}, object())
+    assert moved.value.reason == "configuration_moved"
     assert (pinned, bulk_runs) == ([True, False], [False, True])
     assert foreground_priority.in_flight() == 0
 
