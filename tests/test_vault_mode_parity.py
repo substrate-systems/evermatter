@@ -30,7 +30,16 @@ from test_vault_store_migration import build_indexes, rollback_apply
 from test_vault_store_read_surface import answer, comparable
 
 from evermatter import __main__ as cli
-from evermatter import commands, find, freshness, graph_sync, lexstore, record_formats, vault, vault_portability
+from evermatter import (
+    commands,
+    find,
+    freshness,
+    graph_sync,
+    lexstore,
+    record_formats,
+    vault,
+    vault_portability,
+)
 from evermatter import structured_collections as collections
 from evermatter.collection_store import authority, connection
 from evermatter.governance.principal import library_scope
@@ -133,7 +142,7 @@ def pair(tmp_path, monkeypatch, capsys):
             assert mode.state(roots[1]) == mode.STORE_MODE
             assert json.loads(report.out)["data"]["vault_store"]["collection_store"][
                 "collections_migrated"
-            ] == int(collection), report
+            ] == int(collection) + sum(name.endswith("/_collection.md") for name in files), report
             return original, roots
 
         try:
@@ -196,19 +205,19 @@ def serve(root, monkeypatch):
                 service.stop()
 
 
-def query(root):
-    return call(root, "record_memory", action="query", collection=COLLECTION, sort_by="title")
+def query(root, collection=COLLECTION):
+    return call(root, "record_memory", action="query", collection=collection, sort_by="title")
 
 
 def history(root):
     return call(root, "record_memory", action="history", collection=COLLECTION, item_key=KEY)
 
 
-def update(root):
-    reply = query(root)
+def update(root, collection=COLLECTION):
+    reply = query(root, collection)
     assert "rows" in reply, reply
     row = next(row for row in reply["rows"] if row["record_id"] == KEY)
-    result = call(root, "record_memory", action="update", collection=COLLECTION, item_key=KEY,
+    result = call(root, "record_memory", action="update", collection=collection, item_key=KEY,
                   changes={"count": 7}, expected_item_version=row["item_version"],
                   expected_container_hash=reply["snapshot"], why="Complete row")
     assert result.get("outcome") == "committed", result
@@ -418,6 +427,44 @@ def test_portable_sibling_collision_stays_in_files(names, pair, tmp_path):
         assert not any(path in reply["reason"] for path in files)
         assert {path: (root / path).read_bytes() for path in files} == files
     assert [reply["refusal"] for reply in replies] == ["CASE_COLLISION"] * 2
+
+
+def test_a_decomposed_name_stops_neither_the_move_nor_the_way_back(pair, tmp_path, capsys, monkeypatch):
+    """An export refuses a name whose accent is stored decomposed. The move and the way back keep each spelling,
+    also of a page and a row that the store wrote again meanwhile."""
+    def names(root):
+        return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    name = unicodedata.normalize("NFD", "Café")
+    page, binary = f"{NOTES}/{name}/{name}.md", f"{NOTES}/{name}/{name}.bin"
+    source, item = (f"Knowledge Base/Records/{name}/{file}" for file in ("_collection.md", f"Items/{name}.md"))
+    manifest = collections.parse_manifest_bytes(tmp_path, source, manifest_text().encode())
+    files = {
+        page: b"# Sample\n\nceramic\n", binary: b"\x00\xff\n", source: manifest_text().encode(),
+        item: record_formats.render_markdown_item(manifest, {"title": "Seed"}, KEY, "\n").encode(),
+    }
+    original, (_, root) = pair(files, collection=False)
+    assert files.keys() <= names(original)
+    with serve(root, monkeypatch) as stored:
+        assert stored
+        edited = call(root, "edit", path=page, old_string="ceramic", new_string="quartz", why="Revise page")
+        assert "refusal" not in edited, edited
+        update(root, source)
+        settle_views(root)
+
+    code = rollback_apply(root, tmp_path / "rollback")
+    report = capsys.readouterr()
+    assert code == 0, report
+    code = run_export(root, "--plan-id", preview_id(root, capsys), "--why", "Return records to files", operator=False)
+    report = capsys.readouterr()
+    assert code == 0 and json.loads(report.out)["status"] == "exported", report
+
+    assert mode.state(root) == mode.FILE_MODE and authority.read_marker(root) is None
+    assert files.keys() <= names(root)
+    assert vault_portability.case_twins(names(root)) == [], "a name was written again in another spelling"
+    assert b"quartz" in (root / page).read_bytes() and (root / binary).read_bytes() == files[binary]
+    [row] = query(root, source)["rows"]
+    assert (row["record_id"], row["title"], row["count"]) == (KEY, "Seed", 7)
 
 
 def minimal_answers(pair, monkeypatch, probe, files=None):
