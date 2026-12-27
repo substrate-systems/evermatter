@@ -137,10 +137,15 @@ Outside the words of the page itself, no reply, error, finding view, option text
 - **WHEN** an agent looks at the tool
 - **THEN** the description says that a read goes through an outside service that the privacy page names
 
-#### Scenario: The owner of a personal server has set no key
+#### Scenario: Only the owner of a personal server can repair the access
 
-- **WHEN** a message to that owner explains why there is no read
-- **THEN** it may name the setting that holds the key
+- **WHEN** that owner has set no key, the supplier refuses the key, or its credits are used up
+- **THEN** the message says which of the three it is, may name the setting that holds the key, and does not advise to try again later
+
+#### Scenario: The supplier refuses the key on Cloud
+
+- **WHEN** the supplier refuses the key or the account
+- **THEN** the person is told that reading public pages is paused, and the operator is told the cause
 
 ### Requirement: The text of a page is material
 

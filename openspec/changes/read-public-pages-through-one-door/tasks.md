@@ -11,7 +11,7 @@
 
 - [ ] 2.1 Add the operation to the artifact broker, with grant, limits and ledger volume. Prove with a loopback supplier that a cell can neither change the tenant nor use a grant twice, and that the broker keeps no reply.
 - [ ] 2.2 Gateway (Substrate repository): sign the grant from the session's tenant and cell when a call names a read.
-- [ ] 2.3 Platform: key, settings file, volume, and the two alerts for the balance.
+- [ ] 2.3 Platform: key, settings file, volume, and the alerts: two for the balance, one for a refused key or account.
 - [ ] 2.4 Privacy page: the supplier, what it receives, and the state of the agreement on data processing. Switch off the supplier's storage of requests.
 
 ## 3. Proof
