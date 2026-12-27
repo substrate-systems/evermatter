@@ -647,7 +647,8 @@ class _Cutting:
         trimmed["limits"] = limits
         rows = (trimmed.get("records") or {}).get("entries")
         if "records" in self.forms and (not rows or rows[0]["state"] == "header"):
-            entry = self.forms["records"][0]["entries"][0]
+            # A heading that holds the name is read by its own call, also where a later collection shows a row.
+            entry = rows[0] if rows and (rows[0].get("matched") or {}).get("title") else self.forms["records"][0]["entries"][0]
             args = {"action": "find_title", "title": entry["matched"]["title"], "collection": entry["collection"]["ref"]}
             from .records_digest import Cut
 
@@ -747,8 +748,10 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
 
 
 def _found_by_name(block: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The collections of a block of rows whose rows hold a name from the turn."""
-    return [entry for entry in block.get("entries", []) if (entry.get("matched") or {}).get("title")]
+    """The collections of a block of rows that show a row found by its name. Where none shows one, the first that holds the
+    name: its call is all that the reply says of the row. The other headings go with the rest of the block."""
+    named = [entry for entry in block.get("entries", []) if (entry.get("matched") or {}).get("title")]
+    return [entry for entry in named if entry.get("rows")] or named[:1]
 
 
 def _items(block: Any, name: str) -> list[tuple[str, int]]:

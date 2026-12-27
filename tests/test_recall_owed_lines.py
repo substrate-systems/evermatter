@@ -465,12 +465,13 @@ def test_a_row_found_by_its_name_decides_before_a_wish_and_its_call_before_the_f
     assert call > first_lead > second_lead > row > wishes > ()
 
 
-def _named_rows(*collections: str, said: str) -> dict[str, Any]:
-    """A block with one row in each of these collections, found by its name."""
+def _named_rows(*collections: str, said: str, bare: Iterable[str] = ()) -> dict[str, Any]:
+    """A block with one row in each of these collections, found by its name. A `bare` one has only its heading."""
+    row = {"state": "ready", "rows": [{"item": "rice", "note": said}]}
+    heading = {"state": "header", "summary": "Read the matches page by page. " * 24}
     return {"about": "Rows.", "omitted": 0, "entries": [
-        {"state": "ready", "collection": {"title": title, "ref": f"evermatter://memory/{title.lower()}"},
-         "rows": [{"item": "rice", "note": said}], "matched": {"title": "rice"}, "reached_by": records_digest.ROW_NAME}
-        for title in collections]}
+        {**(heading if title in bare else row), "collection": {"title": title, "ref": f"evermatter://memory/{title.lower()}"},
+         "matched": {"title": "rice"}, "reached_by": records_digest.ROW_NAME} for title in collections]}
 
 
 def test_a_row_found_by_its_name_keeps_its_call_where_the_first_lead_does_not_fit_beside_it() -> None:
@@ -515,6 +516,39 @@ def test_the_collections_with_a_row_found_by_its_name_go_one_at_a_time_from_the_
         assert len(held) == 2 or not _stance_of(reply), size
         seen.add((len(held), "rows" in held[0]))
     assert seen == {(1, False), (1, True), (2, True)}, seen
+
+
+def test_a_collection_that_shows_no_row_goes_before_a_wish_although_it_holds_the_name() -> None:
+    """Of four collections with the name, two show a row. These outlive the wishes, and the two bare headings do not."""
+    names, shown = ["Attic", "Pantry", "Cellar", "Shed"], ["Pantry", "Cellar"]
+    rows = _named_rows(*names, said="Long notes. " * 20, bare=("Attic", "Shed"))
+    work = _cutting(_whole_packet(rules=2) | {"records": rows}, half=2)
+    assert work.full["records"] == 4
+    assert _lacks(work, "records", 2) > _lacks(work, "stance", 0) > _lacks(work, "records", 3) > ()
+    # While the first heading stands, the next step reads the rows that it does not show.
+    move = work._compose({**work.full, "map": 0}, recall_fit._WHOLE).reply["next_action"]
+    assert move["args"]["collection"] == "evermatter://memory/attic"
+
+    packet = _packet(task_context=None, records=rows, stance=_stance("Never uses exclamation marks. " * 30))
+    seen = set()
+    for size, reply in _cuts(packet, range(600, 6000, 50)):
+        held, wish = [entry["collection"]["title"] for entry in reply["records"]["entries"]], bool(_stance_of(reply))
+        assert held == names if len(held) > 2 else held == shown[:len(held)], size
+        assert reply["records"]["omitted"] == 4 - len(held), size
+        assert wish or len(held) <= 2, size
+        assert not wish or len(held) >= 2, size
+        seen.add((len(held), wish))
+    assert {(1, False), (2, False), (2, True)} <= seen, seen
+
+
+def test_of_collections_that_show_no_row_the_first_keeps_its_call() -> None:
+    """A name that many rows share gives headings alone: one stays, with the call that lists the rows."""
+    work = _cutting(_whole_packet(rules=2) | {"records": _named_rows("Attic", "Shed", said="", bare=("Attic", "Shed"))}, half=2)
+    after = work._floor("records", recall_fit._NAMED)
+    for level in (after, 1):
+        entry, = work._compose({**work.full, "records": level}, recall_fit._WHOLE).reply["records"]["entries"]
+        assert entry["collection"]["title"] == "Attic"
+    assert _lacks(work, "records", 0) > _lacks(work, "task_context", 0) > _lacks(work, "stance", 0) > _lacks(work, "records", after)
 
 
 #: One wish in plain words, and one that needs escapes and takes more bytes than characters.
