@@ -666,7 +666,7 @@ until its evidence meets the rule.
 *Evidence from a replay.* You need no shadow on the service that people use. The spec `core-command-cutover` of
 `move-the-evermatter-core-to-rust` defines the proof, from *A read command needs three results to switch* on. To get it:
 
-1. *Make the copy* by the numbered steps of [Rehearse a release on a
+1. *Make the copy* by steps 1 to 14 of [Rehearse a release on a
    copy](managed-service-upgrades.md#rehearse-a-release-on-a-copy). `scripts/managed_install_rehearsal.py` makes the same
    copy, but it cannot yet take other settings or keep a copy that passed. Install the published package and engine that
    your service runs, and compare their hashes. Before the first start, delete `.read-door-shadow.sqlite` with its
@@ -674,15 +674,17 @@ until its evidence meets the rule.
 2. *Set it up.* Do not copy the live environment file. Add to the recipe's template, by name, each setting of your service
    that changes a reply, its time or its memory, and the settings above with the command in `shadow`. The template turns
    the search by pictures off (`EVERMATTER_DISABLE_CLIP=1`), so set that line as your service has it.
-3. *Compare.* Send the requests and the saves, with the restarts among them. No tool of the product does this yet, nor
-   writes the replay's report. Then save the answer of `evermatter.service_upgrade --status` for the copy. This is the
-   result file. Apply the rules above to `read_door.door.shadow.<command>.this_release` in it. `too_many_not_compared`
-   may stand there only when the report shows that the replay's own saves made those pairs incomparable.
+3. *Compare.* Send the requests and the saves, with the restarts among them. Every recall that you send is a written
+   one, because the service keeps no turn. Repeat each save and the read after it until the pair is fully compared. No
+   tool of the product does this yet, nor writes the replay's report. Then save the answer of
+   `evermatter.service_upgrade --status` for the copy. This is the result file. The report decides, together with the
+   rules above for `read_door.door.shadow.<command>.this_release` in that file. `too_many_not_compared` may stand there
+   only when the report shows that the replay's own saves made those pairs incomparable.
 4. *Serve.* Set the command to `on` on the copy, restart it, and run the session of the third result.
-5. *Check what neither file decides*: the corpus result, the memory of the door after the replay against its limit, each
-   `governance` difference, also those that `undecided` counts, and each difference that a shadow on your service found
-   in any release. Such a difference forbids the switch until it is explained and repaired, or shown by name not to be
-   the engine's.
+5. *Check what neither file decides*: the corpus result, each pair after a save that the report names as not compared,
+   the memory of the door after the replay against its limit, each `governance` difference, also those that `undecided`
+   counts, and each difference that a shadow on your service found in any release. Such a difference forbids the switch
+   until it is explained and repaired, or shown by name not to be the engine's.
 
 When the copy differs from your service, the result says nothing about your service, and you need another replay.
 

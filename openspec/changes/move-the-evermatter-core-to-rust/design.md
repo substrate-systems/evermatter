@@ -241,17 +241,17 @@ The worker's second read writes its own release receipt. It leaves no second que
 
 **What allows a switch.** Three results. The cutover spec defines them, from *A read command needs three results to switch* to *A service switches on its own evidence*:
 1. *The corpus* is equal in every case that the engine answers.
-2. *The comparison.* A replay on a copy of the service, with the command in shadow there. The copy's status shows it: `this_release.blocks_a_switch` is empty, and `if_on_ms` fits.
+2. *The comparison.* A replay on a copy of the service, with the command in shadow there. The replay's own report decides it, together with the copy's status: `if_on_ms` fits there, and `this_release.blocks_a_switch` is empty. Only `too_many_not_compared` may stand in it, when the report shows that the replay's own saves moved those pairs.
 3. *The service.* The same copy, with the command `on`. A comparison cannot show what a served answer leaves behind, or whether the next one builds on it.
 
 The replay is not built yet (task 3.5). The reasons for its form:
 - *A copy that equals the service* in program and settings. A result from another program or setting says nothing about the service, and then the owner pays: with another replay, and with Python's answers until it is done. If nobody notices, a wrong reply can reach callers until the comparison of samples gives the command back to Python.
-- *Saves at a steady rate.* A read right after a save is where two readers differ most easily.
+- *Saves at a steady rate.* A read right after a save is where two readers differ most easily, and where a pair is most often not comparable. A wrong answer could hide there, so the replay repeats the save and the read until the pair is compared. A recall about another subject right after a save shows whether the engine still answers from older rows.
 - *A report of its own.* The status counts by digest. It cannot tell a repeat at the same state, a written request, or a pair that the replay's own save moved. A hosted service keeps no digest at all, so there the report of its rehearsal cell counts instead.
 
 What a replay does not see, and what notices it:
 - *Slowness under real load*: the latency judge of the installed service (`programme-public-warm`). `if_on_ms` gets nothing more once a command is `on`.
-- *A form of request that was never compared*: the status, which counts the comparisons of samples and what the engine hands back.
+- *A form of request that was never compared*: nothing shows it after the switch, because the status does not count by form. The replay's coverage of the forms is the only protection.
 - *A fault that only several replies show*: the third result, as far as its session goes.
 - *Memory on the real machine*: the service ends a door or an engine that grows above its limit and counts that as `memory`, and Python answers meanwhile. Pressure from other programs shows only as slowness.
 

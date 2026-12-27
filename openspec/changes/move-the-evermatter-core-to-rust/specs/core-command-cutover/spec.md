@@ -234,12 +234,26 @@ A replay SHALL send recorded requests in every form that the service gets, state
 
 ### Requirement: A replay reports what the status cannot show
 
-The replay SHALL report the comparisons without repeats, the pairs that its own saves made incomparable, the written requests, and the share of each form that the core handed back. A pair that such a save made incomparable SHALL stay out of the one in ten. Counts that came with the copied state SHALL be left out.
+The replay SHALL report the comparisons without repeats, the reads right after a save, the pairs that its own saves made incomparable, the written requests, and the share of each form that the core handed back. Counts that came with the copied state SHALL be left out.
 
 #### Scenario: A save of the replay moves a page
 
 - **WHEN** a save of the replay changes a page between the two reads of a pair, so that nothing can compare them
-- **THEN** the report counts that pair by itself, and the share without a full comparison leaves it out
+- **THEN** the report counts that pair by itself, as neither matched nor passed, and not in the one in ten
+
+### Requirement: A replay compares what follows a save
+
+For the second and the third result, the replay SHALL repeat a save and the read after it until the pair is fully compared. At least 40 reads right after a save SHALL be fully compared for each command, and all of them SHALL be equal. For recalls, one more SHALL ask right after a save about another subject. The report SHALL name each pair that stays without a full comparison, and a person SHALL explain it before the switch.
+
+#### Scenario: The core answers from older rows
+
+- **WHEN** the core answers wrongly right after a save, and that save makes the pair incomparable
+- **THEN** the replay saves and reads again until the pair is compared, and the difference forbids the switch
+
+#### Scenario: No repeat settles a pair
+
+- **WHEN** a read right after a save never gets a full comparison, and nobody has explained that pair
+- **THEN** the command does not switch
 
 ### Requirement: A service switches on its own evidence
 

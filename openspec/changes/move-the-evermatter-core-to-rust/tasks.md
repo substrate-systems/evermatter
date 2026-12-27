@@ -115,6 +115,10 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 5.22 Ask Python once more also when it no longer holds the marks of a read and its reply shows that it was cut short or had no list of titles. Today such a pair counts as a difference without a second read, because only the marks say so.
 - [ ] 5.23 Decide whether a second read may settle a line that the door's own release alone took out beside a worker that was cut short. Today it counts against the engine at once, also when the cut reply never held that line.
 - [ ] 5.24 After a switch on the evidence of a replay, let the status name that replay and stop its warning `not known yet`. Today the warning comes back with every release, until the samples reach the numbers (design D10, *Whose evidence*).
+- [ ] 5.25 Let the replay's report say how often each read after a save was repeated.
+- [ ] 5.26 Let the replay's report count the answers that came after their caller's time limit.
+- [ ] 5.27 Decide whether a command that was withdrawn for a proven wrong reply may come back on the next release's own comparisons, or only after a replay too.
+- [ ] 5.28 Give the latency judge a limit below one second for the commands that the core serves.
 
 ## 6. Closure
 
