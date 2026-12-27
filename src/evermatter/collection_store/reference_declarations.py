@@ -192,8 +192,14 @@ def _proposal(key: Sequence[str], types: dict[str, str], declaration: collection
         return name if spec is not None and (name == declaring or spec.type == types[name]) else None
 
     def kept(name: str) -> str | None:
-        """The source that the caller sent, unless another place has it too or its type cannot supply the key field."""
+        """The source that the caller sent, when it can stay.
+
+        It cannot when another place has it too, when its type cannot supply the key field, or when it takes the
+        place named like the declaring field while no other place maps that field, which every key must map.
+        """
         field = sent.get(name)
+        if name == declaring and declaring not in sent.values():
+            return None
         spec = source.fields.get(field) if field is not None else None
         fits = spec is not None and (field == declaring or spec.type == types[name])
         return field if fits and [*sent.values()].count(field) == 1 else None
@@ -201,6 +207,9 @@ def _proposal(key: Sequence[str], types: dict[str, str], declaration: collection
     # A sent source that stays is not offered again for the place of its own name.
     used = {kept(name) for name in key}
     filled = {name: kept(name) or (held(name) if name not in used else None) for name in key}
+    if declaring not in filled.values() and None not in filled.values():
+        # The declaring field still needs a place, so no guess may take the last one.
+        filled = {name: kept(name) for name in key}
     proposed = {"collection": declaration.collection,
                 "key": {name: field or f"<your field for {name}, type {types[name]}>" for name, field in filled.items()}}
     guessed = [name for name in key if filled[name] and not kept(name)]

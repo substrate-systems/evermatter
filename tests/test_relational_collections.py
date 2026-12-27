@@ -1013,10 +1013,11 @@ def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_a_key_to_
 @pytest.mark.parametrize(("sent", "proposed"), [
     ({"batch": "hour"}, '"key": {"fruit": "fruit", "batch": "batch"}'),
     ({"fruit": "batch"}, '"key": {"fruit": "batch", "batch": "<your field for batch, type string>"}'),
+    ({"batch": "note"}, '"key": {"fruit": "fruit", "batch": "batch"}'),
 ])
 def test_a_sent_source_that_cannot_stay_is_not_proposed_again(batches, sent, proposed):
     """Defect: the proposal kept a source of a wrong type, and gave one field to two places."""
-    refused = refused_reading(batches, {"batch": {"collection": BATCHES, "key": sent}})
+    refused = refused_reading(batches, {"batch": {"collection": BATCHES, "key": sent}}, READING | {"note": "x"})
 
     assert proposed in refused["message"]
 
