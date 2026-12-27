@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 
 import pytest
@@ -883,3 +884,24 @@ def test_the_start_of_a_session_reads_its_profiles_before_the_listing(
 
     assert ran == order
     assert list(_served(packet)) == ["cooking"] and packet["skills"]["state"] in ("ready", "empty")
+
+
+def test_a_listing_that_uses_all_the_time_leaves_the_profiles_whole(profiles_vault, monkeypatch) -> None:
+    from evermatter import request_budget, skills_context
+
+    _registry(profiles_vault, ATLAS)
+    whole = _activate(profiles_vault, "", workspace="ATLAS")
+    listing = skills_context.compile_listing
+
+    def slow(*args, **kwargs):
+        built = listing(*args, **kwargs)
+        # Too little for any later stage, and enough for the terminal filter.
+        budget.deadline = time.monotonic() + 0.9
+        return built
+
+    monkeypatch.setattr(skills_context, "compile_listing", slow)
+    with request_budget.bound_to(50) as budget:
+        packet = _activate(profiles_vault, "", workspace="ATLAS")
+
+    assert budget.skipped, "the listing used the time of the stages after it"
+    assert packet["domain_profiles"] == whole["domain_profiles"] and list(_served(packet)) == ["cooking"]
