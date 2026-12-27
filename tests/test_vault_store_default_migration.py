@@ -409,7 +409,7 @@ def test_a_vault_migration_refusal_leaves_the_pages_in_file_mode(vault_root, mon
 
 
 def test_init_creates_a_new_vault_in_store_mode_when_the_default_capability_is_on(vault_root, monkeypatch):
-    """A fresh init enrols its empty collection store and verifies its scaffold into store mode."""
+    """A fresh init moves its plan list into the collection store and verifies its scaffold into store mode."""
     monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
 
     report = init_vault(vault_root)
@@ -417,10 +417,10 @@ def test_init_creates_a_new_vault_in_store_mode_when_the_default_capability_is_o
     assert report["store_mode"] is True
     assert mode.store_mode_active(vault_root)
     marker = authority.parse_marker(vault_root, authority.read_marker(vault_root))
-    assert marker["collections"] == []
+    assert len(marker["collections"]) == 1
     with closing(connection.open_reader(connection.store_path(vault_root), governed=False)) as store:
         assert store.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0] > 0
-        assert store.execute("SELECT COUNT(*) FROM collections").fetchone() == (0,)
+        assert store.execute("SELECT COUNT(*) FROM collections").fetchone() == (1,)
 
 
 def test_init_keeps_file_mode_while_the_default_capability_stays_unreleased(vault_root):
