@@ -54,6 +54,91 @@ The key by which an index says how current it is covers the pages of the vault a
 - **THEN** the core refuses it with `index_behind`, or with `catalogue_behind` when only the catalogue names the older manifest
 - **AND** the core serves the same recall with the new title once the index has read the manifest
 
+### Requirement: A recall says which state it answers from
+
+A recall MAY be answered while the activation index or the catalogue has not followed the last saves. The reply MUST then say so in both processes, in the same fields and words: `map.stale`, `generation.index_stale`, the state that the older rows were built from, and one sentence in `limits`. That sentence MUST say that entries may be old or missing. No other sentence and no cut to the caller's size may displace it.
+
+#### Scenario: A note that has nothing to do with the turn was saved
+
+- **GIVEN** a note that was saved after the index and the catalogue were built
+- **WHEN** a recall about another subject comes before they follow
+- **THEN** the core serves the reply that Python builds from the same index and catalogue
+- **AND** the reply says that it is stale, and names the state that they were built from
+
+#### Scenario: Four other sentences apply
+
+- **GIVEN** a recall from older rows whose reply has four other limits to tell, or is cut to its short form
+- **WHEN** either process serves it
+- **THEN** `limits` still says that recent changes may be missing or shown as they were before
+
+### Requirement: The core leaves a recall that a later save can touch
+
+Before the core answers from older rows, it MUST find by the store's change log every page that changed since. It MUST refuse the recall when it cannot name them all, when the index or the catalogue records a state that this store never had, or when one of them can touch the recall: a page that every recall reads, one whose old or new name has a word of the caller's, one that the recall reached or leads to, or one that the reply shows or quotes.
+
+#### Scenario: The turn names a page that was just saved
+
+- **GIVEN** a new page about a person, which neither the index nor the catalogue has
+- **WHEN** a recall names that person
+- **THEN** the core refuses it with `index_behind`, or with `catalogue_behind` once the index has the page
+
+#### Scenario: The store was put back from a copy
+
+- **GIVEN** a store that was put back from a copy older than the index, and written to until its revision is past the one that the index records
+- **WHEN** a recall comes before the index follows
+- **THEN** the core refuses it, because the change log has another entry at that revision
+
+#### Scenario: A page that every recall reads has changed
+
+- **GIVEN** a stance, the owner's page, a profile, a skill or a collection that was saved after the index and the catalogue were built
+- **WHEN** any recall comes before they follow
+- **THEN** the core refuses it, and Python answers
+
+### Requirement: The core shows no row that the store has moved past
+
+A row of a page, a collection or a plan item that the reply shows MUST be compared with the store. The core MUST NOT show one that has moved, also where Python would show it in its new form. No reply of either process shows the date of a deleted page on a topic or a project, nor a project that has left the registry. Those rows bear the newest date of the pages below them.
+
+#### Scenario: A shown page is gone
+
+- **GIVEN** a page on the map that was deleted, moved or excluded after the catalogue was built
+- **WHEN** a recall comes before the catalogue follows
+- **THEN** no reply of the core names that page
+
+#### Scenario: The newest page about a topic is gone
+
+- **GIVEN** a topic on the map whose newest page was deleted after the catalogue was built
+- **WHEN** a recall comes before the catalogue follows
+- **THEN** the core refuses it, and Python shows the topic with the newest date of the pages that are left, or not at all
+
+#### Scenario: A project left the registry
+
+- **GIVEN** a project that was removed or renamed after the index and the catalogue were built
+- **WHEN** a recall comes before both follow
+- **THEN** the core refuses it, and Python shows no removed project and no name of before
+
+#### Scenario: The caller holds the map already
+
+- **GIVEN** a caller that holds the map, and a page on it that was changed since
+- **WHEN** that caller's next recall comes before the catalogue follows
+- **THEN** the core does not say that the map is unchanged
+
+#### Scenario: A page was closed after the catalogue was built
+
+- **GIVEN** a reply of the core from older rows, and a rule of the owner's that closes a page between the read and the release
+- **WHEN** the reply is to leave
+- **THEN** the whole of it is kept back, and not only the entry of that page
+- **AND** the core refuses every later recall while the rule stands
+
+### Requirement: A recall from older rows asks for the missing build
+
+After a recall that was answered from older rows, by either process, the worker MUST ask for the builds that would bring them forward, unless one of those runs or waits, or the rows have moved on since. No reply of the core waits for that. A build that keeps failing MUST NOT run more often than its usual gap allows.
+
+#### Scenario: The build after a save failed
+
+- **GIVEN** a save whose index or catalogue build failed, and no later save
+- **WHEN** a recall is answered from the older rows
+- **THEN** the worker schedules the missing build
+- **AND** once it is done, the next recall no longer says that it is stale
+
 ### Requirement: A caller is told once, whichever process answers
 
 An upkeep item, the advice to save an episode and a new vocabulary entry SHALL reach a caller as often as they would from the worker alone. A worker that starts again beside a door SHALL still know what a caller was told; a worker without a door forgets it. The worker SHALL stay the only owner of the state that decides the first two. A process that holds a copy of that state MUST NOT answer a recall that may carry one of them, or any recall while its copy may be out of date.
@@ -96,7 +181,7 @@ A command SHALL switch to the core only after its results match Python's. The co
 
 A read command SHALL have three results with the core that will serve:
 - Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
-- At least 1,000 comparisons of at least 100 different requests, from the shadow and a replay on a copy of the store, are 99.9% equal with no blocking difference.
+- The shadow and a replay on a copy of the store give at least 1,000 full comparisons of at least 100 different requests, 99.9% equal, with no blocking difference.
 - After at least one night and one restart in shadow, the service names no reason but too few comparisons or different requests. The command's bound fits.
 
 #### Scenario: The corpus alone is equal
@@ -106,12 +191,18 @@ A read command SHALL have three results with the core that will serve:
 
 ### Requirement: A service switches on its own evidence
 
-A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`.
+A switch SHALL belong to one service and rest on that service's own evidence. A release SHALL ship it `off` until a service has served the command with `on` for seven days, over one upgrade, without a difference that forbids the switch. A later release SHALL ship it `on`, and SHALL keep the position that a service has set itself.
 
 #### Scenario: The evidence comes from another service
 
 - **WHEN** one service has all three results for a command, and another service has none
 - **THEN** only the first may switch, and the default of the next release stays `off`
+
+#### Scenario: A command is proven for everybody
+
+- **WHEN** a service has served a command for seven days, over one upgrade, and no difference forbade the switch
+- **THEN** the next release ships that command `on`, and its notes name the undo
+- **AND** a service that has set the switch to `off` keeps it `off`
 
 ### Requirement: A sample of what the core serves is compared
 
@@ -141,7 +232,7 @@ While a read command is `on`, the service SHALL compare a sample of the replies 
 
 ### Requirement: A command goes back to Python once a served reply is proven wrong
 
-When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if the first pair differed without a move to explain it and the second one differs in what a caller may see. A move explains no difference in what a caller may see. No other result SHALL do so.
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if no move explains the first difference and the second one is in what a caller may see. A move explains no such difference, except a page of a recall that the core's own release check let go. A second read in which only Python refuses a login that it took before confirms nothing.
 
 #### Scenario: A second read confirms the difference
 
@@ -157,8 +248,30 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 #### Scenario: The core shows twice what a caller may not see
 
-- **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller, and the store moves during both reads
+- **WHEN** the served reply and the core's second reply both hold a page that Python's hide from the caller and that the core's release check did not let go, and the store moves during both reads
 - **THEN** Python answers every later read of that command
+
+#### Scenario: Pages of a recall go one after the other
+
+- **WHEN** a page that the core's reply to a recall names is deleted before Python reads, and another one during the second read
+- **THEN** the core goes on to serve recalls, and the difference that was found once still counts
+
+#### Scenario: The core's release check is wrong
+
+- **WHEN** the core's recalls name a page that its release check wrongly let go, while the store moves during each read
+- **THEN** Python answers every later recall after the first second read during which the store stood still
+
+#### Scenario: A login ends between the two replies
+
+- **WHEN** the core has served a reply, Python refuses the login when it reads, and both refuse it in the second read
+- **THEN** the pair counts as not compared
+- **AND** Python answers every later read of that command when the core lets that login in again
+
+#### Scenario: A login ends between Python's two answers
+
+- **WHEN** a served reply differs from Python's, and Python refuses the login only in the second read
+- **THEN** the second read confirms nothing, and the core goes on to serve the command
+- **AND** the difference that was found once still counts
 
 ### Requirement: Only clean comparisons of another release or the owner bring a withdrawn command back
 
@@ -207,10 +320,11 @@ The service's owner SHALL be able to give a command back to Python without a res
 
 ### Requirement: The status names every reason that forbids a switch
 
-The shadow's status SHALL name every reason that forbids a command's switch, and SHALL do so for the running release apart, which decides:
-- a difference in what a caller may see or in what a reply says, a failed save that the two replies tell of differently, and any other class of difference that the repository does not explain;
-- fewer than 1,000 comparisons or 100 different requests, or less than 99.9% equal;
-- more than one in ten of the reads that the core answered without a comparison.
+The shadow's status SHALL name every reason that forbids a command's switch, apart for the running release, which decides:
+- a difference in what a caller may see, in what a reply says or in what it tells of a failed save, and any class that the repository does not explain
+- fewer than 1,000 full comparisons or 100 different requests among them
+- less than 99.9% equal among the full comparisons and all differences
+- more than one in ten of the core's answers without a full comparison.
 
 #### Scenario: Every reply says something else
 
@@ -233,9 +347,30 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 - **THEN** the status names that as a reason that forbids the switch, with the count by reason
 - **AND** none of the 11 counts as equal
 
+### Requirement: The comparisons count what the core answered
+
+The status SHALL count each answer that the core gave in shadow and each selected sample once, including lost samples and partial comparisons. It SHALL count a read that the core handed back apart, by its reason, because Python answers its caller. It SHALL keep canaries separate. It SHALL count only the current version of the comparison rule, also after rows become tallies.
+
+#### Scenario: An answer lacks two parts of its comparison
+
+- **GIVEN** 999 full matches and one difference that the repository explains
+- **WHEN** another answer matches in all but two parts, which nobody could compare
+- **THEN** the status reports 999 equal replies of 1,000 full comparisons, and one of 1,001 answers as not wholly compared
+
+#### Scenario: The core hands many reads back
+
+- **GIVEN** enough comparisons of enough different requests, all of them equal
+- **WHEN** the core handed back more reads than it answered
+- **THEN** the status names each reason and its number, and none of them forbids the switch
+
+#### Scenario: The rule changes in the same release
+
+- **WHEN** a door with a new comparison rule opens a store with rows and tallies of an older rule
+- **THEN** those observations remain readable and give the new rule no comparisons
+
 ### Requirement: The comparison keeps nothing that was said
 
-The store of the comparisons SHALL keep of a turn, of a conversation and of the people that a search names only the length, never the text or a digest. It SHALL NOT keep the key of an authorization session. What else it keeps of a request SHALL first pass the shared egress scrubber.
+The store of the comparisons SHALL keep of a turn, of a conversation and of the people or speakers that a search names only the length, never the text or a digest. That SHALL hold for every argument with such a name, and for every filter and condition on a field with such a name. The words of a query, SQL among them, stay as the caller sent them. It SHALL NOT keep the key of an authorization session. What else it keeps of a request SHALL first pass the shared egress scrubber.
 
 #### Scenario: A recall with a conversation differs
 
@@ -243,22 +378,40 @@ The store of the comparisons SHALL keep of a turn, of a conversation and of the 
 - **THEN** no file under the vault's machine-local state root contains the turn, a text of the conversation, the key or a digest of any of them
 - **AND** the row of the read still names the places that differ
 
+#### Scenario: The store was written by an earlier release
+
+- **GIVEN** a store in which a release without this rule kept requests as they came, before an upgrade or after a rollback
+- **WHEN** a door opens it
+- **THEN** no request of that release and no digest of one stays in its files, also none of a row that is deleted already
+- **AND** a request that a release with this rule kept stays
+- **AND** every count stays, but that of the different requests leaves out the rows of that release
+
 ### Requirement: A commit between two reads is no difference
 
-When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same SHALL hold after a change of the person's settings or of the rules of what a caller may see, and when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of use. No such change SHALL excuse a difference in what a caller may see, in a reply that the caller got or in a second read.
+When two replies differ beside a change of the store, settings or access rules, or tell of a failed save differently, both SHALL read once more if possible. The shadow SHALL keep both observations linked and count the original request and timing once. A correct new reply SHALL NOT turn a wrong or unverified first reply into a match. A second read of Python's SHALL leave its receipt and no other record of use.
 
-#### Scenario: The store changes between the two reads
+#### Scenario: A second pair agrees after the store changes
 
-- **WHEN** the two replies differ and a commit came between the two reads
-- **THEN** both read once more, and the read counts once, by the second result
-- **AND** a read whose store changed again counts as not compared
-- **AND** a difference in what a caller may see counts by the second result, also when the store changed again
+- **WHEN** a commit came between two different replies and both readers now agree
+- **THEN** the original difference remains visible and the read earns no match
 
-#### Scenario: A rule closes a page while a shadow compares
+#### Scenario: Only the first answer shows a page
 
-- **GIVEN** a read that Python answered its caller, and that the core answers for the comparison alone
-- **WHEN** the person closes a page between the two reads, and only one of the two replies names it
-- **THEN** both read once more, and the pair counts as not compared when no second answer of the core comes
+- **WHEN** a page is saved or closed between the two reads of a shadow, only the core names it, and the second pair agrees
+- **THEN** the status counts that read as undecided and as one without a full comparison, and it forbids no switch by itself
+- **AND** it forbids the switch when the core names a page too many in the second pair as well
+
+#### Scenario: An earlier message or a date differs
+
+- **WHEN** the final result agrees but an earlier message, a repeated field's order or a date in the page or records differs
+- **THEN** the judge reports a difference
+- **AND** it permits a generated time to vary only in its declared place and within the interval of the corresponding read
+
+#### Scenario: Python lacks its title table on a page read
+
+- **WHEN** a link or its picture warning differs while Python has no current title table
+- **THEN** only Python's warm rendering at the same store can confirm the original answer
+- **AND** a contradiction counts as a difference and a missing table leaves the read unverified
 
 #### Scenario: The person changes the level between the two reads
 
@@ -424,7 +577,7 @@ While a read command is `on`, Python SHALL answer each request that the core can
 
 ### Requirement: A read stands once in the record of use
 
-The core SHALL leave no record of use for a request that Python answers. A core that ends SHALL first hand over the records of use of the replies that have left, within the time that its end may take.
+The core SHALL leave no record of use for a request that Python answers, unless its reply left in time and did not arrive whole. A core that ends SHALL first hand over the records of use of the replies that have left, within the time that its end may take. One that dies MAY leave its last reply without a record.
 
 #### Scenario: The core wakes up after Python answered
 
@@ -508,7 +661,7 @@ When Python tells its caller that a search is incomplete, the shadow SHALL count
 
 ### Requirement: A core that is late again and again rests
 
-While a read command is `on`, repeated deadlines SHALL begin a rest of that command, by the same rule as in shadow. During the rest Python SHALL answer the command's reads without a wait for the core, and the status SHALL name the rest and its end. After the rest one read SHALL try the core while Python answers all others. That read's end SHALL decide whether the next rest begins.
+While a read command is `on`, repeated deadlines SHALL begin a rest of that command, by the same rule as in shadow. A command whose caller stops asking after slow answers MAY rest after its first deadline, for a shorter time. During the rest Python SHALL answer the command's reads without a wait for the core, and the status SHALL name the rest and its end. After the rest one read SHALL try the core while Python answers all others. That read's end SHALL decide whether the next rest begins.
 
 #### Scenario: An engine is out of time
 
@@ -537,14 +690,226 @@ While a read command is in shadow, Python SHALL answer every request as if the c
 - **THEN** each caller gets Python's reply without a wait for a new process
 - **AND** the status counts the restart by its reason, and the reads that no process saw
 
+### Requirement: A release names the saves that can switch
+
+A release SHALL name each save command that a service can switch on. Every other save command that the core has SHALL stay in Python, whatever the environment, the configuration file or a grouped tool that also carries a named command says. The status SHALL say which commands those are.
+
+#### Scenario: A setting asks for a command that the release does not name
+
+- **WHEN** a setting says `on` for a save command that the release does not name
+- **THEN** Python makes the saves of that command
+- **AND** the status shows the command as `off` with the reason `not_open`
+
+#### Scenario: A setting asks for one of several commands that the release names
+
+- **WHEN** a setting says `on` for one save command
+- **THEN** only the saves of that command go to the core, also where a grouped tool carries it together with others
+- **AND** the owner's withdrawal without a command keeps the saves of every command in Python from the next save on
+
 ### Requirement: A command that is switched off costs nothing
 
-The switch of each command SHALL be `off` by default. With that default, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
+The switch of a command SHALL be `off` by default until the command is proven for everybody. While every switch is `off`, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
 
 #### Scenario: A new release runs with the defaults
 
-- **WHEN** a release that contains the core starts with no setting for it
+- **WHEN** a release that ships every command `off` starts with no setting for the core
 - **THEN** the service runs the same processes and writes the same files as without the core
+
+### Requirement: The core proves a row's history before it commits
+
+Before the core commits a save of a collection's row, it SHALL derive the new event, its receipt and their links again from the stored rows, by the rules of Python's verifier and without the code that wrote them. It SHALL move the collection's verified mark only then. When the two differ, the save SHALL leave nothing and Python SHALL serve it.
+
+The core proves the new event and its links to the last one. It does not read the older events again.
+
+#### Scenario: A fault in the writer gives a history that Python would refuse
+
+- **WHEN** the core's transaction holds a row that its event does not cover, or a link that does not follow the last event
+- **THEN** the transaction rolls back and Python serves the call
+- **AND** Python's verifier still accepts a history that it accepted before the call
+
+#### Scenario: An older event of the collection is damaged
+
+- **WHEN** an event before the collection's last one no longer covers its row, and the core saves another row of the collection
+- **THEN** the core can still save, where a Python that has just started refuses the collection
+- **AND** the next daily audit reports the collection's history as a difference
+
+### Requirement: What the core's proof shares with its writer is compared with Python
+
+The core's proof of a new event MAY share with the code that wrote the event the decoder of a stored row with its memo, the JSON text, the hash function and the Unicode tables. A fault in one of these is in both results, so the comparison with Python SHALL cover each of them.
+
+#### Scenario: The worker's Python does not know a character
+
+- **WHEN** a row to save holds a character that the Unicode version of the worker's Python does not have
+- **THEN** the core gives the call back before it writes anything
+
+### Requirement: The core saves only where Python's writer would
+
+The core SHALL refuse a save, with nothing written, in each state of the store where Python's writer refuses every save: another store, instance or schema than the granted one, a store that is not in use for the pages, a diverged replica, a view that another copy of the store wrote, collections that the owner rolled back, and a create, migration or export that still owns the store. A test SHALL set each such row, ask both writers, and fail when Python asks for a row that the core does not know.
+
+#### Scenario: A replica diverged before the commit
+
+- **WHEN** the store is marked as diverged between the core's plan and its commit
+- **THEN** the core's save leaves nothing
+- **AND** Python refuses the call with its own reason
+
+#### Scenario: Python gets a new reason to refuse every save
+
+- **WHEN** a release adds a row to the store by which Python's writer refuses every save, and the core does not look for it
+- **THEN** the test of the two writers fails
+
+### Requirement: The core hands back a collection with an option that it does not know
+
+The core SHALL hand back every save of a collection whose stored header has an option that the core does not know, also when the save names nothing that the option is about.
+
+#### Scenario: A reference has an option that the core does not know
+
+- **WHEN** a field's `references` has an option beside `collection` and `key`, and a save gives that field no value
+- **THEN** the core hands the save back with nothing written, and Python answers
+
+### Requirement: The core commits only a plan that holds at its commit
+
+When another commit changed the store after the core planned a save, the core SHALL plan the save once more inside the write boundary and commit that plan, or hand the save back to Python before it writes anything. This SHALL hold for every input of the plan: the page itself, a page that a link leads to or could lead to, the index pages, the log, the registries and the access rules. The core SHALL hand the save back when a registry or the access rules changed, because Python reads those for it.
+
+#### Scenario: A linked page appears before the commit
+
+- **WHEN** another writer commits a page between the core's plan and its commit, and a link in the save now leads to that page
+- **THEN** the stored text and the reply are the ones that Python would give after that commit
+
+#### Scenario: A registry changes before the commit
+
+- **WHEN** another writer commits a registry of the vault between the core's plan and its commit
+- **THEN** the core writes nothing, and Python serves the save under the new registry
+- **AND** the core serves the next save under the new registry
+
+#### Scenario: No time is left for a second plan
+
+- **WHEN** the store changed and the second plan does not finish within the time that the write boundary allows
+- **THEN** the core writes nothing, and Python serves the save
+
+### Requirement: Counts in the index pages come from the stored pages
+
+A save that the core serves SHALL leave in the index pages the counts that Python would write there, worked out from the stored pages. The core MUST NOT advance a count that does not match the stored pages at the commit. When a count that the core does not work out itself does not match them, Python SHALL serve the save.
+
+#### Scenario: An index page was behind
+
+- **WHEN** a source was stored without its row in the index, and the core then saves another source
+- **THEN** the index shows both
+
+#### Scenario: Another writer added a note that no index page counts yet
+
+- **WHEN** the core has planned a new note, and another writer commits a note before the core's commit
+- **THEN** the core writes nothing, and Python's save counts both
+
+### Requirement: A core's save rests on the lease and the policy of its commit
+
+When a coordinator gives the service its write lease, or when a save rests on a governance policy, the core SHALL ask the service inside the transaction, right before the commit, whether it still holds the lease and which policy stands. Without an answer that confirms both within the transaction's time limit, the save SHALL leave nothing. A lease SHALL run out on a clock that counts the time during which the machine sleeps.
+
+#### Scenario: Another machine took the lease over
+
+- **WHEN** the coordinator gives the lease to another machine while the core holds a transaction open
+- **THEN** the core's save leaves nothing
+
+#### Scenario: The policy changed after the call was planned
+
+- **WHEN** the policy that released the collection to the caller changes before the commit
+- **THEN** the core's save leaves nothing and Python decides the call under the new policy
+
+#### Scenario: The policy changed after a save of a page was planned
+
+- **WHEN** the owner changes the governance policy between the core's plan of a page and its commit
+- **THEN** the core's save leaves nothing and Python makes it once
+- **AND** the core serves the next saves under the new policy
+
+### Requirement: Python places the files of a core's save
+
+The core SHALL NOT write, move or remove a file in the vault. It SHALL stage each file outside the vault's content and name the moves in the question that it asks right before the commit. The service SHALL confirm the lease and the policy first, give the files their names within the time that the question names, never over a file that is there, and answer how much stands. The core SHALL then check its lease, its gate and its time again.
+
+#### Scenario: Another file has the name
+
+- **WHEN** a file is under the new name already, in the same or in other letters
+- **THEN** it stays as it is and the core's save leaves nothing
+
+### Requirement: Python takes back the files of a save that did not commit
+
+The core SHALL journal each staged file's path, hash and file number. A save that does not commit after a file may have its name SHALL count as unsettled, not as refused. Python SHALL take its files back in the transaction that cancels the save's token, each only while it is the staged file and no row names it. While a file cannot be looked at, the token SHALL stay open.
+
+#### Scenario: The core dies after its file was placed
+
+- **WHEN** the core ends between the placing of a file and its commit, and the client sends the save again
+- **THEN** Python takes the file back and saves the call once, with the file under the same name
+
+#### Scenario: The answer comes too late
+
+- **WHEN** the service places a file and the transaction's time limit passes before the commit
+- **THEN** the store has no row of the save, and the file goes when the token is settled
+
+#### Scenario: A person changed the file before it was taken back
+
+- **WHEN** a person edits or replaces a placed file before Python cancels the token of its save
+- **THEN** the person's file stays
+
+#### Scenario: The file cannot be opened while the token is settled
+
+- **WHEN** the system refuses to open a placed file or its folder for a passing reason
+- **THEN** the token is not cancelled, and a later settling takes the file back
+
+### Requirement: Python audits what the core wrote
+
+While the core serves a write command on an owner's machine, the service SHALL be able to audit the core's saves once a day, outside every request. The audit SHALL compare each saved page's stored bytes with the ones that its save committed, derive the rows of a sample of those pages again with Python, and verify the receipt chain since the last audit. It SHALL work on a private copy of the store and change nothing.
+
+#### Scenario: The core planned a text that Python would not
+
+- **WHEN** a save committed a link to another page than Python would choose, or a wrong count, and its rows follow from that text
+- **THEN** the audit reports no difference, because it does not plan a save again, and the conformance run is what finds it
+
+#### Scenario: The core stored a wrong derived row
+
+- **WHEN** a page that the core saved has a derived row that differs from the one Python derives from the same bytes
+- **THEN** the status reports a difference for the command that saved the page, with the class of the row
+- **AND** the store and the vault stay as they were
+
+### Requirement: The audit verifies the history of the collections that the core saved to
+
+For each collection that the core saved a row of since the last audit, the audit SHALL verify the whole history with Python's own verifier, and compare the reply to each of those saves with the stored version. A save whose history or reply does not hold counts as a difference.
+
+#### Scenario: An event does not cover its row
+
+- **WHEN** Python's verifier refuses the history of a collection that the core saved a row of
+- **THEN** the status reports a difference for the command that saved the row
+
+### Requirement: The audit stays within its share
+
+The audit SHALL be off by default and SHALL NOT run on a hosted cell. It SHALL have a bound on its time, its memory and its pages, and it SHALL end when the service runs short of memory.
+
+#### Scenario: Memory runs short during an audit
+
+- **WHEN** the machine runs short of memory while an audit runs
+- **THEN** the audit ends within seconds and its copy of the store is removed
+- **AND** the status says why it ended and does not call the saves equal
+
+### Requirement: The audit says what it could not check
+
+The service's status SHALL report the pages checked, the differences by class and the pages that could not be checked, by reason. A page that could not be checked MUST NOT count as equal. A difference SHALL name the command that made the save, and the status MUST NOT name a page or show its text. The audit SHALL compare every column of a page's stored rows that Python can make again from the page's bytes and the store's trail, and the status SHALL name each other column as not compared.
+
+#### Scenario: A page changed after the core saved it
+
+- **WHEN** Python saved the page again before the audit
+- **THEN** the audit counts the page as unchecked, with the reason
+
+#### Scenario: Python makes a save that the core could not finish
+
+- **WHEN** the core wrote its journal, its commit failed, and Python then made the save
+- **THEN** the audit counts the save as Python's, and not as one whose result is missing
+
+#### Scenario: The core stored other header fields than the page has
+
+- **WHEN** the core saved the right bytes of a page, and beside them header fields that these bytes do not give
+- **THEN** the status reports a difference for the command that saved the page
+
+#### Scenario: A value that nothing in the store gives again
+
+- **WHEN** a save stored its reason, or a time, and no text and no other row says what it should be
+- **THEN** the status names that column as not compared, and a page that is equal in all others counts as equal
 
 ### Requirement: Either implementation can open the store until retirement
 
@@ -634,3 +999,49 @@ The core's program SHALL ship in a package of its own, at the version of the mai
 - **WHEN** the index holds a file of the package at the release's version, and it is not the GitHub release's copy
 - **THEN** the release run fails and names the file
 - **AND** the main package still goes out
+
+### Requirement: A save opening records where both writers stand
+
+Before the core can first save, the service SHALL durably record the latest store audit number and the latest collection transaction from one snapshot. The store SHALL keep one such record for all commands that the core saves, until the opening ends.
+
+#### Scenario: Another save is offered to the core
+
+- **GIVEN** an opening that already has a record
+- **WHEN** the service offers another save, for the same command or for another one
+- **THEN** it retains the original audit and collection watermarks
+
+### Requirement: Python rebuilds the interval of a withdrawn save command
+
+When the owner or a release withdraws a command, or a setting keeps the service's engine off, Python SHALL serve the next save and rebuild all derived rows for pages and collection rows saved during that opening by either writer. An engine that is only down SHALL NOT end the opening. A difference that a check finds SHALL be reported and SHALL NOT withdraw a command by itself. The service SHALL resume the rebuild after restart and show its completion in status.
+
+#### Scenario: A worker stops half way through a withdrawal
+
+- **WHEN** the service starts with a partly rebuilt interval
+- **THEN** Python serves new saves and resumes the rebuild
+- **AND** all affected derived rows reflect the latest committed saves when status shows completion
+
+#### Scenario: The histories do not name what the core wrote
+
+- **WHEN** the store was replaced during the opening
+- **THEN** the rebuild derives every page and row of the store
+- **AND** a command can open again after it
+
+### Requirement: A rebuild ends and names what it leaves out
+
+A rebuild SHALL end, or its status SHALL name the error that stops it. What cannot be derived SHALL be left out by name and SHALL NOT hold back other pages, rows or new saves. No command SHALL go to the core while a rebuild runs. During that time a recall and a read of records or plans SHALL tell the reader that some results may be out of date.
+
+#### Scenario: One collection no longer parses
+
+- **WHEN** the rebuild reaches a collection whose manifest does not parse
+- **THEN** the status names the collection and the reason
+- **AND** the rebuild repairs everything else and ends
+
+### Requirement: The withdrawal drill proves that the way back works
+
+Before opening a save command, the release SHALL pass a drill with commit interruptions, a lost reply, a late failure, concurrent repeats, restart and withdrawal during a save. Python SHALL save within five seconds of withdrawal. Saves and reminders SHALL survive. The rebuilt derived state SHALL equal the Python-only twin. For every derived table, the drill or a unit test SHALL plant a fault and show that the rebuild repairs it.
+
+#### Scenario: Each writer loses its reply after committing
+
+- **WHEN** the client repeats the same save after withdrawal
+- **THEN** it finds exactly one committed save and its reminder remains available
+- **AND** the rebuilt state agrees with the Python-only twin
