@@ -465,9 +465,11 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
     with index.store_record() as record:
         if walk is None or time.monotonic() >= walk.owed_rest_until:
             owed = record.owed_paths(OWED_RETRIES_PER_TURN)
-        if walk is not None:
+        # Another drain can finish the walk while the read of owed paths is in progress.
+        after = walk.after if walk is not None else None
+        if after is not None:
             outdated, reaches = record.outdated_pages(
-                semantic_index.PARSER_VERSION, walk.after, RECORDS_PER_TURN
+                semantic_index.PARSER_VERSION, after, RECORDS_PER_TURN
             )
     plan.retry_full = len(owed) == OWED_RETRIES_PER_TURN
     for path in owed:
@@ -476,7 +478,7 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
             plan.drop.append(path)
         else:
             plan.work.append(path)
-    if walk is not None:
+    if walk is not None and after is not None:
         plan.renewal = _Renewal(walk, seq, reaches)
         for path, basis in outdated:
             meta = view.page_meta(path)
