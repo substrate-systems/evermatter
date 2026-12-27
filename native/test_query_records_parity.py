@@ -1207,27 +1207,33 @@ def test_a_name_that_the_row_does_not_hold_is_never_shown(ask, vault_root, names
 def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(ask, vault_root, names_at_rest, monkeypatch):  # noqa: F811
     charts = {
         "closed": CHARTS.replace("lifecycle: active", "lifecycle: closed"),
-        "keyed by a link": CHARTS.replace("edition: {type: string, required: true}", "edition: {type: link, required: true}"),
+        "keyed by a link": CHARTS.replace("edition: {type: string, required: true}", "edition: {type: link, required: true}").replace(
+            "[sheet, checked, edition]", "[sheet, checked]"),
         "dated": CHARTS.replace("natural_key: [edition]", "natural_key: [checked, edition]"),
-        "without an index": CHARTS.replace("indexes:\n  by_name:\n    keys: [{field: name}]\n", "").replace(
+        "indexed by a flag": CHARTS.replace("indexes:\n  by_name:\n    keys: [{field: name}]\n", "").replace(
             "    name: {type: string, required: true}", "    name: {type: string, required: true, filterable: true}"),
-        "nested": CHARTS.replace("details: [sheet, checked, edition]", "details: [legend, sheet]").replace(
-            "    remark:", "    legend: {type: object, properties: {scale: {type: number}, signs: {type: array, items: {type: string}}}}\n    remark:"),
+        "nested": CHARTS.replace("details: [sheet, checked, edition]", "details: [wet, depth, drawn, sheet]").replace(
+            "    remark:", (
+                "    legend: {type: object, properties: {scale: {type: number}, signs: {type: array, items: {type: string}}}}\n"
+                "    depth: {type: number}\n    wet: {type: boolean}\n    drawn: {type: datetime}\n    remark:")),
         "tabled": CHARTS.replace("item_schema:\n", (
             "record_presentation:\n  version: 1\n  tables:\n    - field: calls\n"
             "      columns: [{field: ship, type: link, link_kind: wikilink}]\nitem_schema:\n")).replace(
-            "    remark:", "    calls: {type: array, items: {type: object}}\n    remark:").replace("[sheet, checked, edition]", "[calls]"),
-        "by a link": CHARTS.replace("name: {type: string, required: true}", "name: {type: string, required: true}\n    home: {type: link}"
-                                    ).replace("[sheet, checked, edition]", "[home]"),
+            "    remark:", "    calls: {type: array, items: {type: object}}\n    remark:"),
+        "with a link": CHARTS.replace(
+            "name: {type: string, required: true}", "name: {type: string, required: true}\n    home: {type: link}"),
     }
 
     async def scenario(client, asker):
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay", "home": f"[[{INSIGHTS}/Wren]]"}])
+        await published(vault_root)
+        await read_names(vault_root)
         for number, (kind, manifest) in enumerate(charts.items(), 21):
             path = f"Knowledge Base/Records/{kind}/_collection.md"
             identity = f"00000000-0000-4000-8000-{number:012}"
             row = {"edition": "First", "name": "Quay", "checked": "2030-05-01", "sheet": 4}
-            row |= {"nested": {"legend": {"scale": 1.0, "signs": ["\u00e9", "b"]}}, "by a link": {"home": "[[Wren]]"},
+            row |= {"nested": {"legend": {"scale": 1.0, "signs": ["\u00e9", "b"]}, "depth": 12.0, "wet": True,
+                               "drawn": "2026-01-02T03:04:05Z"}, "with a link": {"home": "[[Wren]]"},
                     "tabled": {"calls": [{"ship": "[[Wren]]"}]}, "keyed by a link": {"edition": "[[Wren]]"}}.get(kind, {})
             await collection(client, path, manifest.replace(CHARTED, identity).replace("title: Charts", f"title: {kind}"), [row])
         await published(vault_root)
@@ -1244,6 +1250,8 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
         assert {row["collection"]["title"] for row in whole["matches"]} >= {"Pilots", "closed", "dated", "nested"}, whole
         for title in ("quay", "First", "!!!"):
             await asker.compare({"title": title}, title)
+        for args in ({}, {"sort_by": "name"}, {"filters": [{"column": "name", "value": "Quay"}]}):
+            await asker.compare({"collection": "indexed by a flag", **args}, json.dumps(args))
         with monkeypatch.context() as patched:
             patched.setattr(record_currency, "owner_day", lambda root, day=record_currency.owner_day: dataclasses.replace(
                 day(root), today=dt.date(2031, 1, 1)))
