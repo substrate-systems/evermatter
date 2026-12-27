@@ -18,8 +18,10 @@ import random
 import re
 import statistics
 import sqlite3
+import subprocess
 import sys
 import time
+import unicodedata
 from contextlib import asynccontextmanager, closing
 from difflib import unified_diff
 from pathlib import Path
@@ -1471,3 +1473,46 @@ def test_search_by_people_matches_the_worker(vault_root, engine, monkeypatch, tm
             assert (stopped.reason, stopped.reply) == ("people_store", None)
 
     asyncio.run(scenario())
+
+
+def test_search_text_over_every_assigned_scalar(built_engine, tmp_path):  # noqa: F811
+    """Python supplies the tables' answers, including context on either side of a scalar."""
+    from evermatter import find_results, text_scripts
+
+    path = tmp_path / "question-vectors.jsonl"
+    scanner = bm25._scanner()[0]
+    table = text_scripts.character_tables()[1]
+    assigned = 0
+
+    def vector(text):
+        lower = text.lower()
+        normal = unicodedata.normalize("NFKC", text.translate(table)).casefold()
+        needs_stemmer = any(
+            not word.run and text_scripts.uniform_letter_script(word.forms[0]) in bm25._SCRIPT_STEMMERS
+            for word in bm25.written_words(text, query=True)
+        )
+        return json.dumps({
+            "text": text, "lower": lower, "fold": text.casefold(), "normal": normal,
+            "runs": scanner.findall(normal), "needles": find_results.literal_needles(lower.strip()),
+            "units": None if needs_stemmer else bm25.token_units(text, query=True),
+        }, ensure_ascii=False)
+
+    with path.open("w", encoding="utf-8") as file:
+        for point in range(sys.maxunicode + 1):
+            scalar = chr(point)
+            if unicodedata.category(scalar) in {"Cn", "Cs"}:
+                continue
+            assigned += 1
+            file.write(vector(f'a{scalar}字 AΣ{scalar}z AΣ{scalar}. "{scalar}z"') + "\n")
+        for text in ("ርᎠꭰ", "ǰ Ｎｏ™ x² Ⅳ", "a\u200dz", "a\x1cz", '"a"b', '" " x',
+                     "cafe\u0301", "κράτος", "xΣa", "ไทย\ufe0f語", "\u0301ab", "a\u0345", "ẞ"):
+            file.write(vector(text) + "\n")
+
+    counts = subprocess.run(
+        [built_engine, "prove-search-text", path], capture_output=True, text=True, check=False,
+    )
+    assert counts.returncode == 0, counts.stderr
+    checked, version, stemmer = (int(field.split("=")[1]) for field in counts.stdout.split())
+    assert checked + version == assigned + 13
+    assert checked > 280_000 and 0 < version < 18_000 and stemmer > 0
+    print(f"Unicode {unicodedata.unidata_version} assigned scalars={assigned} {counts.stdout.strip()}")

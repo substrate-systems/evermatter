@@ -128,6 +128,16 @@ pub enum Reason {
     ProjectionBehind,
     /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
     QuestionTooLong,
+    /// A Unicode version can change a search question’s word edges or spelling.
+    QuestionUnicodeVersion,
+    /// A zero byte is not a literal needle the SQLite port can compare.
+    QuestionNul,
+    /// The worker’s all-needles expression can exceed SQLite’s expression depth.
+    QuestionLiteralLimit,
+    /// A spaced word needs a Snowball stemmer that the engine does not carry.
+    QuestionStemmer,
+    /// The cue may read a non-ASCII number as the requested count.
+    QuestionNumericCue,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
@@ -211,6 +221,11 @@ impl Reason {
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
             Reason::QuestionTooLong => "question_too_long",
+            Reason::QuestionUnicodeVersion => "question_unicode_version",
+            Reason::QuestionNul => "question_nul",
+            Reason::QuestionLiteralLimit => "question_literal_limit",
+            Reason::QuestionStemmer => "question_stemmer",
+            Reason::QuestionNumericCue => "question_numeric_cue",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
             Reason::UpkeepDue => "upkeep_due",

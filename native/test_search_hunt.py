@@ -44,6 +44,7 @@ from test_search_parity import (  # noqa: E402
     python_search,
     serving,
     settled,
+    same_search,
 )
 
 from evermatter import commands, extraction_parts, init, read_engine_client, vault  # noqa: E402
@@ -651,7 +652,7 @@ def test_a_letter_that_python_does_not_know_is_left_to_python(side, letter):
             query = {"query": f"kelpaq{letter}strand"}
             served, oracle, _ = await side.ask(client, query)
             assert oracle["hits"]
-            assert (served.status, served.reason) == ("not_served", "args_unported")
+            assert (served.status, served.reason) == ("not_served", "question_unicode_version")
 
     asyncio.run(run())
 
@@ -678,9 +679,7 @@ ORDINARY = ("Which notes say what the harbor keeper wrote about the tide and the
 
 
 def test_a_pasted_text_does_not_hold_the_engine_where_a_page_is_long(side):
-    """A person searches for a pasted text of four hundred words, and one page of the vault is long. SQLite ranks that page in
-    one step, which no deadline ends, so the engine would go on for many seconds after the caller went to Python, with the store
-    open. It leaves the question to Python by name. An ordinary question over the same page still gets the engine's answer."""
+    """The long page used to block one FTS step. Preserve the ordinary answer and serve the pasted question in time."""
     async def run() -> None:
         async with serving() as client:
             await side.begin(client)
@@ -690,7 +689,93 @@ def test_a_pasted_text_does_not_hold_the_engine_where_a_page_is_long(side):
             await side.write(pages)
             assert await compared(side, client, {"query": ORDINARY}) == ("served", "")
             pasted = {"query": "harbor tide " * 200}
+            start = time.perf_counter()
             served = await asyncio.to_thread(engine_search, side.engine, side.root, pasted)
-            assert (served.status, served.reason) == ("not_served", "question_too_long")
+            assert (served.status, served.reason) == ("served", None)
+            assert time.perf_counter() - start < 2
+            assert served.reply["hits"] and served.records
 
+    asyncio.run(run())
+
+
+def test_drawn_questions_with_unicode_and_long_text(side):
+    seed = 628_419
+    draws = random.Random(seed)
+    print(f"search questions seed={seed} requests=240")
+    pairs = (
+        ("cafe\u0301", "Café"), ("ǰavren", "ǰavren"), ("ſilmek", "silmek"),
+        ("İldev", "İldev"), ("ꭰꭱ", "ᎠᎡ"), ("velk²", "velk²"),
+        ("silmⅣ", "silmiv"), ("𐐀𐐁", "𐐨𐐩"), ("velk\u200d", "velk"),
+        ("velk㐀字", "velk㐀字"), ("morlen™silm", "morlen silm"), ("morlenα", "morlenα"),
+    )
+
+    async def run():
+        async with serving() as client:
+            await side.begin(client)
+            await side.write({
+                f"{side.folder}/Ledger {index}.md": file_page(index, f"Ledger {index}", f"Zelquar {body} narvem.", type="insight")
+                for index, (_, body) in enumerate(pairs, 40)
+            })
+            for at in range(240):
+                needle, _ = draws.choice(pairs)
+                gap = draws.choice((" ", "\t", "\u2002", "\x1c"))
+                extra = draws.choice(("Zelquar", "narvem"))
+                phrase = draws.choice((needle, f'" {needle} "', f'{needle}{gap}{extra}'))
+                if at % 12 == 0:
+                    phrase = gap.join([phrase, *([extra, needle] * 100)])
+                args = {"query": phrase, "limit": draws.randint(1, 5), "options": {"rerank": False}}
+                served, oracle, logged = await side.ask(client, args)
+                same_search(oracle, served, logged, repr(args))
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("query", "reason"), [
+    ("ᾳνερα", "question_stemmer"), ("ꙗром", "question_stemmer"),
+    ("մելվան", "question_stemmer"), ("２ colleague", "question_numeric_cue"),
+])
+def test_unported_question_forms_have_their_own_reason(side, query, reason):
+    async def run():
+        async with serving() as client:
+            await side.begin(client)
+            served, _, _ = await side.ask(client, {"query": query})
+            assert (served.status, served.reason, served.reply) == ("not_served", reason, None)
+    asyncio.run(run())
+
+
+def test_a_deleted_hit_is_absent_from_the_reply_and_release_records(side):
+    async def run():
+        async with serving() as client:
+            await side.begin(client)
+            old, kept = (f"{side.folder}/{name}.md" for name in ("Velqen ledger", "Velqen inventory"))
+            await side.write({
+                old: file_page(32, "Velqen ledger", "Café velqen carries the lost receipt.", type="insight"),
+                kept: file_page(33, "Velqen inventory", "Café velqen carries the parcel.", type="insight"),
+            })
+            args = {"query": "cafe\u0301 velqen", "options": {"rerank": False}}
+            served, oracle, logged = await side.ask(client, args)
+            same_search(oracle, served, logged, repr(args))
+            assert {old, kept} <= {record["path"] for record in served.records}
+            await side.remove(old)
+            await settled(side.root, [kept])
+            served, oracle, logged = await side.ask(client, args)
+            same_search(oracle, served, logged, repr(args))
+            assert {record["path"] for record in served.records} == {kept}
+            assert "lost receipt" not in json.dumps(served.reply)
+    asyncio.run(run())
+
+
+def test_a_long_literal_checks_needles_beyond_the_trigram_prefix(side):
+    async def run():
+        async with serving() as client:
+            await side.begin(client)
+            terms = [f"velqen{index}" for index in range(25)]
+            whole = " ".join(terms)
+            await side.write({
+                f"{side.folder}/Whole.md": file_page(31, "Whole", whole, type="insight"),
+                f"{side.folder}/Prefix.md": file_page(32, "Prefix", " ".join(terms[:-1]), type="insight"),
+            })
+            args = {"query": whole, "limit": 4, "options": {"rerank": False}}
+            served, oracle, logged = await side.ask(client, args)
+            same_search(oracle, served, logged, repr(args))
+            assert oracle["hits"][0]["title"] == "Whole"
     asyncio.run(run())

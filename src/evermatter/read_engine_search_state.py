@@ -18,6 +18,7 @@ import inspect
 import json
 import os
 import types
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -534,6 +535,7 @@ def _constants() -> dict[str, Any]:
 
     return {
         "stemmer": importlib.metadata.version("snowballstemmer"),
+        "unicode": unicodedata.unidata_version,
         "default_limit": inspect.signature(commands.op_ask_memory).parameters["limit"].default,
         "derived": {
             "overlay_revision_key": rederive.OVERLAY_REVISION,

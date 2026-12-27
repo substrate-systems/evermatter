@@ -74,7 +74,11 @@ fn marker(pattern: &str, text: &str) -> Result<bool, Reason> {
     if let Some((_, found)) = compiled.iter().find(|(source, _)| source == pattern) {
         return Ok(found.is_match(text));
     }
-    let found = RegexBuilder::new(&fold::python_pattern(pattern)).case_insensitive(true).build().map_err(|_| Reason::RegistrySkew)?;
+    // Case-insensitivity belongs to the marker's letters. A combining mark such as
+    // U+0345 can fold to a letter, but it does not thereby become a Python word edge's letter.
+    let pattern_without_cased_edges =
+        fold::python_pattern(pattern).replace(r"[^\p{L}\p{N}_]", r"(?-i:[^\p{L}\p{N}_])");
+    let found = RegexBuilder::new(&pattern_without_cased_edges).case_insensitive(true).build().map_err(|_| Reason::RegistrySkew)?;
     let matched = found.is_match(text);
     // Two patterns per release: another worker's release replaces them.
     if compiled.len() >= 4 {
@@ -389,5 +393,16 @@ pub mod tests {
         assert!(day("2026-02-29").is_err());
         assert_eq!(day("2028-02-29").unwrap().as_deref(), Some("2028-02-29"));
         assert!(day("31 January").is_err());
+    }
+    #[test]
+    fn caseless_markers_keep_python_word_edges() {
+        let pattern = r"\b(silm|velqen)\b";
+        for (text, matched) in [
+            ("\u{345}silm", true), ("silm\u{345}", true), ("ſilm", true),
+            ("sılm", true), ("²silm", false), ("silmⅣ", false),
+            ("silm\u{203f}", true), ("silm_", false),
+        ] {
+            assert_eq!(marker(pattern, text), Ok(matched), "{text:?}");
+        }
     }
 }

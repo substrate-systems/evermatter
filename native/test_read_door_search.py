@@ -452,3 +452,29 @@ def test_a_search_by_person_checks_each_hit_at_release(tmp_path, built_engine): 
         with service.meanwhile(moves):
             deleted, way = pages.in_time(service, ask)
             assert way == "withheld" and original not in deleted.text
+
+
+def test_a_unicode_question_releases_a_link_by_its_record(service):
+    """The rendered title differs from its stored path, so the door needs the linked page's record."""
+    service.running(**ON)
+    title = "Who keeps the Velqen ledger?"
+    path = pages.created(service, title, "The ledger is secured.")["path"]
+    # The first matching stem must be beside the link for the excerpt to show it whole.
+    pages.created(service, "Azranel register", f"Café velqen was recorded beside [[{path.removesuffix('.md')}]].")
+    ask = search(service, "cafe\u0301 velqen", limit=1)
+    reply, way = pages.in_time(service, ask)
+    assert way == "served" and f"[[{title}]]" in reply.text
+    service.closed([path])
+    try:
+        _, way = pages.in_time(service, ask)
+        assert way == "withheld"
+    finally:
+        service.closed(None)
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    rules.write_text(f"excluded: [{path.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
+    try:
+        closed, way = pages.in_time(service, ask)
+        assert way != "served" and title not in closed.text
+    finally:
+        rules.unlink()
+    pages.followed(service, rules)

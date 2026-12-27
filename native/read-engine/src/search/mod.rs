@@ -16,6 +16,7 @@ mod frames;
 pub mod graph;
 mod images;
 pub mod lexical;
+mod long_rank;
 pub mod links;
 pub mod pages;
 mod pagination;
@@ -24,6 +25,8 @@ mod people;
 mod passage;
 mod pointers;
 pub mod query;
+mod question_text;
+pub use question_text::prove as prove_text;
 pub mod rank;
 mod referents;
 mod rest;
@@ -82,6 +85,8 @@ const CITATION: [&str; 4] = ["ref", "label", "collection_title", "field"];
 pub struct State {
     /// The version of the stemmer that wrote the text index.
     stemmer: String,
+    #[serde(default)]
+    unicode: String,
     /// The files that the vocabulary below was read from.
     overlays: Vec<Overlay>,
     derived: Derived,
@@ -307,6 +312,9 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
         }
         arguments(&args, search.default_limit).map_err(specific)?
     };
+    if !asked.query.is_ascii() && crate::fold::Unicode::named(&search.unicode).is_none() {
+        return Err(Reason::QuestionUnicodeVersion);
+    }
     let browse = asked.query.trim_matches(query::space).is_empty();
     // A browse shows what it prepared, and at a limit below one that is a page the worker's slice drops.
     if people.is_some() && (asked.filters.any() || asked.limit < 1) {
@@ -326,7 +334,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
     }
-    let cue = referents::Cue::of(&query.text, &search.referents).map_err(|_| specific(Reason::ArgsUnported))?;
+    let cue = referents::Cue::of(&query.text, &search.referents).map_err(specific)?;
     if browse && people.is_some() {
         return Ok(Admitted { read, search, query: Some(query), units: None, cue, vector: None, pictured: None, people });
     }

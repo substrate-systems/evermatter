@@ -7,6 +7,7 @@ use crate::protocol::Reason;
 
 use super::filters::Filters;
 use super::pagination;
+use super::question_text;
 use super::words::{self, Unit};
 
 /// `commands._validated_find_limit`.
@@ -44,6 +45,7 @@ pub struct Query {
     pub stems: Vec<String>,
     /// `stem_tokens_present`: per white-space word, its own stem or the units it holds.
     tokens: Vec<Token>,
+    pub anchor_stems: HashSet<String>,
     words: Vec<Word>,
     /// The limit that the caller wrote, which the search log keeps.
     pub asked: i64,
@@ -74,27 +76,35 @@ impl Query {
         if self.vault { "in_vault" } else { "in_kb" }
     }
 
-    /// A query the port reads. Characters whose class or case the worker may read differently refuse.
+    /// A query the port reads under the worker’s word and case rules.
     /// `spare` caps the extra candidates the release gate requests (`egress.pool_limit`).
     pub fn parse(text: &str, asked: i64, spare: i64) -> Result<Query, Reason> {
         Self::parse_search(text, asked, spare, false)
     }
 
     pub(super) fn parse_search(text: &str, asked: i64, spare: i64, browse: bool) -> Result<Query, Reason> {
-        if !words::portable(text) || text.chars().any(unsafe_case) {
-            return Err(Reason::ArgsUnported);
-        }
+        question_text::check(text)?;
         let norm = text.to_lowercase().trim_matches(space).to_owned();
-        // A people restriction supplies a bounded member set for the browse.
-        if (!browse && norm.is_empty()) || norm.contains('\0') {
+        // An empty query lists the newest pages: another path, not ported. A people restriction supplies a bounded
+        // member set for that browse.
+        if !browse && norm.is_empty() {
             return Err(Reason::ArgsUnported);
         }
-        let units = |text: &str| words::units(text, true).map_err(|_| Reason::ArgsUnported);
+        if norm.contains('\0') {
+            return Err(Reason::QuestionNul);
+        }
+        let units = |text: &str| words::question_units(text, true);
         let stems = units(text)?.into_iter().flat_map(|unit| unit.stems).collect();
         let mut tokens = Vec::new();
         let mut grouped = Vec::new();
+        let mut anchor_stems = HashSet::new();
         for word in norm.split(space).filter(|word| !word.is_empty()) {
             let found = units(word)?;
+            if word.is_ascii() {
+                anchor_stems.insert(words::stem_word(word));
+            } else {
+                anchor_stems.extend(found.iter().flat_map(|unit| unit.stems.iter().cloned()));
+            }
             tokens.push(if word.is_ascii() || found.is_empty() {
                 Token::Stem(words::stem_word(word))
             } else {
@@ -106,7 +116,13 @@ impl Query {
         let retrieval = pagination::retrieval_limit(asked, spare);
         let (shown, pool) = (most(asked), most(retrieval));
         let value_limit = retrieval.clamp(0, MOST_HITS as i64) as usize;
-        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool, value_limit })
+        let needles = needles(&norm);
+        // Python emits one AND clause per needle, including duplicates. Keep space
+        // below SQLite's default depth of 1000 for the other predicates in its query.
+        if needles.len() > 990 {
+            return Err(Reason::QuestionLiteralLimit);
+        }
+        Ok(Query { needles, text: text.to_owned(), norm, stems, tokens, anchor_stems, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool, value_limit })
     }
 
     pub fn words(&self) -> impl Iterator<Item = &str> {
@@ -116,7 +132,7 @@ impl Query {
     /// `find_policy.query_word_count`: white-space words, each unspaced run inside one counted as a word.
     pub fn word_count(&self) -> usize {
         self.words()
-            .map(|word| match words::units(word, true) {
+            .map(|word| match words::question_units(word, true) {
                 Ok(units) if !word.is_ascii() => {
                     let runs = units.iter().filter(|unit| unit.run).count();
                     runs + usize::from(units.is_empty() || runs != units.len())
@@ -168,20 +184,6 @@ impl Query {
     pub fn content_held(&self, page: &HashSet<String>, function: &HashSet<String>) -> usize {
         self.words.iter().filter(|word| word.content(function) && word.present(page)).count()
     }
-}
-
-/// A character whose lower case or word class differs between Python's `re` and the marker matcher.
-fn unsafe_case(c: char) -> bool {
-    use unicode_properties::{GeneralCategory as Category, GeneralCategoryGroup as Group, UnicodeGeneralCategory};
-    if c.is_ascii() {
-        return false;
-    }
-    matches!(c, '\u{130}' | '\u{131}' | '\u{17f}' | '\u{212a}' | '\u{200c}' | '\u{200d}')
-        || c.general_category_group() == Group::Mark
-        || matches!(
-            c.general_category(),
-            Category::OtherNumber | Category::LetterNumber | Category::ConnectorPunctuation
-        )
 }
 
 /// `literal_needles`: each quoted phrase whole, then each other word. A phrase opens only where a word starts.
@@ -253,6 +255,12 @@ mod tests {
         assert_eq!(needles(r#"" harbor tide " 7" key="a b""#), ["harbor tide", "7\"", "key=\"a", "b\""]);
         assert_eq!(needles(r#""" tide "open"#), ["\"\"", "tide", "\"open"]);
         assert_eq!(needles(r#""a"b"#), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_question_the_worker_cannot_compile_has_a_named_refusal() {
+        assert!(Query::parse(&"velqen ".repeat(990), 5, 0).is_ok());
+        assert_eq!(Query::parse(&"velqen ".repeat(1_000), 5, 0).err(), Some(Reason::QuestionLiteralLimit));
     }
 
     /// A page that shares only function words with the question must not count as a match.
