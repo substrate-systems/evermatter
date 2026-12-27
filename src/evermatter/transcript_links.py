@@ -206,9 +206,11 @@ def with_kept_links(rendered: str, original: str) -> str:
     The links are no extraction fact: a person's choice stands through a repair, so a link that a person
     removed does not return. `text_from` goes, because the page drawn again holds no published text.
     """
+    from .record_formats import splice_markdown_frontmatter
+
     held = parse_frontmatter(original)[0]
-    kept = {name: held[name] for name in (TRANSCRIPTS, MATCHED, MATCHED_AT) if name in held}
-    return with_fields(rendered, kept) if kept else rendered
+    kept = {name: held[name] for name in (TRANSCRIPTS, MATCHED, MATCHED_AT, "belongs_to") if name in held}
+    return splice_markdown_frontmatter(rendered, kept) if kept else rendered
 
 
 def without_text_from(content: str) -> str:

@@ -3991,3 +3991,14 @@ def test_a_date_shaped_tag_keeps_the_captured_source_through_processing(
     assert [str(tag) for tag in fields["tags"]] == ["meeting", "2026-10-24"]
     assert fields["processing_state"] == "completed"
     assert "Speaker 1: the budget review" in body
+
+
+def test_redrawing_a_recording_keeps_its_page_links(vault: Path) -> None:
+    binary = _drop_media(vault, "quay.m4a")
+    sidecar = binary.with_name(binary.name + ".md")
+    link = "[[Knowledge Base/Notes/Insights/pilot]]"
+    sidecar.write_text(f"---\ntype: source\nmedia_type: audio\nbelongs_to: ['{link}']\n---\n\nSoundings.\n")
+    _media_processing().reconcile_media(vault, binary)
+    fields, body = _frontmatter_and_body(sidecar)
+    assert fields["evidence_file"].endswith("quay.m4a") and "Soundings." in body
+    assert fields["belongs_to"] == [link]
