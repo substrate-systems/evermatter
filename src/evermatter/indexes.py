@@ -621,6 +621,15 @@ def _registry_descriptions(vault_root: Path | None) -> dict[str, str]:
         return {}
 
 
+#: What the list says of a folder of sources that nothing describes.
+OTHER_SOURCE_FOLDER_TEXT = "captured material"
+
+
+def source_folder_texts(vault_root: Path | None) -> dict[str, str]:
+    """What the index of sources says of each folder that the registry or this module describes."""
+    return {**_registry_descriptions(vault_root), **_LEGACY_FOLDER_DESCRIPTIONS}
+
+
 def _replace_by_type_section(
     text: str,
     *,
@@ -631,13 +640,10 @@ def _replace_by_type_section(
 ) -> str:
     """Rewrite the entire By-type list from disk counts so we don't drift."""
     rows: list[str] = []
-    known_descriptions = dict(_registry_descriptions(vault_root))
-    known_descriptions.update(_LEGACY_FOLDER_DESCRIPTIONS)
-    if folder_title not in known_descriptions:
-        known_descriptions[folder_title] = folder_description
+    known_descriptions = {folder_title: folder_description, **source_folder_texts(vault_root)}
 
     for name in sorted(counts.keys()):
-        desc = known_descriptions.get(name, "captured material")
+        desc = known_descriptions.get(name, OTHER_SOURCE_FOLDER_TEXT)
         # A folder has no page, so a `[[Sources/<name>/]]` link resolves to nothing: the row names the folder.
         rows.append(f"- {name} — {desc} ({counts[name]})")
 
@@ -1385,6 +1391,7 @@ def compute_subindex_writes(
     include_unchanged: bool = False,
     include_sources_index: bool = True,
     sources_counts: Mapping[str, int] | None = None,
+    stored_folders: Mapping[Path, Mapping[str, int]] | None = None,
 ) -> tuple[list[PlannedWrite], str | None]:
     """Build the planned writes for sub-folder + top-index count refreshes.
 
@@ -1399,7 +1406,8 @@ def compute_subindex_writes(
 
     `sources_counts` is a Sources census the caller already holds for the state
     before `pending_paths`; it replaces the walk, which a caller that commits many
-    batches in a row would otherwise repeat for each.
+    batches in a row would otherwise repeat for each. `stored_folders` is what the
+    caller has just read with `_stored_index_folders` of all three areas.
 
     Set `include_sources_index=False` when another planned write supplies that
     index. The census and guarded read still run; only its rendering is omitted.
@@ -1433,8 +1441,9 @@ def compute_subindex_writes(
     count_dirs: tuple[Path, ...] = (notes_dir, entities_dir)
     if sources_counts is None:
         count_dirs = (sources_dir, *count_dirs)
-    with call_spans.span("indexes.stored_folder_counts"):
-        stored_folders = _stored_index_folders(*count_dirs, vault_root=vault_root, only=areas.only) or {}
+    if stored_folders is None:
+        with call_spans.span("indexes.stored_folder_counts"):
+            stored_folders = _stored_index_folders(*count_dirs, vault_root=vault_root, only=areas.only) or {}
 
     with call_spans.span("indexes.listing_counts"):
         counts = _listing_counts(
