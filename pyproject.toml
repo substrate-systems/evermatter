@@ -58,7 +58,7 @@ dependencies = [
     "pyjwt[crypto]>=2.8",       # Cloudflare Access JWT verification for /upload (optional path)
     "rank-bm25>=0.2.2",
     "numpy>=1.26",
-    "snowballstemmer>=2.2",
+    "snowballstemmer==3.1.0",    # its English stems are ported to the read engine, which refuses any other version
     "watchdog>=4.0",            # live file-watcher: re-embed out-of-band .md edits (lazy import; soft-fails if absent)
     "filelock>=3.29,<4",
     "SQLAlchemy>=2.1.4,<3",

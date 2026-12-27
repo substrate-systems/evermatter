@@ -151,6 +151,8 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
         for side in both:
             side.leave_entries()
             side.rest = None
+            if side.alone:
+                side.unnamed = 0  # Without a notice only the block counts the saves.
     elif any(side.lines and not side.entries for side in both) and (mine.entries or its.entries):
         return False  # A form without the names has them in neither place.
     if not (mine.lines and its.lines):
@@ -167,6 +169,75 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
         for side in both:
             side.counts, side.unnamed = None, 0
     return None if mine == its else False
+
+
+def without_saves(one: Mapping[str, Any], other: Mapping[str, Any]) -> tuple[Any, Any] | None:
+    """The `user_summary` of two replies without what each tells there of its own saves; None when that part of one of them
+    cannot be cut out for certain.
+
+    The part is made once more from what the reply says of its saves in `unsettled_writes` and `save_notice`, and only
+    exactly those words are taken out. Whatever else stands before or after them stays.
+    """
+    bare, had = [], []
+    for reply in (one, other):
+        said, part = reply.get("user_summary"), _spoken(reply)
+        if part is None:
+            return None
+        if not (part and said and isinstance(said, str)):
+            bare.append(said)
+            had.append(False)
+            continue
+        before, found, after = said.rpartition(f". {part}")
+        if not found:
+            return None
+        bare.append(before + after)
+        had.append(True)
+    if had[0] != had[1]:
+        # The words before the part take a full stop for it, so nobody can say whether they had one of their own.
+        bare = [said.removesuffix(".") if isinstance(said, str) and not cut else said
+                for said, cut in zip(bare, had, strict=True)]
+    return bare[0], bare[1]
+
+
+#: How the summary of a block counts the saves that are not confirmed, those that a later save replaced, and the old ones.
+_COUNTED = (re.compile(r"(\d+) (?:saves? from earlier|earlier saves? needs? attention)"),
+            re.compile(r"(\d+) earlier saves? failed, and a later save"), re.compile(r"(\d+) earlier saves? failed; "))
+
+
+def _spoken(reply: Mapping[str, Any]) -> str | None:
+    """What `render_unsettled_writes` added to the `user_summary` of this reply, "" for nothing; None when its block does
+    not tell that for certain."""
+    block = reply.get("unsettled_writes")
+    if block is None:
+        return ""
+    if block == write_intake._UNKNOWN_UNSETTLED:  # noqa: SLF001
+        return block["summary"]
+    summary = _REDEEM_STEP.sub("", block.get("summary", ""))
+    own, later, past = (int(found[1]) if (found := counted.search(summary)) else 0 for counted in _COUNTED)
+    # The block counts the old saves with the others, and its summary counts them apart.
+    kept = sum(block.get(count, 0) for count in ("failed", "queued", "kept")) - own - later - past
+    notice = write_intake_notice.read_recall_lines(reply.get(write_intake_notice.NOTICE_KEY))
+    lines = {} if notice is None else notice.saves
+    names, kept_names, later_names = [], [], []
+    for save in block.get("saves", ()):
+        name = save.get("title") or lines.get(save["ref"], {}).get("title") or f"untitled ({save.get('command')})"
+        if save.get("state") == write_intake_kept.KEPT:
+            kept_names.append(name)
+        elif not (later and save.get("later_save")):
+            names.append(name)
+        if save.get("later_save"):
+            later_names.append(name)
+    say = partial(write_intake._unsettled_sentence, own=own, later=later, kept=kept, for_person=True)  # noqa: SLF001
+    named = {"names": names, "kept_names": kept_names, "later_names": later_names}
+    route = write_intake.review_route()
+    for cloud in (False, True):
+        # The summary of a compact recall's block only counts the saves; that of a whole one names them, too.
+        for listed in ({"names": ()}, named):
+            # Each surface spells the review's call for itself, so the block says how this one does.
+            begins = re.escape(say(**listed, cloud=cloud)).replace(re.escape(route), "(.+?)", 1)
+            if found := re.match(begins.replace(re.escape(route), r"\1"), summary):
+                return say(**named, cloud=cloud).replace(route, found[1] if found.re.groups else route)
+    return None
 
 
 #: What a form without the refusals leaves out of what it says of a save, and what one without the steps does.

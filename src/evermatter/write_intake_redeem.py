@@ -15,7 +15,7 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -23,7 +23,7 @@ from pathlib import Path
 from threading import Lock, get_ident
 from typing import TYPE_CHECKING, Any
 
-from . import write_intake_pins
+from . import save_settle, write_intake_pins
 from .cli_ops import OpError
 
 if TYPE_CHECKING:
@@ -1169,17 +1169,17 @@ def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:
             if "owner_phase" not in columns:
                 return 0  # a store from before kept rows holds no redeem
             rows = conn.execute(
-                "SELECT id, redeem_key, owner_attempt, owner_phase FROM intake "
+                "SELECT id, redeem_key, owner_attempt, owner_phase, command, principal FROM intake "
                 "WHERE state = ? ORDER BY seq LIMIT ?",
                 (write_intake_kept.REDEEMING, limit),
             ).fetchall()
     except FileNotFoundError:
         return 0
     ended = 0
-    for intake_id, claim, owner, phase in rows:
+    for intake_id, claim, owner, phase, *caller in rows:
         if not manager.idempotency.process_gone(owner):
             continue
-        stands, found = _claim_stands(vault_root, manager, claim)
+        stands, found = _claim_stands(vault_root, manager, claim, caller=caller)
         if stands == "open":
             continue  # its claim's owner may still run: the next pass reads it again
         if (state := _other_target_state(phase)) is not None:
@@ -1213,7 +1213,8 @@ def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
             if not write_intake_kept.unknown_redeems_indexed(conn):
                 return 0  # the index arrives with the store's next write
             rows = conn.execute(
-                f"SELECT seq, id, redeem_key FROM intake INDEXED BY {write_intake_kept.UNKNOWN_REDEEM_INDEX} "
+                f"SELECT seq, id, redeem_key, command, principal FROM intake "
+                f"INDEXED BY {write_intake_kept.UNKNOWN_REDEEM_INDEX} "
                 f"WHERE {write_intake_kept.unknown_redeem_sql()} AND seq > ? ORDER BY seq LIMIT ?",
                 (after, limit),
             ).fetchall()
@@ -1221,8 +1222,8 @@ def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
         return 0
     _UNKNOWN_AFTER[vault_root] = rows[-1][0] if len(rows) == limit else 0
     ended = 0
-    for _seq, intake_id, claim in rows:
-        stands, found = _claim_stands(vault_root, manager, claim)
+    for _seq, intake_id, claim, *caller in rows:
+        stands, found = _claim_stands(vault_root, manager, claim, caller=caller)
         if stands == "missing":
             # Without this, every pass would read the gone claim again for as long as the row lives.
             _retire(vault_root, intake_id, claim)
@@ -1241,7 +1242,9 @@ def _sweep_unknown(vault_root: Path, manager: Any, limit: int) -> int:
 
 def _claim_stands(
     vault_root: Path, manager: Any, claim: str | None, *, read_timeout: float | None = None,
+    caller: Sequence[str] | None = None,
 ) -> tuple[str, Any]:
+    """How the claim stands. A sweep gives the row's command and principal, for a save of the core that it settles."""
     if claim is None:
         return "missing", None
     key_digest = hashlib.sha256(claim.encode("utf-8")).hexdigest()
@@ -1249,7 +1252,15 @@ def _claim_stands(
     if read_timeout is None:
         # The sweep checks a collection create's head report, so its save ends applied once the coordinator has
         # acknowledged the head; until then the claim reads "owed", and the row stays for the next pass.
-        return manager.idempotency.dead_redeem_claim(claim, evidence, report_head=manager.report_collection_head)
+        def follow(settled: save_settle.Settled) -> Any:
+            from . import save_door
+
+            command, principal = caller or ("", "null")
+            return save_door.follow_settled(vault_root, command, settled, login=json.loads(principal))
+
+        return manager.idempotency.dead_redeem_claim(
+            claim, evidence, report_head=manager.report_collection_head,
+            settle=partial(save_settle.settle, vault_root), follow=follow)
     return manager.idempotency.dead_redeem_claim(claim, evidence, read_timeout=read_timeout)
 
 
