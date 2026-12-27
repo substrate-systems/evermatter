@@ -182,7 +182,8 @@ EXAMPLES: dict[tuple[str, str], list[dict[str, Any]]] = {
     ("observe_memory", "supersede"): _CLAIMS,
     ("observe_memory", "assess"): _CLAIMS,
     ("observe_memory", "remove"): _either(
-        {**_PARENT, "relation_disposition": "reviewed_none", "relation_review_reason": Text("No page fits it.")},
+        {**_PARENT, "relation_disposition": "reviewed_none", "relation_review_reason": Text("No page fits it."),
+         "transition_token": "token-1", "validate_only": False},
         *_UNITS[:2]),
     ("observe_memory", "embed"): _MOVED,
     ("observe_memory", "move"): _MOVED,
