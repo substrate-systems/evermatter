@@ -51,6 +51,7 @@ from . import (
     capture_metadata,
     document_identity,
     evidence_title,
+    header_links,
     indexes,
     media_capacity,
     memory_refs,
@@ -74,6 +75,7 @@ from .vault import (
     DefiniteNoEffect,
     FrontmatterError,
     PathGuard,
+    PathGuardError,
     PlannedWrite,
     PreparedBinaryContent,
     _is_reparse,
@@ -1315,6 +1317,9 @@ def preserve(
     except _NativePrepared:
         raise
     except Exception as e:
+        if isinstance(e, PathGuardError) and e.code == "PATH_VARIANT_EXISTS":
+            # The batch wrote nothing: another spelling of the folder stands on disk where the file needs one.
+            raise PreserveError(e.code, [], e.reason) from e
         if privacy_log.content_private_logging_enabled():
             log.error(
                 "hosted preserve failed code=HOSTED_PRESERVE_FAILED artifact_written=%s",
@@ -1327,6 +1332,11 @@ def preserve(
     finally:
         container_stack.close()
         artifact_stage.close()
+
+    from . import due_state
+
+    # The page of a kept file is outstanding from the moment it lands, as a new Source is (`add`).
+    due_state.refresh_after_writes(vault_root, [due_state.PageWrite(sidecar_rel)])
 
     from .media_store import enqueue_offload
 
@@ -2570,7 +2580,7 @@ def set_prior_extractions(content: str, links: Sequence[str]) -> str:
     """
     if not links:
         return content
-    listed = ", ".join(json.dumps(f"[[{link}]]", ensure_ascii=False) for link in links)
+    listed = ", ".join(map(header_links.link_value, links))
     return _set_frontmatter_field(content, "prior_extractions", f"[{listed}]")
 
 

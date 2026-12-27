@@ -35,8 +35,8 @@ def written(root: Path) -> Iterator[None]:
     """Put everything below `root` on disk once the block ends, with one call for its whole filesystem.
 
     An fsync for each of an installed launcher's many files would hold a refresh up on a busy disk, one journal
-    commit at a time. `check_mounts` keeps other filesystems out of the tree. The descriptor is open before the walk,
-    because syncfs reports the write errors that came after its open.
+    commit at a time. `check_mounts` keeps other filesystems out of the tree. The descriptor is open before the first
+    write, because syncfs reports the write errors that came after its open; Linux before 5.8 reports none.
     """
     libc = ctypes.CDLL(None, use_errno=True)
     fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -226,13 +226,13 @@ def snapshot(root: Path, image: Path) -> str:
         os.fsync(marker.fileno())
     flush(image.parent)
     flush(image.parent.parent)
-    subprocess.run(["cp", "-aT", "--reflink=auto", "--", root, image], check=True)
-    # A relative .pth entry can disappear when relocated. Python silently skips a missing path.
-    for directory in (root, image):
-        subprocess.run([directory / "bin/python", "-I", "-B", "-S", __file__, "imports"], check=True)
-    check_space(image.parent, size, 1)
-    original = digest(root)
     with written(image):
+        subprocess.run(["cp", "-aT", "--reflink=auto", "--", root, image], check=True)
+        # A relative .pth entry can disappear when relocated. Python silently skips a missing path.
+        for directory in (root, image):
+            subprocess.run([directory / "bin/python", "-I", "-B", "-S", __file__, "imports"], check=True)
+        check_space(image.parent, size, 1)
+        original = digest(root)
         require(digest(image) == original, "launcher changed during the copy")
     flush(image.parent)
     # Device numbers can change across a reboot. Both names must still be on the same filesystem.

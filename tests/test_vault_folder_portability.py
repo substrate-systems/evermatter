@@ -6,6 +6,7 @@ Each case builds a split, which only a case-sensitive volume can hold.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import unicodedata
 import uuid
@@ -601,3 +602,174 @@ def test_a_page_that_left_an_uppercase_md_path_still_reserves_it(tmp_path: Path)
 
     assert claims.reserving("Knowledge Base/Notes/ledger.md") == (page,)
     assert claims.reserving("Knowledge Base/Notes/ledger.MD") == (page,)
+
+
+# -- one function answers which spelling is right ---------------------------------------------------
+
+COMPOSED, DECOMPOSED = (unicodedata.normalize(form, "Café") for form in ("NFC", "NFD"))
+
+
+def _merge(vault: Path) -> dict:
+    """One preview and its apply."""
+    from evermatter import path_variants
+
+    preview = path_variants.preview(vault)
+    result = path_variants.apply(vault, plan_id=preview["plan_id"], why="merge the split")
+    return {**result, "preview": preview}
+
+
+@pytest.mark.parametrize(
+    ("parent", "right", "other"),
+    [("Knowledge Base/Notes", "Insights", "insights"), ("Knowledge Base/Notes/Research", COMPOSED, DECOMPOSED)],
+    ids=["declared", "composed"],
+)
+def test_a_merge_fills_the_right_folder_though_it_is_empty(vault: Path, parent: str, right: str, other: str) -> None:
+    """Defect: the clean-up removed an empty spelling without asking whether it is the one that code reads, or the
+    one that an export takes."""
+    folder = vault / parent
+    if (folder / right).is_dir():
+        shutil.rmtree(folder / right)  # the shipped vault keeps pages in the declared folder
+    (folder / right).mkdir(parents=True)
+    _page(folder / other / "a.md")
+    _page(folder / other / "b.md")
+
+    done = _merge(vault)
+
+    [split] = done["preview"]["splits"]
+    assert (split["canonical"], done["preview"]["folders"]) == (right, [f"{parent}/{other}"])
+    assert (done["outcome"], done["moved_count"], done["removed_folders"]) == ("committed", 2, [f"{parent}/{other}"])
+    assert sorted(path.name for path in (folder / right).iterdir()) == ["a.md", "b.md"]
+    assert not (folder / other).exists()
+    assert _merge(vault)["outcome"] == "unchanged"
+
+
+#: Splits of a folder under Notes: how many pages each spelling holds, and the right one.
+SPLITS = {
+    "declared": ({"Insights": 1, "INSIGHTS": 3}, "Insights"),
+    "composed": ({COMPOSED: 1, DECOMPOSED: 3}, COMPOSED),
+    "look-alikes": ({"Garden Beds": 3, "garden-beds": 1}, "Garden Beds"),
+    "fuller": ({"garden": 3, "Garden": 1}, "garden"),
+}
+
+
+def askable(names) -> list[str]:
+    """Every way that a person can write the name of a split: its spellings, in other letters, separators and forms."""
+    joined = {name.replace("-", " ") for name in names}
+    return sorted({
+        unicodedata.normalize(form, written.replace(" ", separator))
+        for name in joined for written in (name, name.lower(), name.upper(), name.title(), name.swapcase())
+        for separator in (" ", "-", "_", "") for form in ("NFC", "NFD")
+    } | set(names))
+
+
+@pytest.mark.parametrize("split", SPLITS)
+def test_every_spelling_of_a_split_lands_in_the_folder_that_the_merge_keeps(vault: Path, split: str) -> None:
+    """Defect: a spelling that the split did not hold went to the first of its folders in sorted order."""
+    from evermatter import path_variants
+
+    folders, right = SPLITS[split]
+    notes = vault / "Knowledge Base" / "Notes"
+    shutil.rmtree(notes / right, ignore_errors=True)  # the shipped vault keeps pages in the declared folder
+    for name, count in folders.items():
+        for number in range(count):
+            _page(notes / name / f"{name}-{number}.md")
+
+    [row] = path_variants.preview(vault)["splits"]
+    landed = {
+        asked: (
+            vault_module.respell_new_path(vault, f"Knowledge Base/Notes/{asked}/new.md"),
+            vault_module.respell_new_path(vault, f"Knowledge Base/Notes/{asked}", leaf_is_folder=True),
+        )
+        for asked in askable(folders)
+    }
+
+    assert row["canonical"] == right
+    assert landed == {asked: (f"Knowledge Base/Notes/{right}/new.md", f"Knowledge Base/Notes/{right}") for asked in landed}
+
+
+def test_a_merge_says_which_split_remains_and_what_a_person_does_about_it(vault: Path) -> None:
+    """Defect: the apply said that it was done while a split that no merge ends still blocked the export."""
+    kb = vault / "Knowledge Base"
+    (kb / "Records").mkdir(exist_ok=True)
+    _page(kb / "records" / "a.md")
+    _page(kb / "Notes" / "Garden" / "a.md")
+    _page(kb / "Notes" / "Garden" / "b.md")
+    _page(kb / "Notes" / "garden" / "c.md")
+
+    done = _merge(vault)
+
+    assert (done["outcome"], done["moved_count"], done["skipped_count"]) == ("partial", 1, 0)
+    [left] = done["remaining_splits"]
+    assert (left["parent"], sorted(left["spellings"])) == ("Knowledge Base", ["Records", "records"])
+    assert "rename one by hand" in left["reason"] and done["remaining_split_count"] == 1
+    assert done["next"] == {"tool": "maintain_memory", "args": {"mode": "path-variants"}}
+
+    (kb / "records" / "a.md").rename(kb / "Records" / "a.md")
+    (kb / "records").rmdir()
+    _page(kb / "Notes" / "garden" / "d.md")
+    after = _merge(vault)
+    assert (after["outcome"], after["remaining_splits"], "next" in after) == ("committed", [], False)
+
+
+def test_an_empty_twin_that_is_not_the_right_spelling_goes(vault: Path) -> None:
+    notes = vault / "Knowledge Base" / "Notes"
+    _page(notes / "Garden" / "a.md")
+    (notes / "garden" / "old").mkdir(parents=True)
+
+    done = _merge(vault)
+
+    assert (done["preview"]["split_count"], done["preview"]["move_count"]) == (0, 0)
+    assert "Knowledge Base/Notes/garden" in done["removed_folders"] and not (notes / "garden").exists()
+    assert (notes / "Garden" / "a.md").is_file()
+
+
+def test_an_empty_twin_at_the_top_that_nothing_declares_is_named_and_kept(vault: Path) -> None:
+    """Code reads the undeclared folders of the managed root by exact spelling, so no rule says which one is right."""
+    kb = vault / "Knowledge Base"
+    (kb / "Records").mkdir(exist_ok=True)
+    _page(kb / "records" / "a.md")
+
+    done = _merge(vault)
+
+    [split] = done["preview"]["splits"]
+    assert split["mergeable"] is False and "by hand" in split["reason"]
+    assert {row["name"] for row in split["variants"]} == {"Records", "records"}
+    assert done["outcome"] == "unchanged"
+    assert (kb / "Records").is_dir() and (kb / "records" / "a.md").is_file()
+
+
+def test_a_link_beside_a_folder_is_no_empty_twin(vault: Path) -> None:
+    """Defect: every preview listed a link to an empty folder for removal, and the apply kept it with a false reason."""
+    notes = vault / "Knowledge Base" / "Notes"
+    _page(notes / "Garden" / "a.md")
+    (notes / "Shed").mkdir()
+    (notes / "garden").symlink_to(notes / "Shed", target_is_directory=True)
+
+    done = _merge(vault)
+
+    assert (done["preview"]["folders"], done["kept_folders"]) == ([], [])
+    assert (notes / "garden").is_symlink()
+
+
+@pytest.mark.parametrize("beside", ["nothing", "a picture"])
+def test_a_folder_that_holds_a_link_stays_and_the_merge_says_why(vault: Path, beside: str) -> None:
+    """Defect: the removal met the link and reported a file that had appeared, though none had."""
+    notes = vault / "Knowledge Base" / "Notes"
+    _page(notes / "Garden" / "a.md")
+    _page(notes / "Garden" / "b.md")
+    (notes / "Shed").mkdir()
+    (notes / "garden").mkdir()
+    (notes / "garden" / "beds").symlink_to(notes / "Shed", target_is_directory=True)
+    if beside == "a picture":
+        (notes / "garden" / "seed.bin").write_bytes(b"seed")
+
+    done = _merge(vault)
+
+    assert (notes / "garden" / "beds").is_symlink()
+    assert (done["removed_folders"], done["preview"]["folders"]) == (
+        [], [] if beside == "nothing" else ["Knowledge Base/Notes/garden"]
+    )
+    assert [row["reason"] for row in done["kept_folders"]] == (
+        [] if beside == "nothing" else ["a link is under it; remove the folder by hand"]
+    )
+    assert (notes / "Garden" / "seed.bin").is_file() is (beside == "a picture")
