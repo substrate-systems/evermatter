@@ -438,9 +438,17 @@ class _Cutting:
             # sentence on rows left out makes room too, so it comes first.
             back.sort(key=lambda step: not self._frees(levels, step, form))
         full = self._put_back(levels, back, form)
-        if form == _SHORT and not self._held(full)[0]:
-            # An owed line is no find, so it does not take the room of the only one.
-            full = self._put_back(levels, sorted(back, key=lambda step: step[0] not in _REACHED), form)
+        if form == _SHORT and self.reached and not self._held(full)[0]:
+            # An owed line is no find, so it does not take the room of the only one, and gives it up when no step has
+            # taken the line yet.
+            stance, profiles = levels.get(_STANCE, 0), levels.get(_PROFILES, 0)
+            standing = [(part, to) for part, to in (
+                (_STANCE, min(stance, self.half)), (_PROFILES, profiles), (_STANCE, stance)) if to]
+            for base, more in ((levels, []), (levels | {part: 0 for part, _ in standing}, standing)):
+                found = self._put_back(base, sorted([*more, *back], key=lambda step: step[0] not in self.reached), form)
+                if self._held(found)[0] and self._chars(found, form) <= self.limit:
+                    full = found
+                    break
         return self._compose(full, form), self._held(full), full
 
     def _frees(self, levels: Mapping[str, int], step: tuple[str, int], form: int) -> bool:
