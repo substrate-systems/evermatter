@@ -29,7 +29,8 @@ def _leaves(predicate: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dic
     The legacy dialect counts a missing cell as unequal to every value, and the typed engine lets
     a missing cell satisfy no comparison, so a negation also takes the rows that lack the field.
     The legacy dialect gives empty text no order, and the typed engine sorts it before every text,
-    so an ordered filter on a text field also asks for a value.
+    so an ordered filter on a text field starts after empty text. It stays one condition: a second one
+    would count against the condition limit and hide the index interval from the planner.
     """
     from ..query_engine.ir import PRESENCE_OPS
 
@@ -39,10 +40,15 @@ def _leaves(predicate: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dic
     leaf = {"field": predicate["column"], "op": op, **value}
     if op in ("ne", "nin"):
         return [{"any": [leaf, {"field": predicate["column"], "op": "missing"}]}]
-    field = fields.get(predicate["column"])
+    # A column that is no text names no field; the typed validation refuses it by its place.
+    field = fields.get(predicate["column"]) if isinstance(predicate["column"], str) else None
     # nosemgrep: ep-word-membership -- the query grammar's ordered operators and the schema's text field types
-    if op in ("gt", "gte", "lt", "lte") and field is not None and field.type in ("string", "enum", "link"):
-        return [leaf, {"field": predicate["column"], "op": "exists"}]
+    if "value" in predicate and op in ("gt", "gte", "lt", "lte") and field is not None and field.type in ("string", "enum", "link"):
+        if op in ("lt", "lte"):  # nosemgrep: ep-word-membership -- the query grammar's two upper bounds
+            return [{"field": predicate["column"], "op": "between", "value": {
+                "lower": "", "include_lower": False,
+                "upper": predicate["value"], "include_upper": op == "lte"}}]
+        return [{**leaf, "op": "gt"}] if predicate["value"] == "" else [leaf]
     return [leaf]
 
 

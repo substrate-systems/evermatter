@@ -398,7 +398,8 @@ def record_memory(
             _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
         if new_fields is not None and not starts:
             with named_row:
-                return _with_new_fields(vault_root, action, values, new_fields, references)
+                return _with_new_fields(
+                    vault_root, action, values, new_fields, _links_of_added(new_collection, new_fields, references))
         if starts:
             if new_fields is not None:
                 # The create declares every field of the row, so the names are checked and add nothing.
@@ -812,7 +813,8 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         return record_memory(root, "append", collection=unfinished, **append)
     targets = (_reference_targets(root, declared["references"], item, "new_collection.references")
                if declared.get("references") is not None else None)
-    draft = automatic_collection.minimal_manifest(root, title, item, natural_key, targets)
+    draft = automatic_collection.minimal_manifest(
+        root, title, item, natural_key, targets, _key_types(root, targets, item))
     manifest = structured_collections.parse_manifest_bytes(
         root, root / draft.manifest_path, draft.manifest_text.encode("utf-8")
     )
@@ -986,6 +988,46 @@ def _reference_targets(vault_root: Path, named: Any, carried: Mapping[str, Any],
             )
         found[field] = {"collection": cid, **({"key": key} if key else {})}
     return found
+
+
+def _links_of_added(new_collection: Any, names: Any, references: Any) -> Any:
+    """The links of the fields that `new_fields` adds to a collection that exists already.
+
+    A caller that did not know that the collection exists sends them in `new_collection.references`, so a link of an
+    added field is taken from there too. A link that `references` states itself wins.
+    """
+    sent = new_collection.get("references") if isinstance(new_collection, Mapping) else None
+    if not isinstance(sent, Mapping) or not isinstance(names, list) or not isinstance(references, Mapping | None):
+        return references
+    links = {**{field: target for field, target in sent.items() if field in names}, **(references or {})}
+    return links or references
+
+
+def _key_types(vault_root: Path, targets: Mapping[str, Mapping[str, Any]] | None, carried: Mapping[str, Any]) -> dict[str, str]:
+    """The type of the target's key field for each field that a reference maps to it, where the sent text fits it.
+
+    A text that does not fit keeps its inferred type, and an unreadable target gives none: the create's own reference
+    check answers both, so no reply before it tells anything about a target that the caller cannot read.
+    """
+    types: dict[str, str] = {}
+    for target in (targets or {}).values():
+        if not target.get("key"):
+            continue
+        try:
+            fields = _current_manifest(vault_root, target["collection"], "append")[0].schema.fields
+        except CollectionError:
+            continue
+        for part, source in target["key"].items():
+            spec, value = fields.get(part), carried.get(source)
+            if spec is None or spec.type not in structured_collections.REFERENCE_KEY_TYPES or not isinstance(value, str):
+                continue
+            try:
+                structured_collections.validate_field_value(
+                    source, value, structured_collections.FieldSpec(type=spec.type))
+            except CollectionError:
+                continue
+            types[source] = spec.type
+    return types
 
 
 def _plain_append(append: Mapping[str, Any]) -> dict[str, Any]:
@@ -1235,7 +1277,8 @@ def _with_new_fields(
         _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
     targets = _reference_targets(vault_root, references, carried, "references") if references is not None else None
     manifest, text, store_created = current()
-    added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names}, vault_root, targets)
+    added = automatic_collection.fields_to_add(
+        manifest, {name: carried[name] for name in names}, vault_root, targets, _key_types(vault_root, targets, carried))
     label = sensitivity_classes.FIELD
     if values["held"] is not None and label in names and sensitivity_classes.is_lone(carried):
         # The held row keeps the string as it was sent, so the call overrides it; `_as_row_call` reads the call's values.

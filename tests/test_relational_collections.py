@@ -1129,6 +1129,36 @@ def test_a_new_field_whose_link_cannot_work_is_refused_before_the_person_is_aske
     assert asked["code"] == "AUTOMATIC_FIELDS_REFUSED" and asked["retry_call"]["action"] == "revise"
 
 
+def test_a_link_sent_for_a_new_collection_that_exists_already_links_the_added_field(batches):
+    """Defect: the reference in `new_collection` was dropped without a word, and the field became plain text."""
+    created = create_child(batches, {"run": "r1", "fruit": "pear"})
+
+    after_setup(lambda: served_call(
+        batches, "record_memory", action="append", collection=CHILD, why=WHY, new_fields=["batch"],
+        item={"run": "r2", "fruit": "pear", "batch": "B"}, new_collection={"natural_key": ["run"], "references": MAPPED}))
+
+    assert [link["reference"] for link in inspected(batches, created["collection_id"])["references"]] == ["batch"]
+
+
+@pytest.mark.parametrize(("kind", "start", "end"), [
+    ("string", "2026-03-01", "2026-03-02"), ("datetime", "2026-03-01T08:00:00Z", "2026-03-02T08:00:00Z")])
+def test_a_filled_link_takes_the_types_of_the_parents_key_fields(served, kind, start, end):
+    """Defect: a text key that reads as a date became a date in the child, so the shown link was refused when filled."""
+    text = SQLITE_MANIFEST.replace("natural_key: [title]", "natural_key: [start, end]").replace(
+        "    count: {type: integer}\n",
+        f"    count: {{type: integer}}\n    start: {{type: {kind}, required: true}}\n    end: {{type: {kind}, required: true}}\n")
+    served_call(served, "record_memory", action="create", manifest_path=SQLITE_PATH, manifest_text=text, why=WHY)
+    link = after_setup(lambda: described(served, READINGS))["link"]
+
+    receipt = after_setup(lambda: create_child(
+        served, {"run": "r1", "start": start, "end": end},
+        references={"start": {**link, "key": {"start": "start", "end": "end"}}}))
+
+    child = inspected(served, receipt["collection_id"])
+    assert [entry["reference"] for entry in child["references"]] == ["start"]
+    assert child["fields"]["end"]["type"] == kind
+
+
 @pytest.mark.parametrize("target", [
     {"key": {"fruit": "fruit"}}, {"collection": BATCHES, "key": {}}, {"collection": BATCHES, "key": {"fruit": 1}},
     {"collection": BATCHES, "fields": {"fruit": "fruit"}}, ["Batches"], "",

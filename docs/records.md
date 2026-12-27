@@ -95,7 +95,7 @@ the row that the collection does not declare, including a field that a held cand
 when the call resumes it with `held`. Under `silent` the server adds each one, typed
 from its value (a whole number and a decimal are both a number), leaves the earlier rows
 without a value for it, and reports `added_fields` in the reply. Under `advisory` or `off`, or
-when an automatic collection would pass 12 fields, the call is refused with a proposal and the
+when an automatic collection would pass 24 fields, not counting those that link to another collection, the call is refused with a proposal and the
 confirmed `revise` that makes the change: under `advisory` the agent proposes it first, and
 under `off` it makes it only if you asked. Renaming, retyping or removing a field is never
 automatic.
@@ -105,7 +105,7 @@ An automatic creation, whether through `new_collection` or `records.create` with
 bound and creates nothing, unless all of these hold: capture is `silent`; the collection is a
 Records collection with a declared natural key and a short field list, where the properties of
 an object field count too; it declares only the keys of a minimal manifest, so no saved views,
-references, rollups, templates or governance; and the vault has created fewer than three collections
+rollups, templates or governance; and the vault has created fewer than ten collections
 automatically in the last 24 hours. A vault with a collection store and a vault of plain
 files both qualify. The limits live in `evermatter.automatic_collection`. Every other creation,
 every Planning collection and every schema change other than adding fields, merge or deletion still needs your

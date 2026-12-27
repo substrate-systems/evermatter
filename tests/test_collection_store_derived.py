@@ -621,6 +621,33 @@ def test_a_legacy_order_on_a_derived_collection_leaves_out_empty_text(derived):
         assert sorted(row["position"] for row in found["rows"]) == expected, op
 
 
+def test_a_legacy_order_on_text_stays_one_seekable_condition(derived):
+    """Defect: leaving out empty text took a second condition, so the planner lost the index interval and charged the
+    whole collection, and a caller's 33 text filters passed the limit of 64 conditions."""
+    from types import SimpleNamespace
+
+    from evermatter import structured_collections as collections
+    from evermatter.collection_store import derived_query
+
+    document = {"days": [{"day": "2026-11-01", "values": ["", *(f"m{number:02d}" for number in range(40))]}]}
+    writer, job = derived("legacy-interval", {"samples/mixed.json": document},
+                          text=_mixed_manifest(location_key=False), mapping=MIXED_MAPPING)
+    finish(writer, job)
+    shape = SimpleNamespace(schema=SimpleNamespace(fields={"text": collections.FieldSpec(type="string")}))
+
+    def charge(**arguments):
+        query = derived_query.typed_query(shape, None, arguments) | {"mode": "preview", "select": ["position"]}
+        with request_scope(owner_principal(surface="mcp")), preview_store(writer.root, writer.handle):
+            return commands.op_record_memory(writer.root, action="query", collection=DERIVED, query=query)["visit_charge"]
+
+    whole = charge()
+    for op, value in (("lt", "m02"), ("lte", "m01"), ("gt", "m37"), ("gte", "m38")):
+        assert charge(filters=[{"column": "text", "op": op, "value": value}]) < whole, op
+
+    many = [{"column": "text", "op": "lt", "value": f"m{number:02d}"} for number in range(1, 34)]
+    assert [row["position"] for row in _legacy_read(writer, filters=many, columns=["position"])["rows"]] == [1]
+
+
 def test_a_legacy_continuation_pages_a_derived_collection_to_its_last_row(derived):
     """Defect: a legacy query that names a continuation on a derived collection cannot resume, so a read of more
     rows than one page holds stops at the first page or repeats it. The pages must hold every row once."""

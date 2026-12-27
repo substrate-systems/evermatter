@@ -309,7 +309,7 @@ The Records product command SHALL expose `describe` and `validate` actions in ad
 
 ### Requirement: Records validation is a complete check without effects
 
-`validate` SHALL run the binding parser, Records-profile rule, safe-path rules, create-only checks, and scaffold checks without requiring a mutation reason, acquiring writer authority, writing an audit event, or changing the vault. Item validation refusals SHALL name every failing field path with its reason and received value class in one response.
+`validate` SHALL be content-free and SHALL run the binding parser, Records-profile rule, safe-path rules, create-only checks, and scaffold checks without requiring a mutation reason, acquiring writer authority, writing an audit event, or changing the vault. Item validation refusals SHALL name every failing field path with its reason and received value class in one response.
 
 #### Scenario: A manifest is checked before a create
 - **WHEN** a manifest that `create` would refuse is sent to `validate` without a reason
