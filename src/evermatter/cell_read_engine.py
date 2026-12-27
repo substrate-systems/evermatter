@@ -40,10 +40,14 @@ class CellEngine(read_engine_supervisor.ReadEngineSupervisor):
 _running: CellEngine | None = None
 
 
-def ready() -> bool:
-    """An image without a binary serves entirely in Python, including after rollback."""
+def status() -> str:
+    """The child is optional. Its failure must not take the worker's reads and saves out of service."""
     engine = _running
-    return engine is None or engine.state == "absent" or engine.ready()
+    if engine is None:
+        return "absent" if not os.access(read_engine_client.engine_binary(), os.X_OK) else "inactive"
+    if engine.state == "healthy" and not engine.ready():
+        return "unavailable"
+    return engine.state
 
 
 def lifespan(inner, vault_root: Path):
@@ -92,6 +96,8 @@ def offer(command: Any, vault_root: Path, arguments: dict[str, Any]) -> dict[str
         command.name == "record_memory" and arguments.get("action") == "query"
     ):
         return None
+    if read_door.switch(command.name) != "on":
+        return None
 
     from . import call_ledger, cloud_origin, read_door_control, read_door_serve, request_budget, reserved_paths
     from .governance import principal
@@ -109,13 +115,13 @@ def offer(command: Any, vault_root: Path, arguments: dict[str, Any]) -> dict[str
         result = read_door_serve.serve_cell(attempt, command, Path(vault_root), arguments, origin)
     except read_door_serve.Pass as passed:
         log.debug("cell read returned to Python: %s", passed.reason)
-        return None
     except request_budget.ReadBudgetExhausted:
-        return None
+        log.debug("cell read exhausted its budget")
     except Exception as error:  # noqa: BLE001 - a failed read has no mutation to retry
         log.warning("cell read returned to Python: %s", type(error).__name__)
-        return None
-    call_ledger.note_implementation("core")
-    for intent in attempt.intents:
-        read_door_control.record(vault_root, intent)
-    return result
+    else:
+        call_ledger.note_implementation("core")
+        read_door_control.record_cell_read(vault_root, attempt.intents)
+        return result
+    call_ledger.note_implementation("fallback")
+    return None

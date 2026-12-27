@@ -337,12 +337,17 @@ It grants the engine 256 MiB including the request reserve, and keeps the socket
 This route needs no second copy of the models. The child receives no service credentials.
 
 The worker offers page reads and row queries after Cloud authentication. It keeps the verified origin and principal throughout D10's release checks.
+The process switch alone serves nothing natively. Each command follows its own switch,
+`EVERMATTER_READ_DOOR_READ_MEMORY` or `EVERMATTER_READ_DOOR_RECORD_MEMORY`, default `off`.
+In `shadow` Python answers. Only `on` may release a native reply. A rollback can withdraw either command independently.
+The gate and the pending-custody mark live beside the private socket. A lost mark never proves that custody is settled.
 It reads pending writes directly from the store queue. A restricted caller, a bearer without a verified origin,
 an unsupported read, a timeout or a change of authority leaves the whole command to Python.
 Search and recall stay in Python. The cell switch does not turn on the managed installation's switches.
 Before a rollout, qualify the commands under D10 with private comparison and memory evidence.
 
-The worker probes and replaces a failed child. A failed probe takes an enabled cell out of readiness until the child answers.
+The worker probes and replaces a failed child with growing delays. Readiness reports the child separately.
+An engine failure leaves a capable worker ready, so that a restart never cuts off saves or Python reads.
 The HTTP lifespan stops the child and drains the worker on shutdown.
 Setting `off`, omitting the setting or starting an image without the binary keeps the cell on Python.
 No choice changes the store format or enrols a vault in store mode.

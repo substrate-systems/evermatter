@@ -113,6 +113,7 @@ class _Held:
     governance: str
     corrections: tuple[tuple[int, ...] | None, frozenset[str]]
     cell_origin: Any = None
+    observed_custody: bool = False
 
 
 class Pass(cli_ops.OpError):
@@ -293,9 +294,14 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     records, search, recall = (command.name == name for name in (
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
     asks = _asks(command.name)
+    observed = False
+    if cell_origin is not None and not records:
+        from . import pending_recall
+
+        observed = pending_recall.custody_observed(root)
     held = _Held(
         window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root),
-        source_corrections.receipts_stamp(root), cell_origin)
+        source_corrections.receipts_stamp(root), cell_origin, observed)
     with ownership.read_scope(root) as owners:
         before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
@@ -460,9 +466,17 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
 
     if held.cell_origin is not None:
         from . import cloud_origin, writer_lease
+        from .governance.principal import cloud_owner_binding_matches
 
-        if cloud_origin.current() is not held.cell_origin or not cloud_origin.matches(effective_principal()):
+        if (cloud_origin.current() is not held.cell_origin
+                or not cloud_owner_binding_matches(held.cell_origin.origin.cell_id)
+                or not cloud_origin.matches(effective_principal())):
             raise Pass("login_changed")
+        if attempt.command == "read_memory":
+            from . import pending_recall
+
+            if pending_recall.custody_observed(root) != held.observed_custody:
+                raise Pass("custody_changed")
         current = held.lease if writer_lease.get_manager().cell_lease_current(held.lease) else None
     else:
         from .read_door_process import DOOR
@@ -537,6 +551,10 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         if command.name == read_door_search.COMMAND:
             given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
         args, state = _page_frame(command, root, given)
+        if held.observed_custody:
+            # The worker may have observed custody before the HTTP lifespan opened the shared file.
+            # The engine treats a missing proof as unsafe at generation zero.
+            state["read"]["store"]["custody_mark"] = None
         if _asks(command.name) is not None:
             # A recall searches too.
             state["search"], more = read_door_search.frame_state(root)

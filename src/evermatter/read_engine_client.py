@@ -500,11 +500,12 @@ class ReadEngineClient:
 
     # -- the store grant ---------------------------------------------------------------------------------
 
-    def reopen_store(self, epoch: int) -> None:
+    def reopen_store(self, epoch: int, *, on_checkout: bool = False) -> None:
         """Grant the engine reads at ``epoch``. An engine that is not reachable now takes it at its handshake."""
         with self._grant_lock:
             self._epoch = epoch
-            self._control({"op": "reopen", "id": "grant", "epoch": epoch}, CLOSE_BOUND_SECONDS)
+            if not on_checkout:
+                self._control({"op": "reopen", "id": "grant", "epoch": epoch}, CLOSE_BOUND_SECONDS)
 
     def close_store(self, epoch: int, bound: float = CLOSE_BOUND_SECONDS) -> bool:
         """Withdraw the grant and prove no engine reader remains. True once proven.
@@ -624,8 +625,7 @@ def open_store() -> None:
     if current is not None and current is cell_client:
         # A cell opens a fresh connection inside each gate window. Its handshake sends the
         # grant if needed, under the read's own deadline, including after a child restart.
-        with current._grant_lock:
-            current._epoch = _EPOCH
+        current.reopen_store(_EPOCH, on_checkout=True)
     elif current is not None:
         current.reopen_store(_EPOCH)
 
@@ -643,6 +643,8 @@ def close_store() -> None:
 
 def status() -> dict[str, Any]:
     """The engine as this process sees it: absent, off, or its client's state and counters."""
+    if cell_client is not None:
+        return cell_client.status()
     found = availability()
     if found.state is not None:
         return found.status()

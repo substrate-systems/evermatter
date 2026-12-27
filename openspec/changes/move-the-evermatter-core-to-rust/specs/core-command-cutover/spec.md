@@ -750,6 +750,8 @@ The Cloud image SHALL include the matching native binary and licence notices. A 
 `EVERMATTER_CLOUD_READ_ENGINE=on` SHALL supervise the child offline, within the cell's resource and filesystem limits.
 The HTTP worker SHALL retain authentication, the writer lease, the terminal filter and the receipt.
 It SHALL offer only unrestricted, gateway-proved owner page reads and record queries over MCP.
+Each command SHALL default to off and select shadow or on independently with its read door switch.
+Only on SHALL permit a native reply. The process switch alone SHALL leave all answers to Python.
 Search, recall, writes and unsupported requests SHALL stay in Python.
 
 #### Scenario: An assistant reads after a save
@@ -766,7 +768,8 @@ Search, recall, writes and unsupported requests SHALL stay in Python.
 #### Scenario: A running child fails
 
 - **WHEN** the installed engine exits or stops answering
-- **THEN** readiness fails during recovery, the worker restarts the child and Python answers reads that reach the worker
+- **THEN** readiness reports the child's failure separately, the worker restarts it and Python answers reads
+- **AND** a worker able to read and save stays ready during recovery
 - **AND** a normal stop ends both processes and drains saves within the pod's termination grace period
 
 #### Scenario: A cell returns to Python
