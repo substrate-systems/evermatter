@@ -2828,6 +2828,7 @@ def _write_activation_token(session_id: str, token: str) -> None:
 #: standalone hook cannot import; a test ties the two. The holder of a field is not sent that block again.
 _STANDING_FIELDS = {  # nosemgrep: ep-word-dict -- closed wire fields of the packet and its token.
     "stance": "stance_generation", "domain_profiles": "profile_generations", "domain_registers": "register_generations",
+    "skills": "skills_generation",
 }
 
 
@@ -4706,7 +4707,7 @@ def _format_session_context(
 
     Returns the block, whether the map rendered whole, whether the map reached the agent in any form, and whether every
     skill's name did. The last two decide the token: a token names what is held, and the service then answers it
-    `unchanged`, so nothing must be acknowledged unseen (`_standing_cut` says it for the stance and the domain blocks).
+    `unchanged`, so nothing must be acknowledged unseen. A block that was cut leaves the token alone (`_token_without`).
     Room goes first to an upkeep item, which the service records delivered when it attaches it, then to the owner's
     agenda (`_agenda_in_room`), then to the map. A map with no room keeps the old token and comes back on the next
     prompt. The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
@@ -4782,7 +4783,7 @@ def _standing_cut(packet: dict, shown: str, last_stance: str) -> list[str]:
         "domain_profiles": _profile_lines(packet.get("domain_profiles")),
         "domain_registers": _register_lines(packet.get("domain_registers")),
     }
-    return [name for name in _STANDING_FIELDS if not seen.issuperset(lines[name])]
+    return [name for name in lines if not seen.issuperset(lines[name])]
 
 
 def _client_size(text: str) -> int:
@@ -6252,7 +6253,7 @@ def _fetch_context(
             return client_room - reminder_room - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text)
 
         map_block = packet.get("map")
-        attested = True
+        skills_named = True
         if isinstance(map_block, dict):
             if session_only:
                 if start_budget is not None:
@@ -6260,7 +6261,7 @@ def _fetch_context(
                     packet["domain_profiles"] = _without_profiles(
                         packet.get("domain_profiles"), _printed_profiles(session_id, started_at),
                     )
-                block, complete, map_shown, attested = _format_session_context(
+                block, complete, map_shown, skills_named = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
                     client_max_chars=room_for_body(),
                     count_profile_gaps=start_budget is not None,
@@ -6300,7 +6301,7 @@ def _fetch_context(
                 if _client_size(reset) <= room_for_body(reset):
                     block = reset
 
-        acknowledged = not overflowed and attested and rules_text != _CAPTURE_RULES_READ_DIRECTION
+        acknowledged = not overflowed and rules_text != _CAPTURE_RULES_READ_DIRECTION
         if isinstance(map_block, dict) and not overflowed:
             if generation_path is not None and overhead_path is not None:
                 try:
@@ -6335,7 +6336,7 @@ def _fetch_context(
                     pass
         # The token names what the agent holds, so it is saved without a standing block that was shown in part: the
         # service serves that block again. The hook's own record of the stance follows the same rule.
-        cut = [] if overflowed else _standing_cut(packet, block, last_stance)
+        cut = [] if overflowed else [*_standing_cut(packet, block, last_stance), *(() if skills_named else ("skills",))]
         if not overflowed and stance_path is not None and block and (packet.get("stance") or {}).get("state") == "ready":
             try:
                 if "stance" in cut:
