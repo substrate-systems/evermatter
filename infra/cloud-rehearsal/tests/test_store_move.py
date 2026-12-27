@@ -254,3 +254,18 @@ def test_a_copy_from_the_middle_of_a_save_takes_the_place_of_a_stopped_cell(tmp_
     assert (tmp_path / "vault").stat().st_ino != before
     assert len(list((tmp_path / "vault").rglob("*replica-aside*"))) == 1
     assert sorted(path.name for path in tmp_path.iterdir()) == ["host", "vault"]
+
+
+def test_every_row_of_a_collection_is_read_when_one_answer_does_not_hold_them(monkeypatch) -> None:
+    asked = []
+
+    async def settled(_tenant, _session, tool, arguments):
+        asked.append((tool, arguments))
+        return {"rows": [{"marker": "b"}]} if "more" in arguments else {"rows": [{"marker": "a"}], "continuation": "next"}
+
+    moves = subject()
+    monkeypatch.setattr(moves, "settled", settled)
+    rows = asyncio.run(moves.every_row(None, None, "query_records", "Rows"))
+    assert [row["marker"] for row in rows] == ["a", "b"]
+    assert asked == [("query_records", {"collection": "Rows", "limit": 100}),
+                     ("query_records", {"collection": "Rows", "limit": 100, "more": "next"})]

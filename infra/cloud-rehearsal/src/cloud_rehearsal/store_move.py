@@ -361,7 +361,11 @@ async def main():
                          if marker not in json.dumps(await answer("read_page", {"page": title}))]
                 items = {}
                 for tool, collection, column in asked["collections"]:
-                    rows = (await answer(tool, {"collection": collection, "limit": 100})).get("rows") or []
+                    rows, more = [], {}
+                    while more is not None:
+                        reply = await answer(tool, {"collection": collection, "limit": 100, **more})
+                        rows += reply.get("rows") or []
+                        more = {"more": reply["continuation"]} if reply.get("continuation") else None
                     items[collection] = len(set(asked["items"]) - {row.get(column) for row in rows})
                 if not (pages or any(items.values())) or time.monotonic() > deadline:
                     break
@@ -624,7 +628,7 @@ class StoreMove:
                 # A row can be accepted before a query shows it.
                 deadline = time.monotonic() + SETTLE_SECONDS
                 while True:
-                    rows = (await self.settled(tenant, session, tool, {"collection": collection, "limit": 100})).get("rows") or []
+                    rows = await self.every_row(tenant, session, tool, collection)
                     missing = set(self.items[tenant.label]) - {row.get(column) for row in rows}
                     if not missing or time.monotonic() > deadline:
                         break
@@ -634,6 +638,18 @@ class StoreMove:
         if lost:
             raise StepFailure(f"cell {tenant.label} lost {len(lost)} of {len(self.pages[tenant.label])} page(s): {dict(list(lost.items())[:3])}")
         return len(self.pages[tenant.label])
+
+    async def every_row(self, tenant: Tenant, session: MeasuredSession, tool: str, collection: str) -> list[dict[str, Any]]:
+        """All rows of a collection. One answer has a size limit, so it can hold fewer rows than were asked for."""
+
+        rows: list[dict[str, Any]] = []
+        more: dict[str, Any] = {}
+        while True:
+            reply = await self.settled(tenant, session, tool, {"collection": collection, "limit": 100, **more})
+            rows += reply.get("rows") or []
+            if not reply.get("continuation"):
+                return rows
+            more = {"more": reply["continuation"]}
 
     async def run_in(self, tenant: Tenant, script: str, *arguments: str) -> str:
         """Run a short script in the cell's serving pod."""
@@ -1049,7 +1065,7 @@ class StoreMove:
 
     async def rows_are_there(self, tenant: Tenant, markers: list[str]) -> None:
         async with self.session(tenant) as session:
-            found = (await self.settled(tenant, session, "query_records", {"collection": ROWS, "limit": 100})).get("rows") or []
+            found = await self.every_row(tenant, session, "query_records", ROWS)
         missing = set(markers) - {row.get("marker") for row in found}
         if missing:
             raise StepFailure(f"cell {tenant.label} lacks {len(missing)} of {len(markers)} row(s) that it had accepted before the copy")
