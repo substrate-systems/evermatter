@@ -1,5 +1,7 @@
 # Design
 
+Release A shipped in v0.262.0. Release B is withdrawn: its design did not hold in review, and a simpler shape gets a change of its own. The text below keeps release B as the record of what was tried.
+
 ## Context
 
 Planning refuses a committed item in the inbox, and a committed work item without a parent. The parent rule came with multi-horizon planning (archived change `2026-08-20-add-multi-horizon-planning`): accepted delivery work must name the goal it serves. The inbox was the place for what is not yet accepted. A personal promise is a third case. It is agreed the moment it is said, and it serves no goal.
