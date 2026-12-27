@@ -62,3 +62,14 @@ The owner's page SHALL be the one live page whose frontmatter carries `self: tru
 #### Scenario: A mark written outside Evermatter on a type that cannot be the owner
 - **WHEN** a page whose entity type does not set `self_identity: true` carries `self: true` written outside Evermatter
 - **THEN** that page is not the owner's page, and the upkeep finding names it and the types that allow the mark
+
+### Requirement: Only The Owner Sets The Self Mark
+Only the owner SHALL set the mark. A write of it by a caller from whom pages can be hidden SHALL be refused with an answer that says so, names no page, and is the same whether or not another page holds the mark. A page in a folder that `_access.yaml` excludes SHALL hold no mark, and an owner whose `_access.yaml` excludes a folder SHALL set the mark like any owner.
+
+#### Scenario: A guest sets the mark
+- **WHEN** a restricted caller sets `self: true` on a page, and another page that this caller may or may not see holds the mark, or none does
+- **THEN** each write is refused with the same answer: the owner sets the mark
+
+#### Scenario: The owner sets the mark beside an excluded folder
+- **WHEN** `_access.yaml` excludes a folder that holds a page with `self: true`, and the owner sets the mark on an open page
+- **THEN** the page gets the mark, and the answer names no page in the folder
