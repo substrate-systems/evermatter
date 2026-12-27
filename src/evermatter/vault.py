@@ -8057,6 +8057,7 @@ def _validate_batch_write_access(
             except (ValueError, OSError) as error:
                 # No host path: callers copy this text into replies an agent reads.
                 raise target_unavailable() from error
+            connector_boundary.require_no_rules(vault_root, (rel,))
             if target == write.path:
                 if roles.get(rel) == "compiled-history":
                     from . import compiled_history
