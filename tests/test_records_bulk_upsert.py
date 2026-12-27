@@ -917,7 +917,7 @@ def test_a_log_row_is_proved_by_the_reader_and_the_refusal_names_the_field_at_fa
     records._require_readable_row(wide, {**values, "place": "Hall", "guide": "Ines"})
     with pytest.raises(collections.CollectionError) as refused:
         records._require_readable_row(wide, {**values, "title": " ", "place": "Hall", "guide": " "})
-    assert "'title'" in refused.value.reason and "'guide'" in refused.value.reason and "'place'" not in refused.value.reason
+    assert [issue["field"] for issue in refused.value.details["issues"]] == ["title", "guide"]
 
     # A list that declares its log wrongly is refused for that where the file is read, never for this row.
     for right, wrong in (("    level: 2\n", "    level: two\n"), ("    level: 2\n", ""), ("newest-first\n", "newest\n")):
