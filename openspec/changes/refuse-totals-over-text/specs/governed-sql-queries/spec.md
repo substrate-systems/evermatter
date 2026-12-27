@@ -54,7 +54,7 @@ The rows of a reply SHALL come from the caller's own statement, unchanged, on SQ
 
 ### Requirement: A total that nobody looked at says so
 
-The reply SHALL carry a `note` that the totals of a statement were not checked for text, and what to read first, when the look did not finish, when its rows differ from those of the answer by more than rounding, or when a window total can have a frame without a row. Two results that agree MAY hide a text that SQLite read as 0 behind such a condition.
+The reply SHALL carry a `note` that the totals of a statement were not checked for text, and how to look for it, when the look did not finish, when its rows differ from those of the answer by more than rounding, or when a window total can have a frame without a row. Two results that agree MAY hide a text that SQLite read as 0 behind such a condition.
 
 #### Scenario: The rows before the current one
 
@@ -73,7 +73,7 @@ The reply SHALL carry a `note` that the totals of a statement were not checked f
 
 ### Requirement: Certain words leave a window total without a look
 
-In a statement with a window total, the words `FILTER`, `EXCLUDE`, `PRECEDING` and `FOLLOWING` SHALL count as a frame that can have no row, wherever they stand outside a frame that holds the current row. The look then leaves out each total of the statement, and the reply SHALL carry the note.
+In a statement with a window total, or in a saved view that it reads, the words `FILTER`, `EXCLUDE`, `PRECEDING` and `FOLLOWING` SHALL count as a frame that can have no row, wherever they stand outside a frame that holds the current row. The look then leaves out each total of the statement, and the reply SHALL carry the note.
 
 #### Scenario: The word is a value
 

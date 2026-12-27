@@ -11,8 +11,8 @@ The `aggregate` option of `query_dataset`, `record_memory` and `plan_memory` als
 
 - The SQL mode refuses `sum`, `avg` and `total` over a text that is not a number, names the kind of total, and gives the repair. `avg` also refuses a blank text, which SQLite would count as 0.
 - The worker first runs the statement with three functions of its own in place of these totals. It then runs the caller's statement, unchanged, on SQLite's own functions, and answers with those rows. The look can refuse a statement, but it can never change an answer.
-- The look gets a third of the time that is left. When it does not finish, or read other rows than the answer, the reply carries a `note` that the totals were not checked, with what to read first.
-- Python's window functions end the process on a frame without a row. So the look also leaves out a statement with a window total when one of the words `FILTER`, `EXCLUDE`, `PRECEDING` or `FOLLOWING` stands anywhere in it, outside a frame that holds the current row. Its reply carries the same note. A running total and a moving average are looked at.
+- The look gets a third of the time that is left. When it does not finish, or read other rows than the answer, the reply carries a `note` that the totals were not checked, with a search for the text.
+- Python's window functions end the process on a frame without a row. So the look also leaves out a statement with a window total when one of the words `FILTER`, `EXCLUDE`, `PRECEDING` or `FOLLOWING` stands anywhere in it or in a saved view that it reads, outside a frame that holds the current row. Its reply carries the same note. A running total and a moving average are looked at.
 - The served SQL contract says what stays unchecked: arithmetic that a statement does itself on text, and `min`, `max` and comparisons over text.
 - `sum`, `avg` and `profile` of the `aggregate` option leave a time out of the numbers and carry a `note` when they left a value out or read only a part of it. In a profile, `min` and `max` come from the same numbers as the sum.
 - `min:` and `max:` of the `aggregate` option, filters and sorting do not change.

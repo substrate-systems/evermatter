@@ -32,8 +32,8 @@ _NEVER_EMPTY = re.compile(
     rf"\bbetween\s+(?:{_BOUND}\s+preceding|current\s+row)\s+and\s+(?:current\s+row|{_BOUND}\s+following)\b"
     rf"|\b(?:rows|range|groups)\s+{_BOUND}\s+preceding\b")
 #: What the reply says beside the rows of a statement whose totals the look could not read.
-UNCHECKED = ("The totals of this statement were not checked for text that is not a number, which SQLite reads wrongly. Read "
-             "the distinct values of the totalled column before you use them.")
+UNCHECKED = ("The totals of this statement were not checked for text that is not a number, which SQLite reads wrongly. "
+             "Before you use them, look for such text: SELECT DISTINCT <column> ... WHERE <column> GLOB '*[^-0-9.]*'.")
 
 
 def names_a_total(texts: list[str]) -> bool:
@@ -63,7 +63,7 @@ def _number(name: str, value):
         except ValueError:
             return float(value)
     if name != "avg" and not value.strip():
-        return 0  # it adds nothing to a sum, but an average would count it
+        return 0.0  # it adds nothing to a sum, but an average would count it
     raise _Text
 
 

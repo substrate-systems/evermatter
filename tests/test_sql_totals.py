@@ -367,7 +367,7 @@ def test_a_look_that_read_other_rows_than_the_answer_says_so(table, statement):
 
 @pytest.mark.parametrize("statement", [
     "SELECT g, sum(x) FROM t GROUP BY g", "SELECT sum(x), total(x), avg(x) FROM t", "SELECT g, sum(x) || ' EUR' FROM t GROUP BY g",
-    "SELECT sum(x - (SELECT avg(x) FROM t)) FROM t",
+    "SELECT sum(x - (SELECT avg(x) FROM t)) FROM t", "SELECT sum(id + 0) || ' EUR', sum(CASE id WHEN 1 THEN '' ELSE id END) || '' FROM t",
     "SELECT id, sum(x) OVER (ORDER BY id), avg(x) OVER (ORDER BY id ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) FROM t",
 ])
 def test_amounts_that_balance_to_zero_need_no_note(table, statement):
@@ -377,6 +377,13 @@ def test_amounts_that_balance_to_zero_need_no_note(table, statement):
         amounts = [round(draw.uniform(-500, 500), 2) for _ in range(18)] + [0, 0, 0, 0, 0, 0, 0, 12, "0.1"]
         path = table([*amounts, *(-float(amount) for amount in amounts)])
         assert run(path, statement) == plain(path, statement) and "note" not in reply(path, statement)["answer"]
+
+
+def test_the_note_names_a_search_that_finds_the_text(table):
+    """The distinct values of a long column stop at the row limit, so the text could stay out of sight."""
+    path = table([*(f"{n / 100:.2f}" for n in range(6000)), -3, 0.5, None, "45 min", "1:30:00", "unknown", "<5"])
+    search = sql_totals.UNCHECKED.partition("SELECT DISTINCT <column> ... ")[2].rstrip(".").replace("<column>", "x")
+    assert run(path, f"SELECT DISTINCT x FROM t {search}")[1] == [["45 min"], ["1:30:00"], ["unknown"], ["<5"]]
 
 
 def test_a_total_over_no_row_needs_no_note(table):
