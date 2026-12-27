@@ -9504,9 +9504,11 @@ class FrontmatterError(ValueError):
         ValueError.__init__(self, f"{self.code}: {self.reason}")
 
 
-# PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
+# What a strict `parse_frontmatter` raises (`FrontmatterError` is a ValueError), and what a reader can meet in the
+# fields that it returns.
 MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError, OverflowError)
-# Catch the loader's index error for an empty tagged integer or recursion error for deeply nested construction here.
+# The same for a caller that also loads YAML itself. `bounded_yaml` raises `yaml.YAMLError` for each text that it cannot
+# read, with `YamlValueError` for a value that its type cannot hold, or a `RecursionError`.
 FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError, RecursionError)
 
 
@@ -9738,8 +9740,7 @@ def _format_yaml_line(key: str, value: Any) -> str:
             return f"{key}: []"
         # Inline form for short string lists; matches add.py's tags rendering.
         if all(not isinstance(item, (dict, list)) for item in value):
-            items = ", ".join(_yaml_scalar(item) for item in value)
-            return f"{key}: [{items}]"
+            return f"{key}: {yaml_flow_list(value)}"
         block = yaml.safe_dump({key: value}, default_flow_style=False, sort_keys=False)
         return block.rstrip("\n")
     if isinstance(value, dict):
@@ -9757,9 +9758,41 @@ def scalar_loader(text: str) -> type:
     return yaml.SafeLoader if "\t" in text else _YAML_SAFE_LOADER
 
 
+#: The characters that a header value holds only as an escape: YAML 1.1 and 1.2 refuse them raw, fold them as a line
+#: break, or drop them as a byte-order mark. The YAML specification fixes the set. Half a surrogate pair has no escape
+#: that YAML reads back, so it stays, and the page is refused when its text is encoded.
+_YAML_ESCAPED = re.compile(f"(?![\ud800-\udfff])[{SKILL_HEADER_UNSAFE}\ufeff]")
+_NOT_PRINTABLE_ASCII = re.compile("[^\x00-\x7e\ud800-\udfff]")
+
+
+def _yaml_escape(match: re.Match[str]) -> str:
+    code = ord(match.group())
+    # JSON writes a character past U+FFFF as two halves, which YAML refuses.
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
+
+
+def yaml_json(value: Any, *, ascii_only: bool = False, **options: Any) -> str:
+    """`json.dumps` of a value for a YAML header, with each character escaped that YAML does not read back raw."""
+    written = json.dumps(value, ensure_ascii=False, **options)
+    return (_NOT_PRINTABLE_ASCII if ascii_only else _YAML_ESCAPED).sub(_yaml_escape, written)
+
+
+def yaml_text(value: str) -> str:
+    """A text as a block value: plain when the plain form reads back, else as `yaml_scalar` writes it."""
+    if _YAML_ESCAPED.search(value) is None:
+        try:
+            if bounded_yaml.load(value, Loader=scalar_loader(value)) == value:
+                return value
+        except (yaml.YAMLError, UnicodeError):
+            pass
+    return yaml_scalar(value)
+
+
 def yaml_scalar(value: Any) -> str:
     """Render a scalar, quoting if it contains YAML-special chars."""
     s = str(value)
+    if _YAML_ESCAPED.search(s) is not None:
+        return yaml_json(s)
     try:
         parsed = bounded_yaml.load(s, Loader=scalar_loader(s))
     except (yaml.YAMLError, UnicodeError):
@@ -9784,8 +9817,9 @@ def yaml_flow_list(values: Iterable[Any]) -> str:
 
     An unquoted item such as `2026-10-24` or `true` reads back as a date or a
     boolean, and readers that expect a list of strings then reject the page.
+    A question mark can start a key inside brackets, though not outside them.
     """
-    return "[" + ", ".join(yaml_scalar(value) for value in values) + "]"
+    return "[" + ", ".join(yaml_json(str(value)) if "?" in str(value) else yaml_scalar(value) for value in values) + "]"
 
 
 def is_markdown_name(name: str) -> bool:
@@ -13217,7 +13251,7 @@ def append_frontmatter_list_item(text: str, key: str, value: str) -> str:
         return text
     node = next((val for name, val in root.value if name.value == key), None)
     newline = document_newline(block)
-    quoted = json.dumps(value, ensure_ascii=False)
+    quoted = yaml_json(value)
     if isinstance(node, yaml.SequenceNode) and node.flow_style:
         if node.value:
             at, insertion = node.value[-1].end_mark.index, f", {quoted}"

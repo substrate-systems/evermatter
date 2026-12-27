@@ -1212,6 +1212,7 @@ def save_registry(
         raise ValueError("GOVERNANCE_OPERATION_UNAVAILABLE: registry is unavailable")
     registry = load_registry(vault_root, proposal=proposal)
     inspected = vocabulary_registry.load(SPEC, Path(vault_root))
+    vocabulary_registry.require_readable(Path(path).name, inspected.overlay_text)
     blocking = vocabulary_registry.new_findings(inspected.findings, registry.findings)
     blocking.extend(
         endpoint_findings(

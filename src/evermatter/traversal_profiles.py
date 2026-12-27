@@ -242,6 +242,7 @@ def save_profiles(
     previous: str | None = None
     if path.exists():
         current, _guard = vault.read_guarded_text(vault_root, path)
+        vocabulary_registry.require_readable(path.name, current, versions_kept=False)
         previous = _hash(current)
         if expected_hash is None:
             raise ValueError("TRAVERSAL_PROFILES_EXIST: provide current expected_hash")

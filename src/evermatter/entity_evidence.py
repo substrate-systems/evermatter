@@ -299,7 +299,7 @@ def _decode_head(path: str, head_json: str) -> PageEvidence:
         title=head["title"],
         status=head["status"],
         registry_facts=head["registry"],
-        frontmatter=None if head["frontmatter"] is None else yaml_safe_load(head["frontmatter"]),
+        frontmatter=None if head["frontmatter"] is None else yaml_safe_load(head["frontmatter"], own=True),
     )
 
 

@@ -60,6 +60,7 @@ from .vault import (
     resolve_under_vault,
     unique_path,
     written_link_target,
+    yaml_flow_list,
     yaml_scalar,
 )
 
@@ -500,10 +501,10 @@ def render_text_source(
         *_provenance_lines(planned, collection, provenance),
     ]
     if planned.get("aliases"):
-        lines.append("aliases: [" + ", ".join(yaml_scalar(a) for a in planned["aliases"]) + "]")
+        lines.append("aliases: " + yaml_flow_list(planned["aliases"]))
     tags = ["imported", *planned.get("tags", [])]
     lines += [
-        "tags: [" + ", ".join(yaml_scalar(t) for t in tags) + "]",
+        "tags: " + yaml_flow_list(tags),
         "ingested_into: []",
         "---",
         "",

@@ -44,6 +44,8 @@ REFUSED = {
     "nested and open": ("a: " + "{a: " * 100, "flatten its lists"),
     "aliases": (REPEATED, "write out the few values"),
     "merges": (MERGED, "write out the few values"),
+    "a mapping merged into itself": ("a: &a\n  k: 1\n" + "  <<: *a\n" * 40, "write out the values"),
+    "a list inside itself": ("a: &a [" + "x, " * 40 + "*a]", "write out the values"),
     "long hexadecimal number": ("a: 0x" + "f" * 5000, "put it in quotes"),
     "long number with colons": ("a: 1" + ":1" * 1000, "put it in quotes"),
     "long tagged number": ('a: !!int "0x' + "f\\\n  f" * 1000 + '"', "put it in quotes"),
@@ -267,7 +269,28 @@ def test_a_value_that_its_type_cannot_hold_is_one_kind_of_error_for_every_reader
     assert NESTED_REL in [finding.path for finding in found if finding.severity == "error"]
 
 
-def test_the_import_sweep_names_a_page_whose_commit_refuses_a_value_and_goes_on(stored, writer, monkeypatch):
+def test_a_character_that_no_text_can_hold_is_one_kind_of_error_for_every_reader():
+    text = 'a: "' + "\\" + 'UFFFFFFFF"'
+
+    for read in (
+        bounded_yaml.safe_load, bounded_yaml.compose, vault_module.yaml_safe_load,
+        lambda text: bounded_yaml.load(text, vault_module._YAML_SAFE_LOADER),
+        lambda text: bounded_yaml.compose(text, vault_module._YAML_SAFE_LOADER),
+    ):
+        for header in (text, text + "\nb: " + "[" * 30 + "]" * 30):  # the second one takes the exact pass too
+            with pytest.raises(yaml.YAMLError):
+                read(header)
+    assert vault_module.parse_frontmatter(_page(text))[0] == {}
+    with pytest.raises(vault_module.FrontmatterError, match="^INVALID_FRONTMATTER"):
+        vault_module.parse_frontmatter(_page(text), strict=True)
+
+
+@pytest.mark.parametrize("private", [False, True], ids=["own computer", "hosted"])
+def test_the_import_sweep_names_a_page_whose_commit_refuses_a_value_and_goes_on(
+    stored, writer, monkeypatch, caplog, private
+):
+    if private:
+        monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     odd = _write(stored, NESTED_REL, FINE)
     later = f"{KB}/Notes/zz-later.md"
     _write(stored, later, FINE)
@@ -286,3 +309,6 @@ def test_the_import_sweep_names_a_page_whose_commit_refuses_a_value_and_goes_on(
     assert refused and report.unjudged == {NESTED_REL: importer.UNSTORABLE}
     assert later in report.imported and NESTED_REL not in report.imported
     assert odd.read_bytes() == FINE.encode()
+    (line,) = [record.getMessage() for record in caplog.records if "the vault importer left" in record.getMessage()]
+    # A hosted log never names a page.
+    assert line == f"the vault importer left {'a page' if private else NESTED_REL}: its commit raised ValueError"

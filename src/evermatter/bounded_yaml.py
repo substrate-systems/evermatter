@@ -8,6 +8,7 @@ directly.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 import yaml
@@ -55,8 +56,12 @@ def load(text: str | bytes, Loader: type) -> Any:
 def load_own(text: str | bytes, Loader: type) -> Any:
     """`load` for text that Evermatter wrote itself from a value that `load` read. That text can be longer: a
     hexadecimal number is written in decimals, and an empty value as `null`."""
+    return _built(yaml.load, text, Loader)  # noqa: S506 - the caller names a safe loader
+
+
+def _built(build: Callable[[str | bytes, type], Any], text: str | bytes, Loader: type) -> Any:
     try:
-        return yaml.load(text, Loader)  # noqa: S506 - the caller names a safe loader
+        return build(text, Loader)
     except (yaml.YAMLError, RecursionError):
         raise
     except (ValueError, TypeError, AttributeError, LookupError, ArithmeticError):
@@ -70,10 +75,18 @@ def safe_load(text: str | bytes) -> Any:
     return load(text, yaml.SafeLoader)
 
 
+def fault(error: Exception) -> str:
+    """What to correct in a text that did not load. PyYAML's own message quotes the text, and this one does not."""
+    if isinstance(error, (YamlWorkLimit, YamlValueError)):
+        return str(error)
+    mark = getattr(error, "problem_mark", None)
+    return "it is not valid YAML" + (f" (line {mark.line + 1})" if mark is not None else "")
+
+
 def compose(text: str | bytes, Loader: type = yaml.SafeLoader) -> yaml.Node | None:
     """`yaml.compose`, after `require_bounded`."""
     require_bounded(text, Loader)
-    return yaml.compose(text, Loader)
+    return _built(yaml.compose, text, Loader)
 
 
 def require_bounded(text: str | bytes, Loader: type = yaml.SafeLoader) -> None:
@@ -84,7 +97,7 @@ def require_bounded(text: str | bytes, Loader: type = yaml.SafeLoader) -> None:
     try:
         # The parsers accept slightly different texts, so the caller's own one answers.
         refusal = _refusal(text, Loader)
-    except (yaml.YAMLError, ValueError):
+    except (yaml.YAMLError, ValueError, OverflowError):
         return  # The load itself says what is wrong, and it reads no further than the parser did.
     if refusal is not None:
         raise refusal
@@ -152,6 +165,8 @@ def _refusal(text: str | bytes, parser: type) -> YamlWorkLimit | None:
             if anchor is not None:
                 named[anchor] = height, size
         elif isinstance(event, yaml.AliasEvent):
+            if event.anchor in anchors:  # It has no size yet, and each merge of it would double what it holds.
+                return YamlWorkLimit("YAML puts a list or a mapping inside itself", "write out the values that are needed")
             height, size = named.get(event.anchor, (0, 0))
             repeated += size
             if repeated > MAX_REPEATED:

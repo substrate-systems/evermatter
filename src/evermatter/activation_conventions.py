@@ -47,6 +47,7 @@ import yaml
 
 from . import bounded_yaml, registry_history, vault
 from .kbdir import Layout, is_managed_root_name, managed_root
+from .vocabulary import registry as vocabulary_registry
 
 log = logging.getLogger(__name__)
 
@@ -432,6 +433,8 @@ def save_conventions(
 
     path = override_path(vault_root)
     previous, guard = registry_history.read_previous(Path(vault_root), path, max_bytes=MAX_FILE_BYTES)
+    if rendered is None:  # a restore brings its own text, and is the way to repair the file
+        vocabulary_registry.require_readable(REGISTRY_FILENAME, previous)
     current = load_conventions(vault_root)
     if current.content_hash != expected_hash:
         raise ValueError(

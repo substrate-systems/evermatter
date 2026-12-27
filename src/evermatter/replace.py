@@ -76,6 +76,7 @@ from .vault import (
     render_wikilink_target,
     rotate_log_if_needed,
     split_wikilink_target,
+    yaml_json,
 )
 from .vocabulary import registry
 
@@ -428,7 +429,7 @@ def _inject_supersedes(text: str, rel_old_no_ext: str) -> str:
     body = m.group(2)
     if re.search(r"^supersedes:", fm_text, re.MULTILINE):
         return text  # already present; idempotent
-    wikilink = f'"[[{rel_old_no_ext}]]"'
+    wikilink = yaml_json(f"[[{rel_old_no_ext}]]")
     new_fm = fm_text.rstrip() + f"\nsupersedes: {wikilink}"
     return render_frontmatter_document(new_fm, body, newline=document_newline(text))
 
@@ -477,7 +478,7 @@ def _mark_superseded(text: str, rel_new_no_ext: str, date_iso: str) -> str:
         # All or nothing: status and `updated` without the pointer to the
         # successor would strand a reader on a page that names no replacement.
         return linked if isinstance(listed, list) and new_link in listed else text
-    fm_text = fm_text.rstrip() + f'\nsuperseded_by:\n  - "{new_link}"'
+    fm_text = fm_text.rstrip() + f"\nsuperseded_by:\n  - {yaml_json(new_link)}"
     return render_frontmatter_document(fm_text, body, newline=newline)
 
 

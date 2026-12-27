@@ -56,7 +56,7 @@ def _builds_yaml(source: str) -> list[int]:
 
 
 def test_only_the_bounded_module_builds_a_yaml_tree():
-    """`access` reads its own file with its own loader: a fault in that file must not hide the entries beside it."""
+    """`access` keeps a loader of its own for its own file."""
     found = {}
     waiting = 1
     for path in sorted(SOURCE.rglob("*.py")):

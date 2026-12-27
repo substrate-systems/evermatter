@@ -1039,6 +1039,7 @@ def save_registry(
     spec = instances.select(Path(vault_root), CATEGORY_SPEC, authoring=True)
     path = spec.overlay(Path(vault_root))
     inspected = vocabulary_registry.load(spec, Path(vault_root))
+    vocabulary_registry.require_readable(path.name, inspected.overlay_text)
     reserved = new_reserved_heading_findings(inspected.typed, registry)
     if reserved:
         raise ValueError(f"INVALID_SEMANTIC_LANGUAGE_REGISTRY: {reserved!r}")

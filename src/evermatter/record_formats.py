@@ -4624,7 +4624,7 @@ def _render_query(
     output_format: str,
 ) -> str:
     generated_at = dt.datetime.now(tz=dt.UTC).isoformat().replace("+00:00", "Z")
-    query_json = json.dumps(query, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    query_json = vault.yaml_json(query, sort_keys=True, separators=(",", ":"))
     source_hashes = {version.path: version.hash for version in source_versions}
     if output_format == "json":
         return json.dumps(
@@ -4646,7 +4646,7 @@ def _render_query(
             "---",
             f"collection_id: {collection_id}",
             f"snapshot: {snapshot}",
-            "source_hashes: " + json.dumps(source_hashes, ensure_ascii=False, sort_keys=True),
+            "source_hashes: " + vault.yaml_json(source_hashes, sort_keys=True),
             f"query: {query_json}",
             f"generated_at: {generated_at}",
             "derived: true",

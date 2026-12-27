@@ -79,7 +79,7 @@ def _structural_frontmatter(metadata: str | None) -> dict[str, Any]:
             epistemic_graph_module.STRUCTURAL_METADATA
         ) or {}
         raw = structural.get("frontmatter_yaml")
-        loaded = bounded_yaml.safe_load(str(raw)) if raw else {}
+        loaded = bounded_yaml.load_own(str(raw), yaml.SafeLoader) if raw else {}
     except (ValueError, TypeError, yaml.YAMLError):
         return {}
     return loaded if isinstance(loaded, dict) else {}

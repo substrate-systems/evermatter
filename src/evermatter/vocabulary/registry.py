@@ -104,6 +104,23 @@ class RegistryError(ValueError):
     """A refused registry operation; the message starts with a stable code."""
 
 
+def require_readable(filename: str, text: str | None, *, versions_kept: bool = True) -> None:
+    """Refuse a write that would build on an overlay which does not load. Its readers go on with the shipped entries,
+    so such a write would drop or double what the file holds."""
+    if text is None:
+        return
+    try:
+        bounded_yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        reason = bounded_yaml.fault(error)
+    else:
+        return
+    raise RegistryError(
+        f"INVALID_REGISTRY_OVERLAY: {filename} cannot be read: {reason}. Correct the file"
+        f"{' or restore a kept version' if versions_kept else ''}, then try again; nothing was written"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Entry:
     """One registry entry in the generic shape every registry shares."""

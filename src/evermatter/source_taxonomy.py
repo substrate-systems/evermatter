@@ -44,6 +44,7 @@ from .vault import (
     PathGuard,
     PlannedWrite,
     read_guarded_text,
+    yaml_scalar,
 )
 from .vocabulary import registry as vocabulary_registry
 
@@ -1118,8 +1119,8 @@ def plan_registrations(
             raise vocabulary_registry.RegistryError(
                 "REGISTRY_UNAVAILABLE: taxonomy resolutions have different bindings"
             )
-    taxonomy = replace(vocabulary_registry.load(selected, root).typed, selected_spec=selected)
     if not pending:
+        taxonomy = replace(vocabulary_registry.load(selected, root).typed, selected_spec=selected)
         return TaxonomyPlan(taxonomy, selected_spec=selected)
 
     instances.select(root, KIND_SPEC, selected.instance_id, authoring=True)
@@ -1129,12 +1130,15 @@ def plan_registrations(
     try:
         text, guard = read_guarded_text(root, path)
         path_exists = True
+        vocabulary_registry.require_readable(path.name, text)
     except FileNotFoundError:
         text = _BOOTSTRAP_HEADER
         guard = PathGuard.capture(
             root, path.relative_to(root).as_posix(), leaf_policy="absent"
         )
         path_exists = False
+    # The guarded text decides what is new and is what the new entries join: one read for both.
+    taxonomy = replace(spec.adapter.parse(text, vocabulary_registry.content_hash(text)), selected_spec=spec)
 
     introductions: list[TaxonomyIntroduction] = []
     definitions = {"source_kind": dict(taxonomy.kinds), "domain": dict(taxonomy.domains)}
@@ -1230,9 +1234,9 @@ def _append_introductions(
         )
         entry = (
             "# auto-registered by evermatter",
-            f"{introduction.key}:",
-            f"  label: {introduction.label}",
-            f"  path_label: {introduction.path_label}",
+            f"{yaml_scalar(introduction.key)}:",
+            f"  label: {yaml_scalar(introduction.label)}",
+            f"  path_label: {yaml_scalar(introduction.path_label)}",
         )
         text = _insert_in_section(text, section, entry)
     return text
