@@ -176,6 +176,8 @@ def rekey_admission(conn: Connection) -> None:
         WHERE member.inherit_path = parent.path
     """)
     _update_path(conn, "identities", "path")
+    conn.execute("UPDATE identities SET path_head = NULL WHERE path IN (SELECT new_path FROM relayout_paths)")
+    memory_refs.fill_path_heads(conn)
     _update_path(conn, "prior_paths", "path")
     conn.executemany(
         "INSERT OR IGNORE INTO prior_paths(prior_path, path, prior_stem) VALUES (?, ?, ?)",

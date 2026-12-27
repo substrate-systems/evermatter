@@ -405,6 +405,10 @@ _SINGLE_REWRITES = {
          "Once it is on and this release stores prints, a voice"),
         (r", with \"Keep a voice\": `evermatter enroll-speaker --name <name> --voice <voice id>` or the terminal Home, which "
          r"renames it", " on that machine, which renames it"),
+        # Evermatter Cloud lists no tool that searches videos.
+        (r" Also when they ask, with no link, what a video, a channel .*? does not answer\.", ""),
+        (r", or asks what public videos say about a subject\.", "."),
+        (_section("What videos say about a subject"), ""),
     ),
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",

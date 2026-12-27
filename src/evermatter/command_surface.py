@@ -374,6 +374,9 @@ PRODUCT_SURFACES: tuple[str, ...] = ("primary", "advanced", "service")  # nosemg
 # These operations fetch caller-supplied temporary HTTPS artifact handles.
 # A URL recorded only as source provenance does not make a tool open-world.
 OPEN_WORLD_OPS: frozenset[str] = frozenset({"capture_source", "preserve_artifacts"})
+#: Reads that search a public site. They fetch no handle of the caller, so the busy rules of the set above leave them alone.
+# nosemgrep: ep-word-set -- operation names of this module's own protocol, not vocabulary.
+PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts"})
 
 
 def mcp_tool_annotations(
@@ -552,7 +555,7 @@ class Command:
         if self.mcp_annotation_pin is not None:
             return fastmcp_types.ToolAnnotations(**dict(self.mcp_annotation_pin))
         return mcp_tool_annotations(
-            self.name, read_only=self.read_only, open_world=self.name in OPEN_WORLD_OPS,
+            self.name, read_only=self.read_only, open_world=self.name in OPEN_WORLD_OPS | PUBLIC_SITE_READS,
             public_title=self.public_title or self.public_name.replace("_", " ").title(),
         )
 

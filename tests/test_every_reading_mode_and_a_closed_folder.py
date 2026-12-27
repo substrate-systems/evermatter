@@ -233,7 +233,7 @@ def _of(command: str, name: str, *values: str) -> tuple[str, ...]:
 UNMOVED = {
     **_all("it previews or checks a write, and test_access_doors.py asks the writes for each kind of place",
            "create_guarded_note", "supersede_guarded_note", "remember", "edit_memory", "replace_memory",
-           *_of("observe_memory", "operation", "validate", "assess", "move", "supersede", "embed"),
+           *_of("observe_memory", "operation", "validate", "assess", "move", "remove", "supersede", "embed"),
            *_of("manage_memory_file", "operation", "move", "append", "classify", "create"),
            *_of("record_memory", "action", "validate", "import"), *_of("record_memory", "on_reject", "abort", "skip"),
            "plan_memory action=validate"),
@@ -253,6 +253,7 @@ UNMOVED = {
     **_all("it needs a part that no test machine has: a signing key, vectors, a store of originals or a model of faces",
            "transfer_artifact operation=download", "review_memory mode=contradiction", "manage_faces action=status",
            *_of("maintain_memory", "mode", "convert-originals", "markdown-originals")),
+    "search_public_transcripts": "it asks a public site, which no test does; test_video_research.py closes the folder of a saved video",
     "record_memory action=find_title": "it looks up only a collection that indexes its titles",
 }
 #: The same for a vault with a store.

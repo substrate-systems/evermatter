@@ -207,7 +207,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The door operation `voice_prints.answer`, the owner's not-now, ignore or forget answer about a recurring unknown voice,
 # added 22 B to the write door's enum (name-voices-and-terms-in-recordings). Round the total and the manage_memory
 # ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 43_480
+# `search_public_transcripts` finds what public videos say about a question and reads it without saving (2026-12-25,
+# research-a-question-across-videos). It is one tool with seven short fields, under 970 B in all: an operation of the read door
+# would mark that door as reaching outside, so a client could ask the person before every read of memory.
+TOTAL_BUDGET = 44_480
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -268,6 +271,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "supersede_note": 1410,
     "upload_files": 2590,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
+    "search_public_transcripts": 970,
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only
