@@ -1451,7 +1451,7 @@ upgrade tries again. The move needs:
   `VAULT_STORE_SOURCE_ERASURE_IN_USE` refuses while `EVERMATTER_SOURCE_ERASURE_POLICY`
   enables a system or cannot be read, or while an admitted erasure is unfinished.
 - No earlier `evermatter store-mode rollback`. A vault that went back to files refuses with
-  `VAULT_STORE_ROLLED_BACK` until its owner runs `evermatter backup run` and then
+  `VAULT_STORE_ROLLED_BACK` until its owner stops the service, runs `evermatter backup run` and then runs
   `evermatter store-mode migrate --apply --why 'the owner moves this vault'`.
   The record is in the vault's state directory, so a vault that starts with a new state
   directory has none.

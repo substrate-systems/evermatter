@@ -1025,6 +1025,18 @@ def test_the_owners_lasting_no_holds_every_default_move_and_not_their_own(vault_
     assert default_migration.downtime_estimate(vault_root)["store_mode"] is False
 
 
+def test_kept_and_rolled_back_vaults_tell_the_owner_to_stop_before_the_move(tmp_path, monkeypatch):
+    monkeypatch.setattr(mode, "rolled_back", lambda root: True)
+    for keep, code in (("1", default_migration.KEPT_IN_FILES), ("0", default_migration.ROLLED_BACK)):
+        monkeypatch.setenv(default_migration.KEEP_FILES_ENV, keep)
+        with pytest.raises(OpError) as caught:
+            default_migration.refuse_against_the_owner(tmp_path)
+        assert caught.value.code == code
+        message = caught.value.message
+        assert message.index("stop the service") < message.index("`evermatter backup run`")
+        assert default_migration.OWNER_COMMAND in message
+
+
 @pytest.mark.parametrize("no", ["y", "enabled", "Keep"])
 def test_a_no_in_unexpected_words_keeps_the_vault_in_files_also_a_new_one(vault_root, monkeypatch, no):
     """Defect: a "no" that is not one of four words moved the vault, and init did not read the setting at all."""

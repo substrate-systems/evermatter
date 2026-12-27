@@ -53,6 +53,7 @@ KEEP_FILES_ENV = "EVERMATTER_KEEP_VAULT_IN_FILES"
 _KEEP_FILES_OFF = frozenset({"", "0", "false", "no", "off"})  # nosemgrep: ep-word-set -- the closed off values of one flag
 #: What each refusal names. It runs as printed, also on a vault that has no collection store yet.
 OWNER_COMMAND = "evermatter store-mode migrate --apply --why 'the owner moves this vault'"
+OWNER_MOVE_STEPS = f"stop the service, run `evermatter backup run`, then run `{OWNER_COMMAND}`"
 COLLECTIONS_UNFINISHED_MESSAGE = (
     "The step that moves the collections did not finish, and until it does, collections can refuse to be read or saved. "
     "Stop the service and run `evermatter collections migrate --apply` with the operator credential. "
@@ -86,7 +87,7 @@ def refuse_against_the_owner(root: Path) -> None:
         raise OpError(
             KEPT_IN_FILES,
             f"{KEEP_FILES_ENV} keeps this vault in files, so no upgrade moves it; "
-            f"when you want that, run `evermatter backup run` and then `{OWNER_COMMAND}`",
+            f"when you want that, {OWNER_MOVE_STEPS}",
         )
     with library_scope():
         went_back = mode.rolled_back(root)
@@ -94,7 +95,7 @@ def refuse_against_the_owner(root: Path) -> None:
         raise OpError(
             ROLLED_BACK,
             "this vault went back to files with `store-mode rollback`, so no upgrade moves it again; "
-            f"when you want that, run `evermatter backup run` and then `{OWNER_COMMAND}`",
+            f"when you want that, {OWNER_MOVE_STEPS}",
         )
 
 
