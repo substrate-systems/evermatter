@@ -3152,7 +3152,7 @@ class Admission:
     def _take_page_keys(self) -> None:
         """Before an insert opens: the wait for the lookup must hold up no other save."""
         if self.page_lookup is not None:
-            self.page_keys = self.page_lookup.keys()
+            self.page_keys = self.page_lookup.keys_behind_open_saves()
 
     def _run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
@@ -5655,35 +5655,44 @@ def page_created_since(
     counts when neither that title nor the file name it gives the page can be `name` (`page_names.may_answer_to`).
     A save that has ended keeps no arguments, so it counts.
     """
-    from . import operation_entries, page_names
+    saves = saves_since(vault_root, marker, seconds=seconds)
+    return None if saves is None else any(may_add_page(*save[:3], name) for save in saves)
 
+
+def saves_since(
+    vault_root: Path, marker: int, *, seconds: float, column: str = "NULL",
+) -> list[tuple[str, Any, Any, Any]] | None:
+    """The command, the title and slug arguments and `column` of each save at or after `marker`; None where unknown."""
     rows = _declaration_query(
         vault_root, seconds,
         "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0), i.seq, i.command, "
-        "json_extract(i.arguments, '$.title'), json_extract(i.arguments, '$.slug') "
+        f"json_extract(i.arguments, '$.title'), json_extract(i.arguments, '$.slug'), {column} "
         "FROM (SELECT 1) LEFT JOIN intake i ON i.seq >= ? ORDER BY i.seq LIMIT ?",
         (marker, _DECLARATION_SCAN_ROWS + 1), empty=(), all_rows=True,
     )
     if rows is None:
         return None
     if not rows:  # no store was ever written, so nothing was accepted
-        return False
+        return []
     last = rows[0][0]
     saves = [tuple(save) for _last, *save in rows if save[0] is not None]
     if len(saves) > _DECLARATION_SCAN_ROWS or [save[0] for save in saves] != list(range(marker, last + 1)):
         return None
+    return [save[1:] for save in saves]
 
-    def may_create(saved_by: str, title: Any, slug: Any) -> bool:
-        if (command := command_named(saved_by)) is None:
-            return True
-        if command.creates_no_page:
-            return False
-        if name is None or not operation_entries.titles_the_page_it_creates(saved_by):
-            return True
-        given = page_names.given_names(title, slug)
-        return given is None or page_names.may_answer_to(given, name)
 
-    return any(may_create(*save) for _seq, *save in saves)
+def may_add_page(saved_by: str, title: Any, slug: Any, name: str | None) -> bool:
+    """Whether a save of the command `saved_by` may make the page that `name` means appear, or any page for None."""
+    from . import operation_entries, page_names
+
+    if (command := command_named(saved_by)) is None:
+        return True
+    if command.creates_no_page:
+        return False
+    if name is None or not operation_entries.titles_the_page_it_creates(saved_by):
+        return True
+    given = page_names.given_names(title, slug)
+    return given is None or page_names.may_answer_to(given, name)
 
 
 def declaration_changed_since(

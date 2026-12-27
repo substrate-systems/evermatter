@@ -592,7 +592,7 @@ The cost: until the switch is on, only a redeem or a supersede closes a Cloud ro
 
 ### 20. The page of a queued save
 
-A queued save keeps the caller's words, and a name can move to another page before the replay. So `Admission.run` starts a lookup of the memory reference of each page field before its first wait, and goes on at once. Only an acceptance takes the result, and waits at most 0.2 s for it before the insert opens; the row keeps it beside the arguments (`page_keys`). A save that does not queue never waits: it abandons its lookup, which stops at its next checkpoint. In store mode the title comes from the resident corpus, which every commit advances. The replay hands the leaf that reference in place of the name. It holds no wider boundary for this, and the leaf refuses a page that is gone or withheld as it refuses any such reference.
+A queued save keeps the caller's words, and a name can move to another page before the replay. So `Admission.run` starts a lookup of the memory reference of each page field before its first wait, and goes on at once. Only an acceptance takes the result, and waits at most 0.2 s for it before the insert opens; the row keeps it beside the arguments (`page_keys`). A save that does not queue never waits: it abandons its lookup, which stops at its next checkpoint. In store mode the title comes from the resident corpus, which every commit advances. The replay hands the leaf that reference in place of the name. It holds no wider boundary for this. A page that is gone or withheld is refused before the leaf runs, under the caller's own name for it: the leaf could only name a reference that the caller never sent.
 
 A lookup has 2 s of its own, longer than any acceptance waits for it. A late reading is never worse than none, because a replay without a binding reads the name later still. Four workers read, and a save that finds 32 lookups open starts none. A lookup waits for what others hold: the short locks, the single coordinator slot, and the first private-path check after a start. A lookup that gives up there reads its page as withheld. When that check takes longer than the 2 s, a save sent in that time keeps ordinary replay.
 
@@ -602,7 +602,9 @@ Rejected: keeping only the store's revision at the call and deciding at the repl
 
 A name that several pages held on arrival is kept as such, and the replay refuses it: one page may hold the name alone by then, and to take it would be a choice that the caller did not make.
 
-A page with no reference, one whose reference two pages hold, one named by a short id, and a name that could not be read in time keep ordinary replay.
+The caller of a save behind a queued create or rename means the page as it will be then. So the lookup notes the first open save before it reads, and an acceptance reads the saves from there on. A title or a bare file name keeps ordinary replay when one of them may give it to another page. A save counts unless it cannot add or rename a page, titles its new page by an argument that cannot be the name, or is bound to the same page: the reference follows that page. So an open edit of any other page counts too. That gives up the binding more often than needed, and never picks a page that the caller did not mean. A path and a reference are not affected.
+
+A page with no reference, one that the reference scan does not cover, one whose reference two pages hold, one named by a short id, and a name that could not be read in time keep ordinary replay.
 
 ### Vocabulary
 

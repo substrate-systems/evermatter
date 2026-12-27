@@ -385,6 +385,57 @@ def test_an_edit_queued_behind_a_replace_of_its_page_lands_on_the_successor(
     assert len(tagged) == 1 and tagged[0] != vault / _PAGE, tagged
 
 
+@pytest.mark.parametrize("retitled", [None, "bound", "other"], ids=["new-page", "bound-page-renamed", "other-page-renamed"])
+def test_an_edit_means_its_name_as_the_saves_ahead_of_it_leave_it(
+    vault, corpus_cache_on, managers, paused_replay, retitled,
+):
+    other = (vault / _PAGE).with_name("moss-care.md")
+    if retitled == "other":
+        other.write_text(_note("Moss care", _SECOND_ID), encoding="utf-8")
+    _initial_page(vault)
+    new = {"title": _TITLE, "slug": "fern-care-new", "suggestions": False,
+           "content": "# Fern care\n\n## Observations\n\n- [operating constraint] Repot ferns in spring.\n"}
+    seen = commands.op_remember(vault, validate_only=True, **new)
+    new |= {**{key: seen[key] for key in ("draft_id", "draft_hash", "draft_token")},
+            "relation_disposition": "reviewed_none", "relation_review_hash": seen["draft_hash"],
+            "relation_review_reason": "No honest relation exists in the isolated fixture."}
+    sent = []
+    with _Hold(managers[1], vault):
+        if retitled is not None:
+            page, title = (_PAGE, "Old fern notes") if retitled == "bound" else (other.relative_to(vault).as_posix(), _TITLE)
+            sent.append(_send(_command("edit_memory"), vault, {"path": page, "why": "Rename", "operation": {
+                "kind": "patch_frontmatter", "field": "title", "value": title}}))
+        if retitled != "other":
+            sent.append(_send(_command("remember"), vault, new))
+        sent.append(_send(_command("edit_memory"), vault, _EDIT))
+    paused_replay.set()
+    *ahead, edit = [_terminal(vault, each["queued_write"]["ref"]) for each in sent]
+
+    assert [row["state"] for row in ahead] == ["applied"] * len(ahead), ahead
+    tagged = [page.name for page in (vault / _PAGE).parent.glob("*.md") if _TAG in page.read_text(encoding="utf-8")]
+    if retitled == "bound":  # Only the new page holds the name by then.
+        assert (edit["state"], tagged) == ("applied", ["fern-care-new.md"]), edit
+    else:  # Two pages hold it, and the save says so.
+        assert (edit["state"], edit["error"]["code"], tagged) == ("failed", "AMBIGUOUS_REFERENCE", []), edit
+
+
+def test_a_queued_edit_of_a_page_outside_the_reference_scan_lands_by_its_path(
+    vault, corpus_cache_on, managers, paused_replay,
+):
+    page = vault / "Knowledge Base/_archive/fern-care.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")
+    _initial_page(vault)
+    with _Hold(managers[1], vault):
+        queued = _send(_command("edit_memory"), vault, {**_EDIT, "path": page.relative_to(vault).as_posix()})["queued_write"]
+    paused_replay.set()
+
+    row = _terminal(vault, queued["ref"])
+    assert row["state"] == "applied", row
+    assert _TAG in page.read_text(encoding="utf-8")
+    assert _TAG not in (vault / _PAGE).read_text(encoding="utf-8")
+
+
 def test_two_queued_edits_of_one_page_both_land(vault, corpus_cache_on, managers, paused_replay):
     _initial_page(vault)
     second = {**_EDIT, "why": "Name the season", "operation": {
@@ -440,6 +491,7 @@ def test_a_save_whose_page_is_gone_keeps_its_input_and_shows_no_other_page(vault
         assert target is None  # A later save of the page that took the name is told of no failure.
 
     assert refusals[0] == refusals[1] == refusals[2]
+    assert _TITLE in refusals[0]["message"] and refusals[0]["remediation"]
     with request_scope(local_owner_principal(surface="mcp")):
         keys = write_intake_bound_target.PageLookup(
             vault, _command("edit_memory"), {**_EDIT, "path": private.relative_to(vault).as_posix()},

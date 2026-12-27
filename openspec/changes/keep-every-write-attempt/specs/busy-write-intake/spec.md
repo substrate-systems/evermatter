@@ -42,7 +42,7 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 
 ### Requirement: A queued save lands on the page its caller named
 
-At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that does not queue. A replay SHALL write to that page wherever it moved, or to its successor when a replace retired it and the name left it. When that page is gone or withheld, or the name held several pages, the replay SHALL refuse and keep the input. A field of unknown identity, or an earlier release's row, SHALL use ordinary replay.
+At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that does not queue. A replay SHALL write to that page wherever it moved, or to its successor when a replace retired it and the name left it. It SHALL refuse and keep the input when that page is gone or withheld, or the name held several pages. A name that an open save ahead may give to another page, or one not read, SHALL use ordinary replay.
 
 #### Scenario: Another page takes the name of the intended page
 
@@ -50,6 +50,17 @@ At the start of a call the intake SHALL begin a bounded reading, without a vault
 - **AND** that page moves and another page takes its name before the replay
 - **THEN** the save lands on the moved page
 - **AND** the page that took the name is unchanged
+
+#### Scenario: A save ahead in the queue gives the name to another page
+
+- **WHEN** a create or a rename that may give another page the name is queued, and then a save that names its page by it
+- **THEN** the later save reads the name after the earlier one has run
+- **AND** it is refused as ambiguous when two pages hold the name by then
+
+#### Scenario: The page is gone at the replay
+
+- **WHEN** the page that a queued save named no longer exists, or its caller may no longer see it
+- **THEN** the refusal repeats the caller's name for the page, says what to do next, and is the same whoever holds the name now
 
 #### Scenario: A second page gets the same title
 
