@@ -7785,8 +7785,9 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
     }
 
 
-#: A run of an entry that can hold a path: what no space, bracket or quote cuts.
-_ENTRY_RUN = re.compile(r"[^\s\[\]()<>|\"'`]+")
+#: What an entry can hold a path between: the marks of a link or a quotation, and then also spaces.
+_ENTRY_MARKS = re.compile(r"[\[\]()<>|\"'`]+")
+_ENTRY_CUTS = re.compile(r"[\s\[\]()<>|\"'`]+")
 
 
 def _leads_to_hidden(
@@ -7797,16 +7798,19 @@ def _leads_to_hidden(
     A reader follows it as written, from the `folder` of the page that holds it, or by its end, as a link. A path inside a
     longer text counts too. A bare name does not: the page is listed under it as an unresolved link.
     """
+    entry = entry.removesuffix(".md")  # `_resolve_reference_targets` adds it to each target, and a link needs none.
     view._ensure_index()
-    # A path with a space in it is no run, but the vault knows its name.
+    # A name with a space in it, in the middle of a sentence, is one that the vault knows.
     spans = artifact_census.literal_alias_spans(entry, (*view.census.literals, view.tombstone_literals))
-    for part in dict.fromkeys((entry, *_ENTRY_RUN.findall(entry), *(entry[start:end] for start, end in spans))):
+    pieces = (*_ENTRY_MARKS.split(entry), *_ENTRY_CUTS.split(entry), *(entry[start:end] for start, end in spans))
+    # A sentence or an emphasis puts its own marks next to a path.
+    for part in dict.fromkeys((entry, *(piece.lstrip("*_~ ").rstrip("*_~ .,;:!?") for piece in pieces))):
         path = unquote(part.split("#", 1)[0]).replace("\\", "/").strip()
         if "/" not in path:
             continue
         names = posixpath.normpath(f"/{path}").strip("/").split("/")
-        links = (f"[[{'/'.join(names[at:])}]]" for at in range(len(names) - 1))
-        for named in map(view.resolve, (part, posixpath.normpath(f"{folder}/{path}"), *links)):
+        links = (posixpath.normpath(f"{folder}/{path}"), *("/".join(names[at:]) for at in range(len(names) - 1)))
+        for named in map(view.resolve, (part, *(f"[[{link}]]" for link in links))):
             if named is None or any(map(hidden, named)):
                 return True
     return False

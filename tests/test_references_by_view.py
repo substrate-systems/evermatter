@@ -1337,6 +1337,9 @@ def test_the_owner_reads_every_reference_that_leads_to_no_hidden_page(tmp_path):
         "see Notes/Withheld/quiet-otter.md now", "see Withheld/quiet-otter now", f"see {NOTES}/Withheld/quiet-otter.md now",
         f"see Notes/Withheld/{SPACED}.md now", f"/srv/vault/{NOTES}/Withheld/quiet-otter.md",
         "obsidian://open?vault=v&file=Notes%2FWithheld%2Fquiet-otter.md",
+        f"evermatter://memory/{_ID}", f"see evermatter://memory/{_ID} now", "See Notes/Withheld/quiet-otter.md.",
+        "**Withheld/quiet-otter**", f"see [[Withheld/{SPACED}]] now", f"[c](Withheld/{SPACED}.md)",
+        "Withheld/quiet-otter.png",
     ]
     listed = [entry for pair in itertools.zip_longest(kept, hidden) for entry in pair if entry is not None]
     pages = {
