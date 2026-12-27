@@ -2187,6 +2187,76 @@ def _activation_packet(
         packet["budget"]["used_chars"] = map_packet_chars(block)
         cached_leads = None
 
+        reading = None
+
+        def serve_profiles() -> None:
+            nonlocal reading
+            if domain_profiles.enabled():
+                # Compiled after the slice and the task context, which encode the turn when they run; the selection
+                # reads the vector either one held. Its own bound neither reduces `max_chars` nor counts in `used_chars`,
+                # so the profiles never cut the map or the leads.
+                stage = domain_profile_selection.BUDGET_STAGE
+                # A cut selection must not influence the skills listing or report an empty profile set.
+                packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
+                with (
+                    find_types.timing_span(timings, stage),
+                    # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
+                    # reserve here would stack on the task context's completion hold, when that hold keeps any time.
+                    request_budget.optional_read(stage) as run,
+                ):
+                    if run:
+                        try:
+                            from . import vocabulary_topics
+
+                            subjects = vocabulary_topics.working_subjects(
+                                root, repository=repository, workspace=workspace, repositories=repositories,
+                            )
+                            # A spent budget skips only the turn's selection, which reads the turn vector and a keyword
+                            # query. The named repositories' subject profiles are page reads, so a caller that names its
+                            # repository (a merge check calling REST with no turn) still gets them; `selection` stays
+                            # `none`. An empty turn selects nothing, so it never asks: asking records the stage as cut.
+                            selecting = bool(turn.strip()) and not working_set.budget_exhausted(stage)
+                            # With no room to read what the turn touches and no subject to serve, the block stays
+                            # `unavailable`: unknown, not absent. An empty turn touches nothing and reads as `empty`.
+                            if selecting or subjects or not turn.strip():
+                                with (
+                                    _profile_keyword_basis(root, caller, purpose, snapshot) if selecting
+                                    else nullcontext()
+                                ) as lexical:
+                                    # One reading serves the profiles and, below, the skills catalogue's overflow order.
+                                    selected = domain_profiles.read(
+                                        root, caller, turn=turn if selecting else "",
+                                        turn_vector=working_set_runtime.remembered_turn_vector(turn) if selecting else None,
+                                        catalogue=catalogue, lexical=lexical,
+                                        subject_domains=tuple(dict.fromkeys(
+                                            topic for subject in subjects for topic in subject.topics
+                                        )),
+                                    )
+                                    request_budget.checkpoint()
+                                    profiles = domain_profiles.compile_block(
+                                        # The real turn: with selection skipped, a turn whose profiles went unread stays
+                                        # `unavailable` rather than reading as `empty`.
+                                        root, caller, turn=turn, catalogue=catalogue,
+                                        known_generations=known_profiles, reading=selected,
+                                        subjects=[
+                                            domain_profiles.Subject(subject.label, subject.how, frozenset(
+                                                vocabulary_resolution.resolve_topics(
+                                                    selected.taxonomy, subject.topics,
+                                                ).resolved
+                                            ))
+                                            for subject in subjects
+                                        ],
+                                    )
+                                request_budget.checkpoint()
+                                packet["domain_profiles"] = profiles
+                                reading = selected
+                        except Exception:  # noqa: BLE001 - optional profiles cannot discard the rest of the packet
+                            log.warning("domain profiles unavailable", exc_info=True)
+
+        if not turn.strip():
+            # An empty turn selects nothing: it reads only the pages of the subjects that the caller named, and nothing
+            # later in this packet depends on the turn. The listing can cost much more, so it comes second.
+            serve_profiles()
         skills_listing = None
         if vault_skills.enabled():
             # The listing reads no turn data, so it compiles before every stage that does: a request that the turn
@@ -2283,68 +2353,8 @@ def _activation_packet(
             packet["standing_rules"] = standing_block if standing_block is not None else standing_rules_block.unavailable(
                 root, prepared.caller, "slice_off", turn=turn,
             )
-        reading = None
-        if domain_profiles.enabled():
-            # Compiled after the slice and the task context, which encode the turn when they run; the selection
-            # reads the vector either one held. Its own bound neither reduces `max_chars` nor counts in `used_chars`,
-            # so the profiles never cut the map or the leads.
-            stage = domain_profile_selection.BUDGET_STAGE
-            # A cut selection must not influence the skills listing or report an empty profile set.
-            packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
-            with (
-                find_types.timing_span(timings, stage),
-                # The activation's stage gate decides the start; the read only bounds its store waits. A held-back
-                # reserve here would stack on the task context's completion hold, when that hold keeps any time.
-                request_budget.optional_read(stage) as run,
-            ):
-                if run:
-                    try:
-                        from . import vocabulary_topics
-
-                        subjects = vocabulary_topics.working_subjects(
-                            root, repository=repository, workspace=workspace, repositories=repositories,
-                        )
-                        # A spent budget skips only the turn's selection, which reads the turn vector and a keyword
-                        # query. The named repositories' subject profiles are page reads, so a caller that names its
-                        # repository (a merge check calling REST with no turn) still gets them; `selection` stays
-                        # `none`. An empty turn selects nothing, so it never asks: asking records the stage as cut.
-                        selecting = bool(turn.strip()) and not working_set.budget_exhausted(stage)
-                        # With no room to read what the turn touches and no subject to serve, the block stays
-                        # `unavailable`: unknown, not absent. An empty turn touches nothing and reads as `empty`.
-                        if selecting or subjects or not turn.strip():
-                            with (
-                                _profile_keyword_basis(root, caller, purpose, snapshot) if selecting
-                                else nullcontext()
-                            ) as lexical:
-                                # One reading serves the profiles and, below, the skills catalogue's overflow order.
-                                selected = domain_profiles.read(
-                                    root, caller, turn=turn if selecting else "",
-                                    turn_vector=working_set_runtime.remembered_turn_vector(turn) if selecting else None,
-                                    catalogue=catalogue, lexical=lexical,
-                                    subject_domains=tuple(dict.fromkeys(
-                                        topic for subject in subjects for topic in subject.topics
-                                    )),
-                                )
-                                request_budget.checkpoint()
-                                profiles = domain_profiles.compile_block(
-                                    # The real turn: with selection skipped, a turn whose profiles went unread stays
-                                    # `unavailable` rather than reading as `empty`.
-                                    root, caller, turn=turn, catalogue=catalogue,
-                                    known_generations=known_profiles, reading=selected,
-                                    subjects=[
-                                        domain_profiles.Subject(subject.label, subject.how, frozenset(
-                                            vocabulary_resolution.resolve_topics(
-                                                selected.taxonomy, subject.topics,
-                                            ).resolved
-                                        ))
-                                        for subject in subjects
-                                    ],
-                                )
-                            request_budget.checkpoint()
-                            packet["domain_profiles"] = profiles
-                            reading = selected
-                    except Exception:  # noqa: BLE001 - optional profiles cannot discard the rest of the packet
-                        log.warning("domain profiles unavailable", exc_info=True)
+        if turn.strip():
+            serve_profiles()
         # Recurrence pointers use only the space remaining after the map and leads.
         with request_budget.optional_read("working_set.recurrence") as run:
             if run and not working_set.budget_exhausted("working_set.recurrence"):

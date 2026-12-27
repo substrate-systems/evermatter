@@ -8889,6 +8889,7 @@ def finish_profile_activation(
                 reason=activation_result.WITHHELD, max_chars=packet["budget"]["limit_chars"], generation={},
             )
             return packet
+        request_budget.begin_release()
         for deliver in release.deliveries:
             deliver(packet)
         _record_served_activation(vault_root, packet, request_kwargs)
@@ -9079,6 +9080,7 @@ def _postfilter(
             # (4 of 4), with no "Yes" before it. Do not move it back to the end or the middle.
             cleaned = {"positions": cleaned.pop("positions"), **cleaned}
         if _profile_fit_release(vault_root) is None:
+            request_budget.begin_release()
             _record_served_activation(vault_root, cleaned, request_kwargs)
     if material_projection is not None and isinstance(cleaned, dict):
         from ..episode_recovery import EpisodeInputOwner

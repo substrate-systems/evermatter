@@ -857,3 +857,22 @@ def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_un
     # Only a turn whose profiles went unread tells the agent that topic profiles were cut.
     skipped = (budget.as_ledger_block() or {}).get("skipped") or ()
     assert ("working_set.profiles" in skipped) is bool(turn)
+
+
+@pytest.mark.parametrize(("turn", "order"), [("", ["profiles", "listing"]), (UNRELATED_TURN, ["listing", "profiles"])])
+def test_the_start_of_a_session_reads_its_profiles_before_the_listing(profiles_vault, monkeypatch, turn, order) -> None:
+    """A hook's first recall has no words, so nothing in it depends on the turn, and the listing can cost far more."""
+    from evermatter import domain_profiles, skills_context
+
+    ran: list[str] = []
+    read, listing = domain_profiles.read, skills_context.compile_listing
+    monkeypatch.setattr(domain_profiles, "read", lambda *args, **kwargs: (ran.append("profiles"), read(*args, **kwargs))[1])
+    monkeypatch.setattr(
+        skills_context, "compile_listing", lambda *args, **kwargs: (ran.append("listing"), listing(*args, **kwargs))[1],
+    )
+    _registry(profiles_vault, ATLAS)
+
+    packet = _activate(profiles_vault, turn, workspace="ATLAS")
+
+    assert ran == order
+    assert list(_served(packet)) == ["cooking"] and packet["skills"]["state"] in ("ready", "empty")

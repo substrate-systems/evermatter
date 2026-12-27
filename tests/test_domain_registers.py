@@ -8,6 +8,7 @@ register that spends the turn's allowance, and a hook that cuts a register under
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -235,3 +236,27 @@ def test_an_unreadable_entry_elsewhere_in_a_tied_registry_keeps_the_register(reg
     dentistry = _registers(_activate(registers_vault, DENTAL_TURN))["dentistry"]
 
     assert (dentistry["state"], dentistry["keys"]) == ("ready", HEALTH_KEYS)
+
+
+def test_a_register_is_compiled_in_the_last_second_when_no_other_stage_may_start(registers_vault, monkeypatch) -> None:
+    from evermatter import request_budget
+    from evermatter.governance import egress
+
+    _save_ties(registers_vault, HEALTH_TIES)
+    guard = egress.guard_working_set
+    budget = request_budget.RequestBudget(seconds=50)
+
+    def slow_guard(*args, **kwargs):
+        packet = guard(*args, **kwargs)
+        budget.deadline = time.monotonic() + 0.9
+        return packet
+
+    monkeypatch.setattr(egress, "guard_working_set", slow_guard)
+    token = request_budget.set_current(budget)
+    try:
+        packet = _activate(registers_vault, DENTAL_TURN)
+    finally:
+        request_budget.reset_current(token)
+
+    print("DBG", packet.get("domain_registers"), packet.get("domain_profiles"), budget.skipped, budget.truncated, budget.remaining())
+    assert _registers(packet)["dentistry"]["keys"] == HEALTH_KEYS

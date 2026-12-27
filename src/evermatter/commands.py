@@ -8199,7 +8199,7 @@ def op_activate_context(
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding, read_next_action
+    from . import late_recall, project_binding, read_next_action
     from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
@@ -8271,6 +8271,10 @@ def op_activate_context(
                                 request_budget_module.RequestBudget(
                                     seconds=request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
                                 )
+                            )
+                            # An MCP recall is watched from its middleware (`late_recall.ended_or_left`).
+                            activation_scope.callback(
+                                late_recall.WATCH.start(request_budget_module.current().deadline)
                             )
                         elif (
                             request_budget_module.current() is not None
@@ -8385,7 +8389,8 @@ def op_activate_context(
                             # must not consume this once-only delivery: the agent's first recall with a turn receives it.
                             # Nor does a recall that only the read door's shadow asks for once more.
                             carry_notices = (bool(str(turn or "").strip()) and not read_door_module.asked_again()
-                                             and _abstention_reason(packet) != activation_result_module.WITHHELD)
+                                             and _abstention_reason(packet) != activation_result_module.WITHHELD
+                                             and not request_budget_module.caller_left())
                             deliveries = egress_module.profile_fit_deliveries(vault_root)
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
@@ -9334,7 +9339,9 @@ def _op_activate_context_body(
             # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
             # own bound neither reduces `max_chars` nor counts in `used_chars`.
             with find_types.timing_span(timings, "working_set.registers"):
-                if working_set_module.budget_exhausted("working_set.registers"):
+                if working_set_module.budget_exhausted(
+                    "working_set.registers", reserve=request_budget_module.registers_reserve(),
+                ):
                     # The request cannot afford the registry reads: the registers are unknown, not absent.
                     packet["domain_registers"] = domain_registers.unavailable()
                 else:
