@@ -792,7 +792,7 @@ def _note_custody(key: str) -> None:
     engine and the next worker find it.
     """
     _OBSERVED_CUSTODY.add(key)
-    shared = session_emission.shared(key)
+    shared = session_emission.shared(key, custody=True)
     if shared is not None:
         shared.note_custody()
 
@@ -800,7 +800,7 @@ def _note_custody(key: str) -> None:
 def _custody_seen(key: str) -> bool:
     if key in _OBSERVED_CUSTODY:
         return True
-    shared = session_emission.shared(key)
+    shared = session_emission.shared(key, custody=True)
     return shared is not None and shared.custody_observed()
 
 
