@@ -1534,6 +1534,17 @@ def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -
     assert result.returncode == 1 and result.stdout.startswith("::error::") and "a.whl b.whl" in result.stdout
 
 
+@pytest.mark.parametrize("name", (
+    "cloud-deploy", "merge-queue", "release-evidence-automation", "release-please", "release-schedule",
+))
+def test_a_workflow_that_publishes_deploys_or_merges_pins_its_actions_to_commits(name: str) -> None:
+    """A tag can move to other code, and these jobs hold the rights to publish, to deploy or to pass a change."""
+    jobs = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())["jobs"].values()
+    used = [entry["uses"] for job in jobs for entry in (job, *job.get("steps", ())) if "uses" in entry]
+    assert used
+    assert [action for action in used if not re.search(r"^\./|@[0-9a-f]{40}$", action)] == []
+
+
 def test_the_two_pypi_jobs_never_share_an_environment() -> None:
     """PyPI refuses the token of a new project that it cannot create, for each job that matches its publisher."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())["jobs"]

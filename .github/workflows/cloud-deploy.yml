@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 90
     environment: cloud-deploy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           # The platform gate diffs the platform's release tag against this one.
