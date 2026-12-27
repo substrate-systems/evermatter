@@ -1,0 +1,68 @@
+export T=$(mktemp -d /tmp/t.XXX) CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/native/read-engine/target}" RED= M=native/read-engine/Cargo.toml EVERMATTER_DISABLE_EMBEDDINGS=1 PYTHONPATH=src:benchmarks:tests:native; mkdir -p "$T/ct"
+export XDG_STATE_HOME="$T/xdg" XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data"
+export END=$(( $(date +%s) + 4500 ))
+ulimit -Sn 8192 || ulimit -Sn "$(ulimit -Hn)"
+{ cargo build --locked --tests --manifest-path $M && cargo build --release --locked --manifest-path $M && cargo test --no-run --locked --manifest-path $M; } > $T/build.txt 2>&1; rc=$?
+export DEBUG=$CARGO_TARGET_DIR/debug/evermatter-read RELEASE=$CARGO_TARGET_DIR/release/evermatter-read EVERMATTER_SAVE_TEST_BINARY=$(sed -n "s/.*unittests src.main.rs (\(.*\)).*/\1/p" $T/build.txt | tail -1)
+[ $rc = 0 ] && [ -x "$RELEASE" ] && [ -x "$EVERMATTER_SAVE_TEST_BINARY" ] || { grep -aE -A14 "^(error|warning)" $T/build.txt | head -150; echo "RED: NO ENGINE, THE RUN ENDS HERE"; exit 1; }
+echo "THE TREE BUILDS, at ${SECONDS} s, warnings $(grep -c '^warning' $T/build.txt)"
+export EVERMATTER_READ_ENGINE_BINARY=$RELEASE
+within() { local left=$((END - $(date +%s))); [ $left -gt 20 ] || { echo "CUT: no time was left for: $*"; return 124; }; TMPDIR=$T timeout -s INT -k 60 $left "$@"; }
+said() { echo "$1 exit $2, at ${SECONDS} s"; [ "$2" = 0 ] || RED="$RED $1"; grep -aE "^E  |^FAILED|^ERROR|^SKIPPED|^CUT| passed| failed" $T/$1.txt | cut -c1-700 | head -${3:-60}; ! grep -aq "^SKIPPED" $T/$1.txt || { echo "$1: A TEST WAS SKIPPED, SO IT PROVES NOTHING"; RED="$RED $1-skipped"; }; }
+one() { within python -m pytest -p conftest -q --tb=short -rfs --timeout=3000 "$@"; }
+plain() { within python -m pytest -q --tb=short -rfs --timeout=3000 -n 4 --dist worksteal "$@"; }
+own() { within python -m pytest -q --tb=short -rfs --timeout=3000 "$@"; }
+line() { local out=$T/line-$(printf %s "$*" | tr -c 'a-z0-9A-Z' _ | cut -c1-90).txt rc began=$(date +%s); case $1 in tests/*) own "$@";; *) one "$@";; esac > $out 2>&1; rc=$?; { echo "== $*: exit $rc, $(($(date +%s) - began)) s"; grep -aE "^E  |^FAILED|^ERROR|^SKIPPED|^CUT|Error:| passed| failed" $out | cut -c1-600 | head -40; }; return $rc; }
+export -f within one own line; export T
+lines() { xargs -d '\n' -P 4 -I {} bash -c 'line {}' > $T/$1.txt 2>&1; said $1 $? 400; grep -a "^== " $T/$1.txt; }
+LD_PRELOAD=$(bash native/shared_store_sqlite.sh "$T" 2> "$T/sqlite.txt") || { cat "$T/sqlite.txt"; echo "RED: NO SQLITE"; RED="$RED sqlite"; }
+export LD_PRELOAD; python -c 'import sqlite3; print("SQLITE", sqlite3.sqlite_version)'
+drawn() {  # KIND LAYOUT: 60 cases of one kind on a copy of an invented vault, each made by Python and by the engine
+  local d=$T/draw-$1-$2 rc began; began=$(date +%s); mkdir -p "$d"
+  { python -m write_conformance child --work "$d/copy" --build open --layout "$2" &&
+    within python -m write_conformance --draw 60 --only "$1" --candidate served --check --vault "$d/copy/vault" \
+      --state-root "$d/copy/state" --out "$d/out" --seconds 1500; } > "$d/log.txt" 2>&1; rc=$?
+  echo "== draw $1 $2: exit $rc, $(($(date +%s) - began)) s"
+  grep -aE "^cases|: [0-9]+ equal|Error|write_conformance:" "$d/log.txt" | cut -c1-500 | head -20
+  return $rc
+}
+part() { case $1 in draw\ *) set -- $1; drawn "$2" "$3";; *) eval "line $1";; esac; }
+export -f drawn part
+xargs -d '\n' -P 4 -I {} bash -c 'part "{}"' > $T/five.txt 2>&1 <<'PARTS'
+native/test_save_withdrawal.py -k one_save_of_each
+draw delete nested
+draw delete root
+draw recover nested
+draw recover root
+draw move nested
+draw move root
+draw move_back nested
+draw move_back root
+draw classification nested
+draw classification root
+draw pack_export nested
+draw pack_export root
+PARTS
+said five $? 200
+grep -aE "^== |^cases" $T/five.txt
+python - "$T" <<'PY'
+import json, sys
+from collections import Counter
+from pathlib import Path
+for path in sorted(Path(sys.argv[1]).glob("draw-*/out/conformance.json")):
+    a, name = json.loads(path.read_text()), path.parent.parent.name
+    cases = [json.loads(line) for line in (path.parent / "cases.jsonl").read_text().splitlines()]
+    by_python = {step.removesuffix(" nested") for names in a["uncompared_reasons"].values() for step in names}
+    unequal = {step.removesuffix(" nested") for found in a["classes"].values() for step in found["steps"]}
+    last = Counter()
+    for case in cases:
+        step = f"{case['id']}#{len(case['steps']) - 1}"
+        last["different" if step in unequal else "by_python" if step in by_python else "core_equal"] += 1
+    print("LAST-SAVES", name, dict(last), "steps/matched/diff/uncompared/broken",
+          *(a[k] for k in ("steps", "matched", "different", "uncompared")), len(a["broken"]), flush=True)
+    for reason, names in a["uncompared_reasons"].items(): print("  PYTHON", name, reason, len(names), names[:3])
+    for cls, found in list(a["classes"].items())[:12]: print("  CLASS", name, cls, json.dumps(found, default=str)[:1200])
+    for line in a["broken"][:6]: print("  BROKEN", name, str(line)[:600])
+    print("  AUDIT", name, json.dumps(a["audits"])[:500])
+PY
+if [ -n "$RED" ]; then echo "RED:$RED"; exit 1; fi; echo "ALL GREEN: five"

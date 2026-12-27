@@ -227,7 +227,34 @@ impl Layout {
         Ok(read())
     }
 
-    fn masks(&self) -> usize {
+    pub fn collection_id(&self) -> &str {
+        &self.collection_id
+    }
+
+    /// The generation of the stored payloads, which names the formats of their cells too.
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    /// The table that holds the current rows.
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// The table that keeps every version of a row.
+    pub fn versions(&self) -> String {
+        format!("tv_{}_{}", self.collection_id.replace('-', ""), self.generation)
+    }
+
+    pub fn fields(&self) -> &[String] {
+        &self.fields
+    }
+
+    pub fn codecs(&self) -> &[Codec] {
+        &self.codecs
+    }
+
+    pub fn masks(&self) -> usize {
         self.fields.len().div_ceil(MASK_BITS)
     }
 

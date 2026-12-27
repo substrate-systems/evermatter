@@ -21,7 +21,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import write_intake_target
+from . import save_settle, write_intake_target
+from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
 
@@ -98,36 +99,55 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
     for key, row, stored in claims:
         if key in owned:
             continue  # its open receipt or its redeem settles it
-        key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
-        evidence = partial(manager.exact_commit_evidence, root, key_digest)
-        committed = manager.idempotency.claim_committed(row, evidence)
-        # The executing timestamp bounds inference after a create's owner disappeared.
-        started = row[3]
-        expires = started + manager.config.mutation_timeout_seconds + 2 * SWEEP_INTERVAL_SECONDS
-
-        def within_window(start: float = started, end: float = expires) -> bool:
-            return start <= manager.idempotency.clock() <= end
-
-        if not _keep_claim(root, key, stored, committed, within_window=within_window):
-            continue  # no row was written: the claim keeps its input for the next pass
-        manager.idempotency.settle_dead_claim(key, evidence)
-        settled += 1
+        with manager.idempotency.dead_claim(key, row) as holder:
+            settled += holder is not None and _end_claim(root, manager, key, row, stored, holder)
     return settled
 
 
+def _end_claim(root: Path, manager: Any, key: str, row: tuple[Any, ...], stored: str, holder: Any) -> bool:
+    """End one dead claim that this sweep holds; False leaves it, with its input, for the next pass."""
+    key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    evidence = partial(manager.exact_commit_evidence, root, key_digest)
+    decided = None
+    if (token := manager.idempotency.open_token(key)) is not None:
+        try:
+            decided = save_settle.settle(root, token)
+        except OpError:
+            return False  # the store cannot be asked now
+    committed = manager.idempotency.claim_committed(row, evidence) or decided is not None and decided.saved
+    # The executing timestamp bounds inference after a create's owner disappeared.
+    started = row[3]
+    expires = started + manager.config.mutation_timeout_seconds + 2 * SWEEP_INTERVAL_SECONDS
+    return (
+        _keep_claim(root, key, stored, committed, cancelled=decided is not None,
+                    within_window=lambda: started <= manager.idempotency.clock() <= expires)
+        and manager.idempotency.settle_dead_claim(
+            key, holder, evidence, decided, follow=partial(_follow, root, stored))
+    )
+
+
+def _follow(root: Path, stored: str, settled: save_settle.Settled) -> dict[str, Any]:
+    """Do what comes after the commit of a save that the core made for the dead claim of the input ``stored``."""
+    from . import save_door, write_intake_kept
+
+    captured = write_intake_kept.Capture.decode(stored)
+    return save_door.follow_settled(root, captured.command, settled, login=captured.principal)
+
+
 def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
-                within_window: Callable[[], bool]) -> bool:
+                within_window: Callable[[], bool], cancelled: bool = False) -> bool:
     """Write the claim's row; whether the row exists now.
 
     Commit evidence gives `applied` with no input. A target that holds what the save sent gives
-    `applied`, inferred, with its input. An authoritative absent create target gives a safe resend.
+    `applied`, inferred, with its input. An authoritative absent create target gives a safe resend, and so does
+    a save that the store holds as ``cancelled`` (`save_settle`): neither can have landed.
     """
     from . import cli_ops, write_intake, write_intake_kept, write_intake_settle, writer_lease
 
     captured = write_intake_kept.Capture.decode(stored)
     unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
     ended = cli_ops.public_refusal(unknown) or {}
-    target = "unknown" if committed else _target_verdict(vault_root, captured, within_window=within_window)
+    target = "unknown" if committed or cancelled else _target_verdict(vault_root, captured, within_window=within_window)
     if committed:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "committed": True})
@@ -135,9 +155,11 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
     elif target == "match":
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "inferred": True})
-    elif target == "absent" and within_window():
+    elif cancelled or target == "absent" and within_window():
         uncommitted = cli_ops.OpError(
-            write_intake_settle.NOT_LANDED_CODE, "The save did not create its destination.",
+            write_intake_settle.NOT_LANDED_CODE,
+            # What the store holds as cancelled may have been for a page that exists.
+            "Nothing was saved." if cancelled else "The save did not create its destination.",
             "Send the save again.", details={"committed": False},
         )
         attempt = captured.attempted(cli_ops.public_refusal(uncommitted) or {}, told=False, claim_key=key,

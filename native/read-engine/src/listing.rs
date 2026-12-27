@@ -81,7 +81,8 @@ impl Folder {
     }
 }
 
-fn is_page(name: &str) -> bool {
+/// A page is a file that ends in `.md`, in any letter case (`ownership.is_markdown`).
+pub(crate) fn is_page(name: &str) -> bool {
     name.to_lowercase().ends_with(".md")
 }
 
