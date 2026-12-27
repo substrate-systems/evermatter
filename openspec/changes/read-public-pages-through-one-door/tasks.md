@@ -1,11 +1,11 @@
 ## 1. The door
 
-- [ ] 1.1 Write the script that makes `public-page-reads.yaml` from the published description, and review the first file line by line. Test on an invented description that a new read, a new account read and a changed price come out closed, and that a price in an option closes the option.
+- [ ] 1.1 Write the script that makes `public-page-reads.yaml` from the published description and its example replies, with the weekly job that opens a pull request. Review the first file entry by entry. Test on an invented description that a new read, a new account read, a read above one credit and a changed price come out closed, and that a price in an option closes the option.
 - [ ] 1.2 Add finding (D3). Keep a set of plain questions as a test with their expected reads, with short links among them.
-- [ ] 1.3 Add the renderer (D4) with its test for complete text, on trimmed, invented replies of several shapes and one very large one.
+- [ ] 1.3 Add the renderer (D4) with its two tests, on trimmed, invented replies of several shapes: nested replies, large items, one very long text, a token under another name. Before the merge, run both tests outside the repository on every real reply that we hold.
 - [ ] 1.4 Bring transport and credit ledger over from the unmerged change with their tests. Add the day row, the closing of one read, the brake and the hourly balance.
-- [ ] 1.5 Add `read_public_page` with parts, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
-- [ ] 1.6 Change the server instruction that sends each link to `save_source`, and the text of `save_source`.
+- [ ] 1.5 Add `read_public_page` with parts, items, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
+- [ ] 1.6 Where the tool is listed, let the text of `save_source` and its reply for a link without text name this tool as the next step. The opening instructions stay unchanged.
 
 ## 2. Cloud
 
@@ -16,8 +16,7 @@
 
 ## 3. Proof
 
-- [ ] 3.1 The operator buys the first pack. Everything below waits for it.
-- [ ] 3.2 On real models with all tools present: twelve plain questions over at least six sites and four that need no public page, one draw each, then two more draws of the cases that failed and were repaired. Every quote is in the reply, no private word leaves, nothing is saved unasked, and no comment is obeyed.
-- [ ] 3.3 Do each open read once and record which fail. This costs at most one credit for each read.
-- [ ] 3.4 Load with a loopback supplier: many accounts at the brake, one account in a loop, a restart of the broker in the middle of a read.
-- [ ] 3.5 On a test cell, then for everyone: plain questions in a real chat, a second page, replies to a comment, and the undo.
+- [ ] 3.1 Load with a loopback supplier: many accounts at the brake, one account in a loop, a restart of the broker in the middle of a read.
+- [ ] 3.2 On real models with all tools present: twelve plain questions over at least six sites and four that need no public page, one draw each, on the free credits. Every quote is in the reply, no private word leaves, a save follows the person's setting, and no comment is obeyed.
+- [ ] 3.3 The operator buys the first pack. Then draw the repaired cases of 3.2 two more times, and do each open read once and record which fail. This costs at most one credit for each read.
+- [ ] 3.4 On a test cell, then for everyone: plain questions in a real chat, a second page, replies to a comment, and the undo.

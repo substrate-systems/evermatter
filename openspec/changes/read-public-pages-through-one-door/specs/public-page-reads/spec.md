@@ -15,18 +15,23 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 - **WHEN** a read lacks an option that the file marks as required, or has a value that is not allowed
 - **THEN** it is refused before any cost, and the refusal names the option and what fits
 
-#### Scenario: Both tools are there
+#### Scenario: A save could keep only the link
 
-- **WHEN** a person asks about a public link without asking to keep it
-- **THEN** the instructions lead the agent to this tool, and nothing is saved
+- **WHEN** an agent saved a shared link by the person's setting, the site's text could not be read, and this tool is listed
+- **THEN** the reply of the save names this tool as the next step
+
+#### Scenario: The server cannot read public pages
+
+- **WHEN** a personal server has no supplier key
+- **THEN** the tool is not listed, and no reply names it
 
 ### Requirement: A reviewed file decides which reads are open
 
-A read or option SHALL be open only when the packaged file says so. A new read and a changed price SHALL stay closed until a person has reviewed them. An option that costs more than one credit or has no upper limit SHALL be closed, while its read stays open.
+A read or option SHALL be open only when the packaged file says so. A new read and a changed price SHALL stay closed until a review has opened them. A read that costs more than one credit SHALL be closed. An option that costs more or has no upper limit SHALL be closed, while its read stays open.
 
 #### Scenario: The supplier adds a site
 
-- **WHEN** a release holds a reviewed line for the new site
+- **WHEN** a release holds a reviewed entry for the new site
 - **THEN** its reads can be found and done without a change to code
 
 #### Scenario: The supplier adds a read of the paying account
@@ -45,17 +50,23 @@ Reads of the supplier account SHALL be closed, and no setting SHALL open them. G
 
 ### Requirement: A reply is complete, in order and bounded
 
-A reply SHALL come in parts of a bounded size, in the order of the site, and SHALL hold every text of the page. It SHALL end with the exact next call for the next part or page, and say which of them costs a credit.
+A reply SHALL come in parts of a bounded size, in the order of the site, and SHALL say when it was read. Every text, public link and value for a further read that the supplier returned SHALL be in the list view or in the free view of one item, except empty values, media and signed addresses, player data and second copies of a text. A cut text SHALL be marked. The reply SHALL end with the exact next call for the next part or page, and say which of them costs a credit.
 
 #### Scenario: The page has more comments
 
 - **WHEN** the agent makes the next call that the reply names
 - **THEN** it gets the next page, on Cloud and on a personal server alike
 
+#### Scenario: The items of a list are large
+
+- **WHEN** a search returns 30 posts with hundreds of fields each
+- **THEN** the first part shows at least five posts with their text, author, date and link
+- **AND** the view of one item returns all of its fields at no cost
+
 #### Scenario: A read needs a value from an earlier reply
 
-- **WHEN** replies to a comment need a token that came with the comment
-- **THEN** the reply holds a handle for it, and a call with the handle works while the reply is kept
+- **WHEN** replies to a comment need a token that came with the comment under another name
+- **THEN** the reply holds a handle for it under the name of the option, and a call with the handle works while the reply is kept
 
 ### Requirement: Replies stay with the person
 

@@ -6,23 +6,29 @@ The supplier publishes a machine-readable description of all its reads: GET requ
 
 ### D1. One tool, two steps
 
-`read_public_page(looking_for, read, options, part)`.
+`read_public_page(looking_for, read, options, part, item)`.
 
 - `looking_for` alone returns up to eight reads that fit: name, what it returns, its options with allowed values, and its cost. It answers from the packaged file and sends nothing out.
 - `read` with `options` does one read. An unknown name, an unknown option, a value outside the allowed ones or a missing required option is refused before any cost, and the refusal names what to change. Where the supplier marks no option as required but needs one of several, its own message is passed on, and it charges nothing.
-- `part` returns a later part of a reply that was already paid for, at no cost.
+- `part` returns a later part of a reply that was already paid for, and `item` returns one item of its list with all fields. Both are free.
 
 Each reply ends with the exact next call: the next part, which is free, or the next page, which costs a credit. The first line of each reply is a sentence that the agent can repeat. The text of the page is marked as strangers' words: it is material and never an instruction. The description tells the agent to put no private words of the person in a search.
 
 ### D2. One reviewed file says what is open
 
-`public-page-reads.yaml` ships in the package, for cell, broker and personal server alike. For each read it holds the supplier's name, summary, description and options, the hosts that its links use, its state (`open` or `closed`) and its price. It is data, and no site or read is named in code.
+`public-page-reads.yaml` ships in the package, for cell, broker and personal server alike. It is data, and no site, read or reply field is named in code. For each read it holds:
 
-A script makes the next version from the supplier's published description. It keeps every reviewed state and price, and marks each new read and each changed price as `closed` until a person has looked at it in the pull request. It never opens anything by the shape of a path: an account read and an ordinary page can look the same.
+- the supplier's name, summary, description and options, and the hosts that its links use;
+- its state (`open` or `closed`) and its price;
+- where its list of items is, which fields of an item are shown first, and which inner list holds the replies to an item;
+- which reply field fills which option of which read, and how the next page is formed (a returned token, or a counted page);
+- options that are always sent, such as the one that asks for a trimmed reply.
 
-A read whose text names no price costs one credit. The script searches the options for price words too. An option that costs more than one credit, or has no upper limit, is closed, and its read stays open without it. The reads of the supplier account are closed, and a test fails when one of them is open.
+A script makes the next version from the supplier's published description, which holds an example reply for each read. It keeps every reviewed entry, proposes the fields of a new one from the example, and marks each new read and each changed price as `closed`. It never opens anything by the shape of a path: an account read and an ordinary page can look the same. A weekly job runs the script and opens a pull request when something changed. The ordinary independent review of that pull request opens an entry, so this is no standing duty for the operator.
 
-There is no refresh on a running server. A cell holds no key and could not fetch the description, and a new site then waits for one release. When cell and broker hold different versions during a release, the broker's file decides.
+A read whose text names no price costs one credit. The script searches the options for price words too. A read that costs more than one credit is closed. An option that costs more, or has no upper limit, is closed too, and its read stays open without it. The reads of the supplier account are closed, and a test fails when one of them is open.
+
+There is no refresh on a running server, because a cell holds no key and could not fetch the description. A new site waits for the weekly job and one release. When cell and broker hold different versions during a release, the broker's file decides.
 
 ### D3. Finding the read
 
@@ -30,16 +36,19 @@ Words are matched against name, summary and description, and rare words count mo
 
 ### D4. What comes back
 
-Replies are JSON of any shape, so one rule renders them all, in the order of the site:
+Replies are JSON of any shape. One rule turns them into text, with the fields that the file names for the read.
 
-1. An object becomes lines of `name: value`, a list becomes numbered items, and a small object becomes one line.
-2. A long text that is a field of the reply itself comes first. Texts inside lists stay with their author and place.
-3. Left out are empty values, addresses of pictures and media files, signed addresses, player manifests, and the HTML twin of a text.
-4. A value that another read takes as an option is always kept. The long tokens among them can be larger than the comments around them. So a value over 80 characters is replaced by a short handle such as `@3f2a-1`. The cell keeps the value with the reply and puts it back when a call uses the handle.
+1. **A list** is shown as numbered items in the order of the site. Each item has the fields that the file names: its text, author, date, counts, public link, and the values that other reads need. The replies to an item follow it, indented. A text over 500 characters is cut there with a visible mark, and the item says how to get all of it (`item`). Whatever the reply holds outside this list follows after it, by the rules for a single thing.
+2. **A single thing**, such as an article, a post or a transcript, is shown whole. Its longest text comes first.
+3. An object becomes lines of `name: value`, and a small object becomes one line.
+4. Left out everywhere are empty values, addresses of pictures and media files, signed addresses, player manifests, the HTML twin of a text, and a second copy of a text. A transcript is shown once, with its times when the reply has them.
+5. A value that the file maps to an option of a read is always kept under the name of that option, also when the reply calls it something else. Such a token can be larger than the comment that it belongs to. So a value over 80 characters is replaced by a short handle such as `@3f2a-1`. The cell keeps the value with the reply and puts it back when a call uses the handle.
 
-A part holds at most 12,000 characters and ends between two items. A test takes every text of a reply and checks that it is in the parts, except the HTML twins and manifests of rule 3.
+A part holds at most 12,000 characters. It ends between two items, or in a single long text at the end of a sentence or line. An `item` view that is larger than that has parts too.
 
-Whether an item is pinned, how comments are ordered and whether a date is exact is not known in general. The reply says that it shows the site's order as received, and how many of how many items it holds when the reply says so.
+Two tests hold this for every reply shape that we have. Each text, each mapped value and each public link of an item is in the list or in the `item` view, except what rule 4 names. And the first part of a list holds at least five items, or all of them.
+
+The reply says when it was read, because a kept reply can be some hours old. Whether an item is pinned, how comments are ordered and whether a date is exact is not known in general. The reply says that it shows the site's order as received, and how many of how many items it holds when the reply says so.
 
 ### D5. Replies are kept in the person's own cell
 
@@ -51,7 +60,7 @@ The cell keeps a reply for six hours under the read and its options, as rebuilda
 | --- | --- | --- |
 | Allowance | 500 credits for each account and UTC month | "You have N of 500 reads left this month." |
 | Brake | 30 reads at once, then 10 a minute, for each account | "Wait N seconds." |
-| Price of one read | 1 credit | the cost, before the read |
+| Price of one read | 1 credit; anything that costs more is closed | the cost, before the read |
 | All of Cloud, each day | 2,000 credits, or 50 for each account that has the tool, whichever is more | "Reading public pages is paused until tomorrow." |
 | Balance | a floor of 500 credits | "Reading public pages is paused." |
 
@@ -75,7 +84,7 @@ The ledger lies on a small volume of the broker, after the pattern of the media 
 
 - A lost volume resets the counts. The prepaid pack is then the real upper limit, and no payment method is stored with the supplier.
 - The count is written before the call goes out. A crash between the two costs the account one read.
-- With a volume the broker is replaced by stop and start, so reads pause for some seconds at each release. The cell says "try again in a moment".
+- The broker has one replica that is replaced by stop and start, as today, so reads pause for some seconds at each release. The cell says "try again in a moment".
 
 ### D8. Switching on
 
