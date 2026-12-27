@@ -1,0 +1,3 @@
+export EVERMATTER_DISABLE_EMBEDDINGS=1 PYTHONPATH=src:tests:benchmarks PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1
+export XDG_STATE_HOME=$(mktemp -d /tmp/state.XXXXXXXX)
+python -m pytest -q --tb=short -p no:cacheprovider --timeout=600 tests/test_connector_profiles.py tests/test_dismissal_guidance_places.py tests/test_recall_reply_fits.py tests/test_recall_reply_fits_real.py tests/test_activate_context_surface.py tests/test_lag_speaks_of_the_readers_pages.py tests/test_mcp_schema_fidelity.py tests/test_plugin_sync.py tests/test_write_intake_notice.py tests/test_skills_context.py 2>&1 | grep -aE "^(FAILED|ERROR) |passed|failed|^E  |no tests|not found" | cut -c1-300

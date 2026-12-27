@@ -80,7 +80,9 @@ def room(vault_root: Path) -> int:
 
 
 def with_guidance(reply: dict, wording: str | None) -> dict:
-    return {**reply, SETTING: wording} if wording is not None else reply
+    from .connector_profiles import with_field
+
+    return with_field(reply, SETTING, wording) if wording is not None else reply
 
 
 def validate(value: object) -> str:

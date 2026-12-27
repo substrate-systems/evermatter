@@ -19,6 +19,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 for entry in (REPOSITORY, REPOSITORY / "native"):
     sys.path.insert(0, str(entry))
 
+from test_governance_egress import _external  # noqa: E402
 from test_recall_parity import (  # noqa: E402
     NOTES,
     Unnamed,
@@ -34,8 +35,15 @@ from test_recall_parity import (  # noqa: E402
 )
 from test_recall_work_parity import install_knowing  # noqa: E402
 from test_search_parity import underived  # noqa: E402
+from test_working_set_withheld_twins import _withhold  # noqa: E402
 
-from evermatter import prominence_preferences  # noqa: E402
+from evermatter import (  # noqa: E402
+    init,
+    kbdir,
+    prominence_preferences,
+    read_door_recall,
+    unit_corrections,
+)
 from evermatter.governance.principal import request_scope  # noqa: E402
 from evermatter.repository_identity import repository_key  # noqa: E402
 
@@ -130,7 +138,7 @@ VOCABULARY = {
         "  dredging: {label: Dredging}\n",
     f"{SCHEMA}/activation-conventions.yaml":
         "schema_version: 1\nbudgets:\n  profile_lexical_floor: 1.0\n  domain_profile_max_chars: 700\n"
-        "  profiles_max_chars: 1000\n",
+        "  profiles_max_chars: 1000\n  connector_profiles_max_chars: 0\n",
     f"{SCHEMA}/vocabulary-topics.yaml":
         "schema_version: 1\nentries:\n" + "".join(
             f"  {key}-tie: {{description: {key} belongs here, attributes: {{registry: {registry}, key: {key},"
@@ -313,6 +321,127 @@ def test_a_conversation_is_not_told_again_what_it_holds(vault_root, engine, tmp_
     assert {*states(again, "domain_registers", "registers").values()} == {"unchanged"}, again["domain_registers"]
     assert any(entry.get("stale") for entry in small["domain_registers"]["omitted"]), small["domain_registers"]
     assert foreign["generation"]["continuity"] == "stale", foreign["generation"]
+
+
+CONVENTIONS = f"{SCHEMA}/activation-conventions.yaml"
+#: The same domains for a connector that brings whole profiles. Pages of the games follow past the ordinary budget: one of
+#: them alone in its folder, whose lines link a page that nothing else of the reply names.
+CREW = "with the same crew " * 9
+LONG_GAMES = profile("more-games", "games", *(f"[goal] Pack tactical board {number} {CREW}last" for number in range(3)),
+                     f"[goal] Seat two people {CREW}and never four, see [[Table plan]].")
+WHOLE_VOCABULARY = VOCABULARY | {CONVENTIONS: VOCABULARY[CONVENTIONS].replace(
+    "connector_profiles_max_chars: 0", "connector_profiles_max_chars: 4000")}
+WHOLE_DOMAINS = DOMAINS | {
+    f"{PROFILES}/Tables/more-games.md": text for text in LONG_GAMES.values()
+} | page("Table plan", "type: insight\nstatus: active\n", "Where the two chairs stand.\n")
+del WHOLE_DOMAINS[f"{PROFILES}/more-games.md"]
+
+
+class _Connector(_Conversation):
+    """A connector's conversation: a small recall, whole ones, an edited last goal, and one goal too many."""
+
+    def _games(self, last: str, count: int = 3) -> None:
+        [text] = profile("more-games", "games", *(f"[goal] Pack tactical board {number} {CREW}last" for number in range(count)),
+                         last).values()
+        self._change({self.placed(f"{PROFILES}/Tables/more-games.md"): text})
+
+    def placed(self, path: str) -> str:
+        return kbdir.managed_join(path.partition("/")[2])
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        yield {"turn": TOPICS[0], "max_chars": 2000}
+        yield {"turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
+        yield {"turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
+        self._games(f"[goal] Seat six people {CREW}and never seven, see [[Table plan]].")
+        yield {"turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
+        yield {"turn": TOPICS[1]}
+        yield {"turn": TOPICS[0], "response_detail": "full"}
+        self._games(f"[goal] Seat six people {CREW}and never seven, see [[Table plan]].", count=30)
+        yield {"turn": TOPICS[0]}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize("nested", [True, False], ids=["nested", "root"])
+def test_a_connector_recall_brings_the_whole_profile_as_python_does(
+    engine, tmp_path, monkeypatch, packets, request, nested,  # noqa: F811
+):
+    """Catches an engine that keeps the ordinary budget, one that takes the larger one for every caller, and a line past
+    the ordinary budget whose page the engine does not record: the door could then not keep it back."""
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
+    monkeypatch.setattr(kbdir, "_BOUND", kbdir._BOUND)  # The layout of this vault ends with this test.
+    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", kbdir.Layout.NESTED if nested else kbdir.Layout.ROOT)
+    root = request.getfixturevalue("vault_root")
+    answers, let_go = [], read_door_recall.let_go
+    monkeypatch.setattr(read_door_recall, "let_go", lambda answer: answers.append(answer) or let_go(answer))
+    talk = _Connector(root, packets)
+    files = {talk.placed(path): text for path, text in (WHOLE_VOCABULARY | WHOLE_DOMAINS).items()}
+    small, whole, held, edited, both, full, cut = same_parts(root, engine, tmp_path, packets, files, talk)
+
+    def games(packet: dict) -> dict:
+        return next(entry for entry in packet["domain_profiles"]["profiles"] if entry["domain"] == "games")
+
+    def goals(packet: dict) -> str:
+        return " ".join(line["text"] for line in games(packet).get("lines", ()))
+
+    assert games(small)["omitted"] and "never four" not in str(small), small["domain_profiles"]
+    assert "never four" in goals(whole) and not games(whole)["omitted"], whole["domain_profiles"]
+    assert games(held)["state"] == "unchanged" and "never seven" in goals(edited)
+    assert not games(both)["omitted"], both["domain_profiles"]
+    assert games(full)["omitted"] and "never seven" not in str(full), full["domain_profiles"]
+    assert games(cut)["omitted"] and games(cut)["lines"], cut["domain_profiles"]
+
+    # The engine recorded the page behind an added line, so the door keeps the reply back when that page may not leave.
+    hidden = talk.placed(f"{PROFILES}/Tables/more-games.md")
+    named = [hidden in {record["path"] for record in answer.records} for answer in answers]
+    assert any(named), named
+    answer = next(answer for answer, found in zip(answers, named, strict=True) if found)
+    if not nested:
+        return  # The rules below are written for the nested layout. The record they rest on is shown for both.
+    with request_scope(_external()):
+        assert hidden not in read_door_recall.withheld(root, answer)
+        _withhold(root, hidden, ceiling=0)
+        assert read_door_recall.withheld(root, answer) == [hidden]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_goal_whose_category_the_engine_leaves_to_python_is_in_the_reply(
+    vault_root, engine, tmp_path, packets,  # noqa: F811
+):
+    """A category for one kind of page alone is read by Python. The recall goes back whole, with the same larger budget."""
+    kept = f"{PROFILES}/more-games.md"
+    [text] = profile("more-games", "games", *(f"[goal] Pack tactical board {number} {CREW}last" for number in range(3)),
+                     f"[house_aim] Seat two people {CREW * 2}and never four.").values()
+    files = WHOLE_VOCABULARY | DOMAINS | {kept: text, f"{SCHEMA}/semantic-language-registry.yaml": (
+        "schema_version: 1\ncategories:\n  house_aim:\n    description: What the house wants.\n"
+        "    scope: {page_types: [profile]}\n")}
+    small, whole = {"turn": TOPICS[0], "max_chars": 2000}, {"turn": f"{TOPICS[0]}?"}
+    served = same_parts(vault_root, engine, tmp_path, packets, files, (small, whole),
+                        carried=dict.fromkeys((small["turn"], whole["turn"]), "page_unported"))
+    assert "never four" not in str(served[0]) and "never four" in str(served[1]["domain_profiles"]), served[1]["domain_profiles"]
+
+
+#: More domains than a reply names, whose profiles all share the words of one message.
+SHELVES = {
+    f"{SCHEMA}/source-taxonomy.yaml":
+        "schema_version: 1\ndomains:\n" + "".join(f"  shelf-{number}: {{label: Shelf {number}}}\n" for number in range(9)),
+    f"{SCHEMA}/activation-conventions.yaml": "schema_version: 1\nbudgets:\n  profile_lexical_floor: 0\n",
+    **{path: text for number in range(9) for path, text in profile(
+        f"shelf-{number}", f"shelf-{number}", f"[goal] Each porcelain vase dries slowly {'and evenly ' * number}first.").items()},
+    # The turn reaches a page beside the profiles, or the comparison calls it empty.
+    **page("Porcelain vase kiln", "type: insight\nstatus: active\n", "The kiln shelf holds each porcelain vase.\n"),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_connector_recall_names_as_few_profiles_without_room_as_python_does(
+    vault_root, engine, tmp_path, packets,  # noqa: F811
+):
+    """Catches an engine that names each product that matched, and one that also cuts the list of a reply in full detail."""
+    asked = {"turn": "What does the porcelain vase kiln dry first"}
+    turns = (asked, asked | {"max_chars": 2000}, asked | {"response_detail": "full"})
+    blocks = [packet["domain_profiles"] for packet in same_parts(vault_root, engine, tmp_path, packets, SHELVES, turns)]
+
+    assert [(len(block["omitted"]), block.get("omitted_more")) for block in blocks] == [(3, 4), (3, 4), (7, None)], blocks
 
 
 class _Session(list):

@@ -1188,13 +1188,14 @@ def bind_vault(
         # existing `mcp_retry_scope()` identity derivation (design D5). Bound
         # for the whole invocation so every read leaf under it decides against
         # the same principal; stdio resolves to `owner`.
-        from . import vocabulary_delta
+        from . import connector_profiles, vocabulary_delta
 
         # Only a compact recall leaves out what does not fit, so only it holds back the record of a delivery.
         fits = command is not None and command.name == "activate_context" and (
             str(kwargs.get("response_detail") or "compact") == "compact")
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
-              vocabulary_delta.held(fits) as owed):
+              vocabulary_delta.held(fits) as owed,
+              connector_profiles.scope(compact=fits, whole=fits and connector_profiles.asked(kwargs))):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
@@ -2118,6 +2119,7 @@ def fitted_recall(
     from . import (
         capture_carrier,
         cli_ops,
+        connector_profiles,
         episode_nudge,
         read_door_serve,
         recall_fit,
@@ -2152,7 +2154,8 @@ def fitted_recall(
     fit = functools.partial(
         recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""),
         own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
-        policy_in_full=policy_in_full,
+        policy_in_full=policy_in_full, whole=connector_profiles.whole(),
+        names_chars=recall_fit.skill_names_chars(vault_root),
     )
     size_left = size - reporting_detail.room(vault_root)
     form = write_intake_recall.WHOLE
@@ -2160,10 +2163,13 @@ def fitted_recall(
     fitted = fit(size_left - room)
     if room and _finds(fitted) != _finds(recall_fit.Fitted(released, {})):
         # The notices give way to each find without room, and only as far as that lets the reply hold more finds.
-        forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}
-        most = max(map(_finds, forms.values()))
-        if most > _finds(fitted):
-            form, fitted = next((level, found) for level, found in forms.items() if _finds(found) == most)
+        # A form that takes the room of a longer one gets the same reply, so only the longer one is tried.
+        rooms = {room: form}
+        for level in write_intake_recall.LEVELS[1:]:
+            rooms.setdefault(notices.room(level), level)
+        forms = {level: fitted if level == form else fit(size_left - taken) for taken, level in rooms.items()}
+        form = max(forms, key=lambda level: _finds(forms[level]))
+        fitted = forms[form]
     row = released.get("served_context_id")
     if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
         episode_nudge.undelivered(vault_root)
