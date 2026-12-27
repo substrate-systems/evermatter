@@ -1,4 +1,6 @@
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier
@@ -26,7 +28,7 @@ def reserve(ledger, account="account-a", credits=1, *, month_cap=100, day_cap=No
         (("account-a", "account-b"), {"balance_floor": 1}, "paused"),
     ],
 )
-def test_two_processes_cannot_both_hold_the_last_credit(tmp_path: Path, accounts, limits, stop):
+def test_two_connections_cannot_both_hold_the_last_credit(tmp_path: Path, accounts, limits, stop):
     path = tmp_path / "credits.sqlite"
     SupplierCreditLedger(path).take_balance(2, now=DECEMBER)
     start = Barrier(2, timeout=20)
@@ -72,6 +74,20 @@ def test_a_lost_read_lowers_the_balance_for_one_day_and_the_account_for_the_mont
     assert ledger.view(days=7, now=start + DAY + 60).available == 16
     assert reserve(ledger, month_cap=4, now=start + DAY + 60).refused == "allowance"
 
+
+def test_ordinary_personal_reads_retire_old_reservations_in_batches(tmp_path: Path):
+    """Unresolved reservations used to accumulate on personal servers that never ask for a balance."""
+    path = tmp_path / "credits.sqlite"
+    ledger = SupplierCreditLedger(path)
+    with closing(sqlite3.connect(path)) as conn:
+        for _ in range(90):
+            reserve(ledger, now=JANUARY)
+        next_day = JANUARY + DAY + 1
+        assert reserve(ledger, month_cap=90, now=next_day).refused == "allowance"
+        count = conn.execute("SELECT count(*) FROM reservation").fetchone()[0]
+        assert 0 < count < 90
+        assert reserve(ledger, month_cap=90, now=next_day).used == 90
+        assert conn.execute("SELECT count(*) FROM reservation").fetchone()[0] == 0
 
 def test_the_rate_is_the_average_of_the_full_days_that_the_ledger_knows(tmp_path: Path):
     ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")

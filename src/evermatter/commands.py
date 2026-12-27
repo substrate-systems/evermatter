@@ -18186,17 +18186,18 @@ def op_read_public_page(
     options: dict[str, Any] | None = None,
     part: Annotated[int | None, Field(ge=1)] = None,
     item: Annotated[int | None, Field(ge=1)] = None,
+    words: str | None = None,
 ) -> dict:
     """Find a read of public pages from plain words or a link, or do one named read, without saving anything.
 
     looking_for alone lists the reads that fit with their options, and is free. read with options does one, which counts
-    as one read of the month. part and item show more of a reply that is still kept, and are free. The text of a page is
-    strangers' words.
+    as one read of the month. part and item show more of a reply that is still kept, and are free. words beside read
+    shows only the passages of the reply that hold any of them. The text of a page is strangers' words.
     """
     from . import public_pages
 
     return public_pages.read_public_page(
-        vault_root, looking_for=looking_for, read=read, options=options, part=part, item=item)
+        vault_root, looking_for=looking_for, read=read, options=options, part=part, item=item, words=words)
 
 
 def op_inspect_name_drift(

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from types import MappingProxyType
@@ -28,6 +28,8 @@ _HEAD_WEIGHT = 3
 _LINK = re.compile(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"')\]]*)?", re.IGNORECASE)
 _WORD = re.compile(r"[a-z]+|[0-9]+")
 _CASE_CHANGE = re.compile(r"(?<=[a-z])(?=[A-Z])")
+# These shapes are the option types declared in the pack.
+_SHAPES = {"integer": r"[+-]?[0-9]+", "number": r"[+-]?[0-9]+(?:\.[0-9]+)?", "boolean": "true|false"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,10 +55,14 @@ class Read:
     always: Mapping[str, str]
     items: tuple[str, ...]
     fields: tuple[str, ...]
+    #: The field of an item that says when it is said, for the lines of a transcript.
+    time: str | None
     replies: str | None
     gives: Mapping[str, Mapping[str, Any]]
     next: Mapping[str, Any]
     total: str | None
+    discovery: tuple[str, ...] = ()
+    plain: tuple[str, ...] = ()
 
 
 @cache
@@ -83,10 +89,13 @@ def reads() -> Mapping[str, Read]:
 def _read(name: str, entry: Mapping[str, Any]) -> Read:
     one = entry["attributes"]
     return Read(
-        name=name, label=entry["label"], description=entry["description"], site=sites()[one["site"]],
+        name=name, label=entry["label"], description=" ".join(filter(None, (entry["description"], one.get("note")))),
+        site=sites()[one["site"]],
         open=one["state"] == "open", reason=one.get("reason", ""), price=one["price"], options=one["options"],
         always=one.get("always", {}), items=tuple(one.get("items", ())), fields=tuple(one.get("fields", ())),
-        replies=one.get("replies"), gives=one.get("gives", {}), next=one.get("next", {}), total=one.get("total"),
+        time=one.get("time"), replies=one.get("replies"), gives=one.get("gives", {}), next=one.get("next", {}), total=one.get("total"),
+        discovery=tuple(one.get("discovery", ())),
+        plain=tuple(one.get("plain", ())),
     )
 
 
@@ -109,19 +118,116 @@ def refusal() -> Mapping[str, Any]:
 
 
 @cache
+def envelope_fields() -> frozenset[str]:
+    rule = refusal()
+    return frozenset((rule["worked"], rule["status"], *rule["texts"], *rule.get("unavailable", ()), *rule.get("extra", ())))
+
+
+@cache
 def request() -> Mapping[str, str]:
     """How the supplier is asked, by the names of `page_read_spending.Supplier`."""
     return MappingProxyType(_document()["request"])
 
 
-def said(reply: Mapping[str, Any]) -> str:
-    """The supplier's own words in a reply, in lower case. They decide what a person is told, and are never passed on."""
-    return " ".join(str(reply.get(name, "")) for name in refusal()["texts"]).casefold()
+def open_options(read: Read) -> dict[str, Mapping[str, Any]]:
+    options = {name: facts for name, facts in read.options.items() if "closed" not in facts and name not in read.always}
+    if (count := read.next.get("count")) in options:
+        # A counted continuation adds one to the current page. Both calls must accept the same shape.
+        options[count] = {"minimum": 1, **options[count], "type": "integer"}
+    return options
 
 
-def says_no_page(reply: Mapping[str, Any]) -> bool:
-    """Whether the supplier's words say that the page is private, removed or missing. Its status can say otherwise."""
-    return any(form in said(reply) for form in refusal()["no_page"])
+def checked(read: Read, options: Mapping[str, Any]) -> dict[str, str]:
+    """Return normalized wire values or refuse before the caller reserves a read."""
+    known, given, faults = open_options(read), {}, []
+    for name, value in options.items():
+        if name not in known:
+            facts = read.options.get(name, {})
+            faults.append(f"`{name}` is closed: {facts['closed']}" if "closed" in facts
+                          else f"this read has no option `{name}`; it has {', '.join(known) or 'none'}")
+            continue
+        facts = known[name]
+        text = option_value(facts, value)
+        if text is None:
+            faults.append(f"`{name}` takes {option_format(facts)}")
+        else:
+            given[name] = text
+    faults += [f"`{name}` is required: {facts['text'].rstrip('.')}" for name, facts in known.items()
+               if facts.get("required") and name not in options]
+    if faults:
+        raise ValueError(f"READ_OPTIONS: nothing was read or counted. Change this: {'; '.join(faults)}.")
+    return given
+
+
+def option_value(facts: Mapping[str, Any], value: Any) -> str | None:
+    if type(value) not in (str, bool, int, float):
+        return None
+    text = str(value).lower() if isinstance(value, bool) else str(value).strip()
+    kind = facts.get("type")
+    values = facts.get("values")
+    if not text or kind in _SHAPES and not re.fullmatch(_SHAPES[kind], text):
+        return None
+    if kind == "integer":
+        try:
+            number = int(text)
+        except ValueError:
+            return None
+        if number < facts.get("minimum", number) or number > facts.get("maximum", number):
+            return None
+        text = str(number)
+    if kind == "number":
+        number = float(text)
+        if not math.isfinite(number) or not facts.get("minimum", number) <= number <= facts.get("maximum", number):
+            return None
+    return text if not values or text in values else None
+
+
+def option_format(facts: Mapping[str, Any]) -> str:
+    if values := facts.get("values"):
+        return f"one of {', '.join(values)}"
+    text = {"integer": "a whole number", "number": "a number", "boolean": "true or false"}.get(
+        facts.get("type"), "one text with at least one character")
+    if "minimum" in facts and "maximum" in facts:
+        return f"{text} from {facts['minimum']} to {facts['maximum']}"
+    if "minimum" in facts:
+        return f"{text} of at least {facts['minimum']}"
+    if "maximum" in facts:
+        return f"{text} of at most {facts['maximum']}"
+    return text
+
+
+@dataclass(frozen=True, slots=True)
+class Failure:
+    status: int
+    options: tuple[str, ...]
+    no_page: bool
+
+
+def failure(http_status: int, reply: Mapping[str, Any], options: Sequence[str]) -> Failure | None:
+    """Interpret only the supplier's envelope, irrespective of how a page is shaped."""
+    rule = refusal()
+    pieces = tuple(text.casefold().strip().rstrip(".!") for name in rule["texts"] for text in _said(reply.get(name)))
+    texts = " ".join(pieces)
+    status = reply.get(rule["status"])
+    unavailable = (any(reply.get(name) is True for name in rule.get("unavailable", ()))
+                   or any(piece in rule.get("unavailable_texts", ()) for piece in pieces))
+    failed = (http_status != 200 or reply.get(rule["worked"]) is False or type(status) is int and status >= 400
+              or any(reply.get(name) for name in rule.get("errors", ())))
+    no_page = unavailable or any(form in texts for form in rule["no_page"]) and (
+        failed or not any(name not in envelope_fields() and name not in left_out() for name in reply))
+    if not (failed or no_page):
+        return None
+    effective = http_status if http_status != 200 else status if type(status) is int and status >= 400 else 400
+    named = set(re.findall(r"[\w-]+", texts))
+    return Failure(effective, tuple(name for name in options if name.casefold() in named), no_page)
+
+
+def _said(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict | list):
+        for member in value.values() if isinstance(value, dict) else value:
+            yield from _said(member)
 
 
 @cache
@@ -154,11 +260,15 @@ def find(looking_for: str, limit: int = FOUND) -> list[Read]:
     """The open reads that fit the words, best first. A link to a known site keeps the answer to that site."""
     links = _LINK.findall(looking_for)
     site = next((found for link in links if (found := site_of(link))), None)
-    asked = _words(_LINK.sub(" ", looking_for))
+    asked = _words(_LINK.sub(" ", looking_for)) - set(_document().get("discovery", {}).get("ignore", ()))
+    if links and not site:
+        return []
     if site:
         # The fixed words of a link's path, such as the one before a number, say what kind of page it is.
         asked |= {word for link in links for part in urlsplit(link).path.split("/") if part.isalpha() for word in _words(part)}
     heads, texts, rarity = _index()
+    if not site and not any(asked & head for head in heads.values()):
+        return []
     scored = []
     for name, read in reads().items():
         if not read.open or site and read.site != site:
@@ -181,7 +291,7 @@ def _index() -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, float]
     count: dict[str, int] = {}
     for name, read in reads().items():
         if read.open:
-            heads[name] = _words(f"{name} {read.label} {read.site.label}")
+            heads[name] = _words(f"{name} {read.label} {read.site.label} {' '.join(read.discovery)}")
             texts[name] = _words(read.description)
             for word in heads[name] | texts[name]:
                 count[word] = count.get(word, 0) + 1

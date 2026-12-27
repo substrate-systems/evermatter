@@ -372,14 +372,37 @@ def _same_word(asked: str, said: str) -> bool:
     return not any(c.isdigit() for c in asked + said) and bm25.stem_word(asked) == bm25.stem_word(said)
 
 
-def _asked(topic: str) -> list[str]:
-    """The words of the topic. Of two forms of one word ("price", "prices") the first stands for both, so that one spoken
+def asked_words(said: Iterable[str]) -> list[str]:
+    """The words to look for. Of two forms of one word ("price", "prices") the first stands for both, so that one spoken
     word never counts twice."""
     asked: list[str] = []
-    for word in words(topic):
+    for word in said:
         if not any(_same_word(word, other) and _same_word(other, word) for other in asked):
             asked.append(word)
     return asked
+
+
+class Asked:
+    """Finds in the words of a text the asked ones that it holds, in any of their forms."""
+
+    def __init__(self, asked: Sequence[str]) -> None:
+        # Two forms of a word begin alike, so most words are settled by one look-up.
+        self._near: dict[str, list[str]] = {}
+        self._inside = [ask for ask in asked if text_scripts.contains_scriptio_continua(ask)]
+        for ask in asked:
+            if ask not in self._inside:
+                self._near.setdefault(ask[:2], []).append(ask)
+        self._same: dict[str, list[str]] = {}
+
+    def held(self, said: Mapping[str, int]) -> dict[str, int]:
+        """How often each asked word is in `said`, which counts the words of a text."""
+        held: Counter[str] = Counter()
+        for word, times in said.items():
+            if word not in self._same:
+                self._same[word] = [ask for ask in (*self._near.get(word[:2], ()), *self._inside) if _same_word(ask, word)]
+            for ask in self._same[word]:
+                held[ask] += times
+        return dict(held)
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,14 +429,7 @@ def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
     timed = [(line.ts, line.text[at:at + MAX_LINE_CHARS]) for line in semantic_segments.parse_timed_lines(lines)
              for at in range(0, len(line.text), MAX_LINE_CHARS)]
     counted = [Counter(words(text)) for _, text in timed]
-    # Two forms of a word begin alike, so most words are settled by one look-up.
-    near: dict[str, list[str]] = {}
-    inside = [ask for ask in asked if text_scripts.contains_scriptio_continua(ask)]
-    for ask in asked:
-        if ask not in inside:
-            near.setdefault(ask[:2], []).append(ask)
-    same: dict[str, list[str]] = {}
-    found, first = [], 0
+    looked, found, first = Asked(asked), [], 0
     while first < len(timed):
         start, size = timed[first][0], len(timed[first][1])
         end = first + 1
@@ -423,34 +439,32 @@ def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
         said: Counter[str] = Counter()
         for line in counted[first:end]:
             said.update(line)
-        for word in said:
-            if word not in same:
-                same[word] = [ask for ask in (*near.get(word[:2], ()), *inside) if _same_word(ask, word)]
-        held: Counter[str] = Counter()
-        for word, times in said.items():
-            for ask in same[word]:
-                held[ask] += times
-        found.append(Passage(video, start, " ".join(text for _, text in timed[first:end]), dict(held)))
+        found.append(Passage(video, start, " ".join(text for _, text in timed[first:end]), looked.held(said)))
         if end >= len(timed):
             break
         first = max(first + 1, (first + end) // 2)
     return found
 
 
-def _excerpt(passage: Passage) -> str:
-    """The passage within its bound, from a little before the first asked word when that stands further on."""
-    text = passage.text
+def excerpt(text: str, held: Iterable[str], split: Callable[[str], Iterable[str]] = words) -> str:
+    """The text within the bound of a passage, from a little before the first held word when that stands further on."""
     if len(text) <= MAX_PASSAGE_CHARS:
         return text
-    first = next((found.start() + max(said.find(ask), 0) for found in _word_shape().finditer(text)
-                  for said in words(found.group()) for ask in passage.held if _same_word(ask, said)), 0)
+    held = list(held)
+
+    @functools.lru_cache(maxsize=1_000)
+    def inside(written: str) -> int | None:
+        """Where in a written word a held one begins. A long text says most of its words often."""
+        return next((max(said.find(ask), 0) for said in split(written) for ask in held if _same_word(ask, said)), None)
+
+    first = next((found.start() + at for found in _word_shape().finditer(text) if (at := inside(found.group())) is not None), 0)
     start = 0 if first < MAX_PASSAGE_CHARS - 100 else first - 200
     return ("… " if start else "") + text[start:start + MAX_PASSAGE_CHARS] + (" …" if start + MAX_PASSAGE_CHARS < len(text) else "")
 
 
 def by_title(videos: Sequence[Video], topic: str) -> list[Video]:
     """The videos whose titles hold more of the topic's words first, rarer words before common ones."""
-    asked = _asked(topic)
+    asked = asked_words(words(topic))
     held = {video.id: {ask for ask in asked if any(_same_word(ask, word) for word in words(video.title or ""))} for video in videos}
     times = Counter(ask for found in held.values() for ask in found)
     return sorted(videos, key=lambda video: -sum(math.log(1 + len(videos) / times[ask]) for ask in held[video.id]))
@@ -459,7 +473,7 @@ def by_title(videos: Sequence[Video], topic: str) -> list[Video]:
 def rank(texts: Mapping[str, str], topic: str, until: float = math.inf) -> Ranking:
     """The passages that hold a word of `topic`, rarer words first, from as many videos as hold one. `texts` maps a video's id to its timed lines.
     No further video is looked through after `until`, on the monotonic clock."""
-    asked = _asked(topic)
+    asked = asked_words(words(topic))
     pool: list[Passage] = []
     left: list[str] = []
     for video, lines in texts.items():
@@ -642,7 +656,7 @@ class _Call:
         if not newest:
             notes.append("the list of the maker's recent uploads " + ("is empty" if "uploads" in listings else "failed"))
         elif not hits:
-            notes.append("so these are the maker's recent uploads, not hits for the topic")
+            notes.append(_ONLY_UPLOADS)
         return chosen[:limit], channel, notes
 
     # ----- captions
@@ -903,6 +917,9 @@ def _named(row: link_providers.ProviderRow, item: str, value: Kept) -> dict[str,
             "date": value.published or "unknown", "link": _link(row, item)}
 
 
+#: The search inside a channel gave no video, so nothing links the videos of the reply to the topic but the maker.
+_ONLY_UPLOADS = "The search in this channel gave no video, so these are the maker's recent uploads and not hits for the topic."
+
 #: In every reply to a search: an agent that began here has not seen what the person holds, and this call cannot say it.
 _MEMORY_TOO = ("This searched a public site only. Unless you did so for this question, call search_memory with the maker and "
                "the topic before you answer: the person may have saved a recording that answers it.")
@@ -931,6 +948,9 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
             "user_summary": f"Found {len(videos)} videos. This call read and saved none, and it cost nothing.{_saved_note(saved.values())}",
             "videos": [{**video.shown(row), **saved[video.id]} for video in videos],
             "next_step": "call again without read=false for what they say"}
+    if _ONLY_UPLOADS in notes:
+        notes.remove(_ONLY_UPLOADS)
+        found["user_summary"] += f" {_ONLY_UPLOADS}"
     if notes:
         found["note"] = "; ".join(notes)
     # What to do next stands before the long part of the reply.
@@ -1015,7 +1035,7 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     reply: dict[str, Any] = {
         "outcome": "read" if count else "not_read", "user_summary": summary,
         "passages": [{**_named(row, passage.video, reading.kept[passage.video]), **saved[passage.video], "at": media_text.clock(int(passage.start)),
-                      "link": _moment(row, passage.video, passage.start), "text": _excerpt(passage)}
+                      "link": _moment(row, passage.video, passage.start), "text": excerpt(passage.text, passage.held)}
                      for passage in ranking.passages],
         "videos_read": count, "order": "a word match, rarer words first; it does not know what a passage means"}
     if part := [reading.kept[item].title or "unknown" for item in texts if reading.kept[item].cut]:

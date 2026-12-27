@@ -1,8 +1,8 @@
 """Find a read of public pages, and do it, for the tool `read_public_page`.
 
 The reviewed file (`public_page_reads`) says which reads there are, `page_read_spending` does one within its limits,
-and `public_page_text` words the reply. This module checks a call before it can cost anything, and keeps each reply for
-six hours, so that the same question, a later part and the handles of a reply need no new read.
+and `public_page_text` words the reply. This module checks a call before it can cost anything and keeps replies for up
+to six hours, so that a kept part, item or handle needs no new read.
 
 The kept replies are rebuildable state outside the vault, in no backup. Neither they nor the ledger leave the server.
 """
@@ -11,29 +11,40 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Iterator, Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
-from . import private_state, public_page_reads, public_page_text
+from . import private_state, public_page_reads, public_page_text, public_page_words
 from .page_read_spending import Limits, PageReader, PageReadRefused, Supplier
 from .public_page_reads import Read
+from .supplier_credit_ledger import CreditLedgerUnavailable
+
+_log = logging.getLogger(__name__)
 
 KEY_ENV = "EVERMATTER_SCRAPECREATORS_API_KEY"
+#: How many reads a personal server makes in a calendar month (UTC).
+ALLOWANCE_ENV = "EVERMATTER_PUBLIC_PAGE_READS_A_MONTH"
 REPLIES = "public-page-replies"
 SPENDING = "public-page-spending"
 KEPT_SECONDS = 6 * 3600
 KEPT_BYTES = 20 * 1024 * 1024
+#: The most that `looking_for` takes: a long link with some words.
+LOOKING_FOR_CHARS = 2_000
 #: A personal server has one account.
 _ACCOUNT = "personal"
 _HANDLE = re.compile(r"@([0-9a-f]{6})-\d+")
-_AGAIN = "Read the page again without part and item. That counts as one read."
+_AGAIN = "Read the page again without part or item. That counts as one read."
 #: What only the owner of a personal server can repair, by the status that the supplier gave.
 _OWNER_REPAIRS = {
     401: f"Reading public pages does not work: the key in {KEY_ENV} was refused. The owner of this server has to set a valid key.",
@@ -68,6 +79,16 @@ def _key() -> str:
     return os.environ.get(KEY_ENV, "").strip()
 
 
+def _allowance() -> int | None:
+    given = os.environ.get(ALLOWANCE_ENV, "").strip()
+    if not given:
+        return None
+    if not re.fullmatch(r"0*[1-9][0-9]{0,8}", given):
+        raise ValueError(f"READS_SETTING: no read was made or counted, because the setting {ALLOWANCE_ENV} is not a whole number above 0 "
+                         "with at most nine digits. The owner of this server has to correct it.")
+    return int(given)
+
+
 def _offered(read: Read) -> bool:
     """Whether the owner of this server turned the read's site down nowhere."""
     from . import acquisition_policy
@@ -82,38 +103,52 @@ def _offered(read: Read) -> bool:
 def read_public_page(
     vault_root: Path, *, looking_for: str | None = None, read: str | None = None,
     options: Mapping[str, Any] | None = None, part: int | None = None, item: int | None = None,
+    words: str | None = None,
 ) -> dict[str, Any]:
     if why := _why_not():
         raise ValueError(f"PUBLIC_PAGES_UNAVAILABLE: {why}")
-    if not read:
-        if not looking_for:
-            raise ValueError("READ_REQUIRED: pass looking_for with the link or a few words to find a read, or read with options to do one")
+    if looking_for and len(looking_for) > LOOKING_FOR_CHARS:
+        raise ValueError(f"LOOKING_FOR: pass one link or a few words, in {LOOKING_FOR_CHARS:,} characters at most. Nothing was read or counted.")
+    if read is None:
+        if words is not None or not looking_for or part is not None or item is not None or options is not None:
+            raise ValueError("READ_REQUIRED: pass looking_for with the link or a few words to find a read, or read with options to do one. words needs a read")
         return _found(looking_for)
-    chosen = _chosen(read)
-    given = _options(vault_root, chosen, options or {})
-    kept = _kept(vault_root, chosen, given)
-    if kept is not None:
-        summary = f"{chosen.label}, from the reply of {kept.read_at:%H:%M} UTC. No read was counted."
-    elif item is not None or (part or 1) != 1:
-        raise ValueError(f"REPLY_NOT_KEPT: this reply is no longer kept. {_AGAIN}")
-    else:
+    chosen = _chosen(read.strip())
+    for label, number in (("part", part), ("item", item)):
+        if number is not None and (type(number) is not int or number < 1):
+            raise ValueError(f"{label.upper()}: {label} must be a whole number above 0. Nothing was read or counted.")
+    if words is not None:
+        if item is not None:
+            raise ValueError("WORDS: pass words or item, not both. part shows more passages with the words.")
         try:
-            reply = _reader(private_state.store(vault_root, SPENDING) / "credits.sqlite", _key()).read(
-                _ACCOUNT, chosen.name, {**given, **chosen.always}, chosen.price, tuple(chosen.options))
-        except PageReadRefused as refused:
-            return _not_read(chosen, refused)
-        document = json.loads(reply.body)
-        if why := public_page_text.refused(chosen, document):
-            status = document.get(public_page_reads.refusal()["status"])
-            return _no_page(_OWNER_REPAIRS.get(status, why), reply.counted)
-        kept = _keep(vault_root, chosen, given, document)
-        summary = f"{chosen.label}, read now. " + (
-            f"You have used {reply.used} of {reply.allowance} reads this month." if reply.counted else "No read was counted.")
+            public_page_words.Words(words)
+        except ValueError as error:
+            raise ValueError(f"WORDS: nothing was read or counted. {error}.") from None
+    if options is not None and not isinstance(options, Mapping):
+        raise ValueError("READ_OPTIONS: pass options as an object. Nothing was read or counted.")
+    given = _options(vault_root, chosen, options or {})
+    reader = _reader(private_state.store(vault_root, SPENDING) / "credits.sqlite", _key(), _allowance())
+    if part is not None or item is not None:
+        kept = _kept(vault_root, chosen, given)
+        if kept is None:
+            raise ValueError(f"REPLY_NOT_KEPT: this reply is no longer kept. {_AGAIN}")
+        counted = 0
+    else:
+        kept, counted, refused = _obtain(vault_root, reader, chosen, given)
+        if kept is None:
+            return {"outcome": "not_read", "user_summary": refused}
     try:
-        page = public_page_text.render(chosen, kept.reply, given, read_at=kept.read_at, part=part or 1, item=item)
+        page = public_page_text.render(chosen, kept.reply, given, read_at=kept.read_at, part=part or 1, item=item, words=words)
     except public_page_text.NoSuchPart as error:
         raise ValueError(f"PART_NOT_FOUND: {error}") from None
-    return {"outcome": "read", "user_summary": summary, "text": page.text}
+    summary = f"{chosen.label}, from the reply of {kept.read_at:%H:%M} UTC."
+    try:
+        used, allowance = reader.usage(_ACCOUNT)
+        usage = f"You have used {used} of {allowance} reads this month."
+    except CreditLedgerUnavailable:
+        usage = "The reads used this month could not be checked."
+    free = " No read was counted." if not counted else ""
+    return {"outcome": "read", "user_summary": f"{page.found} {summary} {usage}{free}".strip(), "text": page.text}
 
 
 def _found(looking_for: str) -> dict[str, Any]:
@@ -126,7 +161,7 @@ def _found(looking_for: str) -> dict[str, Any]:
     return {
         "outcome": "found", "user_summary": f"Found {len(found)} ways to read this. Nothing was read or counted yet.",
         "reads": [{"read": read.name, "returns": f"{read.label}. {read.description}".rstrip(),
-                   "options": {name: _described(facts) for name, facts in _open_options(read).items()},
+                   "options": {name: _described(facts) for name, facts in public_page_reads.open_options(read).items()},
                    "counts_as": "one read"} for read in found],
         "next_step": "Call read_public_page with read and options of the one that fits.",
     }
@@ -160,11 +195,6 @@ def _chosen(name: str) -> Read:
     return read
 
 
-def _open_options(read: Read) -> dict[str, Mapping[str, Any]]:
-    """The options that a caller can give. The ones that every request sends are added here, not asked for."""
-    return {name: facts for name, facts in read.options.items() if "closed" not in facts and name not in read.always}
-
-
 def _described(facts: Mapping[str, Any]) -> str:
     needed = "Required. " if facts.get("required") else ""
     allowed = f" One of: {', '.join(facts['values'])}." if facts.get("values") else ""
@@ -172,65 +202,44 @@ def _described(facts: Mapping[str, Any]) -> str:
 
 
 def _options(vault_root: Path, read: Read, options: Mapping[str, Any]) -> dict[str, str]:
-    """The options as the request sends them, with each handle replaced by its value. A refusal names every fault."""
-    known, given, faults = _open_options(read), {}, []
-    for name, value in options.items():
-        if value is None or value == "":
-            continue
-        facts = read.options.get(name)
-        if name not in known:
-            faults.append(f"`{name}` is closed: {facts['closed']}" if facts and "closed" in facts
-                          else f"this read has no option `{name}`; it has {', '.join(known) or 'none'}")
-            continue
-        text = str(value).lower() if isinstance(value, bool) else str(value).strip()
-        if handle := _HANDLE.fullmatch(text):
-            text = _value_of(vault_root, handle)
-        if isinstance(value, (dict, list)) or not _fits(facts, text):
-            faults.append(f"`{name}` takes {_taken(facts)}")
-        given[name] = text
-    faults += [f"`{name}` is required: {facts['text'].rstrip('.')}" for name, facts in known.items()
-               if facts.get("required") and name not in given]
-    if faults:
-        raise ValueError(f"READ_OPTIONS: nothing was read or counted. Change this: {'; '.join(faults)}.")
-    return given
-
-
-_SHAPES = {"integer": r"-?\d+", "number": r"-?\d+(\.\d+)?", "boolean": "true|false"}
-
-
-def _fits(facts: Mapping[str, Any], text: str) -> bool:
-    if values := facts.get("values"):
-        return text in values
-    return re.fullmatch(_SHAPES.get(facts.get("type", ""), r"(?s).*"), text) is not None
-
-
-def _taken(facts: Mapping[str, Any]) -> str:
-    if values := facts.get("values"):
-        return f"one of {', '.join(values)}"
-    return {"integer": "a whole number", "number": "a number", "boolean": "true or false"}.get(facts.get("type", ""), "one text")
+    known = public_page_reads.open_options(read)
+    return public_page_reads.checked(read, {
+        name: _value_of(vault_root, handle) if name in known and isinstance(value, str)
+        and (handle := _HANDLE.fullmatch(value.strip())) else value
+        for name, value in options.items()
+    })
 
 
 # --- A read ----------------------------------------------------------------------------------------------------------- #
 
 
 @lru_cache(maxsize=4)
-def _reader(ledger: Path, key: str) -> PageReader:
+def _reader(ledger: Path, key: str, allowance: int | None) -> PageReader:
     """One reader for each ledger, because it holds the brake. On Cloud the broker's reader takes this place."""
-    supplier = Supplier(**public_page_reads.request(), says_no_page=public_page_reads.says_no_page)
-    return PageReader(supplier, key, ledger, Limits.personal())
+    limits = Limits.personal() if allowance is None else Limits.personal(month_credits=allowance)
+    return PageReader(supplier(), key, ledger, limits)
 
 
-def _not_read(read: Read, refused: PageReadRefused) -> dict[str, Any]:
-    if refused.name == "failed":
-        return _no_page(public_page_text.without_page(
-            read, refused.status, no_page=refused.no_page, options=refused.options), refused.counted)
-    if refused.status in _OWNER_REPAIRS:
-        return _no_page(_OWNER_REPAIRS[refused.status], refused.counted)
-    return {"outcome": "not_read", "user_summary": str(refused)}
+def supplier() -> Supplier:
+    return Supplier(**public_page_reads.request())
 
 
-def _no_page(why: str, counted: int) -> dict[str, Any]:
-    return {"outcome": "not_read", "user_summary": f"{why} {'It counts as a read.' if counted else 'No read was counted.'}"}
+def answer(
+    reader: PageReader, account: str, read: Read, given: Mapping[str, str], repairs: Mapping[int, str] = MappingProxyType({}),
+) -> dict[str, Any]:
+    """Do one checked read. Return a page and its usage, or a refusal in the reader's own words."""
+    try:
+        reply = reader.read(account, read.name, {**given, **read.always}, read.price, tuple(read.options))
+    except PageReadRefused as refused:
+        why = repairs.get(refused.status) if refused.status is not None else None
+        if why is None and refused.name != "failed":
+            return {"refused": str(refused)}
+        why = why or public_page_text.without_page(
+            read, refused.status, no_page=refused.no_page, options=refused.options)
+        suffix = "It counts as a read." if refused.counted else "No read was counted."
+        return {"refused": f"{why} {suffix}"}
+    return {"page": public_page_text.page_of(json.loads(reply.body)), "counted": reply.counted,
+            "used": reply.used, "allowance": reply.allowance}
 
 
 # --- The kept replies ------------------------------------------------------------------------------------------------- #
@@ -244,17 +253,55 @@ class _Kept:
     read_at: datetime
 
 
+_Outcome = tuple[_Kept | None, int, str]
+_ACTIVE: dict[tuple[Path, str], Future[_Outcome]] = {}
+_ACTIVE_LOCK = threading.Lock()
+
+
+def _obtain(vault_root: Path, reader: PageReader, read: Read, options: Mapping[str, str]) -> _Outcome:
+    """Share one cache lookup and dispatch with all callers already waiting for this request."""
+    vault_root = vault_root.resolve()
+    key = vault_root, _stem(read, options)
+    with _ACTIVE_LOCK:
+        active = _ACTIVE.get(key)
+        if active is None:
+            active = _ACTIVE[key] = Future()
+            first = True
+        else:
+            first = False
+    if not first:
+        return active.result()
+    try:
+        if kept := _kept(vault_root, read, options):
+            outcome = (kept, 0, "")
+        else:
+            reply = answer(reader, _ACCOUNT, read, options, _OWNER_REPAIRS)
+            outcome = ((None, 0, reply["refused"]) if "refused" in reply
+                       else (_keep(vault_root, read, options, reply["page"]), reply["counted"], ""))
+        active.set_result(outcome)
+        return outcome
+    except BaseException as error:
+        active.set_exception(error)
+        raise
+    finally:
+        with _ACTIVE_LOCK:
+            del _ACTIVE[key]
+
+
 def _stem(read: Read, options: Mapping[str, str]) -> str:
     return hashlib.sha256(json.dumps([read.name, options], sort_keys=True).encode()).hexdigest()[:40]
 
 
 def _keep(vault_root: Path, read: Read, options: Mapping[str, str], reply: Mapping[str, Any]) -> _Kept:
     """Keep a reply before anything else is done with it, because it is paid for. Its name ends in the mark of its handles."""
-    store = private_state.store(vault_root, REPLIES)
-    private_state.write_record(
-        store, f"{_stem(read, options)}-{public_page_text.mark_of(reply)}",
-        {"read": read.name, "options": options, "reply": reply}, temp_suffix=".partial")
-    sweep(vault_root)
+    try:
+        private_state.write_record(
+            private_state.store(vault_root, REPLIES), f"{_stem(read, options)}-{public_page_text.mark_of(reply)}",
+            {"read": read.name, "options": options, "reply": reply}, temp_suffix=".partial")
+        sweep(vault_root)
+    except OSError as error:
+        # The page is paid for, so it is shown. Its other parts then need a new read.
+        _log.warning("the reply of a public page read could not be kept (%s)", type(error).__name__)
     return _Kept(read, options, reply, datetime.now(UTC))
 
 
@@ -276,9 +323,8 @@ def _kept(vault_root: Path, read: Read, options: Mapping[str, str]) -> _Kept | N
 
 def _value_of(vault_root: Path, handle: re.Match[str]) -> str:
     for kept in _kept_files(vault_root, f"*-{handle[1]}.json"):
-        page = public_page_text.render(kept.read, kept.reply, kept.options, read_at=kept.read_at)
-        if handle[0] in page.handles:
-            return page.handles[handle[0]]
+        if value := public_page_text.handles(kept.read, kept.reply, kept.options, kept.read_at).get(handle[0]):
+            return value
     raise ValueError(f"HANDLE_GONE: the reply that gave {handle[0]} is no longer kept, so nothing was read or counted. "
                      "Read that page again for a new one. That counts as one read.")
 

@@ -12,7 +12,7 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 
 #### Scenario: An option is wrong
 
-- **WHEN** a read lacks an option that the file marks as required, or has a value that is not allowed
+- **WHEN** a required option is missing, or a supplied value is empty after normalization or outside its type or bounds
 - **THEN** it is refused before any cost, and the refusal names the option and what fits
 
 #### Scenario: A save could keep only the link
@@ -32,7 +32,7 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 
 ### Requirement: A reviewed file decides which reads are open
 
-A read or option SHALL be open only when the packaged file says so. A new read and a changed price SHALL stay closed until a review has opened them. A read that costs more than one credit SHALL be closed. An option that costs more or has no upper limit SHALL be closed, while its read stays open.
+A read or option SHALL be open only when the packaged file says so. A new read and an entry whose original pricing inputs changed SHALL stay closed until review. A read that costs more than one credit SHALL be closed. An option that costs more or has no upper limit SHALL be closed, while its read stays open without it.
 
 #### Scenario: The supplier adds a site
 
@@ -79,6 +79,50 @@ A reply SHALL come in parts of a bounded size, in the order of the site, and SHA
 - **WHEN** replies to a comment need a token that came with the comment under another name
 - **THEN** the reply holds a handle for it under the name of the option, and a call with the handle works while the reply is kept
 
+#### Scenario: An agent asks for a free view after the reply expires
+
+- **WHEN** a call names an item or any part, including part 1, and its reply is gone
+- **THEN** the system refuses without sending or counting a read
+
+### Requirement: Words can be found in a reply
+
+A call with a read and words SHALL search page values, numbers and links included, and show matching passages, rarest matches first. A passage SHALL keep its transcript or item and name the free view that contains its words. The reply SHALL count passages with all the words, name missing words and point to the whole kept reply. A search of a kept reply SHALL cost nothing.
+
+#### Scenario: One sentence in a long transcript
+
+- **WHEN** the transcript fills many parts and one passage holds all of the words
+- **THEN** that passage comes first, with its time where the reply has one
+
+#### Scenario: A whole question instead of words
+
+- **WHEN** the words are a question with one rare word and many common ones
+- **THEN** the passages with the rare word come first
+
+#### Scenario: One word stands there and another does not
+
+- **WHEN** a name stands nowhere in the reply as written and the other word does
+- **THEN** the first sentences say that no passage holds all of the words, name the name as not found and advise another spelling
+
+#### Scenario: The words stand outside the list
+
+- **WHEN** the words stand in an article and the list of the reply holds the comments under it
+- **THEN** the reply shows the sentences of the article around the words
+
+#### Scenario: The word is a price that the reply shows
+
+- **WHEN** an item shows a number or a link that holds the word
+- **THEN** the item is among the passages, and a number outside the list is shown with the name of its field
+
+#### Scenario: The words stand late in a long text
+
+- **WHEN** the list view would cut the text of an item before the words
+- **THEN** the passage shows the stretch around the words, and marks what is left out
+
+#### Scenario: The words do not stand in the reply
+
+- **WHEN** no passage of the reply holds any of the words
+- **THEN** the reply names the words, advises another spelling, says whether the site has a further page, and does not say that nobody said it
+
 ### Requirement: Replies stay with the person
 
 A reply SHALL be kept only in the person's own cell or server, for the time that the settings give, and in no backup. The broker SHALL keep no reply and no record of what was read.
@@ -87,6 +131,11 @@ A reply SHALL be kept only in the person's own cell or server, for the time that
 
 - **WHEN** a second account does a read that a first account did a minute ago
 - **THEN** it gets its own reply from the supplier, and nothing tells it of the first
+
+#### Scenario: Requests for the same page overlap
+
+- **WHEN** requests for the same normalized read in one vault overlap in one process
+- **THEN** one request goes out and each caller gets its outcome, including a failure
 
 ### Requirement: Spending is bounded
 
@@ -101,6 +150,7 @@ Each read SHALL reserve its charge before the request and settle the stated char
 
 - **WHEN** one read costs more than its known price
 - **THEN** that read closes and the operator is told, and other reads go on
+- **AND** on a personal server, which has no operator, the read opens again with the next UTC month
 
 #### Scenario: The operator buys credits
 
@@ -114,7 +164,7 @@ Outside the words of the page itself, no reply, error, finding view, option text
 #### Scenario: A person has used part of the allowance
 
 - **WHEN** a read succeeds
-- **THEN** the reply says how many of the month's reads the account has used, and nothing about credits or the supplier account
+- **THEN** the reply says how many of the current UTC month's reads the account has used, even for a kept reply or a read that counted as zero
 
 #### Scenario: A comment mentions the supplier
 

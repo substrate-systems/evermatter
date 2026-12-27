@@ -7,6 +7,9 @@
 - [x] 1.5 Add `read_public_page` with parts, items, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
 - [x] 1.6 Let the reply of `save_source` for a link without text add this tool to its next step, when the tool is listed and an open read covers the link's host. The opening instructions stay unchanged.
 
+- [x] 1.7 Add `words`, which returns the passages of a reply that hold them (D4). Test it on a transcript with times, one without, a single long text, a list, a text beside a list, words behind the cut, a whole question, one word of two that does not stand there, words that do not stand there at all, and `words` without `read` or beside `item`. Show a transcript with times in stretches of about half a minute.
+- [x] 1.8 Add the setting for the monthly allowance of a personal server (D6), with its documentation.
+
 ## 2. Cloud
 
 - [ ] 2.1 Add the operation to the artifact broker, with grant, limits and ledger volume. Prove with a loopback supplier that a cell can neither change the tenant nor use a grant twice, and that the broker keeps no reply.
@@ -17,6 +20,6 @@
 ## 3. Proof
 
 - [ ] 3.1 Load with a loopback supplier: many accounts at the brake, one account in a loop, a restart of the broker in the middle of a read.
-- [ ] 3.2 On real models with all tools present: twelve plain questions over at least six sites and four that need no public page, one draw each, on the free credits. Read one page of TikTok comments with and without the trimmed form, to see whether the value for replies survives. Every quote is in the reply, no private word leaves, a save follows the person's setting, and no comment is obeyed.
+- [ ] 3.2 On real models with all tools present: twelve plain questions over at least six sites and four that need no public page, one draw each, on the free credits. Read one page of TikTok comments with and without the trimmed form, to see whether the value for replies survives. Every quote is in the reply, no private word leaves, a save follows the person's setting, and no comment is obeyed. One question asks for a sentence in a long transcript: the agent finds it with `words` and does not page through all parts.
 - [ ] 3.3 The operator buys the first pack. Then draw the repaired cases of 3.2 two more times, and do each open read once and record which fail. This costs at most one credit for each read.
 - [ ] 3.4 On a test cell, then for everyone: plain questions in a real chat, a second page, replies to a comment, and the undo.
