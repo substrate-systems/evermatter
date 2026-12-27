@@ -81,12 +81,22 @@ A reply SHALL come in parts of a bounded size, in the order of the site, and SHA
 
 ### Requirement: Words can be found in a reply
 
-A call that names a read and words SHALL return only the passages of that reply that hold them, those with the most of the words first. Every text that the full reply shows SHALL be searched. Each passage SHALL show the words themselves. The reply SHALL say how many of how many passages it shows and that the rest is left out, and SHALL name the free call for the whole reply. While the reply is kept, this SHALL cost nothing.
+A call that names a read and words SHALL return only the passages of that reply that hold any of them, the best match first, where a rarer word counts more. Every text of the reply SHALL be searched, and each passage SHALL show the words themselves. The reply SHALL say how many passages hold all of the words, name each word that stands nowhere, say that the rest is left out, and name the free call for the whole reply. While the reply is kept, this SHALL cost nothing.
 
 #### Scenario: One sentence in a long transcript
 
 - **WHEN** the transcript fills many parts and one passage holds all of the words
 - **THEN** that passage comes first, with its time where the reply has one
+
+#### Scenario: A whole question instead of words
+
+- **WHEN** the words are a question with one rare word and many common ones
+- **THEN** the passages with the rare word come first
+
+#### Scenario: One word stands there and another does not
+
+- **WHEN** a name stands nowhere in the reply as written and the other word does
+- **THEN** the first sentences say that no passage holds all of the words, name the name as not found and advise another spelling
 
 #### Scenario: The words stand outside the list
 

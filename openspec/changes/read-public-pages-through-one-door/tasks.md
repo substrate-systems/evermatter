@@ -7,7 +7,7 @@
 - [x] 1.5 Add `read_public_page` with parts, items, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
 - [x] 1.6 Let the reply of `save_source` for a link without text add this tool to its next step, when the tool is listed and an open read covers the link's host. The opening instructions stay unchanged.
 
-- [ ] 1.7 Add `words`, which returns the passages of a reply that hold them (D4). Test it on a transcript with times, one without, a single long text, a list, a text beside a list, words behind the cut, and words that do not stand there. Show a transcript with times in stretches of about half a minute.
+- [ ] 1.7 Add `words`, which returns the passages of a reply that hold them (D4). Test it on a transcript with times, one without, a single long text, a list, a text beside a list, words behind the cut, a whole question, one word of two that does not stand there, and words that do not stand there at all. Show a transcript with times in stretches of about half a minute.
 - [ ] 1.8 Add the setting for the monthly allowance of a personal server (D6), with its documentation.
 
 ## 2. Cloud

@@ -49,11 +49,12 @@ A part holds at most 12,000 characters. It ends between two items, or in a singl
 
 **Words in a long reply.** A transcript of some hours or a long thread fills many parts, and an agent that needs one sentence should not page through all of them. With `words`, the reply shows only passages that hold them.
 
-- Every text that the full reply shows is searched, also what stands outside its list, such as the article above the comments, and the part of a text that the list view cuts. A passage is an item of a list with its number, about half a minute of a transcript that has times, or otherwise a few sentences.
+- Every text that the list or the `item` view shows is searched, also what stands outside its list, such as the article above the comments, and the part of a text that the list view cuts. A passage is an item of a list with its number, about half a minute of a transcript that has times, or otherwise a few sentences.
 - A passage shows the stretch around the words, with a mark on each side where text is left out. It names the free call that shows the item or the part with what is around it.
-- The passages with the most of the words come first, and then the order of the site decides. One mention counts once. Case and accents do not matter. A word that stands in most passages of this reply counts only when the search holds no rarer one, so no word list is needed.
-- The first sentence says "N of M passages of this reply hold the words; the rest is not shown", and when the site has a further page, that only this page was searched. The end names the free call for the whole reply.
+- The best match comes first: a passage scores for each of the words that it holds, and a word that is rarer in this reply scores more, as in the search across videos. So a whole question finds its sentence too, and no word list is needed. Then the order of the site decides. One mention counts once. Case and accents do not matter. A word that stands in most passages counts only when no rarer word of the search stands in the reply.
+- The first sentences say how many of how many passages hold all of the words, how many of the others hold some and are shown, and that the rest is not shown. They name each word that stands nowhere in the reply and say that captions spell names in their own way. When the site has a further page, they say that only this page was searched. The end names the free call for the whole reply.
 - When no passage holds any of the words, the reply names them, says that they do not stand in this reply as written and that captions spell names in their own way, and names the same free call. It never says that something was not said.
+- `words` without `read` or beside `item` is refused before any cost, and the refusal says what fits.
 
 A transcript with times is shown in the same stretches of about half a minute in the full reply too, with one time for each. The time of every short line would take more room than it is worth.
 
