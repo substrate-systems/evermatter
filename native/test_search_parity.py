@@ -963,6 +963,7 @@ ASKED = (
     ("three friends of the zeppelin", True), ("colleague Oskar Lind", True), ("which firm does Ingrid Holm know", True),
     ("Jon\u00e1\u0161 the harbor colleague", True), ("someone unheard of", False), ("whose crane report", True),
     ("the colleagues Marta Vane and Ingrid Holm", True), ("the welding colleague", True),
+    ("the colleague Ingrid  Holm", True), ("the colleague Ingrid\n  Holm", True),
 )
 
 
@@ -1251,9 +1252,11 @@ def test_a_search_does_not_name_a_page_taken_back(vault_root, engine, revoked): 
                 assert (refused.reason, refused.reply, refused.records) == ("governance", None, [])
             assert (await python_search(client, args))["hits"] == []
 
+    asyncio.run(scenario())
+
 
 @pytest.mark.parametrize("detail", ["compact", "full"])
-def test_unit_shortcuts_match_the_worker(vault_root, engine, tmp_path, monkeypatch, detail):
+def test_unit_shortcuts_match_the_worker(vault_root, engine, tmp_path, monkeypatch, detail):  # noqa: F811
     import random
 
     from evermatter import read_door_search
@@ -1358,6 +1361,8 @@ def test_unit_shortcuts_match_the_worker(vault_root, engine, tmp_path, monkeypat
                 if rng.randrange(2):
                     args["projects"] = rng.choice([[], [" zindle "], ["borvic"]])
                 await agree(args)
+
+    asyncio.run(scenario())
 
 
 def seed_people(root: Path, members: dict[int, list[str]]) -> None:

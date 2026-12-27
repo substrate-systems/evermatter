@@ -185,7 +185,7 @@ impl Cue {
             descriptors: unique(naming.iter().filter(|token| token.chars().count() >= 3).cloned()),
             qualifiers: unique(qualifiers.into_iter()),
             naming,
-            key: format!(" {} ", question_text::nfkc_fold(query).split(space).collect::<Vec<_>>().join(" ")),
+            key: format!(" {} ", question_text::nfkc_fold(query).split(space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")),
         }))
     }
 
