@@ -231,7 +231,7 @@ fn carries_prose(chunk: &str) -> bool {
     lengths.iter().sum::<usize>() + lengths.len().saturating_sub(1) >= PROSE
 }
 
-/// `semantic_blocks._HEADING_RE`.
+/// Whether `markdown_regions.heading_line` finds a heading.
 fn heading(line: &str) -> bool {
     let rest = line.trim_start_matches('#');
     (1..=6).contains(&(line.len() - rest.len())) && rest.starts_with(space)
