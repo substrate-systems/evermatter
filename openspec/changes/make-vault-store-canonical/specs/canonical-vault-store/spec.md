@@ -182,7 +182,7 @@ Each path SHALL have one intent with its oldest queue time. A failed derivation 
 - **THEN** its reply carries the not-exact warning and the content stays tombstoned until reconcile
 
 ### Requirement: A read reflects the writes acknowledged before it, or says what lags
-While a store thread in its process derives rows, a store-mode read request SHALL wait at its door, holding no store connection, for at most one second and half its remaining budget, until no intent at or below the revision it first read is pending. If intents stay pending, a ranked read SHALL answer with the derived-behind notice, and an unrestricted caller's direct page read that finds no page SHALL refuse with `VAULT_STORE_DERIVED_BEHIND`.
+While a store thread in its process derives rows, a store-mode read SHALL wait at its door, holding no store connection, for at most one second and half its budget, until no intent at or below the revision it first read is pending. If intents stay pending, a ranked read SHALL answer with the derived-behind notice (for a restricted caller, only when a page that it may see waits), and an unrestricted caller's direct page read that finds no page SHALL refuse with `VAULT_STORE_DERIVED_BEHIND`.
 
 #### Scenario: Search and graph see the write after acknowledgement
 - **WHEN** a governed write that adds a page and a link returns success and a lexical search for a term in the page starts after that
