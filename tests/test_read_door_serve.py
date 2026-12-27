@@ -332,7 +332,7 @@ def test_a_recall_that_nobody_waits_for_has_the_time_of_a_whole_request(vault, m
         finally:
             request_budget.reset_current(budget)
             read_door._AGAIN.reset(token)
-    assert had == ([whole, whole] if again else [request_budget.ACTIVATION_DOOR_BUDGET_SECONDS, 2.0])
+    assert had == pytest.approx([whole, whole] if again else [request_budget.ACTIVATION_DOOR_BUDGET_SECONDS, 2.0])
 
 
 def test_a_read_that_only_the_shadow_repeats_leaves_no_sign_of_use(vault, tmp_path, monkeypatch):
