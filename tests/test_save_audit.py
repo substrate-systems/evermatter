@@ -69,7 +69,10 @@ def commit(writer, command: str, path: str, new: bytes) -> None:  # noqa: F811
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, command, puts=(write.PagePut(path, new),)))
 
 
-def core_save(root: Path, writer, command: str, path: str, new: bytes, *, journal: bool = True) -> str:  # noqa: F811
+def core_save(
+    root: Path, writer, command: str, path: str, new: bytes, *, journal: bool = True,  # noqa: F811
+    args: dict[str, object] | None = None,
+) -> str:
     """Commit ``new`` and leave what the core leaves with ``command``: its outcome, its reply and its journal."""
     token = save_protocol.new_token()
     before = rows(root, "SELECT path, revision, sha256, CAST(body AS TEXT) FROM store_pages WHERE path = ?", path)
@@ -86,7 +89,7 @@ def core_save(root: Path, writer, command: str, path: str, new: bytes, *, journa
         folder.mkdir(mode=0o700, exist_ok=True)
         # A page that the save creates has no line of its own.
         images = [dict(zip(("path", "revision", "sha256", "body"), row, strict=True)) for row in before]
-        lines = [{"token": token, "command": command, "args": {}}, *images]
+        lines = [{"token": token, "command": command, "args": args or {}}, *images]
         (folder / f"{token}.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in lines), encoding="utf-8")
     return token
 
@@ -101,7 +104,7 @@ def row_save(root: Path, writer, command: str, key: str, title: str, **values: o
         MOORINGS_ID, item={"title": title, **values}, item_key=key, why="an invented row"))
 
 
-def leave(root: Path, writer, command: str, leaf: dict[str, object]) -> str:  # noqa: F811
+def leave(root: Path, writer, command: str, leaf: dict[str, object], args: dict[str, object] | None = None) -> str:  # noqa: F811
     """Leave what the core leaves with a save of ``command`` whose result is ``leaf``."""
     token = save_protocol.new_token()
     reply = {"terminal": {"paths": leaf["affected_paths"], "leaf_result": leaf},
@@ -111,7 +114,8 @@ def leave(root: Path, writer, command: str, leaf: dict[str, object]) -> str:  # 
             save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(reply)))
     folder = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME)
     folder.mkdir(mode=0o700, exist_ok=True)
-    (folder / f"{token}.jsonl").write_text(json.dumps({"token": token, "command": command, "args": {}}) + "\n", encoding="utf-8")
+    request = {"token": token, "command": command, "args": args or {}}
+    (folder / f"{token}.jsonl").write_text(json.dumps(request) + "\n", encoding="utf-8")
     return token
 
 
@@ -145,6 +149,11 @@ def figures(checked: int, *, unchecked: dict[str, int] | None = None, times: int
             "unjudged": {"pages.mtime_ns": times} if times else {}}
 
 
+def follows(made: dict) -> dict[str, dict]:
+    """By command, whether the store follows from the bytes. `test_save_audit_asked` judges the requests."""
+    return {command: {check: checks[check] for check in ("text", "rows")} for command, checks in made["commands"].items()}
+
+
 def audited(root: Path) -> dict:
     """The audit of everything up to now, as the service runs it."""
     now = int(time.time() * 1000)
@@ -170,7 +179,7 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     sound = audited(stored)
     print(json.dumps(sound, indent=1))
     later = {"changed_since": 1}
-    assert sound["commands"] == {
+    assert follows(sound) == {
         "add_observation": {"text": figures(2), "rows": figures(1, unchecked=later)},
         "create_note": {"text": figures(2), "rows": figures(2, times=1)}, "edit_note": {"text": figures(1), "rows": figures(1)},
         "save_source": {"text": figures(0, unchecked=later), "rows": figures(0, unchecked=later)},
@@ -188,7 +197,7 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     made = audited(stored)
     print(json.dumps(made, indent=1))
     assert (made["state"], made["chain"]["chain"]) == (save_audit.DIFFERENT, "broken")
-    found = {command: {check: set(checks[check]["classes"]) for check in checks} for command, checks in made["commands"].items()}
+    found = {command: {check: set(checks[check]["classes"]) for check in checks} for command, checks in follows(made).items()}
     assert found["create_note"] == {"text": set(), "rows": {"pages.title:value"}}
     assert found["add_observation"] == {"text": set(), "rows": {"inbound_links:missing"}}
     assert found["edit_note"]["text"] == {"unproved"}
@@ -216,7 +225,7 @@ def test_a_page_that_links_a_file_is_judged_with_the_classes_that_follow_a_save(
         while sensitivity_lineage.settle(stored, writer) == rederive.ADVANCED:
             pass
     assert bool(sensitivity_lineage._binary_debt(writer.connection, -1)) is not is_settled
-    assert audited(stored)["commands"] == {"create_note": {"rows": figures(1), "text": figures(1)}}
+    assert follows(audited(stored)) == {"create_note": {"rows": figures(1), "text": figures(1)}}
 
 
 @pytest.mark.parametrize("is_stated", [True, False], ids=["a result with its revision", "a result without one"])
@@ -231,7 +240,7 @@ def test_a_page_made_where_another_one_was_is_judged_as_its_own(stored, writer, 
     if not is_stated:
         spoil(writer, *(("UPDATE store_meta SET value = json_remove(value, '$.revision') WHERE key = ?",
                          (save_settle.RESULT + token,)) for token in tokens))
-    assert audited(stored)["commands"] == {"create_note": {"rows": figures(2), "text": figures(2)}}
+    assert follows(audited(stored)) == {"create_note": {"rows": figures(2), "text": figures(2)}}
 
 
 def test_a_line_of_the_journal_ends_only_where_the_core_ended_it(tmp_path):
@@ -346,7 +355,7 @@ def test_a_saved_row_is_judged_by_its_receipt_and_its_reply(stored, writer):  # 
     caller's next edit is refused as stale, and an audit that calls every saved row unproved."""
     def judged(records: dict[str, int], plans: dict[str, int]) -> None:
         # Neither wrote a page whose text could be judged.
-        assert audited(stored)["commands"] == {
+        assert follows(audited(stored)) == {
             "add_record": {"text": figures(0), "rows": figures(1, **records)},
             "add_plan_item": {"text": figures(0), "rows": figures(1, **plans)}}
 

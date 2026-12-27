@@ -121,6 +121,12 @@ def _with_journal(order: Order, save: Save, unread: list[tuple[str, str]]) -> Sa
     return save
 
 
+def request_of(order: Order, token: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """What the caller of a save asked for, and the text of each page that the save replaced."""
+    request, *pages = _lines(order, token)
+    return request["args"], {line["path"]: line["body"] for line in pages if "original" not in line}
+
+
 def command_of(order: Order, token: str) -> str:
     try:
         return str(_lines(order, token)[0]["command"])

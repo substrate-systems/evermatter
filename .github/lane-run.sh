@@ -1,6 +1,6 @@
 export T=$(mktemp -d /tmp/t.XXX) CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/native/read-engine/target}" RED= M=native/read-engine/Cargo.toml EVERMATTER_DISABLE_EMBEDDINGS=1 PYTHONPATH=src:benchmarks:tests:native; mkdir -p "$T/ct"
 export XDG_STATE_HOME="$T/xdg" XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data"
-export END=$(( $(date +%s) + 4500 ))
+export END=$(( $(date +%s) + 5900 ))
 ulimit -Sn 8192 || ulimit -Sn "$(ulimit -Hn)"
 { cargo build --locked --tests --manifest-path $M && cargo build --release --locked --manifest-path $M && cargo test --no-run --locked --manifest-path $M; } > $T/build.txt 2>&1; rc=$?
 export DEBUG=$CARGO_TARGET_DIR/debug/evermatter-read RELEASE=$CARGO_TARGET_DIR/release/evermatter-read EVERMATTER_SAVE_TEST_BINARY=$(sed -n "s/.*unittests src.main.rs (\(.*\)).*/\1/p" $T/build.txt | tail -1)
@@ -12,35 +12,83 @@ said() { echo "$1 exit $2, at ${SECONDS} s"; [ "$2" = 0 ] || RED="$RED $1"; grep
 one() { within python -m pytest -p conftest -q --tb=short -rfs --timeout=3000 "$@"; }
 plain() { within python -m pytest -q --tb=short -rfs --timeout=3000 -n 4 --dist worksteal "$@"; }
 own() { within python -m pytest -q --tb=short -rfs --timeout=3000 "$@"; }
-line() { local out=$T/line-$(printf %s "$*" | tr -c 'a-z0-9A-Z' _ | cut -c1-90).txt rc began=$(date +%s); case $1 in tests/*) own "$@";; *) one "$@";; esac > $out 2>&1; rc=$?; { echo "== $*: exit $rc, $(($(date +%s) - began)) s"; grep -aE "^E  |^FAILED|^ERROR|^SKIPPED|^CUT|Error:| passed| failed" $out | cut -c1-600 | head -40; }; return $rc; }
+line() { local out=$T/line-$(printf %s "$*" | tr -c 'a-z0-9A-Z' _ | cut -c1-90).txt rc began=$(date +%s); case $1 in history) within python -m write_conformance --history $2 --steps 200 --candidate served --layout $3 --out $T/history-$2-$3;; tests/*) own "$@";; *) one "$@";; esac > $out 2>&1; rc=$?; { echo "== $*: exit $rc, $(($(date +%s) - began)) s"; grep -aE "^E  |^FAILED|^ERROR|^SKIPPED|^CUT|Error:| passed| failed" $out | cut -c1-600 | head -40; }; return $rc; }
 export -f within one own line; export T
 lines() { xargs -d '\n' -P 4 -I {} bash -c 'line {}' > $T/$1.txt 2>&1; said $1 $? 400; grep -a "^== " $T/$1.txt; }
 LD_PRELOAD=$(bash native/shared_store_sqlite.sh "$T" 2> "$T/sqlite.txt") || { cat "$T/sqlite.txt"; echo "RED: NO SQLITE"; RED="$RED sqlite"; }
 export LD_PRELOAD; python -c 'import sqlite3; print("SQLITE", sqlite3.sqlite_version)'
-within cargo test --locked --manifest-path $M save::txn > $T/crate.txt 2>&1; rc=$?; grep -aE '^test |^test result|panicked|^error' $T/crate.txt | head -60; [ $rc = 0 ] || RED="$RED crate"
-lines planned <<'PARTS'
+lines asked <<'PARTS'
 native/test_save_withdrawal.py -k one_save_of_each
-native/test_save_withdrawal.py -k owner_off
-native/test_review_SA1.py
-tests/test_save_rebuild.py tests/test_save_route.py tests/test_mode.py
-tests/test_delegation_envelope.py tests/test_delegation_envelope_gap_closure.py tests/test_delegation_envelope_surfaces.py tests/test_prominence.py tests/test_prominence_control.py tests/test_memory_settings.py tests/test_dreamer_cli.py tests/test_auto_quiet.py tests/test_state_move.py
+tests/test_save_audit_asked.py tests/test_save_audit_expiry.py tests/test_save_route.py tests/test_save_route_opening.py
+native/test_served_saves.py -k 'add_observation and root'
+native/test_served_saves.py -k 'add_observation and nested'
+native/test_served_saves.py -k 'create_note and root'
+native/test_served_saves.py -k 'create_note and nested'
+native/test_served_saves.py -k 'edit_note and root'
+native/test_served_saves.py -k 'edit_note and nested'
+native/test_served_saves.py -k 'supersede_note and root'
+native/test_served_saves.py -k 'supersede_note and nested'
+native/test_served_saves.py -k 'save_episode and root'
+native/test_served_saves.py -k 'save_episode and nested'
+native/test_served_saves.py -k 'add_record and root'
+native/test_served_saves.py -k 'add_record and nested'
+native/test_served_saves.py -k 'edit_record and root'
+native/test_served_saves.py -k 'edit_record and nested'
+native/test_served_saves.py -k 'add_plan_item and root'
+native/test_served_saves.py -k 'add_plan_item and nested'
+native/test_served_saves.py -k 'edit_plan_item and root'
+native/test_served_saves.py -k 'edit_plan_item and nested'
+native/test_served_saves.py -k 'change_records and root'
+native/test_served_saves.py -k 'change_records and nested'
+native/test_served_saves.py -k 'manage_memory_file and root'
+native/test_served_saves.py -k 'manage_memory_file and nested'
+native/test_save_histories.py
+tests/test_write_conformance.py
+tests/test_save_audit.py
+tests/test_save_audit_kept.py tests/test_save_audit_scopes.py
+history 2 root
+history 2 nested
+history 3 root
+history 3 nested
+native/test_save_route.py
+native/test_save_sensitivity.py
+tests/test_save_histories.py tests/test_save_rebuild.py tests/test_save_state.py tests/test_queued_core_save.py
+tests/test_agent_text_plain.py tests/test_bounded_graph_join.py tests/test_cell_id_format_in_step.py tests/test_ci_reliability_contract.py tests/test_ci_reruns.py tests/test_connector_guardrails.py tests/test_corpus_context_flight_join.py tests/test_epistemic_projector.py tests/test_lazy_imports.py tests/test_mcp_schema_fidelity.py tests/test_media_openers.py tests/test_membench_tool_selection_canonical.py tests/test_membench_utility_cell_fixture.py tests/test_page_deciders.py tests/test_preferred_command_names.py tests/test_read_engine_literals.py tests/test_release_exits.py tests/test_remote_owner_invariants.py tests/test_repository_docs_reads.py tests/test_scaffold_no_leak.py tests/test_setting_names_in_step.py tests/test_subprocess_text_encoding.py tests/test_timing_assertion_hygiene.py tests/test_tool_schema_budget.py tests/test_uv_lock_policy.py tests/test_vault_store_search_requests.py tests/test_vault_store_sidecar_registry.py tests/test_vault_store_table_registry.py
 PARTS
 python - "$T" <<'PY'
-import json,sys
+import json, sys
 from pathlib import Path
-from collections import Counter,defaultdict
-d=defaultdict(Counter)
+from collections import Counter, defaultdict
+total, planted, reports = defaultdict(lambda: defaultdict(Counter)), defaultdict(lambda: defaultdict(Counter)), 0
+def add(where, command, figures):
+    into = total[command]
+    into["sums"].update(checked=figures["checked"], different=figures["different"])
+    for kind in ("classes", "unchecked", "unjudged"): into[kind].update(figures[kind])
+def plant(where, faults):
+    for command, each in faults.items():
+        for fault, count in each.items():
+            planted[command][fault].update(planted=count["planted"], found=count["found"])
+            if count["missed"]: print("NOT FOUND", where, command, fault, count["missed"])
 for path in sorted(Path(sys.argv[1]).rglob("conformance.json")):
     if path.is_symlink(): continue
-    a=json.loads(path.read_text())
-    if not isinstance(a,dict) or 'by_save' not in a:continue
-    print("REPORT",path.relative_to(sys.argv[1]),a["source"]["candidate"],"steps/matched/diff/uncompared/broken",*(a[k] for k in ("steps","matched","different","uncompared")),len(a["broken"]),list(a["classes"])[:5],flush=True)
-    for name,found in list(a["classes"].items())[:12]: print("CLASS",path.parent.parent.name,name,json.dumps(found,default=str)[:1500],flush=True)
-    for k,v in a["by_save"].items():
-        if "twins-" in str(path): print("ROUTE",path.parent.name,k,v,flush=True)
-        else:d[k].update(v)
-for cmd,c in sorted(d.items()):print("TOTAL",cmd,dict(c),flush=True)
-for path in Path(sys.argv[1]).rglob("histories.json"):
-    print("HISTORY",path.relative_to(sys.argv[1]),path.read_text().replace("\n"," ")[:1700])
+    board = json.loads(path.read_text())
+    if not board.get("audits"): continue
+    where = str(path.relative_to(sys.argv[1]))
+    print("REPORT", where, "steps/matched/diff/broken", board["steps"], board["matched"], board["different"], len(board["broken"]))
+    for name, audit in board["audits"].items():
+        reports += 1
+        if audit["state"] != "checked_pages_equal": print("AUDIT", where, name, audit["state"], audit["saves"], audit["saves_unread"])
+        for command, checks in audit["commands"].items(): add(where, command, checks["asked"])
+        for example in audit["examples"]: print("EXAMPLE", name, json.dumps(example))
+        plant(f"{where} {name}", audit["planted"])
+for path in sorted(Path(sys.argv[1]).rglob("histories.json")):
+    for one in json.loads(path.read_text()):
+        reports += 1
+        print("HISTORY", one["seed"], one["layout"], one["saves"], one["by_the_core"], str(one["red"])[:1500], str(one["first"])[:600])
+        for command, figures in one["asked"].items(): add(path.name, command, figures)
+        plant(f"history {one['seed']} {one['layout']}", one["planted"])
+print("AUDITS READ", reports)
+for command, kinds in sorted(total.items()): print("ASKED", command, {kind: dict(count) for kind, count in kinds.items()})
+for command, faults in sorted(planted.items()): print("PLANTED", command, {fault: f"{count['found']}/{count['planted']}" for fault, count in faults.items()})
 PY
-if [ -n "$RED" ]; then echo "RED:$RED"; exit 1; fi; echo "ALL GREEN: way-back"
+if [ -n "$RED" ]; then echo "RED:$RED"; exit 1; fi; echo "ALL GREEN: asked"

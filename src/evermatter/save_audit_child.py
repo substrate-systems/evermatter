@@ -10,6 +10,8 @@ here can reach the live store. It reads one JSON order from standard input and w
   `saves_by_python`: how many Python made after the core had been asked for them. Their pages are Python's own.
 - `chain`: whether each receipt of the records since the last audit derives from the one before it.
 - `text`: whether a page's stored bytes are the ones that its save committed.
+- `asked`: how the text or the row that a save left differs from what its request asked for, by the rules that are exact, and
+  which part of the request no rule settles (`save_audit_asked`).
 - `kept`: whether a page or a row that a save of the last week names still matches its newest history.
 - `due`: how many pages of each command stand as it wrote them, so that the service can count those that a stopped
   audit did not reach.
@@ -46,6 +48,7 @@ from . import (
     layout,
     media_brakes,
     runtime_resources,
+    save_audit_asked,
     save_audit_kept,
     save_audit_places,
     save_audit_saves,
@@ -303,7 +306,7 @@ class Rows:
     def __init__(self, conn: sqlite3.Connection, root: Path) -> None:
         self._conn, self._root, self._proofs = conn, root, history.PrefixProofs()
         self._proved = functools.cache(self._collection)
-        self._manifest = functools.cache(self._parsed)
+        self.manifest = functools.cache(self._parsed)
 
     def _collection(self, collection_id: str) -> bool:
         try:
@@ -357,7 +360,7 @@ class Rows:
             "ORDER BY txn_id DESC, ordinal DESC LIMIT 1", (row,)).fetchone() or (None,)
         if last != version:
             return ["items"]
-        manifest = self._manifest(path, text)
+        manifest = self.manifest(path, text)
         try:
             values = typed_storage.version_values(self._conn, row, version)[0]
         except typed_storage.TypedStorageError:
@@ -455,6 +458,7 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
         yield _chain(conn, order)
         bodies = {(path, revision): sha256 for save in found.window for path, (revision, sha256) in save.replaced.items()}
         rows, trail = Rows(conn, Path(order.vault)), _trail(conn, found.window)
+        asked = save_audit_asked.Asked(conn, order, found.window, rows.manifest)
         carried = {(token, page): command for command, token, page in order.first_pages}
         due: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
         for save in found.window:
@@ -464,6 +468,8 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
                 if line.get("stands") and (save.token, line["page"]) not in carried:
                     due[save.command].append((save.token, line["page"]))
                 yield line
+            yield _guarded({"asked": save.command, "token": save.token, "page": save.path},
+                           lambda save=save: asked.save(save, _revision(conn, save)))
             yield {"read": save.token}
 
         # Every page and row that the kept saves name, by its newest history.

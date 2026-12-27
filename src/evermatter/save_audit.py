@@ -2,13 +2,14 @@
 
 A save that the core commits is Python's own save in another language, and the save oracle holds the two equal on
 invented vaults. This audit looks at the real ones. Outside any request it takes the core's saves since the last
-audit and proves three things on a private copy of the store: each page holds the bytes that its save committed,
-the rows of a sample of the pages are the ones that Python makes of the same bytes, and the receipts of the
-records form one chain. A sample of Python's own pages is derived beside them, so that a difference which every
-page shows is not taken for the core's. Each night it also looks again at every page and row that a save of the last
-week names, whoever changed them since, and asks whether the store is still the one that the last audit saw
-(`save_audit_kept`). What it did not reach stands first in line the next night. It does not plan a save again, so a text that the core planned
-otherwise than Python would, such as a link to another page or a wrong count, stays unseen here.
+audit and proves four things on a private copy of the store: each page holds the bytes that its save committed,
+the rows of a sample of the pages are the ones that Python makes of the same bytes, the receipts of the
+records form one chain, and a save that its request alone settles did what was asked (`save_audit_asked`). A sample of
+Python's own pages is derived beside them, so that a difference which every page shows is not taken for the core's. Each
+night it also looks again at every page and row that a save of the last week names, whoever changed them since, and asks
+whether the store is still the one that the last audit saw (`save_audit_kept`). What it did not reach stands first in
+line the next night. It does not plan a save again, so a text that the core planned otherwise than Python would, such as
+a link to another page or a wrong count, stays unseen here.
 
 It changes nothing. A difference stands in the service's status with the command that made it, whose switch the owner
 can then put back to Python. What could not be judged is counted by reason and never reads as equal. The columns that no
@@ -92,15 +93,17 @@ EQUAL, DIFFERENT, INCOMPLETE = "checked_pages_equal", "different", "incomplete"
 _UNPROVED = ("rewritten", "broken")
 #: The store beside the last audit's record: no earlier record, the same store, another one, or an older copy of the same.
 AGE_FIRST, AGE_FOLLOWS, AGE_OTHER, AGE_PUT_BACK = "first_seen", "follows", "another_store", "put_back"
-_CHECKS = ("text", "rows")
+_CHECKS = ("text", "rows", "asked")
 
 
 #: What a save stores of a page and no audit can make again: when it was, why, what is drawn at random, and what the caller said
 #: that the text of the page does not hold. A row's own `unjudged` adds what could not be judged of that page alone. A row of
 #: `store_path_keys` that is gone stays unseen too: a store fills it in when it opens, the copy of the audit as well.
 #: `files_on_the_disk` stands for the bytes of each file that is no page: the store has only their hash, and the audit opens none.
+#: The three before it are what a save changes in other pages: no check asks whether they are what the request makes of them.
 NOT_COMPARED = (  # nosemgrep: ep-word-set -- the closed column names of the store's schema, not vocabulary.
-    "files_on_the_disk", "pages.mtime_ns", "projection_state.stat_identity", "store_audit.at", "store_audit.reason",
+    "asked.anchors_in_cited_pages", "asked.index_pages", "asked.log", "files_on_the_disk", "pages.mtime_ns",
+    "projection_state.stat_identity", "store_audit.at", "store_audit.reason",
     "store_canonicity.derived_from_path", "store_canonicity.superseded_revision", "store_manifest.mtime_ns",
     "store_pages.mtime_ns", "store_path_keys.path", "store_relationship_history", "store_relationships",
     "store_unit_aliases", "store_unit_ids", "unit_revisions.revision",
@@ -480,6 +483,7 @@ def audit_now(vault: Path, *, stop: threading.Event) -> dict[str, Any]:
                  if (audit["chain"] or {}).get("head")), (0, None))
     made = {"at": now, **run(vault, int(since * 1000), int((now - SETTLED_SECONDS) * 1000), base, stop=stop, past=past)}
     made["seconds"] = round(time.time() - now, 1)
+    made["removed"] = _end_old(vault, audits, now, stop)
     # Only the last whole audit is asked for the names of what it did not reach.
     holder = made if _whole(made) else whole[-1] if whole else None
     audits = [audit if audit is holder else {**audit, "carry": None} for audit in audits]
@@ -491,6 +495,25 @@ def audit_now(vault: Path, *, stop: threading.Event) -> dict[str, Any]:
                     sorted(_differing([made])) or "none", (made["chain"] or {}).get("chain"),
                     (made["store"] or {}).get("store"), sorted(made["kept"]["classes"]) or "none")
     return made
+
+
+def _end_old(vault: Path, audits: list[dict[str, Any]], now: float, stop: threading.Event) -> int | None:
+    """How many old saves lost their outcome and their journal (`save_audit_expiry`), or None where that failed.
+
+    The age counts from the audit before this one: a clock that jumped ahead makes every save old, and a save that is
+    asked again without its outcome would be made twice.
+    """
+    from . import save_audit_expiry
+    from .collection_store import connection
+
+    if not audits:
+        return 0
+    try:
+        return save_audit_expiry.remove(
+            vault, connection.store_path(vault).with_name(JOURNAL_DIRNAME), min(now, audits[-1]["at"]), stop=stop)
+    except Exception:  # noqa: BLE001 - what the audit found stands, and the next one removes them
+        log.warning("the save audit could not remove what old saves left", exc_info=True)
+        return None
 
 
 def _kept_audits(audits: list[dict[str, Any]], holder: dict[str, Any] | None, made: dict[str, Any]) -> list[dict[str, Any]]:
@@ -592,15 +615,19 @@ def _summary(
         return "The save core's saves have not been audited."
     groups = [*last["commands"].values(), *filter(None, [last.get("no_journal")])]
     kept, store, carried = last.get("kept") or {}, last.get("store") or {}, last.get("carried") or {}
-    checked = sum(checks[check]["checked"] for checks in groups for check in _CHECKS)
+    # A record from before a check was there does not have it.
+    checked = sum(figures["checked"] for checks in groups for figures in checks.values())
     unchecked = sum(sum(figures["unchecked"].values()) for figures in (
-        *(checks[check] for checks in groups for check in _CHECKS), *([kept] if kept else [])))
+        *(figures for checks in groups for figures in checks.values()), *([kept] if kept else [])))
+    asked = [checks["asked"] for checks in groups if "asked" in checks]
+    judged, unasked = sum(figures["checked"] for figures in asked), sum(sum(figures["unchecked"].values()) for figures in asked)
     unread, again, waits = sum(last["saves_unread"].values()), kept.get("checked", 0), sum(carried.values())
     return " ".join(filter(None, (
         f"The last audit ({_day(last)}) made {checked} checks on new saves of the save core and looked again at {again} "
         "pages and rows of its kept saves.",
         "It found no difference in these." if checked or again else "It judged nothing, so it says nothing about the saves.",
         f"{unchecked} checks and {unread} saves could not be judged.",
+        (judged or unasked) and f"It judged {judged} saves by what their requests asked for, and could not judge {unasked} by that.",
         waits and f"It did not reach {waits} saves and pages, which the next audit takes first.",
         last["stopped"] and f"It ended early ({last['stopped']}).",
         last.get("saves_by_python") and f"Python made {last['saves_by_python']} saves itself after the save core had been asked for them.",

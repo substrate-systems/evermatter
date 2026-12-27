@@ -91,6 +91,18 @@ _OPEN: tuple[str, ...] = (  # nosemgrep: ep-word-set -- the commands that this r
     "edit_plan_item",
     "change_records",
 )
+#: The operations that the core may make of a command that has more than one, by the names of `_operation`. They are all that
+#: it ports, until 50 real requests of the command ran through both programs. From then on a release names here those that
+#: one of them proved, and every other one stays here with the reason `operation_unproven` (design D18).
+_ACCEPTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the operations that this release sends to the core
+    "edit_note": (
+        "replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "replace_body",
+        "set_tags", "set_fields", "fill_row", "edit_observation", "remove_observation", "supersede_observation",
+        "assess_observation", "link_observation", "revert",
+    ),
+    "add_record": ("row", "new_collection"),
+    "edit_plan_item": ("changes", "status"),
+}
 #: The public commands that a grouped command carries.
 _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "observe_memory": ("add_observation", "edit_note"),
@@ -116,10 +128,12 @@ _FOLLOWED_SECONDS = 0.5
 #: How many time-outs in a row it takes until no save waits for the core, and how often it is then asked whether it answers.
 _SILENCES = 2
 _REST_SECONDS = 5.0
-#: The saves by writer, with the reason where this process served one, and how long the core held the store's turn.
-#: `/metrics.json` serves both, so a label holds only names that the code gives.
+#: The saves by writer, with the reason where this process served one, how long the core held the store's turn, and how much
+#: later this process began a save because it had put it to the core first.
+#: `/metrics.json` serves them, so a label holds only names that the code gives.
 SAVES_METRIC = "evermatter_save_core_saves_total"
 TURN_METRIC = "evermatter_save_core_turn_ms"
+HANDED_BACK_METRIC = "evermatter_save_core_handed_back_ms"
 
 
 class Filed(NamedTuple):
@@ -393,6 +407,16 @@ def _meant(command: Any, arguments: Mapping[str, Any]) -> str:
     return next(selected, carried[0])
 
 
+def _operation(public: str, wire: Mapping[str, Any]) -> str | None:
+    """What a call asks of a command that has several operations, by its name in `_ACCEPTED`."""
+    if public == "edit_note":  # an edit through `observe_memory` is spelled as one of these too
+        action = wire.get("action")
+        return f"{action} {wire.get('position') or 'append'}" if action == "replace_section" else action
+    if public == "add_record":
+        return "new_collection" if wire.get("new_collection") else "row"
+    return "status" if wire.get("status") is not None else "changes"
+
+
 def run(
     manager: LeaseManager, command: Any, injected: tuple[Any, ...], arguments: dict[str, Any],
     *, key: str | None, public_key: str | None,
@@ -409,14 +433,17 @@ def run(
     root = Path(injected[0]).resolve()
     holder = _FILED.get(public) if tool is not None and wire.get("files") else None
     with nullcontext() if holder is None else holder(manager, root, wire) as filed:
-        token = save_protocol.new_token()
+        token, began = save_protocol.new_token(), time.perf_counter()
         try:
             if tool is None or filed is not None and filed.state is None:
                 raise _Passed("args_unported")
+            if public in _ACCEPTED and _operation(public, wire) not in _ACCEPTED[public]:
+                raise _Passed("operation_unproven")
             terminal = _save(manager, root, public, wire, token, key=key, public_key=public_key,
                              file=None if filed is None else filed.state)
         except _Passed as passed:
             metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+            metrics.observe_duration_ms(HANDED_BACK_METRIC, (time.perf_counter() - began) * 1000, {"command": public})
         else:
             try:
                 if filed is not None:
@@ -654,7 +681,8 @@ def committed(vault_root: Path | None) -> None:
 
 def status() -> dict[str, Any]:
     """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``. The
-    reason of ``not_open`` says that no setting switches the command on.
+    reason of ``not_open`` says that no setting switches the command on. ``turn_ms`` says how long the core held the
+    store's turn, and ``handed_back_ms`` how much later Python began the saves that the core did not make.
 
     The serving process keeps its counts every minute, over its restarts. ``as_of`` is None when it kept none.
     """
@@ -670,16 +698,17 @@ def status() -> dict[str, Any]:
     shown: dict[str, dict[str, Any]] = {command: _setting(command) for command in commands()}
     if as_of is not None:
         for found in shown.values():
-            found.update(core=0, python={}, turn_ms=None)
+            found.update(core=0, python={}, turn_ms=None, handed_back_ms=None)
         # Another release may have counted a command that this one does not send.
         ours = [entry for kind in ("counters", "histograms") for entry in kept.get(kind, ())
-                if entry["name"] in (SAVES_METRIC, TURN_METRIC) and entry["labels"]["command"] in shown]
+                if entry["name"] in (SAVES_METRIC, TURN_METRIC, HANDED_BACK_METRIC) and entry["labels"]["command"] in shown]
         for entry in ours:
             found, labels = shown[entry["labels"]["command"]], entry["labels"]
-            if entry["name"] == TURN_METRIC:
+            if entry["name"] != SAVES_METRIC:
                 shares = entry["buckets"], kept["bucket_bounds_ms"]
-                found["turn_ms"] = {"saves": entry["count"], "mean": round(entry["sum"] / entry["count"], 1),
-                                    "p50_below": _bound(*shares, 0.5), "max_below": _bound(*shares, 1.0)}
+                found["turn_ms" if entry["name"] == TURN_METRIC else "handed_back_ms"] = {
+                    "saves": entry["count"], "mean": round(entry["sum"] / entry["count"], 1),
+                    "p50_below": _bound(*shares, 0.5), "max_below": _bound(*shares, 1.0)}
             elif labels["by"] == "core":
                 found["core"] = entry["value"]
             else:
@@ -697,7 +726,9 @@ def lines(status: Mapping[str, Any]) -> list[str]:
         why = ", ".join(f"{reason} {count}" for reason, count in sorted(by_python.items(), key=lambda each: -each[1]))
         state = found["state"] + (f" ({found['reason']})" if found.get("reason") else "")
         counts = f"{by_core} saves by the core, {sum(by_python.values())} by Python" if status["as_of"] else "no counts yet"
-        said.append(f"{command}: {state}, {counts}" + (f" ({why})" if why else ""))
+        back = found.get("handed_back_ms")
+        later = f", each {back['mean']} ms later on average because the core was asked first" if back else ""
+        said.append(f"{command}: {state}, {counts}" + (f" ({why})" if why else "") + later)
     return said
 
 

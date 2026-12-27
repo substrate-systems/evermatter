@@ -113,12 +113,19 @@ def build(runs: list[Run], source: dict[str, Any]) -> dict[str, Any]:
 
 
 def failed(board: dict[str, Any]) -> bool:
-    """Whether a step differs, a case is broken, or the daily audit finds a page that the engine wrote to be different."""
-    return bool(board["different"] or board["broken"] or _audited_different(board))
+    """Whether a step differs, a case is broken, or the daily audit finds a page that the engine wrote to be different, or
+    does not find a fault that was planted in one."""
+    return bool(board["different"] or board["broken"] or _audited_different(board) or any(map(unseen, board["audits"].values())))
 
 
 def _audited_different(board: dict[str, Any]) -> list[str]:
     return [fixture for fixture, audit in board["audits"].items() if audit["state"] == save_audit.DIFFERENT]
+
+
+def unseen(audit: dict[str, Any]) -> list[str]:
+    """The faults planted in the core's right saves (`planted`) that the daily audit did not find."""
+    return [f"{command} {fault}: found {count['found']} of {count['planted']}, not in {count['missed']}"
+            for command, faults in audit["planted"].items() for fault, count in faults.items() if count["found"] != count["planted"]]
 
 
 def _counts(steps: list[Scored]) -> dict[str, int]:
@@ -186,6 +193,9 @@ def markdown(board: dict[str, Any]) -> str:
         lines += [f"- {command}: {checks}" for command, checks in audit["commands"].items()]
         lines += [f"- {example['command']} {example['check']} {example['page']}: {', '.join(example['classes'])}"
                   for example in audit["examples"]]
+        lines += [f"- planted in {command}: " + ", ".join(f"{fault} {count['planted']}" for fault, count in faults.items())
+                  for command, faults in audit["planted"].items()]
+        lines += [f"- NOT FOUND: {line}" for line in unseen(audit)]
     if board["minted"]:
         lines += ["", "## Random values that a save stores", "", "| command | drawn by |", "|---|---|"]
         lines += [f"| {tool} | {', '.join(f'`{site}`' for site in sites)} |" for tool, sites in board["minted"].items()]
@@ -223,7 +233,9 @@ def history(made: History, run: Run, candidate: str, commands: Sequence[str]) ->
             if commands else 0, "between_two_saves": sum(step in judged for step in made.between),
         },
         "comparisons": compared(made, run), "comparisons_due": len(made.checks), "comparisons_that_differed": len(windows - ended),
-        "red": [*run.broken, *thin(made, run, commands)], "first": None,
+        "red": [*run.broken, *thin(made, run, commands), *(unseen(run.audit) if run.audit else ())], "first": None,
+        "asked": {command: checks["asked"] for command, checks in run.audit["commands"].items()} if run.audit else {},
+        "planted": run.audit["planted"] if run.audit else {},
     }
     if run.audit and run.audit["state"] == save_audit.DIFFERENT:
         steps = [made.shortest(at.step) for at in run.audited]

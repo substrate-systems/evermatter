@@ -825,17 +825,19 @@ def test_a_run_judges_both_layouts_and_a_core_that_leaves_one_to_python_fails(
 
 
 def test_a_run_whose_audit_finds_a_page_different_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The audit reads the rows that the engine left at the end. It said `different` in a run that ended as a good one.
+    # The audit reads the rows that the engine left at the end. It said `different` in a run that ended as a good one, and
+    # rules that find no planted fault would call every save right.
     def served(fixture: str, layout: str, cases: list[str], candidate: str, out: Path) -> Run:
         run = score(fixture, *_twins({}, {}, made={"core": 1}), candidate, layout)
-        run.audit = {"state": state, "commands": {}, "examples": []}
+        run.audit = {"state": state, "commands": {}, "examples": [], "planted": {
+            "edit_note": {"line lost": {"planted": 2, "found": found, "missed": []}}}}
         return run
 
     monkeypatch.setattr(cli, "run_fixture", served)
     codes = []
-    for state in (save_audit.EQUAL, save_audit.DIFFERENT):
-        codes.append(cli.main(["--candidate", "served", "--case", "edit_note/replace_text", "--out", str(tmp_path / state)]))
-    assert codes == [0, 1]
+    for state, found in ((save_audit.EQUAL, 2), (save_audit.DIFFERENT, 2), (save_audit.EQUAL, 1)):
+        codes.append(cli.main(["--candidate", "served", "--case", "edit_note/replace_text", "--out", str(tmp_path / f"{state}-{found}")]))
+    assert codes == [0, 1, 1]
 
 
 @pytest.mark.timeout(600)

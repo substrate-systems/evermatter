@@ -392,17 +392,20 @@ def _list_what_is_due(vault: Path) -> None:
 
 
 def _audited(vault: Path, journals: Path) -> dict[str, Any]:
-    """The daily audit's own finding on the saves that the core just made (`save_audit`)."""
+    """The daily audit's own finding on the saves that the core just made (`save_audit`), and on faults planted in them."""
     from evermatter import save_audit
+
+    from .planted import planted
 
     report, stop = save_audit.Report(0, 1 << 47), threading.Event()
     with tempfile.TemporaryDirectory(prefix="wc-audit-") as scratch:
         store = save_audit._copy(vault, Path(scratch), stop)
-        save_audit._judge(save_audit.Order(
+        order = save_audit.Order(
             vault=str(vault), store=str(store), journals=str(journals), since_ms=report.since_ms, until_ms=report.until_ms,
             base_seq=0, base_head=None, pages=save_audit.PAGES, own_pages=save_audit.OWN_PAGES, seconds=CALL_SECONDS,
-        ), Path(scratch), report, stop)
-    return report.record()
+        )
+        save_audit._judge(order, Path(scratch), report, stop)
+        return {**report.record(), "planted": planted(vault, order)}
 
 
 async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, Any]:

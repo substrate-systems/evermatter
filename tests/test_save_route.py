@@ -90,7 +90,8 @@ def sent_to_the_core(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], set[st
         sent.clear()
         for name, carried in save_route._CARRIED.items():
             for public in carried:
-                monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_, public=public: (public, {}))
+                wire = {"action": "replace_text"} if public == "edit_note" else {}
+                monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_, public=public, wire=wire: (public, wire))
                 leaf = SimpleNamespace(name=name, leaf=lambda _root, public=public: f"{public} is made here")
                 made = save_route.run(SimpleNamespace(), leaf, (root,), {}, key=None, public_key=None)
                 assert made == (f"{public} is made here", None)
@@ -420,20 +421,63 @@ def test_the_status_says_what_the_serving_process_counted(
         metrics.inc_counter(save_route.SAVES_METRIC, {"command": labels[0], **labels[1]}, saves)
     for took in (8, 30, 40):
         metrics.observe_duration_ms(save_route.TURN_METRIC, took, {"command": "save_episode"})
+    metrics.observe_duration_ms(save_route.HANDED_BACK_METRIC, 12, {"command": "save_episode"})
     metrics.save_snapshot(state_dir)
 
     said = resource_status.collect()["save_core"]
     assert said["as_of"] == int(metrics.snapshot_path(state_dir).stat().st_mtime)
-    unused = {**off, "core": 0, "python": {}, "turn_ms": None}
+    unused = {**off, "core": 0, "python": {}, "turn_ms": None, "handed_back_ms": None}
     assert said["commands"] == {
         **dict.fromkeys(PORTED, unused),
         "save_episode": {**on, "core": 3, "python": {"no_lease": 1},
-                         "turn_ms": {"saves": 3, "mean": 26.0, "p50_below": 50, "max_below": 50}},
+                         "turn_ms": {"saves": 3, "mean": 26.0, "p50_below": 50, "max_below": 50},
+                         "handed_back_ms": {"saves": 1, "mean": 12.0, "p50_below": 25, "max_below": 25}},
     }
-    assert save_route.lines(said) == ["save_episode: on, 3 saves by the core, 1 by Python (no_lease 1)"]
+    counts = "3 saves by the core, 1 by Python (no_lease 1), each 12.0 ms later on average because the core was asked first"
+    assert save_route.lines(said) == [f"save_episode: on, {counts}"]
     # After its switch went off, the owner still sees that the core saved here.
     said["commands"]["save_episode"]["state"] = "off"
-    assert save_route.lines(said) == ["save_episode: off, 3 saves by the core, 1 by Python (no_lease 1)"]
+    assert save_route.lines(said) == [f"save_episode: off, {counts}"]
+
+
+@pytest.mark.parametrize(("name", "public", "wire", "proven"), [
+    ("edit_memory", "edit_note", {"action": "replace_section", "heading": "Tides", "new_text": "Low"}, "replace_section append"),
+    ("edit_memory", "edit_note", {"action": "replace_section", "heading": "Tides", "new_text": "Low", "position": "replace"},
+     "replace_section replace"),
+    ("observe_memory", "edit_note", {"action": "remove_observation", "observation": "x"}, "remove_observation"),
+    ("record_memory", "add_record", {"collection": "Harbor works", "item": {}, "new_collection": {"title": "Harbor works"}},
+     "new_collection"),
+    ("plan_memory", "edit_plan_item", {"plan_item": "x", "status": "done"}, "status"),
+], ids=lambda value: value if isinstance(value, str) else "")
+def test_python_makes_an_operation_that_no_real_request_proved(
+    sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, name: str, public: str, wire: dict, proven: str,
+) -> None:
+    """Catches a kind of edit that goes to the core because real requests of another kind of the same command were equal."""
+    monkeypatch.setenv(f"EVERMATTER_SAVE_CORE_{public.upper()}", "on")
+    monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_: (public, wire))
+    monkeypatch.setattr(save_route, "_save", lambda *_, **__: {"leaf_result": "core"})
+
+    def counted() -> int:
+        return sum(entry["value"] for entry in metrics.snapshot()["counters"]
+                   if entry["labels"] == {"command": public, "by": "python", "reason": "operation_unproven"})
+
+    def made() -> tuple[str, int]:
+        before, leaf = counted(), SimpleNamespace(name=name, leaf=lambda *_: "python")
+        by, _ = save_route.run(SimpleNamespace(), leaf, (Path(),), {}, key=None, public_key=None)
+        return by, counted() - before
+
+    assert made() == ("core", 0)
+    accepted = save_route._ACCEPTED[public]
+    monkeypatch.setitem(save_route._ACCEPTED, public, tuple(each for each in accepted if each != proven))
+    assert made() == ("python", 1)
+    monkeypatch.setitem(save_route._ACCEPTED, public, (proven,))
+    assert made() == ("core", 0)
+
+
+def test_every_edit_that_a_caller_can_ask_for_has_a_name_in_the_list_of_the_accepted_ones() -> None:
+    """Catches an action that Python makes for each caller, because its name is missing here or written otherwise."""
+    actions = public_surface.public_surface().tools["edit_note"].model.model_fields["action"].annotation.__args__
+    assert {each.split()[0] for each in save_route._ACCEPTED["edit_note"]} == set(actions)
 
 
 @pytest.mark.parametrize(("operation", "more", "asked"), [

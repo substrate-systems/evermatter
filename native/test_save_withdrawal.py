@@ -492,8 +492,8 @@ def _id_of(service, collection, title):
 
 @pytest.mark.timeout(1200, method="signal")
 def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_engine):  # noqa: F811
-    """Catches a command whose rows stay as the core left them after its owner took the commands back, and a page whose
-    rows the core wrote because it links to a note that the core made."""
+    """Catches a command whose rows stay as the core left them after its owner took the commands back, a page whose
+    rows the core wrote because it links to a note that the core made, and an edit of the core that the owner cannot undo."""
     with store_mode_service(tmp_path / "cell", built_engine) as service:
         open_every_command(service)
         packages = next((service.root / "release").glob("lib/python*/site-packages"))
@@ -571,10 +571,12 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
         service.running(**on)
         service.owner, service.intake = service.token(), service.run(INTAKE)
 
-        sent = []
+        sent, bodies = [], []
         for command, arguments in calls:
             def by_the_core(command=command, arguments=arguments) -> bool:
                 before, number = _made(service, command)["core"], sum(each[1] == command for each in sent)
+                if command == "edit_note":
+                    bodies.append(page_of(service, page)["body"])
                 _save(service, TOOLS.get(command, command), arguments(number), f"kind-{len(sent)}")
                 sent.append((f"kind-{len(sent)}", command, arguments, number))
                 return _made(service, command)["core"] > before
@@ -609,6 +611,13 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
         rebuilt = _kinds(service, pages)
         documents = [row for title, row in rebuilt[1].items() if title.startswith(MOORINGS)]
         assert documents and all(row["encoding"] == "json-v1" and row["keys"] for row in documents), documents
+
+        # The last change of the edited note was the core's too. Its owner puts the earlier text back.
+        undone = service.mcp("read_page", {"page": page, "part": "history"}, service.owner)["revision_history"]["revisions"][0]
+        assert page_of(service, page)["body"] != bodies[-1]
+        _save(service, "edit_note", {"note": page, "action": "revert", "revision": undone["version"],
+                                     "why": "Take back an invented change."}, "take-back")
+        assert page_of(service, page)["body"] == bodies[-1]
         service.stop()
 
         with _python_from(service, opening, tmp_path / "mixed"):
