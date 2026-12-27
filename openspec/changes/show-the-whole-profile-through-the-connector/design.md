@@ -88,7 +88,7 @@ Free tests, on both engines where recall has two:
 - A cut at a line end before the last goal keeps every goal before it and the count.
 - Over a range of sizes, the text with its line ends stays within `max_chars`.
 
-A real assistant with the connector alone, on a made-up product whose deciding goal stands last: three runs. The answer had to weigh that goal in each, and did. No run without the change is needed: the old reply cannot hold the line, which a free test shows.
+A real assistant with the connector alone, on a made-up product whose deciding goal stands last. The answer had to weigh that goal, and did. No run without the change is needed: the old reply cannot hold the line, which a free test shows.
 
 No run in a chat app is part of the proof: its own memory and its changing limits would decide the result. The order of decision 7 and its line ends decide what a cut would lose there. The whole reply is `max_chars`, the profiles in JSON and what decision 5 puts beside the size together: the names, the sentence that opens a skill by its name, and the block around them.
 
