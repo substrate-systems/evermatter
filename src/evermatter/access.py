@@ -383,7 +383,7 @@ def _joined(earlier: list[_Rules], raw: bytes, read: dict[str, list[str]]) -> tu
     return _identity(raw, tiers), tiers
 
 
-def _kept_stamp(vault_root: Path) -> _PolicySignature | None:
+def kept_stamp(vault_root: Path) -> _PolicySignature | None:
     """The stat of the copy that `_kept` reads, or None when there is none."""
     from . import state_paths
 
@@ -391,6 +391,13 @@ def _kept_stamp(vault_root: Path) -> _PolicySignature | None:
         return _policy_signature(state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME)
     except (OSError, ValueError):
         return None
+
+
+def rests_on_kept_rules(vault_root: Path) -> bool:
+    """Whether the last read of the file joined the copy: the file has a fault or cannot be opened."""
+    key = str(access_config_path(vault_root))
+    rules = _CACHE.get(key)
+    return key in _UNOPENED or (rules is not None and rules.fault is not None)
 
 
 def _kept(vault_root: Path) -> _Rules | None:
@@ -419,7 +426,7 @@ def _decided(vault_root: Path, key: str, raw: bytes, signature: _PolicySignature
     reading = read_config(raw)
     if reading.fault is None:
         return _Rules(signature, _identity(raw, reading.tiers), reading.tiers, source)
-    beside = _kept_stamp(vault_root)  # Before the copy is read, so a copy that moves after this is read again.
+    beside = kept_stamp(vault_root)  # Before the copy is read, so a copy that moves after this is read again.
     earlier = _in_force(vault_root, key)
     fingerprint, tiers = _joined(earlier, raw, reading.tiers)
     return _Rules(
@@ -436,7 +443,7 @@ def _stands(vault_root: Path, cached: _Rules, signature: _PolicySignature) -> bo
 
     Rules that were read well do. Rules beside a fault do until another process keeps other ones.
     """
-    return cached.signature == signature and (cached.fault is None or cached.beside == _kept_stamp(vault_root))
+    return cached.signature == signature and (cached.fault is None or cached.beside == kept_stamp(vault_root))
 
 
 def _keep(vault_root: Path, rules: _Rules, *, joined: bool) -> None:
@@ -451,7 +458,7 @@ def _keep(vault_root: Path, rules: _Rules, *, joined: bool) -> None:
     def unmoved() -> None:
         if policy_file_stamp(vault_root) != rules.signature:
             raise ValueError("the access file changed after it was read")
-        if joined and _kept_stamp(vault_root) != rules.beside:
+        if joined and kept_stamp(vault_root) != rules.beside:
             raise ValueError("another process kept its rules")
 
     text = json.dumps({"fingerprint": rules.fingerprint, **rules.tiers}, sort_keys=True) + "\n"
@@ -473,7 +480,7 @@ def _degraded_state(vault_root: Path, key: str) -> _PolicyState:
     no rules to fall back on there is nothing safe to serve, so every path is
     excluded until a read succeeds. Processes that remember different folders keep all of them for each other.
     """
-    signature, beside = policy_file_stamp(vault_root), _kept_stamp(vault_root)
+    signature, beside = policy_file_stamp(vault_root), kept_stamp(vault_root)
     earlier = _in_force(vault_root, key)
     if earlier:
         rules = _Rules(signature, *_joined(earlier, b"", _empty_policy()), beside=beside)

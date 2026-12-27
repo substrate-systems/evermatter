@@ -345,7 +345,6 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
 
         record_formats._MAX_ITEM_FILES = record_formats._MAX_RAW_ITEM_ENTRIES = 1_000_000
         record_formats._MAX_COLLECTION_BYTES = 1 << 30
-        records._MAX_ITEM_FILES = 1_000_000
         record_governance._MAX_ITEM_ENTRIES = 1_000_000
 
     authority = state_migration.assert_offline_migration_authority(source="latency harness")
