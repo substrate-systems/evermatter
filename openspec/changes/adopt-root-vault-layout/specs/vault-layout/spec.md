@@ -131,7 +131,7 @@ Every reader of a path selector SHALL read it through a single layout translatio
 - **AND** no page that the scope withholds is released
 
 ### Requirement: A governance scope holds both places of an area
-In `root` layout a `paths` or `refs` value `Notes/<X>/...` of a governance scope SHALL select the items of `Notes/<X>/` and those of `<X>/`, whether or not a registry names `<X>`. An item SHALL keep every scope that the single translation gives it, the residual scope included, and SHALL get in addition each scope that selects it at the other place. In `nested` layout each value SHALL keep its single reading.
+In `root` layout a `paths` or `refs` value `Notes/<X>/...` of a governance scope SHALL select the items of `Notes/<X>/` and those of `<X>/`, whether or not a registry names `<X>`, except for a value that the next requirement gives one place. An item SHALL keep every scope that the single translation gives it, the residual scope included, and SHALL get in addition each scope that selects it at the other place. In `nested` layout each value SHALL keep its single reading.
 
 #### Scenario: Both folders of a rule exist
 - **WHEN** a governance scope selects `Notes/Diary/**` in a `root` vault that holds `Notes/Diary/today.md` and `Diary/today.md`
@@ -141,6 +141,11 @@ In `root` layout a `paths` or `refs` value `Notes/<X>/...` of a governance scope
 #### Scenario: A home is removed
 - **WHEN** a governance scope selects `Notes/Diary/**`, a caller lacks that scope, and the owner removes the home of `Diary/`
 - **THEN** the caller does not see `Diary/today.md` before the removal or after it
+
+#### Scenario: The residual scope denies
+- **WHEN** a governance scope selects `Notes/Diary/**`, a caller has that scope and lacks the residual scope, and no registry names `Diary`
+- **THEN** the caller does not see `Diary/today.md`
+- **AND** the caller sees it while a home names `Diary`
 
 ### Requirement: A selector that opens an item keeps one place
 An `exclude` value of a scope lets items out of it, and a scope that serves a read view admits the items in it. Both SHALL keep the one place that the single translation gives, and so SHALL the choice of a page's registry instance. A value whose area segment is a glob, that names a folder of the product which is no area (`Records`), or that names a page of `Notes/` itself SHALL have one place too.
@@ -155,7 +160,7 @@ An `exclude` value of a scope lets items out of it, and a scope that serves a re
 - **THEN** `Diary/today.md` is not in the scope
 
 ### Requirement: A registry change names each exclude that it moves
-A save, proposal or restore of a registry that gives an `exclude` path of a scope another folder SHALL be accepted. Its notices SHALL name the scope, the value and both folders, and only the owner SHALL get them. When another registry cannot be read, the change SHALL still be accepted, and a notice SHALL say that the excludes were not checked.
+A save, proposal or restore of a registry with a tool that gives an `exclude` path of a scope another folder SHALL be accepted. When the owner makes it, its notices SHALL name the scope, the value and both folders. A restricted caller SHALL NOT get these notices. A domain pack and a change of the registry file on the disk MAY move an `exclude` without a notice. When another registry cannot be read, the change SHALL still be accepted, and a notice SHALL say that the excludes were not checked.
 
 #### Scenario: An exclude moves with the registry
 - **WHEN** a scope selects `Notes/Diary/**` and excludes `Notes/Diary/public/**`, and the owner adds a home for `Notes/Diary`
@@ -168,13 +173,15 @@ The disclosure report of a relayout and the check after it SHALL give each item 
 #### Scenario: A page joins a scope with the move
 - **WHEN** a governance scope selects `Notes/Garden/**`, no registry names `Garden`, and a `nested` vault holds `Garden/Shed.md` outside the managed folder
 - **THEN** the report of the move to `root` counts the page as one that enters the scope
+- **AND** `--apply` refuses until the owner gives the folder `Garden` another name or excludes it from the scope
 
 #### Scenario: A home takes the name of the former wrapper
 - **WHEN** a scope selects `Knowledge Base/Notes/Insights/**`, a page stays at `Knowledge Base/Notes/Insights/Harbour.md` after the move, and a home gets the folder `Knowledge Base`
 - **THEN** the page is in the scope
+- **AND** a page of `Knowledge Base/` that no scope names has the membership of any page of a home
 
 ### Requirement: The former managed folder proves no scope
-In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title or count from it. Its access tier SHALL be the strictest of its places with and without the wrapper. A record that cannot be read SHALL count as one. Case and Unicode form of the wrapper's name SHALL NOT count. Without a record, and in a `nested` vault, such a folder SHALL keep its ordinary membership.
+In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title or count from it. Its access tier SHALL be the strictest of its places with and without the wrapper. A record that cannot be read SHALL count as one. Case and Unicode form of the wrapper's name SHALL NOT count. Without a record, in `nested`, or while a root folder has that name, its membership SHALL be ordinary.
 
 #### Scenario: A device brings a page back at its old place
 - **WHEN** a device that was offline adds `Knowledge Base/Notes/Insights/Harbour.md` to a vault that a relayout moved to `root`
