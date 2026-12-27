@@ -30,12 +30,12 @@ _DETAIL = (
     "ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version WHERE c.collection_id=?")
 
 
-def page(root, file_rows, proof, after=None) -> dict:
+def page(root, file_rows, proof, after=None, *, opened=None) -> dict:
     """One page of the inventory after the ``position`` of a cursor, with ``next_cursor`` for the rest.
 
     ``file_rows`` are the preflight's rows; ``proof`` is the ownership proof they were found
     under. The store is read only when the vault's marker exists, because a store without a
-    marker serves no collection.
+    marker serves no collection. ``opened`` leaves out each store collection whose path it refuses.
     """
     with ExitStack() as stack:
         conn, failure = None, None
@@ -46,7 +46,8 @@ def page(root, file_rows, proof, after=None) -> dict:
                 failure = {"code": error.code, "reason": error.reason}
         stored = {} if conn is None else dict(conn.execute("SELECT collection_id,manifest_path FROM collections"))
         routed = {entry["collection_id"]: entry["manifest_path"] for entry in proof.entries}
-        entries = [(path, STORE, collection_id) for collection_id, path in {**routed, **stored}.items()]
+        entries = [(path, STORE, collection_id) for collection_id, path in {**routed, **stored}.items()
+                   if opened is None or opened(path)]
         entries.extend((row["path"], FILE, row) for row in file_rows)
         entries.sort(key=lambda entry: entry[:2])
         remaining = [entry for entry in entries if after is None or entry[:2] > after]

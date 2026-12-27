@@ -43,6 +43,27 @@ _HOLD_SECONDS = 45.0
 _OBSERVE_SECONDS = 15.0
 
 
+def test_reacquiring_the_boundary_does_not_create_its_existing_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coordinator = VaultMutationCoordinator(tmp_path / "state", tmp_path / "vault")
+    with coordinator.hold(holder_kind="reserved-state", publish_holder_metadata=False):
+        assert coordinator.current_thread_holds_boundary()
+
+    attempts = []
+    original_mkdir = Path.mkdir
+
+    def mkdir(path, *args, **kwargs):
+        if path == coordinator.lock_path.parent:
+            attempts.append(path)
+        return original_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with coordinator.hold(holder_kind="reserved-state", publish_holder_metadata=False):
+        assert coordinator.current_thread_holds_boundary()
+    assert attempts == []
+
+
 def test_optional_release_work_coalesces_after_the_outer_guard_and_survives_reentry(
     tmp_path: Path,
 ) -> None:

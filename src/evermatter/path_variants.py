@@ -112,18 +112,27 @@ def sibling_names(
     the stored pages and folders below it. A folder that holds only files the export drops (a
     repository's objects, an editor's cache) is no name here, so its splits are not reported or
     merged. The `path_variants` audit and the merge both group these names.
+    A file or folder that `_access.yaml` excludes is no name here either: no reply may name it.
     """
     projection = projection or _Projection.read(view)
-    pending = dict(projection.pending)
+    indexable = access.indexable_filter(root)[1]
+
+    def opened(parent: str, names: Iterable[str]) -> list[str]:
+        if indexable is None:
+            return list(names)
+        return [name for name in names if indexable(f"{parent}/{name}" if parent else name)]
+
+    pending = {parent: names for parent, held in projection.pending.items() if (names := set(opened(parent, held)))}
     folders: list[tuple[str, list[str], list[str]]] = []
     live: set[str] = set()
     for directory, subdirs, files in os.walk(root):
         request_budget.checkpoint()
-        subdirs.sort()
         parent = Path(directory).relative_to(root).as_posix()
         parent = "" if parent == "." else parent
+        subdirs[:] = sorted(opened(parent, subdirs))
         # The projector owns the old name until it removes its bytes or holds an outside edit.
-        kept = [name for name in files if (rel := f"{parent}/{name}" if parent else name) not in projection.vacated
+        kept = [name for name in opened(parent, files)
+                if (rel := f"{parent}/{name}" if parent else name) not in projection.vacated
                 and _exported(rel)]
         if kept and parent:
             # Every folder above a kept file holds it.
@@ -133,7 +142,7 @@ def sibling_names(
     for parent, subdirs, kept in folders:
         names = {*kept, *(name for name in subdirs if (f"{parent}/{name}" if parent else name) in live)}
         if view is not None:
-            names.update(child.name for child in view.children(parent))
+            names.update(opened(parent, (child.name for child in view.children(parent))))
             pending.pop(parent, None)
         yield parent, subdirs, sorted(names)
     for parent in sorted(pending):
@@ -226,7 +235,10 @@ def _candidates(root: Path, view: Any, folder: str, projection: _Projection) -> 
     from .move_file import MoveFileError, _paired_artifact
     from .vault_store import ownership
 
-    files = _files_under(root, view, folder, vacated=projection.vacated)
+    indexable = access.indexable_filter(root)[1]
+    # A file in an `excluded` folder stays where it is, and the plan does not name it.
+    files = [rel for rel in _files_under(root, view, folder, vacated=projection.vacated)
+             if indexable is None or indexable(rel)]
     present = set(files)
     candidates: dict[str, str | None] = {}
     hidden: list[dict] = []
@@ -282,6 +294,10 @@ def _destinations(
     for unit in units:
         for member in _members(unit):
             path = member["to"]
+            if (protected := access.writable_reason(root, path)) is not None:  # Before the look at what lies there.
+                for source in _members(unit):
+                    yield {"path": source["from"], "code": "READONLY_PROTECTED", "reason": protected}
+                break
             if path in held or os.path.lexists(root / path) or vault.vault_name_key(path) in planned:
                 for source in _members(unit):
                     yield {"path": source["from"], "code": "DESTINATION_TAKEN", "reason": f"{path} already exists"}
