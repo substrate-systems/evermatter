@@ -1265,6 +1265,34 @@ def test_a_call_that_cannot_be_read_hides_nothing_else(session: Session, words: 
     assert '"tides.md"' in session.stop()
 
 
+def test_a_slow_folder_delays_own_documents_and_no_reported_file(session: Session) -> None:
+    """Each question to the file system about a folder takes a fifth of a second, as on a network drive."""
+    ahead = [0.0]
+    clock = type("Clock", (), {"monotonic": lambda: time.monotonic() + ahead[0], "time": time.time, "strftime": time.strftime})
+    body = " ".join(f"word{number}" for number in range(60))
+    for number in range(3):
+        _names(session, "Bash", command=f"cat > {session.work}/study/step{number}.md <<'EOF'\n{body}\nEOF")
+        session.file(f"study/step{number}.md")
+    session.file("study/REPORT.md")
+    real = os.path.isdir
+
+    def is_folder(path: str) -> bool:
+        ahead[0] += 0.2
+        return real(path)
+
+    session.monkeypatch.setattr(capture, "time", clock)
+    session.monkeypatch.setattr(capture.os.path, "isdir", is_folder)
+    session.monkeypatch.setattr(capture, "_LOOK_ENDS", 5.0)
+    first = session.stop(f"The result is in `{session.work}/study/REPORT.md`.")
+    assert '"REPORT.md"' in first and "step" not in first
+    stops = []
+    while not all(f'"step{number}.md"' in "".join(stops) for number in range(3)) and len(stops) < 12:
+        ahead[0] = 0.0
+        stops.append(session.stop())
+        assert ahead[0] <= 5.4
+    assert 1 < len(stops) < 12
+
+
 def test_a_large_transcript_with_own_calls_ends_in_time_and_goes_on(session: Session) -> None:
     """Each step takes a tenth of a second, so no Stop can read all calls. Words that wait are not in `reports`."""
     ahead = [0.0]

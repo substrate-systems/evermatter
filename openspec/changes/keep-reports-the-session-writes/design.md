@@ -74,7 +74,7 @@ The runner's check `work_files_kept` compares the stored bytes with the final fi
 - **Working notes get saved.** The assistant chooses, and `notes-only` checks it. A needless Source costs storage and one more search result. A lost result costs the work.
 - **A document of the person counts as the conversation's own**, because a command copied or downloaded it, or an edit replaced it with a new file. The text tells the assistant to leave it out, and `their-document` checks it.
 - **A document of somebody else counts by its name.** A call names a folder and a document of its own, and another conversation later creates a document of that name in the folder. Or a call only asks for a document that somebody creates later. The reminder then names it. The assistant judges.
-- **A very long transcript.** One more mark is searched in each row, and only calls with a document extension are parsed, within the time limit that exists.
+- **A very long transcript or a slow folder.** The own calls are read after the files of the reports are listed and digested, from a position of their own (`own_read`), and only those with a document extension are parsed. Each look-up of a folder is one step under the time limit that exists, and the step at which a look ended is kept (`own_calls`). A call with hundreds of words on a network drive so delays own documents by some Stops, and no file that a report names.
 
 ## Migration
 
