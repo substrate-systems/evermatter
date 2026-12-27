@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evermatter import cell_init, commands, init, layout, note_types
+from evermatter import cell_init, commands, init, layout, note_types, record_governance
 from evermatter.__main__ import _COMMANDS, _init_main
 from evermatter.governance.principal import library_scope
 from evermatter.layout import Layout, LayoutError
@@ -95,7 +95,8 @@ def test_the_folders_init_creates_are_the_registrys_areas(tmp_path: Path) -> Non
         if note_type.folder is not None and not note_types.compiled(note_type)
     }
     shipped_folders = {path.name for path in init._SCAFFOLD.iterdir() if path.is_dir()} - {note_types.NOTES_FOLDER}
-    assert top == compiled | held_apart | shipped_folders
+    first_list = record_governance.FIRST_PLANNING_FOLDER.partition("/")[0]
+    assert top == compiled | held_apart | shipped_folders | {first_list}
 
 
 def test_entries_the_folder_already_holds_are_listed_as_unmanaged(tmp_path: Path) -> None:

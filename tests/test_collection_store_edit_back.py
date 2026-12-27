@@ -849,15 +849,15 @@ class Served:
 
 @pytest.fixture
 def served(env, capsys, monkeypatch):
+    from record_fixtures import init_vault_without_lists
     from test_collection_store_migration import migrate, stop_writer
 
     from evermatter import records
-    from evermatter.init import init_vault
 
     # A full pass every few tenths of a second, so a case need not wait the production 60 s.
     monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 0.3)
     root = env
-    init_vault(root)
+    init_vault_without_lists(root)
     records.create_collection(root, WORK, manifest_text().replace("    count:", SECRET_TAGS + "    count:"),
                               why="file fixture", scaffold=True)
     stop_writer()

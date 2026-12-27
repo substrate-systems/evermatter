@@ -16,6 +16,7 @@ from contextlib import closing
 from typing import NamedTuple
 
 import pytest
+from record_fixtures import init_vault_without_lists
 from test_changed_collections_leave_recall import Collections, _manifest
 from test_collection_store_migration import stop_writer
 from test_collection_store_writer import CID, OTHER, manifest_text
@@ -42,7 +43,6 @@ from evermatter import (
 )
 from evermatter.collection_store import capability, runtime
 from evermatter.governance.principal import request_scope
-from evermatter.init import init_vault
 from evermatter.plan_memory import plan_memory
 from evermatter.structured_collections import CollectionError
 from evermatter.vault_store import default_migration
@@ -100,7 +100,7 @@ def _with_plans(layout: str, root, monkeypatch, caplog, items: slice):
     """
     # A pass that cannot read a plan leaves its items out and says why only here.
     caplog.set_level(logging.DEBUG, logger=working_set_index.__name__)
-    init_vault(root, vault_layout=layout)
+    init_vault_without_lists(root, vault_layout=layout)
     vault.resolve_vault()
     kept = Collections(root)
     kept.base = BASES[layout]
