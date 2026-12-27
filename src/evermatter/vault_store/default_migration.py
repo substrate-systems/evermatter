@@ -53,6 +53,11 @@ KEEP_FILES_ENV = "EVERMATTER_KEEP_VAULT_IN_FILES"
 _KEEP_FILES_OFF = frozenset({"", "0", "false", "no", "off"})  # nosemgrep: ep-word-set -- the closed off values of one flag
 #: What each refusal names. It runs as printed, also on a vault that has no collection store yet.
 OWNER_COMMAND = "evermatter store-mode migrate --apply --why 'the owner moves this vault'"
+COLLECTIONS_UNFINISHED_MESSAGE = (
+    "The step that moves the collections did not finish, and until it does, collections can refuse to be read or saved. "
+    "Stop the service and run `evermatter collections migrate --apply` with the operator credential. "
+    'See "A pending migration" in docs/managed-service-upgrades.md.'
+)
 
 
 def _page_count(vault_root: Path) -> int:
@@ -215,6 +220,16 @@ def _unfinished_import(root: Path) -> dict | None:
 def collections_unfinished(vault_root: Path) -> bool:
     """Whether a file-mode vault refuses its collections because the step that moves them did not finish."""
     return not mode.store_mode_active(vault_root) and _unfinished_import(Path(vault_root).resolve()) is not None
+
+
+def unfinished_collections_notice(vault_root: Path) -> str | None:
+    """Explain a verified pending transfer without masking the refusal that led to the check."""
+    try:
+        with library_scope():
+            unfinished = collections_unfinished(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable outcome must never replace the command's own error
+        return None
+    return COLLECTIONS_UNFINISHED_MESSAGE if unfinished else None
 
 
 def _move_collections(root: Path) -> dict:

@@ -1248,8 +1248,13 @@ if isinstance(held, dict) and (held.get("pages") or held.get("collections")):
     else:
         stored = " In the store: the pages, and no collections."
 if isinstance(held, dict) and held.get("collections_unfinished"):
-    stored += (" The step that moves the collections did not finish, and until it does, collections can refuse to be "
-               "read or saved. Upgrade again, or follow \"A pending migration\" in docs/managed-service-upgrades.md.")
+    try:
+        from evermatter.vault_store.default_migration import COLLECTIONS_UNFINISHED_MESSAGE
+    except ImportError:
+        # A previous release can report pending collections without shipping the shared notice.
+        COLLECTIONS_UNFINISHED_MESSAGE = ("The step that moves the collections did not finish. "
+                                          "See \"A pending migration\" in docs/managed-service-upgrades.md.")
+    stored += " " + COLLECTIONS_UNFINISHED_MESSAGE
 if isinstance(held, dict) and held.get("collections_set_aside"):
     stored += (" The state directory of the vault holds no collections.sqlite, so no collection can be read or saved. "
                "Stop the service, rename the most recently modified collections.sqlite.superseded-<suffix> there back "

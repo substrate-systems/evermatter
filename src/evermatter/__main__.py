@@ -3469,7 +3469,11 @@ def _store_mode_main(argv: list[str]) -> int:
         details = getattr(error, "details", None)
         if details:
             print(json.dumps(details, sort_keys=True, default=str), file=sys.stderr)
+        if args.command == "migrate" and (notice := default_migration.unfinished_collections_notice(root)):
+            print(notice, file=sys.stderr)
         return 1
+    if args.command == "migrate" and not applying and (notice := default_migration.unfinished_collections_notice(root)):
+        print(notice, file=sys.stderr)
     return 0
 
 
@@ -4288,7 +4292,7 @@ def _init_main(argv: list[str]) -> int:
     from .collection_store import admission
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
-    from .vault_store import cli_fence
+    from .vault_store import cli_fence, default_migration
 
     vault = Path(args.vault or os.environ.get("EVERMATTER_VAULT_PATH") or ".").resolve()
     cli_fence.require("init", vault)
@@ -4297,6 +4301,8 @@ def _init_main(argv: list[str]) -> int:
             report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
+        if notice := default_migration.unfinished_collections_notice(vault):
+            print(notice, file=sys.stderr)
         return 1
     except OpError as error:
         print(f"evermatter init: {error.message}\n{error.remediation}", file=sys.stderr)
@@ -4315,10 +4321,16 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
-    if (reason := report.get("store_mode_reason")) is not None:
+    unfinished = default_migration.unfinished_collections_notice(vault)
+    reason = report.get("store_mode_reason")
+    if reason is not None and unfinished:
+        print(f"  The pages are still in files. The move reported: {reason}")
+    elif reason is not None:
         print("  This vault is in "
               + ("store mode and ready to use. The move reported: " if report["store_mode"]
                  else "file mode and ready to use. It is not in store mode because: ") + reason)
+    if unfinished:
+        print(f"  {unfinished}")
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(

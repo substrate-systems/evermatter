@@ -512,6 +512,23 @@ def test_a_vault_that_moved_without_collections_returns_to_files_and_moves_again
     assert mode.store_mode_active(vault_root)
 
 
+def test_init_and_owner_move_name_the_command_for_unfinished_collections(vault_root, monkeypatch, capsys):
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    _full_disk(monkeypatch, lasts=True)
+
+    assert cli.main(["init", "--vault", str(vault_root)]) == 0
+    init_message = capsys.readouterr().out
+    assert default_migration.collections_unfinished(vault_root)
+    stop_writer()
+
+    assert cli.main(["store-mode", "migrate", "--apply", "--why", "move the vault", "--vault", str(vault_root)]) == 1
+    owner_message = capsys.readouterr().err
+
+    for message in (init_message, owner_message):
+        assert "The step that moves the collections did not finish" in message
+        assert "`evermatter collections migrate --apply`" in message
+
+
 def test_init_keeps_file_mode_while_the_default_capability_stays_unreleased(vault_root):
     """The new fence is not in RELEASED, so ordinary init behavior cannot change by accident."""
     report = init_vault(vault_root)
