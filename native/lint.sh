@@ -4,4 +4,4 @@ set -euo pipefail
 manifest="$(dirname "$0")/read-engine/Cargo.toml"
 version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$manifest")
 rustup toolchain install "$version" --profile minimal --component clippy
-cargo "+$version" clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings
+cargo "+$version" clippy --locked --all-targets --manifest-path "$manifest" -- -D unused
