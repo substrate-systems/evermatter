@@ -317,6 +317,32 @@ def test_waiting_chunks_are_charged_for_a_wide_character_in_the_title(tmp_path: 
     assert vectors._rows_bytes(rows) >= kept
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("- supports [[a]]\n" * 2_000, id="note relations"),
+        pytest.param(
+            "## Decision\n- relations: " + ", ".join(["supports: [[a]]"] * 2_000) + "\n\nWhat we chose.\n",
+            id="statement relations",
+        ),
+    ],
+)
+def test_a_waiting_page_is_charged_for_the_relations_it_keeps(tmp_path: Path, body: str) -> None:
+    source = HEAD + body
+    none = np.zeros((0, WIDTH), dtype=np.float32)
+    semantic_index.current_parent_index_state(tmp_path, REL, source=HEAD + "Warm.\n")
+    gc.collect()
+    tracemalloc.start()
+    try:
+        state = semantic_index.current_parent_index_state(tmp_path, REL, source=source)
+        rows = embeddings.ParentRows(replacement=None, unit=(state, none, 1.0), producer=None)
+        retained = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+
+    assert vectors._rows_bytes(rows) >= 1.15 * retained
+
+
 def test_a_file_in_slices_holds_one_array_and_keeps_the_order(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_LIVE_EMBED_MAX_CHUNKS", "4")
     monkeypatch.setattr(
