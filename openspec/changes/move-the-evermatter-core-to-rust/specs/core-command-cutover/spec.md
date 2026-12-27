@@ -787,21 +787,6 @@ The core's program SHALL ship in a package of its own, at the version of the mai
 The Cloud image SHALL include the matching native binary and licence notices. A serving store cell with
 `EVERMATTER_CLOUD_READ_ENGINE=on` SHALL supervise the child offline, within the cell's resource and filesystem limits.
 The HTTP worker SHALL retain authentication, the writer lease, the terminal filter and the receipt.
-It SHALL offer only unrestricted, gateway-proved owner page reads and record queries over MCP.
-Each command SHALL default to off and select shadow or on independently with its read door switch.
-Only on SHALL permit a native reply. The process switch alone SHALL leave all answers to Python.
-Search, recall, writes and unsupported requests SHALL stay in Python.
-
-#### Scenario: An assistant reads after a save
-
-- **WHEN** a signed request queries a collection with a pending write from that login
-- **THEN** the worker checks its own queue and releases no native reply missing the write
-- **AND** it rechecks the verified login, access and writer generation before committing a native read receipt
-
-#### Scenario: The cell refuses a login
-
-- **WHEN** the worker refuses the presented credentials
-- **THEN** the request reaches neither the engine nor a fallback command
 
 #### Scenario: A running child fails
 
@@ -821,3 +806,26 @@ Search, recall, writes and unsupported requests SHALL stay in Python.
 - **WHEN** a cell starts with the setting absent, off or unrecognised, or the image lacks the binary
 - **THEN** Python serves the same store without a child, a download or a readiness dependency on the engine
 - **AND** the cell setting alone has no effect outside Cloud
+
+### Requirement: A Cloud cell offers the engine only an owner's reads
+
+The worker SHALL offer only unrestricted, gateway-proved owner page reads and record queries over MCP.
+Each command SHALL default to off and select shadow or on independently with its read door switch.
+Only on SHALL permit a native reply. The process switch alone SHALL leave all answers to Python.
+Search, recall, writes and unsupported requests SHALL stay in Python.
+
+#### Scenario: An assistant reads after a save
+
+- **WHEN** a signed request queries a collection with a pending write from that login
+- **THEN** the worker checks its own queue and releases no native reply missing the write
+- **AND** it rechecks the verified login, access and writer generation before committing a native read receipt
+
+#### Scenario: The cell refuses a login
+
+- **WHEN** the worker refuses the presented credentials
+- **THEN** the request reaches neither the engine nor a fallback command
+
+#### Scenario: A large vault has just started
+
+- **WHEN** the worker prepares a large vault after a start and an offered read arrives
+- **THEN** the preparation gives way to the read, as it does for a command that Python serves
