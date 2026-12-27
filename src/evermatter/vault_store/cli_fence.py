@@ -133,6 +133,7 @@ ACCESS: dict[str, Declaration] = {
     # Per-machine settings.
     "mode": _NONE,
     "dreamer": _NONE,
+    "save-core": _NONE,
     "prominence": _NONE,
     # Writes sidecar companions and indexes beside the vault's media files.
     "backfill-media": _retired(
