@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from membench.starting_list import remove_starting_list
+
 from .collection_replay import StoreBearingUtterance, assert_no_store_bearing_utterance
 
 ORIGIN = "Knowledge Base/Notes/Experiments/tea-trials.md"
@@ -266,6 +268,7 @@ def seed_inputs(corpus: ReplayCorpus, root: Path) -> None:
     from evermatter.init import init_vault
 
     init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     for relative, body in corpus.seed_pages:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
