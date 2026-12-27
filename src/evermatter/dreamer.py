@@ -525,7 +525,6 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
     signals = policy.TickSignals(
         setting=current,
         standby=service_standby.in_standby(),
-        pressure=None,
         idle_seconds=foreground_activity.idle_seconds(vault_root),
         vault_quiet_seconds=quiet,
         last_whole_vault_pass=last_pass,
@@ -541,20 +540,16 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
         return signals
     from dataclasses import replace
 
-    from . import auto_quiet, graph_drain, index_sync
+    from . import graph_drain, index_sync
 
     try:
         backlog = int(index_sync.deferred_work_status(vault_root)["full_upserts"]["count"])
     except Exception:  # noqa: BLE001 - an unreadable backlog only delays a tick
         backlog = 1
-    pressure: bool | None = None
-    if auto_quiet.enabled():
-        pressure = auto_quiet.pressure_active()
     return replace(
         signals,
         graph_debt=graph_drain.debt_pending(vault_root),
         full_upsert_backlog=backlog,
-        pressure=pressure,
     )
 
 

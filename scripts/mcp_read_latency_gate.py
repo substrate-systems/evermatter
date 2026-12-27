@@ -364,7 +364,7 @@ class Arm:
         environment.update({
             "EVERMATTER_VAULT_PATH": str(self.vault), "EVERMATTER_STATE_ROOT": str(self.state),
             "EVERMATTER_WRITER_LEASE_STATE_DIR": str(self.lease), "EVERMATTER_LOG_DIR": str(self.logs),
-            "EVERMATTER_MODE": "quiet", "EVERMATTER_AUTO_QUIET": "0", "EVERMATTER_FAST_DURABLE_ACK": "1",
+            "EVERMATTER_MODE": "quiet", "EVERMATTER_FAST_DURABLE_ACK": "1",
             "EVERMATTER_DISABLE_WORKING_SET": "0", "EVERMATTER_SEMANTIC_SEGMENTS": "1", "CUDA_VISIBLE_DEVICES": "",
             "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1", "EVERMATTER_DISABLE_FILE_WATCHER": "1",
             "EVERMATTER_WRITER_LEASE_URL": f"http://127.0.0.1:{self.coordinator_port}",

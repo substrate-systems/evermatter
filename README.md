@@ -463,18 +463,12 @@ file-change freshness, inbound links, and resolver state stay live; expensive
 semantic/CLIP reindex work can be deferred and is reported in resource status.
 Run `evermatter index` or `kb reconcile` later to heal deferred semantic work.
 
-Automatic quiet switching is optional. Its watcher skips GPU pressure queries
-when you select `quiet` manually, pin a mode with `EVERMATTER_MODE`, or disable
-`EVERMATTER_AUTO_QUIET`. Automatic quiet still monitors pressure so it can restore
-the previous mode.
+Evermatter keeps the mode you choose until you change it.
 
 On affected WSL/NVIDIA systems, repeated Linux `nvidia-smi` processes can grow
 the Windows driver's kernel memory and disrupt foreground work.
 [Microsoft WSL issue #12756](https://github.com/microsoft/WSL/issues/12756)
-records a reproduction. For older Evermatter versions, a service configured with
-`EVERMATTER_AUTO_QUIET=0` stops its watcher after that service restarts.
-An empty `CUDA_VISIBLE_DEVICES` also disables GPU work and GPU headroom queries.
-These settings do not require a Windows reboot; existing driver state may remain.
+records a reproduction. An empty `CUDA_VISIBLE_DEVICES` disables GPU work and GPU headroom queries.
 
 ## What it does
 
@@ -658,7 +652,6 @@ Every other command takes its vault from the environment. See
 | `EVERMATTER_DISABLE_CLIP` | `1` disables CLIP image search. |
 | `EVERMATTER_MODE` | Hard-pin resource mode: `quiet`, `normal`, or `performance`. Env wins over config. |
 | `EVERMATTER_QUIET_MODE` | Legacy truthy alias for `quiet` when `EVERMATTER_MODE` is unset. |
-| `EVERMATTER_AUTO_QUIET` | `1` enables optional non-torch GPU-pressure auto-quiet switching (default off). |
 | `EVERMATTER_DEVICE` / `EVERMATTER_TORCH_DEVICE` | Force all torch models to `cuda`, `mps`, or `cpu`. Normally leave unset and use `evermatter mode`. |
 | `EVERMATTER_MPS_FP16` | Has no effect today, because Evermatter does not run on a Mac yet. On Apple Silicon, run bge/CLIP in fp16 on the Metal GPU — ~half the memory, faster encodes (default on; set `0` to keep fp32). |
 | `EVERMATTER_VIDEO_SCENE_FRAMES` | Set to enable video scene detection + persisted, OCR'd scene-frame JPEGs (default off). |
