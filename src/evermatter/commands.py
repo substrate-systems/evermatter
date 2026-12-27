@@ -11701,9 +11701,10 @@ def op_session_profile(
                                 )
                                 reply = egress_module.guard_session_profile(vault_root, compiled, caller)
                                 cause = compiled.cause or "its release was refused"
-                            except Exception:  # noqa: BLE001 - said as `unavailable`, never as `none`
-                                cause = "an error"
-                                log.warning("session profile unavailable", exc_info=True)
+                            except Exception as error:  # noqa: BLE001 - said as `unavailable`, never as `none`
+                                # Its type alone: the text of an error can name a page.
+                                cause = f"an error, {type(error).__name__}"
+                                log.debug("session profile unavailable", exc_info=True)
                     if reply["state"] == domain_profiles.SESSION_UNAVAILABLE:
                         # Which kind of wait or failure, never a page, a domain or a folder.
                         log.warning(

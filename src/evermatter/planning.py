@@ -664,7 +664,10 @@ def write_first_collection(vault_root: Path) -> Path:
     manifest = collections.parse_manifest_bytes(root, relative, text.encode("utf-8"))
     path = root / relative
     (root / manifest.storage.source).mkdir(parents=True, exist_ok=True)
-    path.write_text(_with_default_scaffold(text, manifest, vault_root=root), encoding="utf-8", newline="\n")
+    # Whole or not at all: a repeated init leaves an existing folder alone, so it could not mend half a list.
+    partial = path.with_name(f"{path.name}.partial")
+    partial.write_text(_with_default_scaffold(text, manifest, vault_root=root), encoding="utf-8", newline="\n")
+    partial.replace(path)
     return path
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -245,11 +246,25 @@ def test_the_log_says_why_no_profile_was_read_and_names_nothing_of_the_vault(bou
             ask()
         finally:
             request_budget.reset_current(token)
+    with monkeypatch.context() as patch:
+        def broken(_self):
+            raise OSError(f"cannot open {PROFILES}/cooking.md")
 
-    assert [len(rows) for rows in said] == [1, 1, 1]
-    warming, waiting, late_row = (rows[0] for rows in said)
+        patch.setattr(context_catalogue.ContextCatalogue, "profile_ids", broken)
+        ask()
+        everything = [r.getMessage() + (r.exc_text or "") for r in caplog.records if r.levelno >= logging.WARNING]
+    with monkeypatch.context() as patch:
+        patch.setattr(egress, "guard_session_profile", lambda *a, **k: domain_profiles.session_reply("unavailable"))
+        ask()
+    (bound / REGISTRY).write_text("projects: [\n", encoding="utf-8")
+    ask()
+
+    assert [len(rows) for rows in said] == [1] * 6
+    warming, waiting, late_row, error, refused, registry = (rows[0] for rows in said)
     assert context_catalogue.WARMING in warming and "waits to be indexed" in waiting and "time ran out" in late_row
-    assert not any(name in row for row in (warming, waiting, late_row) for name in ("atlas", "cooking", PROFILES))
+    assert "OSError" in error and everything == [error], "the error's own text can name a page"
+    assert "release was refused" in refused and "registry" in registry
+    assert not any(name in rows[0] for rows in said for name in ("atlas", "cooking", PROFILES))
 
 
 def test_a_catalogue_that_fails_while_it_is_read_is_unavailable(bound, monkeypatch) -> None:

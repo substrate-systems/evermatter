@@ -5,6 +5,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import pytest
+
 from evermatter import cell_init, init, layout, planning, structured_collections
 from evermatter.kbdir import managed_root
 
@@ -65,6 +67,23 @@ def test_a_removed_list_does_not_come_back(tmp_path: Path) -> None:
     assert _lists(root) == []
 
 
+def test_a_write_that_breaks_off_leaves_no_half_a_list(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "memory"
+    whole = Path.write_text
+
+    def cut(self: Path, data: str, *args, **kwargs):
+        if self.name.startswith("_collection.md"):
+            whole(self, data[: len(data) // 2], *args, **kwargs)
+            raise OSError("no space")
+        return whole(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", cut)
+    with pytest.raises(OSError, match="no space"):
+        init.init_vault(root)
+
+    assert _lists(root) == []
+
+
 def test_only_the_first_list_says_that_its_plans_are_the_owners(tmp_path: Path) -> None:
     root = tmp_path / "memory"
     init.init_vault(root)
@@ -73,5 +92,6 @@ def test_only_the_first_list_says_that_its_plans_are_the_owners(tmp_path: Path) 
     first = structured_collections.parse_manifest_bytes(root, path.relative_to(root).as_posix(), path.read_bytes())
     example = structured_collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
 
+    assert first.title == "Inbox"
     assert first.follow_up is not None and first.follow_up.vault_owner_default
     assert "follow_up" not in example
