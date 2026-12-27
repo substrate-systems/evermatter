@@ -76,7 +76,7 @@ A cap on the rows that are read, with a mark that more exist, is not used. With 
 
 For a restricted caller, two rules keep withheld rows out of that budget. They hold for `page_links` and for `relationship_page`:
 
-- **What the caller may see is decided off the clock.** The budget stands still while a batch of rows is read and both releases of each row are decided. It runs while the links that the caller may see are checked. Withheld links can therefore not use up the lookup's time. All pauses of one call together end after `PAUSED_SECONDS`, so that no read holds a worker without end. That limit lies far above the cost of any page that a person writes.
+- **What the caller may see is decided off the clock.** The budget stands still while a batch of rows is read and both releases of each row are decided. It runs while the links that the caller may see are checked. Withheld links can therefore not use up the lookup's time. All pauses of one budget together end after `PAUSED_SECONDS`, so that no lookup holds a worker without end. After that the reply says "unchecked". The limit lies far above the cost of any page that a person writes.
 - **The budget is the lookup's own.** An unrestricted lookup gets no more than the call has left. A restricted lookup gets its full budget, because withheld rows that an earlier step of the call read could have spent the rest.
 
 The limit of the whole call still holds. It can end a call that runs that long, as it ends every other call.
@@ -246,6 +246,7 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | G: A kept Markdown file and its page share their stored links | A line links a Markdown file | 2.6 |
 | | A line links the page of a Markdown file | 2.6 |
 | G: A withheld stored link leaves no trace | One of two linking pages is withheld | 2.5 |
+| | Links from a page that the caller reads in part | 2.19 |
 | | Every linking page is withheld | 2.5 |
 | | A withheld linking page is behind | 2.5 |
 | | The successor of a linked Source is withheld | 2.5 |

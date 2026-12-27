@@ -276,18 +276,9 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 - **THEN** the read of the unit's page neither shows nor counts the link
 - **AND** the read of the replaced Source is refused, with the same words as when no link exists
 
-### Requirement: Withheld links do not use up the time of a lookup
-
-The time that a lookup spends on links that the caller may not see SHALL NOT count toward the time that the lookup has. One limit for the whole call SHALL end this, so that no read holds a worker without end.
-
-#### Scenario: Many withheld links on one page
-
-- **WHEN** a restricted caller reads a page that a great many withheld links end on, and deciding them takes longer than the lookup has
-- **THEN** the reply equals the one from a vault without those links, and it carries no `stored_links_unchecked`
-
 ### Requirement: The work on withheld pages does not show in a reply
 
-The work that withheld links cause SHALL make no reply say `stored_links_unchecked` or `unchecked`. The time that a reply takes is outside this requirement: a page with many withheld links MAY take longer to answer. A restricted caller SHALL NOT be told that recent saves wait, because the count of those saves covers withheld pages too.
+The work that withheld links cause SHALL make no reply say `stored_links_unchecked` or `unchecked`, unless it reaches the one limit that keeps a lookup from holding a worker without end. That limit SHALL lie far above the work for a page that a person writes. The time that a reply takes is outside this requirement: a page with many withheld links MAY take longer to answer. A restricted caller SHALL NOT be told that recent saves wait, because the count of those saves covers withheld pages too.
 
 #### Scenario: More withheld links than the read can check in its time
 

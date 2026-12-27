@@ -9,7 +9,7 @@ This group merges first, in its own pull request (design D8).
 - [x] 1.1 Add Rust tests beside the test of `units::unlinked` in `native/read-engine/src/read.rs`. Cover text, raw, units and a window. Cover a link that starts on a unit of the page, ends on a unit of it, and ends on the page. Cover a page whose links are all retired, and a frontmatter-only read. Cover the successor of a replaced Source. Cover a kept Markdown file with its page, for both names that the page can have. Cover a note named `guide.md` without such a partner, which the engine still serves.
 - [x] 1.2 Refuse the page read with `Reason::UnitLinks`, as "Every route of a page read decides about stored links" requires. Look in the reader's own snapshot, through the three indexes of active links. Refuse a page that counts the links of another page in the same way, by the three tests of design D8.
 - [x] 1.3 Turn three cases of `native/test_read_units_parity.py` into refusals with `unit_links`: "stored", "told twice" and "an address that is taken". Add a case that saves a link between two reads of one page. Add a case for a linked page in `tests/test_read_door_serve.py`.
-- [x] 1.4 Merge group 1. Confirm that the parity tests pass on `main` with the present Python reply.
+- [x] 1.4 Merge group 1. Confirm that the parity tests pass on `main` with the present Python reply. The refusals for a companion file and a corrected Source came later and merge with group 3.
 
 ## 2. Failing tests for the readers
 
@@ -33,7 +33,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 2.16 In the same file, leave only withheld pages in a parser pass. Assert that a restricted and an unrestricted caller get the same sentence.
 - [x] 2.17 In the same file, leave a save of a withheld page waiting. Assert that the graph, search, the inbound read, the map and recall say nothing of it to a restricted caller.
 - [x] 2.18 In the same file, list the links to a bare name that a visible and a withheld page share.
-- [x] 2.19 In `tests/test_vault_store_graph_readers.py`, release a page of a line as an excerpt only. Assert that no edge of its stored link shows.
+- [x] 2.19 In `tests/test_vault_store_graph_readers.py`, release a page of a line as an excerpt only. Assert that no edge of its stored link shows, and that a topic brief does not say that it was cut because of such links.
 - [x] 2.20 In the same file, remove the linked line by an edit of the target page alone, and ask for the graph before the store derives that page.
 - [x] 2.21 In `tests/test_read_door_serve.py`, follow a request that the engine hands back to the reply of the worker, and assert its `stored_links`.
 
@@ -55,6 +55,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 3.14 In the graph, require the full release of each page that has a line of a stored link (design D7).
 - [x] 3.15 Leave the notice of waiting saves out of every reply to a restricted caller (design D7).
 - [x] 3.16 Choose the page of a name once, among the pages that the caller may see (design D6).
+- [x] 3.17 Leave a stored link that needs a full release out of the row bound of a graph read when the caller does not get its page whole (design D7).
 
 ## 4. A link by a title that ends in `.md`
 
