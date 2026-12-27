@@ -711,6 +711,8 @@ def resolve_invocation(
         error.command = command
         error.arguments = flat
         error.rendering = rendering
+        # The operation's own fields, for a refusal that the arguments alone cannot decide.
+        error.operation_fields = dict(parsed[1]) if parsed is not None else {}
         raise
 
 
