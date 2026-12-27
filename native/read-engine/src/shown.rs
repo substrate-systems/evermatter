@@ -541,7 +541,7 @@ fn page_key(target: &str) -> (String, &str) {
 
 /// The links that a writer may rewrite (`vault._rewritable_wikilinks`): none in code, and none in an origin comment.
 /// A link that touches such a comment refuses, because code around the comment can end it early.
-fn links_of(body: &str) -> Result<Vec<Span>, Reason> {
+pub(crate) fn links_of(body: &str) -> Result<Vec<Span>, Reason> {
     if !body.contains("[[") {
         return Ok(Vec::new());
     }
