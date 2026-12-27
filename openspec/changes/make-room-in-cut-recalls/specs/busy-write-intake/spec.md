@@ -29,7 +29,8 @@ For the gather offer, a compact recall SHALL say that the review tells how to cl
 - **WHEN** a recall names three saves whose outcome is not known, all with the same settle step, and has room for that step
 - **THEN** the step stands once, before the three lines, and says first that it is to be done for each of these saves, one by one
 - **AND** each line gives the save's title, that it may have landed, and its reference
-- **AND** where one of the three has another step, each step stands once, before the lines of its own saves
+- **AND** where one of the three has another step, each step stands once in the notice, before the lines of its own saves
+- **AND** in the block, one shared step stands once beside `saves`, says that it is for each save there with `committed: null`, and no failed, kept or queued save counts as one of them; where two steps stand, each of these saves keeps its own
 
 #### Scenario: A wish beside a new failure
 
@@ -65,11 +66,86 @@ The `unsettled_writes.diagnostics` of every verified owner login SHALL give the 
 - **AND** a second owner client recalls or saves
 - **THEN** the second client's `unsettled_writes.diagnostics` counts that save with the failed saves of other logins
 
+### Requirement: The unsettled block keeps the way to every counted failure
+
+After the window, the `unsettled_writes` block, or `save_notice` where a cut recall's short sentence stands there, SHALL keep the queued-write review route and, outside a compact recall, the gather offer when a counted save can be gathered, so a fresh conversation reaches every name in one call. An unreadable count SHALL be a visible unknown, never 0.
+
+#### Scenario: A fresh conversation reaches every failure
+
+- **WHEN** a cloud login's recall comes after the window
+- **THEN** its block, or the short sentence in `save_notice`, carries the count and the queued-write review route
+- **AND** the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) names every counted failure
+
+#### Scenario: An unreadable count is unknown
+
+- **WHEN** the count cannot be read
+- **THEN** the block says the count is unknown and does not show 0
+
+### Requirement: A reply's summary speaks only of saves inside their window
+
+An agent repeats `user_summary` as it stands, so a recall or save reply SHALL add to it only the block's sentences about saves that are not past their window. When the block holds only failures past their window, the reply SHALL add nothing to `user_summary`; the block keeps its own summary, except beside a cut recall's sentence in `save_notice`. A signed login's reply, whose block the transport adds after its final login check, SHALL follow the same rule.
+
+#### Scenario: A recall reply with only old failures leaves its summary as it was
+
+- **WHEN** every failure that the block counts is past its window
+- **THEN** the reply's `user_summary` is unchanged
+- **AND** the block's `summary`, or that sentence, carries the count, the queued-write review route and the sentence about another conversation
+
+#### Scenario: A mixed recall reply speaks of the newer save alone
+
+- **WHEN** the block holds a failure past its window and a save inside its window or not confirmed
+- **THEN** `user_summary` takes the sentences about the newer save and none about the older one
+
+### Requirement: After the window the unsettled block keeps an exact count
+
+After the window the `unsettled_writes` block SHALL drop the titles and references of failed and kept rows past their window, and keep an exact count of them per login scope. The count SHALL never show 0, and the block SHALL never be dropped, while a failure is open and still counted. The lead sentence SHALL be dropped when no named row remains. The seven-day retirement that `land-every-valid-save` sets still ends the counting.
+
+#### Scenario: The block keeps counts after the window
+
+- **WHEN** a failed save is past its window
+- **THEN** a recall or save reply's `unsettled_writes` carries the count per login scope and no title, reference or lead sentence
+- **AND** it, or a cut recall's short sentence in `save_notice`, carries the queued-write review route and, outside a compact recall, the gather offer when a counted save can be gathered
+
+#### Scenario: Rows that stay named keep their lead
+
+- **WHEN** the block of a reply that is no compact recall holds a failure past its window and a save whose outcome is not confirmed
+- **THEN** the failure is counted without its title or reference
+- **AND** the unconfirmed save keeps its reference, next step and the lead sentence
+
+#### Scenario: An open failure never shows zero
+
+- **WHEN** a failure is open, past its window and within its seven days
+- **THEN** the block is present and its count is at least one
+
+### Requirement: Two states limit the window
+
+A login that holds a receipt under an older access identifier outside the scope index SHALL have no retirement in its `unsettled_writes` block. Its block SHALL name saves inside their window only, and count as past it each save that is older than seven days or whose age it does not read. A registration whose failed or kept saves fill the bounded age read SHALL have neither, in the block and in the notice: a reply names saves up to its usual limit whatever their age.
+
+#### Scenario: One older receipt leaves an old save as a count
+
+- **WHEN** a login holds an applied save under an older access identifier outside the index, and a failed and a kept save past their window
+- **THEN** its `unsettled_writes` counts both and names neither, and `user_summary` says nothing of them
+
+#### Scenario: The older receipt is itself a failed save
+
+- **WHEN** a login's only failed save stands under an older access identifier outside the index
+- **THEN** its `unsettled_writes` counts that save as an old one, it or a cut recall's short sentence in `save_notice` gives the review route, and `user_summary` says nothing of it
+
+#### Scenario: One older receipt keeps a new failure named
+
+- **WHEN** the same login has a failure inside its window
+- **THEN** its `unsettled_writes` lists that failure, with the title outside a compact recall
+
+#### Scenario: A backlog that fills the read has no window
+
+- **WHEN** one sign-in holds as many failed saves as the age read reaches, all past their window
+- **THEN** the notice names the newest ones up to the usual limit, and `unsettled_writes` lists them, with their titles outside a compact recall
+
 ## ADDED Requirements
 
 ### Requirement: Old failures take one short sentence in a cut recall
 
-When a compact recall is cut beside its whole notices, and these, both read, hold only failures past their window, one sentence SHALL replace both: in `save_notice` with its count, or for a caller without a notice in `unsettled_writes`. It SHALL say how many failed in the last seven days, maybe in another chat, to mention them only beside a save or if asked, and the review's call. The block SHALL keep only numbers and coverage mark. Other states, and partial coverage without a notice, keep both.
+When a compact recall is cut beside its whole notices, and these, both read, hold only failures past their window, one sentence SHALL replace both: in `save_notice` with its count, or, where the reply has none, in `unsettled_writes`. It SHALL say how many failed in the last seven days, maybe in another chat, to mention them only beside a save or if asked, and the review's call. The block SHALL keep only numbers and coverage. Other states, and partial coverage without a notice, keep both.
 
 #### Scenario: Old failures beside a question
 
@@ -78,7 +154,7 @@ When a compact recall is cut beside its whole notices, and these, both read, hol
 - **AND** `unsettled_writes` holds its number of failed saves and no sentence
 - **AND** `user_summary` says nothing of saves
 
-#### Scenario: A caller without a notice
+#### Scenario: A reply without a notice
 
 - **WHEN** the same login gets no `save_notice`, as on Evermatter Cloud, and its list of saves is complete
 - **THEN** `unsettled_writes` holds the sentence with the block's own number
@@ -87,7 +163,7 @@ When a compact recall is cut beside its whole notices, and these, both read, hol
 
 - **WHEN** two saves failed days ago and three a month ago, and the block counts all five because the login also holds a save under an older access identifier
 - **THEN** the sentence says that two saves failed in seven days, and the block keeps its number five and its coverage mark
-- **AND** a caller without a notice gets the whole block, because its number holds saves whose age was not read
+- **AND** a reply without a notice keeps the whole block, also where all its failures are older than seven days, because its number holds saves whose age was not read
 
 #### Scenario: A later sign-in counts the failures of an earlier one
 

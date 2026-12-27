@@ -11,7 +11,7 @@ A recall reply has a fixed size. When it is too long, it is cut, and the person'
 
 ## What Changes
 
-- **Old failures alone take one sentence in a cut recall.** It gives the number, the seven days, the request to mention them only beside a save or if asked, and the call that lists them. It stands in `save_notice`, whose count is the one that keeps to seven days, and `unsettled_writes` keeps its numbers alone. A caller without that notice finds the sentence in `unsettled_writes`.
+- **Old failures alone take one sentence in a cut recall.** It gives the number, the seven days, the request to mention them only beside a save or if asked, and the call that lists them. It stands in `save_notice`, whose count is the one that keeps to seven days, and `unsettled_writes` keeps its numbers alone. A reply without that notice has the sentence in `unsettled_writes`.
 - **In every other state, today's words stay.** That covers a new failure, an unconfirmed save of any age, a landed save inside its window whose follow-up failed, and a read that did not end. The shorter forms that exist today now step in for a wish too, not only for a find.
 - **The settle step stands once** before all unconfirmed saves that share it, with a lead-in that it is for each of them. Its words stay.
 - **The key `durable` gets a place in the order of the cut.** It gives way to a wish, a rule in force and the first two leads. It never makes a reply a refusal.
@@ -28,7 +28,7 @@ Nothing changes in what clears a save, in the naming window, in the reply to a s
 - Specs: `busy-write-intake` (the notices of a recall) and `context-activation` (the saving policy and the order of the cut).
 - Code: `write_intake_recall.py`, `write_intake_notice.py`, the last step of a recall in `command_surface.py`, `recall_fit.py`, and the comparison of two read processes (`read_door_shadow.py`). The native read engine builds neither text.
 - Who reads the fields: agents, and the comparison of two processes. No hook and no shipped skill reads `save_notice` or `unsettled_writes`.
-- `settle-saves-in-the-sending-conversation` adds "Save notices give way to a recall's answer", `land-every-valid-save` holds "Every owner reply carries a save notice" and `unify-durable-write-receipts` holds "Other owner logins see only a count of failed saves". This change MODIFIES the three, and each block restates the text of its change.
-- `keep-owed-lines-longer-than-later-leads` and `keep-an-idea-said-in-passing` hold the four requirements of `context-activation` that this change MODIFIES. This change is built on both.
+- `settle-saves-in-the-sending-conversation` holds "Save notices give way to a recall's answer" and four requirements on what the block says after the window. `unify-durable-write-receipts` holds "Other owner logins see only a count of failed saves". This change MODIFIES the six, and each block restates the text of its change.
+- `keep-owed-lines-longer-than-later-leads` and `keep-an-idea-said-in-passing` hold the five requirements of `context-activation` that this change MODIFIES. This change is built on both.
 - Archive order: this change archives after these five, because a requirement must be in the canonical spec before it can be modified. Its copies are refreshed before that (task 6.3).
 - The release check of `keep-an-idea-said-in-passing` tests a placement of its sentence. This change moves the sentence, so that check runs on a build that holds both.
