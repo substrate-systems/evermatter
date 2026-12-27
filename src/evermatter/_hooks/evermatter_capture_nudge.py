@@ -105,14 +105,14 @@ turn. A covered ledger is not read again until the session moves its workflow.
 A session that never prepared a candidate never reads it, and an unreachable
 door leaves the turn as it was.
 
-File check (Claude Code, `balanced` and `maximal`; `_FileCheck`). At every Stop the hook also reads what the
-main and the helper transcripts gained. Files that a finished helper or the reply names, and nothing proves
-kept, are named in one reminder, at most twice each, whatever else the turn saved. A file older than the session
-does not count, nor does a path in a code block of the reply or a file beside one that only the reply names. Files
-that only the reply names continue a turn at most once per capture-reminder cooldown, and those that wait come
-together. A document that the conversation's own calls name and create counts without a report and keeps that pace.
-The check runs after the two others are decided and only until a fixed time, and the next Stop goes on
-where it ended.
+File check (`balanced` and `maximal`; `_FileCheck`). At every Stop the hook also reads what the main and the helper
+transcripts gained. Files that a finished helper or, in Claude Code and Antigravity, the reply names, and nothing
+proves kept, are named in one reminder, at most twice each, whatever else the turn saved. A file older than the
+session does not count, nor does a path in a code block of the reply or a file beside one that only the reply names.
+Files that only the reply names continue a turn at most once per capture-reminder cooldown, and those that wait come
+together. In Claude Code a document that the conversation's own calls name and create counts without a report and
+keeps that pace. The check runs after the two others are decided and only until a fixed time, and the next Stop goes
+on where it ended.
 
 Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
@@ -139,6 +139,7 @@ import shlex
 import stat
 import struct
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterable, Iterator, MutableMapping
@@ -147,8 +148,8 @@ from datetime import datetime
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path, PureWindowsPath
-from tempfile import gettempdir
 from typing import NamedTuple
+from urllib.parse import quote
 
 #: When this process started, as near as every system tells: the processor time that it used so far lies before now.
 _STARTED = time.monotonic() - time.process_time()
@@ -1929,6 +1930,7 @@ class _FileCheck:
     permission question, is also this check's memory: a row per file, then one row with the proofs and what waits.
     Each step leaves the memory whole, so a look that ends or is killed at any point goes on from the last save."""
 
+    #: Whether files of the same type beside a reported one count too.
     _neighbours = True
 
     def __init__(self, transcript: Path, place: Path | None = None) -> None:
@@ -1940,9 +1942,13 @@ class _FileCheck:
             self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
             *rows, self.memory = json.loads(self.stored)
         self.own = self.memory.setdefault("own", {})  # path to time: what the conversation's own calls name
-        self.files, self.began = {row["path"]: row for row in rows}, 0.0  # 0: unknown, so no file is older
-        with suppress(Exception), open(transcript, "rb") as stream:
-            self.began = _row_time(next(row for row in _rows(stream) if "timestamp" in row))
+        self.files = {row["path"]: row for row in rows}
+        self.began = self._session_start()
+
+    def _session_start(self) -> float:
+        with suppress(Exception), open(self.transcript, "rb") as stream:
+            return _row_time(next(row for row in _rows(stream) if "timestamp" in row))
+        return 0.0  # unknown, so no file is older
 
     def look(self, data: dict) -> bool:
         """Take in what is new. False while more can follow: a helper runs, or the time ended before all was listed."""
@@ -2167,12 +2173,12 @@ class _FileCheck:
             if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= _FILE_MAX_BYTES and info.st_mtime >= since:
                 if self.apart[folder] or os.path.basename(path).startswith("."):
                     return 0.0
-                if self._created_for_session(path, info):
+                if self._new_in_session(path, info):
                     return info.st_mtime
         return 0.0
 
-    def _created_for_session(self, path: str, info: os.stat_result) -> bool:
-        with suppress(Exception):  # Claude Code and Antigravity accept an unknown creation time
+    def _new_in_session(self, path: str, info: os.stat_result) -> bool:
+        with suppress(Exception):  # whatever goes wrong in this call, the file counts
             return not 0 < _created(path, info) < self.began
         return True
 
@@ -2454,7 +2460,6 @@ class _AntigravityFileCheck(_FileCheck):
         return super()._changed(path, since)
 
 
-
 class _CodexFileCheck(_FileCheck):
     """Use local rollout metadata to find helpers and terminal events to read their final text."""
 
@@ -2463,13 +2468,15 @@ class _CodexFileCheck(_FileCheck):
     def __init__(self, transcript: Path, data: dict) -> None:
         self.root = self._metadata(transcript)
         super().__init__(transcript)
-        self.began = _row_time(self.root)
-        self.temps = Path(gettempdir()).resolve()
+        self.temps = Path(tempfile.gettempdir()).resolve()
         self.sessions = transcript.parents[3]
         self.day = transcript.parent.relative_to(self.sessions).parts
         if self.root["id"] != data["session_id"] or self.sessions.name != "sessions":
             raise ValueError("unrecognised Codex rollout")
         self.turns = self.memory.setdefault("turns", {})
+
+    def _session_start(self) -> float:
+        return _row_time(self.root)
 
     @staticmethod
     def _metadata(path: Path) -> dict:
@@ -2562,8 +2569,135 @@ class _CodexFileCheck(_FileCheck):
         parents = (real, *real.parents)
         return self.temps in parents or self.sessions.parent in parents or super()._is_apart(real)
 
-    def _created_for_session(self, path: str, info: os.stat_result) -> bool:
+    def _new_in_session(self, path: str, info: os.stat_result) -> bool:
         return _created(path, info) > self.began
+
+
+class _GrokFileCheck(_FileCheck):
+    """Read finished helper reports and ACP tool results from Grok Build's local session store."""
+
+    _neighbours = False
+
+    def __init__(self, transcript: Path, data: dict) -> None:
+        if transcript.name != "updates.jsonl" or transcript.parent.name != data["sessionId"]:
+            raise ValueError("unexpected Grok transcript path")
+        if transcript.parents[2].name != "sessions":
+            raise ValueError("unexpected Grok session directory")
+        self.info = self._json(transcript.with_name("summary.json"))["info"]
+        self.temp = Path(tempfile.gettempdir()).resolve()
+        super().__init__(transcript, transcript.with_name("evermatter-files.json"))
+
+    @staticmethod
+    def _json(path: Path) -> dict:
+        return json.loads(_state_core().read_nudge_file(path, _REPORT_BYTES))
+
+    def _session_start(self) -> float:
+        return _row_time({"timestamp": self.info["created_at"]})
+
+    def _new_in_session(self, path: str, info: os.stat_result) -> bool:
+        return 0 < self.began < _created(path, info)
+
+    def _is_apart(self, real: Path) -> bool:
+        return real.is_relative_to(self.temp) or super()._is_apart(real)
+
+    def _take_in(self, data: dict) -> bool:
+        complete = self._follow(self.transcript, self.info["cwd"])
+        return not complete or any(
+            task.get("type") == "subagent" and task.get("status") == "running"
+            for task in data.get("backgroundTasks") or ()
+        )
+
+    def _follow(self, path: Path, cwd: str) -> bool:
+        if not self._read_updates(path, cwd):
+            return False
+        reports = self.memory.setdefault("completed_helpers", {})
+        for meta_path in (path.parent / "subagents").glob("*/meta.json"):
+            self._tick()
+            meta = self._json(meta_path)
+            if meta["parent_session_id"] != path.parent.name:
+                return False
+            if meta["status"] == "running":
+                continue
+            child, child_cwd = meta["child_session_id"], meta.get("child_cwd")
+            if not re.fullmatch(r"[\w-]+", child) or not child_cwd or not os.path.isabs(child_cwd):
+                return False
+            child_log = self._child_log(path, child, child_cwd, cwd)
+            if not child_log.is_file() and meta["status"] != "completed":
+                continue  # setup can fail before the child writes its first update
+            if not self._follow(child_log, child_cwd):
+                return False
+            if meta["status"] == "completed" and reports.get(child) != meta["completed_at"]:
+                output_path = meta_path.with_name("output.json")
+                with suppress(FileNotFoundError):  # an empty final output has no file
+                    report = self._json(output_path)
+                    if report["schema_version"] != 1 or not isinstance(report["output"], str):
+                        return False
+                    self._note_report([report["output"]], child_cwd, {"timestamp": self.info["created_at"]}, main=False)
+                    reports[child] = meta["completed_at"]
+        return True
+
+    def _child_log(self, parent: Path, child: str, child_cwd: str, parent_cwd: str) -> Path:
+        root = self.transcript.parents[2]
+        if child_cwd == parent_cwd:
+            return parent.parents[1] / child / "updates.jsonl"
+        encoded = quote(child_cwd, safe="")
+        if len(encoded) <= 255:
+            return root / encoded / child / "updates.jsonl"
+        # Grok hashes a long directory name and writes its full cwd into a marker.
+        for folder in root.iterdir():
+            self._tick()
+            with suppress(FileNotFoundError, NotADirectoryError):
+                if _state_core().read_nudge_file(folder / ".cwd", _REPORT_BYTES).decode().strip() == child_cwd:
+                    return folder / child / "updates.jsonl"
+        raise FileNotFoundError(child)
+
+    def _read_updates(self, path: Path, cwd: str) -> bool:
+        """Checkpoint only complete rows. Any unread result might hold a receipt."""
+        session, positions = path.parent.name, self.memory["read"]
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return False
+        with path.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size < positions.get(session, 0):
+                return False
+            stream.seek(positions.get(session, 0))
+            while line := stream.readline(_FILE_MAX_BYTES):
+                if not line.endswith(b"\n"):
+                    return False
+                row = json.loads(line)
+                if row["method"] == "session/update":
+                    self._read_tool(row["params"]["update"], session, cwd, row["timestamp"])
+                positions[session] = stream.tell()
+                self._tick()
+        return True
+
+    def _read_tool(self, update: dict, session: str, cwd: str, timestamp: int) -> None:
+        if update["sessionUpdate"] not in ("tool_call", "tool_call_update"):
+            return
+        call = f"{session}:{update['toolCallId']}"
+        args = update.get("rawInput") or {}
+        if isinstance(args, dict) and str(args.get("tool_name", "")).startswith("evermatter__"):
+            if isinstance(upload := (args.get("tool_input") or {}).get("upload"), dict):
+                self.memory["calls"][call] = _local_path(cwd, upload["path"])
+        status = update.get("status")
+        if status != "completed" and status != "failed":
+            return
+        path = self.memory["calls"].pop(call, "")
+        if status == "failed":
+            return
+        output = update.get("rawOutput")
+        if not isinstance(output, dict):
+            return
+        if output.get("type") == "MCP" and output.get("server_name") == "evermatter" and not output.get("is_error"):
+            result = output["output"].get("OkayOutput")
+            if path:
+                self.memory["tickets"].update(dict.fromkeys(_issued_tickets(result), path))
+        elif output.get("type") == "Bash" and output.get("exit_code") == 0:
+            result = output.get("output_for_prompt")
+        else:
+            return
+        # The persisted timestamp has whole seconds, so a save later in that second still counts.
+        self.memory["proofs"].update(dict.fromkeys(_proofs(result), timestamp + 0.999999))
+
 
 def _row_time(row: dict) -> float:
     return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
@@ -2576,15 +2710,21 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
     """
     transcript = data.get("transcript_path") or data.get("transcriptPath")
     client = _hook_client()
-    if client not in ("claude", "antigravity", "codex") or not (level == "balanced" or level == "maximal") or not transcript:
+    if client not in ("claude", "antigravity", "codex", "grok") or not (level == "balanced" or level == "maximal") or not transcript:
         return ""
 
     def check() -> str:
-        if client == "codex" and (data.get("hook_event_name") != "Stop" or not _local_path("", transcript)):
+        # Codex and Grok give a full local path. Anything else is no log that this machine holds.
+        if client in ("codex", "grok") and (not os.path.isabs(transcript) or not _local_path("", transcript)):
+            return ""
+        if client == "codex" and data.get("hook_event_name") != "Stop":
             return ""
         path = Path(transcript).resolve()
+        files: _FileCheck
         if client == "codex":
-            files: _FileCheck = _CodexFileCheck(path, data)
+            files = _CodexFileCheck(path, data)
+        elif client == "grok":
+            files = _GrokFileCheck(path, data)
         elif client == "antigravity":
             files = _AntigravityFileCheck(path, data)
         else:
@@ -2599,12 +2739,12 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
     return _bounded(check, _STARTED + _FILE_CHECK_ENDS - time.monotonic()) or ""
 
 
-def _continue_turn(reason: str, transcript: str | None) -> None:
+def _continue_turn(reason: str, transcript: str | None, *, file_check: bool = False) -> None:
     """Send `reason` to the agent and keep the turn going.
 
     Claude Code shows a block as a problem with the hook, and `additionalContext` as plain
     feedback. An older client may ignore the second without a sign, so an unknown version blocks.
-    Antigravity continues on `{"decision": "continue"}` and Grok Build blocks the stop like Claude Code does.
+    Antigravity continues on `{"decision": "continue"}`. Grok Build uses feedback for file reminders.
     """
     global _replied
     _replied = True
@@ -2612,7 +2752,10 @@ def _continue_turn(reason: str, transcript: str | None) -> None:
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
     version = _client_version(transcript) if _hook_client() == "claude" else None
-    feedback = version is not None and version >= _STOP_FEEDBACK_VERSION
+    feedback = (
+        (_hook_client() == "grok" and file_check)
+        or (version is not None and version >= _STOP_FEEDBACK_VERSION)
+    )
     print(json.dumps(stop_output(reason, feedback=feedback)))
 
 
@@ -2827,7 +2970,7 @@ def _stop(argv: list[str] | None) -> int:
         _log(assistant_text, "deferred")
         return 0
     _log(assistant_text)
-    _continue_turn(f"{_capture_reason(reason)}\n{HELD_TURN}", tpath)
+    _continue_turn(f"{_capture_reason(reason)}\n{HELD_TURN}", tpath, file_check=bool(files))
     return 0
 
 

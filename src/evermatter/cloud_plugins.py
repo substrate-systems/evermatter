@@ -82,10 +82,10 @@ _HOOK_CADENCE = (
     "within a short per-session cooldown, and a few typed turns are enough to ask for an "
     "episode record even when nothing landed."
 )
-# Grok Build gives the hooks no transcript that they can read, so nothing shows a landing.
-_HOOK_CADENCE_NO_TRANSCRIPT = (
-    "Below `maximal`, and while they hold no level, the hooks ask for nothing: they cannot see a commit, a "
-    "push or a file handed over, so saving rests on {saving}. At `maximal` the capture hook counts the "
+_GROK_HOOK_CADENCE = (
+    "From `balanced` on, the Stop hook asks about files that finished helpers report and nothing proves kept. "
+    "It keeps a private file list beside the transcript. A continued turn can record new proof quietly. "
+    "At `maximal` the capture hook counts the "
     "turns that you typed. After a few of them without an episode record it asks the assistant to save "
     "one. Each ask that you leave without a record doubles the turns needed before the next ask, and an "
     "episode record saved through an Evermatter tool resets the count. "
@@ -988,9 +988,7 @@ def build_packages(
                         "`install-hook` put hooks there, each check runs twice until you do the step in "
                         "Getting started.\n\n"
                         + _HOOK_LEVEL
-                        + _HOOK_CADENCE_NO_TRANSCRIPT.format(
-                            saving="the Evermatter skill and the server's instructions"
-                        )
+                        + _GROK_HOOK_CADENCE
                         + "At `maximal` it also asks for a missing save after a substantial reply, within a "
                         "short per-session cooldown. A prompt that Grok Build starts itself, for a schedule, a "
                         "finished background task or a subagent, does not count as a turn."

@@ -1,6 +1,6 @@
 # Evermatter
 
-For an Evermatter account: connects Grok Build to Evermatter. At the `maximal` involvement level, hooks also ask for saves.
+For an Evermatter account: connects Grok Build to Evermatter. From `balanced` on, hooks also check for unsaved helper files.
 
 Evermatter is living memory and knowledge for your AI assistants, not a dump of chat history. It preserves decisions, sources, evidence, relationships, plans, and useful conclusions as organised knowledge you can revisit, correct, and build on.
 
@@ -63,7 +63,7 @@ Skills and the remote MCP connector carry the portable operating contract. Lifec
 
 ## Release notes
 
-Brings Evermatter's memory and knowledge skills and tools to Grok Build, with hooks that ask for a missing save or an episode record at the `maximal` involvement level. Below `maximal` the hooks ask for nothing, and saving rests on the skill and the server's instructions, as recall does at every level. Connect an existing Evermatter account through OAuth.
+Brings Evermatter's memory and knowledge skills and tools to Grok Build, with hooks that check for unsaved helper files from `balanced` on. At `maximal` the hooks also ask for a missing save or an episode record. Connect an existing Evermatter account through OAuth.
 
 Publisher: Substrate Systems OÜ.
 
@@ -75,7 +75,7 @@ Recall rests on the Evermatter skill and the server's instructions, because no G
 
 Grok Build also runs the hooks in your Claude Code settings. If Evermatter's `install-hook` put hooks there, each check runs twice until you do the step in Getting started.
 
-The hooks learn the involvement level of your Evermatter account when the assistant reads your instructions or changes the level, and keep it for a day. Below `maximal`, and while they hold no level, the hooks ask for nothing: they cannot see a commit, a push or a file handed over, so saving rests on the Evermatter skill and the server's instructions. At `maximal` the capture hook counts the turns that you typed. After a few of them without an episode record it asks the assistant to save one. Each ask that you leave without a record doubles the turns needed before the next ask, and an episode record saved through an Evermatter tool resets the count. At `maximal` it also asks for a missing save after a substantial reply, within a short per-session cooldown. A prompt that Grok Build starts itself, for a schedule, a finished background task or a subagent, does not count as a turn.
+The hooks learn the involvement level of your Evermatter account when the assistant reads your instructions or changes the level, and keep it for a day. From `balanced` on, the Stop hook asks about files that finished helpers report and nothing proves kept. It keeps a private file list beside the transcript. A continued turn can record new proof quietly. At `maximal` the capture hook counts the turns that you typed. After a few of them without an episode record it asks the assistant to save one. Each ask that you leave without a record doubles the turns needed before the next ask, and an episode record saved through an Evermatter tool resets the count. At `maximal` it also asks for a missing save after a substantial reply, within a short per-session cooldown. A prompt that Grok Build starts itself, for a schedule, a finished background task or a subagent, does not count as a turn.
 
 ## Updating
 

@@ -12,7 +12,7 @@
     "codex-hooks": "Brings Evermatter's memory and knowledge skills and tools to Codex, with trusted lifecycle hooks for automatic recall, governed capture and local continuation. Connect an existing Evermatter account through OAuth. Trust the hooks in `/hooks` after each install or update.",
     "antigravity": "Brings Evermatter's memory and knowledge skills and tools to the Antigravity CLI and App, with an always-on rule for automatic recall. Hooks add your saved involvement level, remind the assistant to save after work that landed, and from `balanced` on name files that a subagent wrote and nobody kept. At `maximal` they also ask for an episode record after a few turns without one. The hooks were tested in the CLI and not yet in the App. Connect an existing Evermatter account through OAuth. Needs CLI 1.5.22 or App 2.38.",
     "antigravity-server": "Installed by `evermatter install-hook --client antigravity`: brings the connection to your own Evermatter server, Evermatter's skills and tools, an always-on rule and lifecycle hooks to the Antigravity CLI. Needs CLI 1.5.22.",
-    "grok": "Brings Evermatter's memory and knowledge skills and tools to Grok Build, with hooks that ask for a missing save or an episode record at the `maximal` involvement level. Below `maximal` the hooks ask for nothing, and saving rests on the skill and the server's instructions, as recall does at every level. Connect an existing Evermatter account through OAuth."
+    "grok": "Brings Evermatter's memory and knowledge skills and tools to Grok Build, with hooks that check for unsaved helper files from `balanced` on. At `maximal` the hooks also ask for a missing save or an episode record. Connect an existing Evermatter account through OAuth."
   },
   "default_prompts": [
     "Where did we leave off on this project, and what changed?",
@@ -117,7 +117,7 @@
     },
     "grok": {
       "display_name": "Evermatter",
-      "lead": "For an Evermatter account: connects Grok Build to Evermatter. At the `maximal` involvement level, hooks also ask for saves.",
+      "lead": "For an Evermatter account: connects Grok Build to Evermatter. From `balanced` on, hooks also check for unsaved helper files.",
       "getting_started_steps": [
         "Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.",
           "If you ran Evermatter's `install-hook` for Claude Code, run `uvx evermatter@{version} install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.",

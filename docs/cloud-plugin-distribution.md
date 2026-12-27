@@ -173,9 +173,8 @@ connection, the skills and the installed release, and gives the folder to `agy p
 also add the session context and the whole profile. It has the same plugin name, so it replaces the Cloud edition and
 is replaced by it. The template holds no key, and the command refuses a connection that needs one.
 
-Below `maximal`, the Grok Build hooks ask for nothing. A lower level asks only after a
-commit, a push or a file handed over, and that client documents no transcript rows that would show one.
-Saving then rests on the skill and the server's instructions.
+Grok Build runs the helper file check from `balanced` on. It asks for a missing save after a
+substantial reply or for an episode record at `maximal`.
 
 Every hook of an edition that holds the Cloud address, and of the connector edition, runs with
 `--account-level`. Such a hook takes the level from the environment or from an Evermatter tool result of the
@@ -224,7 +223,9 @@ until the folder is corrected or `EVERMATTER_PROMINENCE` sets a level.
 The Grok Build edition, `generated/grok`, uses the Claude plugin layout:
 `.claude-plugin/plugin.json`, `.mcp.json`, the skills and `hooks/hooks.json`. Its hooks run with
 `--client grok`, keep state in `GROK_PLUGIN_DATA`, and match tools as `evermatter__.*`. The Stop
-hook acts only when `reason` is `end_turn` and `stopHookActive` is false. A `UserPromptSubmit` hook
+hook asks only when `reason` is `end_turn` and `stopHookActive` is false. The file check reads completed
+helper reports and save receipts from the local session store, including on continued Stops. Its private
+file list sits beside the session transcript. A `UserPromptSubmit` hook
 notes that a person typed the turn: Grok Build gives a prompt of its own a `promptId` that is not a bare
 UUID, and a subagent's a `subagentType`. That hook prints nothing, because Grok Build drops its text. No
 hook can add context before a turn, so recall rests on the skills and the server's instructions. A person
