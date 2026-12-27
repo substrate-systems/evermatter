@@ -92,12 +92,12 @@ def start(origin, gateway, monkeypatch):
         app.acquisition.executor.shutdown(wait=False, cancel_futures=True)
 
 
-def post(app, grant: str | None, fields=LIST, *, cell: str = CELL, path: str = PROVIDER_PATH, **extra) -> httpx.Response:
+def post(app, grant: str | None, fields=LIST, *, cell: str = CELL, route: str = PROVIDER_PATH, **extra) -> httpx.Response:
     body = json.dumps({"cell": cell, **fields, **extra}, ensure_ascii=False).encode()
 
     async def call():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker") as client:
-            return await client.post(path, content=body, headers={"Authorization": f"Bearer {grant}"} if grant else {})
+            return await client.post(route, content=body, headers={"Authorization": f"Bearer {grant}"} if grant else {})
 
     return asyncio.run(call())
 
@@ -194,7 +194,7 @@ def test_the_grants_for_lists_have_a_table_of_their_own(start, gateway, origin):
 
 @pytest.mark.parametrize("path", [cloud_artifact_transport.FETCH_PATH, cloud_artifact_transport.ACQUIRE_PATH])
 def test_a_grant_for_a_list_opens_no_file_and_no_link(start, gateway, origin, path):
-    response = post(start(), gateway.grant(), path=path)
+    response = post(start(), gateway.grant(), route=path)
 
     assert response.status_code == 403 and origin.requests == [] and origin.posts == []
 
