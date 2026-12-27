@@ -8,8 +8,8 @@
 ## 2. Proof
 
 - [x] 2.1 Development checks on exposed cases until no known failure remains
-- [ ] 2.2 Three paired draws of ten fresh cases, scored blind against an independent key, reported against the target in the proposal
+- [x] 2.2 Three paired draws of ten fresh cases, scored blind against an independent key, reported against the target in the proposal
 
 ## 3. Delivery
 
-- [ ] 3.1 User note, independent review, merge, and archive of this change
+- [x] 3.1 User note, independent review, merge, and archive of this change
