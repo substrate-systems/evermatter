@@ -329,26 +329,15 @@ def _keep(vault_root: Path, row: link_providers.ProviderRow, item: str, value: K
 
 def sweep(vault_root: Path) -> None:
     """Drop what is past its age, then the oldest files above the size bound."""
-    files = []
-    for path in private_state.store(vault_root, STATE).iterdir():
+    store = private_state.store(vault_root, STATE)
+    for path in store.iterdir():
         try:
-            info = path.stat()
+            age = time.time() - path.stat().st_mtime
         except OSError:
             continue
-        if path.is_dir():  # the scratch folder of a read; one that a crash left behind goes after an hour
-            if time.time() - info.st_mtime >= UNREAD_KEPT_SECONDS:
-                shutil.rmtree(path, ignore_errors=True)
-            continue
-        if time.time() - info.st_mtime >= CAPTIONS_KEPT_SECONDS:
-            private_state.remove(path)
-        else:
-            files.append((info.st_mtime, info.st_size, path))
-    total = sum(size for _, size, _ in files)
-    for _, size, path in sorted(files):
-        if total <= MAX_STATE_BYTES:
-            break
-        private_state.remove(path)
-        total -= size
+        if path.is_dir() and age >= UNREAD_KEPT_SECONDS:  # the scratch folder of a read that a crash left behind
+            shutil.rmtree(path, ignore_errors=True)
+    private_state.trim(store, seconds=CAPTIONS_KEPT_SECONDS, most_bytes=MAX_STATE_BYTES)
 
 
 # --- the words of a topic -------------------------------------------------------------------------------------------

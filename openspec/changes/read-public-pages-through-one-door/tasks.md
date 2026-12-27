@@ -4,8 +4,8 @@
 - [ ] 1.2 Add finding (D3). Keep a set of plain questions as a test with their expected reads, with short links among them.
 - [ ] 1.3 Add the renderer (D4) with its three tests, on trimmed, invented replies of several shapes: nested replies, large items, one very long text, a token under another name. Before the merge, run the tests outside the repository on every real reply that we hold.
 - [ ] 1.4 Bring transport and credit ledger over from the unmerged change with their tests. Add the day row, the closing of one read, the brake and the hourly balance.
-- [ ] 1.5 Add `read_public_page` with parts, items, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
-- [ ] 1.6 Let the reply of `save_source` for a link without text add this tool to its next step, when the tool is listed and an open read covers the link's host. The opening instructions stay unchanged.
+- [x] 1.5 Add `read_public_page` with parts, items, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
+- [x] 1.6 Let the reply of `save_source` for a link without text add this tool to its next step, when the tool is listed and an open read covers the link's host. The opening instructions stay unchanged.
 
 ## 2. Cloud
 

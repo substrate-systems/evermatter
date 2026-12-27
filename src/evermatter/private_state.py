@@ -11,6 +11,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -41,6 +42,28 @@ def remove(*paths: Path) -> None:
             path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def trim(store: Path, *, seconds: float, most_bytes: int) -> None:
+    """Drop the files of a disposable store that are past their age, then the oldest above the size bound."""
+    files = []
+    for path in store.iterdir():
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if time.time() - info.st_mtime >= seconds:
+            remove(path)
+        else:
+            files.append((info.st_mtime, info.st_size, path))
+    total = sum(size for _, size, _ in files)
+    for _, size, path in sorted(files):
+        if total <= most_bytes:
+            break
+        remove(path)
+        total -= size
 
 
 @contextmanager

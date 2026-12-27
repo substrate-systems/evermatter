@@ -9342,6 +9342,8 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         "bootstrap",
         # Reads a public video site and its own disposable captions, never a vault page.
         "search_public_transcripts",
+        # Reads one public page and its own disposable replies, never a vault page.
+        "read_public_page",
         "connect_memory",
         # Governance inspection returns policy ids/counts only; authoring
         # returns receipt-backed mutation metadata, never vault content.

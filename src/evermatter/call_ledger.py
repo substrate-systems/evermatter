@@ -239,11 +239,12 @@ def _clip(value: object) -> str:
 _LENGTH_ONLY_ARG_NAMES = frozenset({"conversation", "people"})
 
 
-#: The tool whose text arguments are recorded by length only, whatever they are called: a short question about a video
+#: The tools whose text arguments are recorded by length only, whatever they are called: a short question about a video
 #: can be confirmed by guessing. Other tools have arguments of the same names, and their rows keep the hash.
-_LENGTH_ONLY_TOOL = "search_public_transcripts"
-# nosemgrep: ep-word-set -- argument names that the tool schema fixes, not vocabulary.
-_LENGTH_ONLY_TOOL_ARGS = frozenset({"topic", "maker", "link", "at"})
+_LENGTH_ONLY_TOOL_ARGS = {  # nosemgrep: ep-word-dict -- argument names that the tool schemas fix, not vocabulary.
+    "search_public_transcripts": frozenset({"topic", "maker", "link", "at"}),
+    "read_public_page": frozenset({"looking_for", "options"}),
+}
 
 
 def _argument_shape(arguments: dict[str, Any], tool: str | None = None) -> tuple[list[str], dict[str, dict], bool]:
@@ -275,7 +276,7 @@ def _argument_shape(arguments: dict[str, Any], tool: str | None = None) -> tuple
         key = f"arg{index}" if private else _clip(name)
         clipped_names.append(key)
         entry: dict[str, Any] = {"len": len(raw)}
-        by_length = name in _LENGTH_ONLY_ARG_NAMES or (tool == _LENGTH_ONLY_TOOL and name in _LENGTH_ONLY_TOOL_ARGS)
+        by_length = name in _LENGTH_ONLY_ARG_NAMES or name in _LENGTH_ONLY_TOOL_ARGS.get(tool or "", ())
         if not private and not by_length:
             entry["sha256"] = hashlib.sha256(raw).hexdigest()
         shape[key] = entry
