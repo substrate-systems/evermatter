@@ -199,6 +199,8 @@ def test_an_expired_connection_or_one_for_another_provider_fetches_nothing(start
 
 
 @pytest.mark.parametrize("broken", [
+    # 503 also means that no cell serves the person right now, as during a move: the connection has not ended.
+    (503, b"{}"),
     (500, b"{}"), (404, b'{"live": false}'), (302, b""), (200, b"no json"), (200, b"[]"), (200, b"{}"),
     (200, b'{"live": 0}'), (200, b'{"live": false, "reason": "ended"}'), (200, b'{"live": true}'),
     (200, json.dumps(live(ACCOUNT, CELL, cell=None)).encode()),
@@ -494,4 +496,5 @@ def test_the_platform_names_itself_to_the_provider_and_to_substrate(start, subst
     ask(start())
 
     assert agents == [source_broker.USER_AGENT] * 2 and substrate.headers[0]["User-Agent"] == source_broker.USER_AGENT
-    assert source_broker.USER_AGENT.startswith("Evermatter/") and "@" in source_broker.USER_AGENT
+    assert source_broker.USER_AGENT.startswith("Evermatter/")
+    assert "founder@substratesystems.io" in source_broker.USER_AGENT  # the contact address of the public pages

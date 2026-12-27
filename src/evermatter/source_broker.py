@@ -74,7 +74,7 @@ _REFRESH_REQUESTS = 2
 _BUSY_SECONDS = 60
 _SEND_SECONDS = 15.0
 #: The provider asks each client for its name, its version and a contact.
-USER_AGENT = f"Evermatter/{__version__} (+https://evermatter.ai; hello@evermatter.ai)"
+USER_AGENT = f"Evermatter/{__version__} (+https://evermatter.ai; founder@substratesystems.io)"
 #: Workers of their own, for sources and for questions to Substrate: neither holds up a list, a file or the other.
 _WORKERS, _LOOKUPS = threading.BoundedSemaphore(SLOTS), threading.BoundedSemaphore(SLOTS)
 _ASK_WORKERS, _ASK_LOOKUPS = threading.BoundedSemaphore(LOOKUP_SLOTS), threading.BoundedSemaphore(LOOKUP_SLOTS)
