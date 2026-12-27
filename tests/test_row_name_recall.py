@@ -33,14 +33,19 @@ def library(store, monkeypatch):  # noqa: F811
     return root
 
 
-def recall(root, turn, *leads, focus=""):
-    packet = packet_of(*leads)
+def recall(root, turn, *leads, focus="", **more):
+    packet = packet_of(*leads, **more)
     with request_scope(owner_principal(surface="mcp")):
         held = read_next_action.attach(packet, hold=True)
         cuts = records_digest.for_packet(root, packet, turn=turn, focus=focus)
         read_next_action.settle_records(packet, cuts, held, turn=turn)
         recall_summary.attach(packet)
     return packet
+
+
+def step(packet):
+    action = packet.get("next_action") or {}
+    return (action.get("args") or {}).get("title") or action.get("state")
 
 
 def entries(packet):
@@ -94,6 +99,20 @@ def test_a_walk_cut_by_the_time_serves_what_it_found(library, monkeypatch):
     packet = recall(library, "find Quillmere and dr quills clinic")
     assert labels(packet) == ["Quillmere"]
     assert recall_summary._LIMIT_NAMES_UNCHECKED in " ".join(packet["limits"])
+
+
+@pytest.mark.parametrize("turn", ["quillmere?", "what is there?"])
+def test_a_recall_that_ran_out_of_time_says_that_first(library, turn):
+    """A sentence about names in Records would hide that the pages were not searched either."""
+    row_name_index.reset(library)  # so the names were not checked in full
+    late = {"missing": [{"role": "relevant", "reason": "task_lookup_budget"}]}
+    packet = recall(library, turn, **late)
+    assert packet["user_summary"].startswith(recall_summary._SUMMARY_UNFINISHED)
+    assert step(packet) == "unfinished"
+    assert recall_summary._LIMIT_NAMES_UNCHECKED in packet["limits"]
+    assert row_name_index.run_pass(library)
+    packet = recall(library, turn, **late)
+    assert packet["user_summary"].startswith(recall_summary._SUMMARY_UNFINISHED) and step(packet) == "unfinished"
 
 
 def test_shared_part_lists_the_rows_but_does_not_show_them(library):

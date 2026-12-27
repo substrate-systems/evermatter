@@ -610,13 +610,14 @@ def _user_summary(
         return _abstained_summary(packet.get("abstention"), fired, empty_turn=empty_turn) + _agenda_line(packet)
     rows = " ".join(sentence.replace("<titles>", _join_names(titles)) for sentence, titles in (
         (_SUMMARY_ROWS, _found_rows(packet)), (_SUMMARY_ROWS_UNREAD, _found_rows(packet, served=False))) if titles)
+    if unfinished and not rows:
+        # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches". It stands
+        # before a sentence on names in Records, which is about one part of what was not searched.
+        return _SUMMARY_UNFINISHED + _agenda_line(packet)
     if weak_title(packet):
         return _SUMMARY_WEAK_NAME + _agenda_line(packet)
     if not rows and not found_leads(packet) and "names_unchecked" in fired and "words_unshown" not in fired:
         return _LIMIT_NAMES_UNCHECKED + _agenda_line(packet)
-    if unfinished and not rows:
-        # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
-        return _SUMMARY_UNFINISHED + _agenda_line(packet)
 
     leads = _leads(packet)
     if leads:

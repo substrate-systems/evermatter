@@ -108,9 +108,11 @@ impl Part for Summary {
         };
         let cut = fired.iter().any(|(cause, _)| matches!(cause, Cause::OutOfTime | Cause::Unavailable));
         let unfinished = asked && cut && leads(draft).is_empty() && !self.unchanged(draft);
-        let summary = if let Some(title) = weak {
-            let previous = draft.get("next_action").map(|action| text(action, "state"));
-            if !matches!(previous, Some("method_reset" | "review_due" | "records_query")) {
+        let opening = opening(unfinished, weak.is_some(), unchecked && empty);
+        if let Some(title) = weak.filter(|_| !unfinished) {
+            if draft.get("next_action").is_none_or(|action| {
+                !matches!(text(action, "state"), "method_reset" | "review_due" | "records_query")
+            }) {
                 if let Some(mut action) = recall.frame.row_names.as_ref().and_then(|rules| rules.title_move.clone()) {
                     let J::Obj(fields) = &mut action else { return Err(Reason::BadFrame) };
                     let Some((_, J::Obj(args))) = fields.iter_mut().find(|(name, _)| name == "args") else {
@@ -121,13 +123,10 @@ impl Part for Summary {
                     replace_action(draft, action)?;
                 }
             }
-            self.say("_SUMMARY_WEAK_NAME")?.to_owned()
-        } else if unchecked && empty {
-            self.say("_LIMIT_NAMES_UNCHECKED")?.to_owned()
-        } else if unfinished {
-            self.say("_SUMMARY_UNFINISHED")?.to_owned()
-        } else {
-            self.found(draft, !fired.is_empty())?
+        }
+        let summary = match opening {
+            Some(sentence) => self.say(sentence)?.to_owned(),
+            None => self.found(draft, !fired.is_empty())?,
         };
         if unfinished {
             self.search_instead(draft)?;
@@ -139,6 +138,14 @@ impl Part for Summary {
         }
         draft.put("limits", J::Arr(limits))
     }
+}
+
+/// The sentence that opens a reply without a find: the first that applies. A sentence on names in Records is about one
+/// part of what an unfinished search left out, so it never stands before that one.
+fn opening(unfinished: bool, weak: bool, unchecked: bool) -> Option<&'static str> {
+    [(unfinished, "_SUMMARY_UNFINISHED"), (weak, "_SUMMARY_WEAK_NAME"), (unchecked, "_LIMIT_NAMES_UNCHECKED")]
+        .into_iter()
+        .find_map(|(holds, sentence)| holds.then_some(sentence))
 }
 
 impl Summary {
@@ -423,5 +430,14 @@ mod tests {
         assert!(kept(&[OutOfTime, Unavailable, RulesOff, ProfilesUnread, Stale]) == [OutOfTime, Unavailable, RulesOff, Stale]);
         let held = [OutOfTime, Unavailable, RulesOff, CollectionsUnavailable, Stale, PlanningReached, IncompleteRecords];
         assert!(kept(&held) == [CollectionsUnavailable, Stale, PlanningReached, IncompleteRecords]);
+    }
+
+    /// Catches a recall that ran out of time and speaks only of names in Records.
+    #[test]
+    fn an_unfinished_search_is_said_before_a_name() {
+        assert_eq!(opening(true, true, true), Some("_SUMMARY_UNFINISHED"));
+        assert_eq!(opening(false, true, true), Some("_SUMMARY_WEAK_NAME"));
+        assert_eq!(opening(false, false, true), Some("_LIMIT_NAMES_UNCHECKED"));
+        assert_eq!(opening(false, false, false), None);
     }
 }
