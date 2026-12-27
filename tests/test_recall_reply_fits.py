@@ -1074,12 +1074,13 @@ def _wishes(count: int, words: int) -> dict[str, Any]:
 
 
 def _first_kept(reply: dict[str, Any], half: int) -> tuple[int, ...]:
-    """The rules in force, the first two leads and the wishes that a reply holds; fewer than any for a refusal."""
+    """What a reply holds, each before the next: the first lead, the rules in force, the second lead and the wishes; fewer
+    than any for a refusal."""
     if "error" in reply:
         return (-1,)
     wishes = sum(len(item["lines"]) if "lines" in item else 1 for item in (reply.get("stance") or {}).get("items", ()))
-    return (len((reply.get("standing_rules") or {}).get("items", ())),
-            min(2, len((reply.get("task_context") or {}).get("candidates", ()))), min(half, wishes))
+    leads = len((reply.get("task_context") or {}).get("candidates", ()))
+    return min(1, leads), len((reply.get("standing_rules") or {}).get("items", ())), min(2, leads), min(half, wishes)
 
 
 def _half_of(packet: dict[str, Any], vault: Path) -> int:
@@ -1097,14 +1098,76 @@ def test_a_wish_without_room_shortens_the_save_notices_and_costs_no_rule_or_firs
         whole, *shorter = (_first_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS)
         held = _first_kept(reply, half)
         assert held == max(whole, *shorter), size
-        assert held[:2] >= whole[:2], size
-        gained += held[:2] == whole[:2] and held[2:] > whole[2:]
+        assert held[:3] >= whole[:3], size
+        gained += held[:3] == whole[:3] and held[3:] > whole[3:]
 
     assert gained
 
 
+def test_a_larger_reply_keeps_the_first_lead_of_a_smaller_one(vault: Path, beside_saves) -> None:
+    """Defect: a longer form of the notices with the rule alone was preferred to a shorter one with the only lead, which a
+    smaller reply had held already."""
+    packet = _packet(stance=_wishes(2, 60))
+    notices, half, best = _saves("Kiln glaze notes", "Shelf notes"), _half_of(packet, vault), -1
+
+    for size in range(2000, 3001, 50):
+        held = _first_kept(beside_saves(packet, notices, size), half)
+        forms = [_first_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS]
+        assert held[0] >= max(best, *(form[0] for form in forms)), size
+        for form in forms:
+            if len(form) > 1:
+                assert held[2] >= form[2] or held[1] > form[1], size  # the second lead gives way only to a rule in force
+        best = held[0]
+
+    assert best == 1
+
+
+def _profile_on_a_full_day() -> dict[str, Any]:
+    """One lead, a long profile that the caller does not hold and a day full of plans, without a line for every chat."""
+    packet = _small(standing_rules=None, turn_slice=None, agenda={
+        "available": True, "day": "Monday 2 March", "counts": {"today": 14}, "today": [
+            {"title": f"Load the north kiln with the tall vases of batch {n:02} and log the cones", "in": "Studio plan",
+             "state": "open", "id": f"load-{n:02}", "starts": "2026-03-02"} for n in range(14)]},
+        domain_profiles={"state": "ready", "about": "The person's standing goals.", "omitted": [], "selection": "lexical",
+                         "profiles": [{
+                             "domain": "pricing", "label": "Pricing", "state": "ready", "generation": "pricing-g",
+                             "basis": {"route": "words"}, "subjects": ["Commissions"], "lines": [
+                                 {"ref": f"evermatter://memory/pricing#unit-{n}", "categories": ["preference"],
+                                  "text": f"Wants the glaze of order {n} tested on two tiles before a price is named to anyone."}
+                                 for n in range(10)]}]})
+    packet["task_context"]["candidates"] = packet["task_context"]["candidates"][:1]
+    recall_summary.attach(packet)
+    return packet
+
+
+@pytest.mark.parametrize(("saves", "forms", "poorer"), (
+    ({"past": 3}, (write_intake_recall.WHOLE, write_intake_recall.SHORT), 1),
+    ({"refused": ("Kiln glaze notes", "Shelf notes")}, write_intake_recall.LEVELS, 0),
+), ids=("old failures", "new failures"))
+def test_an_owed_profile_decides_before_the_rows_of_the_day(
+    vault: Path, beside_saves, saves: dict[str, Any], forms: tuple[int, ...], poorer: int,
+) -> None:
+    """Defect: no profile entry was compared. So beside old failures the reply with more room was sent, where the rows of
+    the day had pushed the profile out, and beside a new failure no shorter form stepped in for the profile."""
+    packet, notices = _profile_on_a_full_day(), _saves(*saves.get("refused", ()), past=saves.get("past", 0))
+    decided = 0
+
+    def held(reply: dict[str, Any]) -> tuple[int, ...]:
+        if "error" in reply:
+            return (-1,)
+        entries = (reply.get("domain_profiles") or {}).get("profiles", ())
+        return (len((reply.get("task_context") or {}).get("candidates", ())), sum("lines" in entry for entry in entries))
+
+    for size in range(2600, 7000, 100):
+        each = [held(beside_saves(packet, notices, size, form)) for form in forms]
+        assert held(beside_saves(packet, notices, size)) == max(each), size
+        decided += each[poorer] == (1, 0) and max(each) == (1, 1)
+
+    assert decided
+
+
 def _finds_before(fitted: Any, wishes: int = 0) -> tuple[int, ...]:
-    """The comparison before the wishes counted: a first lead and a rule, then the blocks, then their items and rows."""
+    """The comparison before the standing lines counted: a first lead and a rule, then the blocks, then their items."""
     if fitted is None:
         return (-1,)
     held = {name: len(recall_fit._items(fitted.packet.get(name), name)) for name in recall_fit._REACHED}
