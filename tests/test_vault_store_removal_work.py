@@ -119,6 +119,11 @@ def test_no_byte_of_the_source_is_left(stored, served, writer):  # noqa: F811
     assert marker.state == removal.REMOVED, marker.work
 
 
+def left_of(root, marker):
+    with removal.reader(root) as conn:
+        return [place.label for place in removal_work.places_of(root, conn, marker) if place.state != removal_work.REMOVED]
+
+
 class Stopped(BaseException):
     """The service stopped: no handler of the worker sees it, as no handler sees a killed process."""
 
@@ -153,7 +158,7 @@ def test_a_stop_after_any_unit_is_finished_by_a_later_start(stored, served, writ
 
 def test_an_original_in_the_pool_goes_with_the_last_source_that_holds_it(stored, served, writer, monkeypatch):  # noqa: F811
     """Defect: the pool holds one file for equal bytes, and the removal of one Source deletes it for both. Or the file
-    stays after the last one."""
+    stays after the last one. Or no reply says that the bytes stay."""
     twin = "Knowledge Base/Sources/Articles/harbour-twin.pdf"
     settle(stored, writer)
     (stored / twin).write_bytes(PDF)
@@ -163,13 +168,17 @@ def test_an_original_in_the_pool_goes_with_the_last_source_that_holds_it(stored,
     shared = original_pool.object_path(stored, sha(PDF))
     remove(stored)
 
-    assert work(stored, writer).state == removal.REMOVED
+    first = work(stored, writer)
+    assert first.state == removal.REMOVED
     assert shared.read_bytes() == PDF
+    assert [entry["at"] for entry in first.work["stays"]] == [sha(PDF)]
+    assert left_of(stored, first) == [f"a file of the Source, which {twin} also keeps"]
 
     removal.remove(stored, removal.Confirmed(
         reference="evermatter://memory/6d5f0a57-9e2e-4a0e-8a53-0f7b1f0f7a11", pages={}, originals={twin: sha(PDF)}))
     assert work(stored, writer).state == removal.REMOVED
     assert not shared.exists()
+    assert left_of(stored, first) == []
 
 
 def test_a_page_whose_index_work_fails_keeps_the_removal_open_and_says_so(stored, served, writer, monkeypatch):  # noqa: F811

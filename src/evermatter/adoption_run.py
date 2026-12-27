@@ -774,7 +774,7 @@ _STAGE_RUNS = "stage-runs"
 # How often `start` reads a stage's index again when another process lists a run in it first.
 _INDEX_ATTEMPTS = 4
 # What a `file` reply counts of one outcome, as bits (see `_Tally`).
-_FILED, _FAILED, _SKIPPED, _STORED = 1, 2, 4, 8
+_FILED, _FAILED, _SKIPPED, _STORED, _REMOVED = 1, 2, 4, 8, 16
 # The runs a process keeps counted, by folder: enough for the pages of a few large imports.
 _TALLY_RUNS = 64
 _TALLIES: dict[str, tuple[tuple, _Tally]] = {}
@@ -799,6 +799,8 @@ class _Tally:
 
     @classmethod
     def of(cls, run: dict) -> _Tally:
+        from .vault_store.removal import CODE_REMOVED
+
         outcomes: dict[str, int] = {}
         for path, outcome in (run.get("outcomes") or {}).items():
             status = outcome.get("status")
@@ -807,6 +809,7 @@ class _Tally:
                 # As `_skipped_duplicates` reads a skipped duplicate.
                 | (_SKIPPED if status == "already-applied" and "existing_ref" in outcome else 0)
                 | (_STORED if _source_status(outcome) == "applied" else 0)
+                | (_REMOVED if status == "failed" and outcome.get("code") == CODE_REMOVED else 0)
             )
         try:
             step = _next_filing_step(run)
@@ -3725,6 +3728,7 @@ class _CallReads:
     notes: adoption_plan.NoteIndex | None = None
     stage: import_stage.Stage | None = None
     stage_read: bool = False
+    import_began: float | None = None
     #: Whether a batch of this call has filed anything; only the first records what earlier calls owe (`_commit_chunk`).
     filed: bool = False
     #: What this call removed from a kept transcript (card numbers, credentials), for the reply.
@@ -4021,6 +4025,37 @@ def _commit_chunk(
     return [planned for planned, _item in survivors]
 
 
+def _removed_imports(root: Path, store: AdoptionRunStore, run: dict, chunk: list[dict], reads: _CallReads) -> set[str]:
+    """The chunk's payloads that the owner removed since this import began. Every filing passes here, for any folder."""
+    from . import import_filing
+    from .vault_store import removal
+
+    source = run["source_root"]
+    with removal.reader(root) as conn:
+        if conn is None or not removal.present(conn):
+            return set()
+        if reads.import_began is None:
+            started = [removal.accepted_at(time.time())]
+            pages = [_Tally.of(page) for page in (run, *_earlier_pages(store, run))]
+            if (import_id := _stage_id_of(source)) is not None:
+                record = import_filing.read_record(root, import_id)
+                if record is not None and record.get("accepted_at") is not None:
+                    started.append(record["accepted_at"])
+                if import_stage.read_receipt(root, import_id) is not None:
+                    try:
+                        started.append(import_stage.receipt_path(root, import_id).stat().st_mtime)
+                    except FileNotFoundError:
+                        pass
+            if source.startswith(f"{IMPORT_STAGE_DIR}/"):
+                # A stage is one import, so a new scan of it keeps the first start. A scan of an ordinary folder is new.
+                pages = store.tallies_at(source, current=run)
+            started.extend(dt.datetime.fromisoformat(page.created).timestamp() for page in pages if page.created)
+            reads.import_began = min(started)
+        return removal.refused_imports(
+            conn, began=reads.import_began, digests=(item["original_sha256"] for item in chunk),
+        )
+
+
 def _apply_chunk(
     root: Path, store: AdoptionRunStore, run: dict, chunk: list[dict], *,
     run_date: dt.date, ceiling: int, budget: request_budget.RequestBudget, stats: Counter,
@@ -4030,6 +4065,8 @@ def _apply_chunk(
 
     `page_final` marks the chunk that holds every item still pending in the call's scope.
     """
+    from .vault_store.removal import CODE_REMOVED
+
     plan = run["plan"]
     outcomes = run["outcomes"]
     label = (run.get("collection") or {}).get("label")
@@ -4048,10 +4085,14 @@ def _apply_chunk(
     placed: dict[str, import_rename.Placed] = {}
     invocation = _apply_invocation(run)
     publication = invocation.get("publication") if invocation else None
+    removed = _removed_imports(root, store, run, chunk, reads)
     prework_started = time.monotonic()
     with lexstore.shared_reads(root):
         for planned in chunk:
             path = planned["original_path"]
+            if planned["original_sha256"] in removed:
+                outcomes[path] = _failed(CODE_REMOVED, "the owner removed this file's content")
+                continue
             if planned["action"] == kept_speech.KEEPS:
                 deferred_kept.append((planned, None))
                 continue
@@ -6338,6 +6379,10 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
     }
     if derived is not None:
         reply["stop"] = derived
+    removed = sum(1 for marks in newest.values() if marks & _REMOVED)
+    if removed:
+        reply["summary"] += (" The owner removed this file's content." if removed == 1
+                             else f" The owner removed the content of {removed} of these files.")
     if filing == _DONE:
         pages = (run, *_earlier_pages(store, run))
         finished = next((page for page in pages if page.get("finish")), None)

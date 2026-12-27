@@ -97,6 +97,10 @@ def pages():
     }
 
 
+#: How the first sentence of a reply begins when only places are left that removal leaves alone.
+KEPT = "The Source is removed from Evermatter, but these places keep some of it or can still hold a copy:"
+
+
 def plant(root, planted):
     for path, body in planted.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -305,29 +309,31 @@ def test_a_returned_file_waits_for_the_owner(service, browser):  # noqa: F811
 def test_a_backup_is_named_with_its_end_only_when_one_is_known(
     service, browser, configured, tmp_path, monkeypatch,  # noqa: F811
 ):
-    """Defect: the reply gives a date while the vault is still being cleaned, or while each backup takes a copy along."""
+    """Defect: the reply gives a date while the vault is still being cleaned, or while each backup takes a copy along.
+    Or it gives the date as a promise, although no run of the keep rules was seen."""
     configured()
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "restic").write_text("#!/bin/sh\n")
     (tmp_path / "bin" / "restic").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    copy = state_paths.vault_state_dir(service) / "collections.sqlite.exported-20260101T000000Z"
+    copy.write_bytes(b"the store before a return to file mode")
     confirmed(browser, service)
-    assert "the backups of this vault (end date not known yet)" in ask(service)["user_summary"]
+    assert "the backups of this vault (not checked)" in ask(service)["user_summary"]
 
     finish(service)
     reply = ask(service)
-    assert reply["user_summary"].startswith("The Source is removed from Evermatter, and copies remain in these places:")
-    assert reply["state"] == "copies_remain"
-    (backup,) = reply["left"]
-    assert re.fullmatch(r"until \d{4}-\d\d-\d\d at the latest", backup["ends"])
-
-    copy = state_paths.vault_state_dir(service) / "collections.sqlite.exported-20260101T000000Z"
-    copy.write_bytes(b"the store before a return to file mode")
-    reply = ask(service)
     assert "an earlier store that was put aside" in {place["place"] for place in reply["left"]}
     backup = next(place for place in reply["left"] if place["place"] == "the backups of this vault")
-    assert backup["ends"] == "no end date"
+    assert backup["ends"] == "not checked"
     assert backup["to_delete_it"].startswith("first delete")
+
+    copy.unlink()
+    reply = ask(service)
+    assert reply["user_summary"].startswith(f"{KEPT} the backups of this vault (not checked; ")
+    assert reply["state"] == "copies_remain"
+    (backup,) = reply["left"]
+    assert re.fullmatch(r"not checked; if backups run, the keep rules drop it by \d{4}-\d\d-\d\d", backup["ends"])
 
 
 @pytest.mark.parametrize("missing", ["EVERMATTER_OWNER_OAUTH_SUBJECT", "EVERMATTER_BASE_URL", "EVERMATTER_JWT_SIGNING_KEY"])
@@ -376,7 +382,7 @@ def test_two_filings_of_one_pooled_original_go_one_after_the_other(vault, browse
         assert physical.is_file()
 
         plan = ask(vault, f"{filed[0]}.md")
-        assert plan["files_that_stay"]["total"] == 1, plan
+        assert f"the file {filed[0]}, which {filed[1]}.md also keeps" in plan["what_stays"]["first"][0], plan
         _, while_shared = opened(browser, ask(vault, f"{filed[1]}.md"))
         confirmed(browser, vault, f"{filed[0]}.md")
         finish(vault)
@@ -414,7 +420,8 @@ def test_a_closed_folder_is_absent_from_the_reply_and_shown_to_the_person(servic
     finish(service)
     assert COMMENTS not in held(service) and REVIEW in held(service)
     reply = ask(service, f"evermatter://memory/{FILM_ID}")
-    assert reply["state"] == "removed" and "left out of this answer" in reply["user_summary"]
+    assert reply["state"] == "removed_outside_closed_folders" and "left out of this answer" in reply["user_summary"]
+    assert "The Source is removed." not in reply["user_summary"]
     assert REVIEW not in json.dumps(reply) and reply["name_stays"]["cited_by"]["without_a_reference"] is None
 
     # A removed file that comes back in a folder that was closed since is not told.

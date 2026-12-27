@@ -67,6 +67,8 @@ class PagePayload:
     ref: str | None
     frontmatter: Mapping[str, Any]
     text: str
+    #: How many bytes `sha256` hashes. None for an original, whose page or record holds its size.
+    size: int | None = None
 
 
 def _stored_text(body: str) -> str | None:
@@ -122,15 +124,16 @@ def derive_page_payload(rel: str, raw: bytes, *, retired: bool = False) -> PageP
                 imported = fenced_capture(text)
                 if imported is None:
                     return None
-                payload_sha256 = hashlib.sha256(imported.encode("utf-8")).hexdigest()
+                payload_sha256, payload = hashlib.sha256(imported.encode("utf-8")).hexdigest(), imported
             else:
                 captured = _stored_text(body)
                 if captured is None:
                     return None
-                payload_sha256 = text_payload_sha256(captured)
+                payload_sha256, payload = text_payload_sha256(captured), captured
             return PagePayload(
                 sha256=payload_sha256, lane=lane, protected=protected, artifact_path=None,
                 source_url=source_url, ref=memory_refs.ref_from_markdown(text), frontmatter=frontmatter, text=text,
+                size=len(payload.encode("utf-8")),
             )
     if not (isinstance(artifact, str) and artifact and originals.is_sha256(digest)):
         return None

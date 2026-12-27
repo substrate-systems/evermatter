@@ -1743,7 +1743,7 @@ def record_held(
     """
     if kind == HELD_EDIT:
         if returned := removal.returned_file(tx, rel, sha256, body):
-            removal.note_returned(tx, sha256, rel)
+            removal.note_returned(tx, removal.file_keys(rel, sha256, body))
         if returned or removal.vacated(tx, rel):
             return False
     tx.execute(
@@ -2121,6 +2121,11 @@ def _unlink(
 def unlink_exact(filesystem: held_fs.HeldFilesystem, rel: str, expected: OnDisk) -> None:
     """Remove the file that the caller, which holds the vault boundary, read as ``expected``."""
     _unlink(filesystem, rel, expected, lambda: None)
+
+
+def replace_exact(filesystem: held_fs.HeldFilesystem, rel: str, body: bytes, expected: OnDisk) -> None:
+    """Write the file again that the caller, which holds the vault boundary, read as ``expected``."""
+    _publish(filesystem, rel, body, expected, lambda: None)
 
 
 def move_into_custody(vault_root: Path, rel: str, custody: str) -> None:

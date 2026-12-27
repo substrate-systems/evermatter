@@ -8,6 +8,7 @@ answer that a repeated call reads. Unlike the owner on the confirmation page, a 
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from sqlite3 import Connection
@@ -16,7 +17,7 @@ from typing import Any
 from .. import context_refs, memory_refs, privacy_log, source_capture, source_custody, vault
 from ..cli_ops import OpError
 from . import read as store_read
-from . import removal, removal_set, removal_work
+from . import removal, removal_set, removal_stays, removal_work
 
 #: When a repeat can see progress: the service looks at an unfinished removal this often.
 RETRY_AFTER_MS = int(removal_work.POLL_SECONDS * 1000)
@@ -38,6 +39,16 @@ def removed(root: Path, reference: str) -> bool:
 def _marker(root: Path, reference: str) -> removal.Marker | None:
     with removal.reader(root) as conn:
         return None if conn is None else removal.find(conn, reference)
+
+
+def copies_stay(root: Path, reference: str) -> dict[str, int]:
+    """How many entries of each kind stay. It counts closed folders too, as the erasure clears them, and names nothing."""
+    with removal.reader(root) as conn:
+        marker = None if conn is None else removal.find(conn, reference)
+        if marker is None:
+            return {}
+        view = removal_stays.View(root, conn, marker.work["where"], marker.removed_at, marker.work.get("cleaned"))
+        return dict(Counter(kind for kind, _ in removal_stays.checked(view, marker.work["stays"])))
 
 
 def _dependent(reason: str) -> OpError:

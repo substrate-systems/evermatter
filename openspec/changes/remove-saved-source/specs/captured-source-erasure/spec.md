@@ -30,7 +30,7 @@ The system SHALL expose one erasure operation across the shared governed surface
 
 ### Requirement: A store-mode erasure uses the removal's commit and proof
 
-In a store-mode vault the system SHALL erase a captured Source with the one commit that removes a Source, and SHALL report completion only after the removal's list of places is finished. The commit SHALL repeat the check of the target and of its dependents. A set that holds any page of another identity SHALL be refused as dependent. The answer and its records SHALL hold no title, path or text of the Source.
+In store mode, erasure SHALL use the removal's commit and finish its managed cleanup before reporting completion. The commit SHALL recheck the target and refuse a dependent Source, including a set with a page of another identity. If entries stay, the reply SHALL give their kinds and counts in `copies_stay`, closed folders included. The answer and its records SHALL hold no title, path or text of the Source.
 
 #### Scenario: The cleanup is still running
 - **WHEN** the page is gone and one managed place still waits for its cleanup
@@ -56,3 +56,8 @@ In a store-mode vault the system SHALL erase a captured Source with the one comm
 #### Scenario: A backup from before the erasure exists
 - **WHEN** every managed place is clear and an earlier backup still holds the Source
 - **THEN** the call answers complete for the managed places, and it does not claim that no backup holds the Source
+
+#### Scenario: A staged copy or a replica stays
+- **WHEN** managed cleanup has ended and a staged copy or a replica in a store without delete remains
+- **THEN** the call answers complete and gives each retained kind and its count
+- **AND** a repeat gives the checked counts without paths or names, also on Cloud

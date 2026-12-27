@@ -8,11 +8,12 @@ People need to remove what they saved: their own mistakes, and material that som
 
 ## What Changes
 
-- A new operation `sources.remove` removes one Source, whatever saved it. The agent prepares it. Only the person confirms it, on a page that shows what will go.
-- Removal takes the Source's whole correction chain, its copies in Trash, its original file, the further pages of a long text, the frames of a video, its previews, the recordings and comments pages that belong to it, and its search rows. A file that another page still uses stays.
-- A citation does not block removal. Citing pages stay as written, and the reply lists them.
+- A new operation `sources.remove` removes one Source that has a memory reference. The agent prepares it. Only the person confirms it, on a page that shows what will go.
+- Removal takes the Source's whole correction chain, its copies in Trash, its original file, the further pages of a long text, the frames of a video, its previews, the comments pages that belong to it, and its search rows. A file that another page still uses stays.
+- A citation does not block removal. Citing pages and Records rows stay as written. The reply lists the pages and counts the rows.
 - The old reference answers "removed on this date". A returning file, a late queued save and a running fetch cannot bring the content back. A deliberate new save can.
-- The reply names each place as removed, remaining with an end date, or unknown. Its first sentence always names the copies that are left.
+- The commit writes one list of what stays. An entry leaves it only when a check finds nothing there. The plan, the page and the reply read this one list, and the reply says "The Source is removed." only when the list is empty.
+- A backup never leaves the list. The reply says that nobody checked it, and by when the keep rules would drop it.
 
 ## What stays the same
 
@@ -23,7 +24,16 @@ People need to remove what they saved: their own mistakes, and material that som
 
 ## Scope of the first version
 
-It serves a personal server in store mode that has an owner sign-in. A file-mode vault and a Cloud cell refuse with a plain reason. Cloud needs a gateway that can confirm the person's decision, and that is a separate change. Saving text from video links on Cloud stays off until a cell can remove it.
+Removal works in an install that meets all of these:
+
+- The person runs Evermatter themselves, as a personal server.
+- The vault store is switched on, so the vault is in store mode. A default install keeps its pages in files, and its owner must switch the store on first.
+- The server has a web address of its own, because the confirmation page opens there.
+- The owner sign-in is set up.
+
+An install that misses one of them answers with the reason and removes nothing. So does a Cloud cell. Cloud needs a gateway that can confirm the person's decision, and that is a separate change. Saving text from video links on Cloud stays off until a cell can remove it.
+
+An imported text can lack a memory reference. Run `maintenance.backfill_ids` before asking for removal. It gives a reference to every page that lacks one.
 
 ## Reuse
 
@@ -41,10 +51,10 @@ The delete path of the vault store already removes a page row, queues the file's
 - `captured-source-erasure`: a service erases a captured Source in a store-mode vault too.
 - `busy-write-intake`: a removal deletes the arguments of a failed save that carries the Source.
 
-- `canonical-vault-store`: an outside file of a removed Source is not adopted, and a removal stays out of the bar for write holds. This delta is written when `make-vault-store-canonical` has been archived, because it must modify the canonical text. The store code merges after that.
+The vault store adopts each outside file and holds each outside edit. `source-removal` adds the one exception to that, for a file of a removed Source, as a requirement of its own. So this change waits for no other one.
 
 ## Impact
 
 - Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition and the confirmation page.
-- Data: two small tables in the store's file for the markers and keys, created as needed. The store's schema version does not change.
+- Data: two small tables in the store's file for the markers and keys, and two indexes over the pages for the digest of an original. A writer creates them when it opens the store. The store's schema version does not change.
 - `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and `sources.erase` uses it in a store-mode vault (D9).

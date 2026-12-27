@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from contextlib import closing
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -52,7 +53,14 @@ from evermatter import (
 )
 from evermatter.collection_store import derived_rows
 from evermatter.governance import store as governance_store
-from evermatter.vault_store import places, removal, removal_work, state_registry, store_guard
+from evermatter.vault_store import (
+    places,
+    removal,
+    removal_stays,
+    removal_work,
+    state_registry,
+    store_guard,
+)
 
 
 def unclassified(conn, entry: places.Database) -> list[str]:
@@ -84,8 +92,37 @@ def test_every_file_and_table_of_a_used_vault_has_an_entry_and_a_new_one_fails_t
     assert "a-file-with-no-entry.json" in state_registry.unnamed(folder)
     with removal.reader(stored) as conn:
         [marker] = removal.markers(conn)
-    assert [place.state for place in removal_work.places_of(stored, marker) if place.label == "a-file-with-no-entry.json"] \
-        == [removal_work.UNKNOWN]
+        found = removal_work.places_of(stored, conn, marker)
+    assert [place.state for place in found if place.label == "a-file-with-no-entry.json"] == [removal_work.UNKNOWN]
+
+
+def test_a_place_that_a_removal_leaves_alone_comes_on_the_list_of_what_stays(tmp_path, monkeypatch):
+    """Defect: a registry says that a place stays, and nothing puts the place on a removal's list. No step empties it
+    and no reply names it, so the reply calls the Source removed while the place keeps its text."""
+    root, scratch = tmp_path / "vault", tmp_path / "temporary"
+    scratch.mkdir()
+    monkeypatch.setattr(removal_stays.tempfile, "gettempdir", lambda: str(scratch))
+    folder = state_paths.ensure_vault_state_dir(root)
+    kept, kinds = {}, set()
+    for registry in (state_registry.STATE, state_registry.TEMPORARY, state_registry.SERVICE, state_registry.LOGS):
+        for key, entry in registry.items():
+            hows = entry.tables.values() if isinstance(entry, places.Database) else (entry.removal,)
+            kinds.update(how.kind for how in hows if isinstance(how, places.Stays))
+            if any(isinstance(how, places.Kept) for how in hows):
+                kept[key] = scratch if registry is state_registry.TEMPORARY else folder
+    assert places.RECORDS in kinds and kinds <= removal_stays._CHECKS.keys()
+    assert len(kept) >= 7
+    for key, where in kept.items():
+        path = where / key.replace("*", "0")
+        if key.endswith("/"):
+            path.mkdir(parents=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("the Source")
+
+    copies = removal_stays._copies(root, time.time() + 60, None)
+    assert kept.keys() - copies.keys() == set()
+    assert all(copy.state == removal_work.REMAINING and copy.kept and copy.delete for copy in copies.values())
 
 
 def test_every_file_of_the_service_folder_has_an_entry(stored, served, writer):  # noqa: F811

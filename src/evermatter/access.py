@@ -817,6 +817,27 @@ def _excluded_under(vault_root: Path, cfg: dict[str, list[str]], fail_closed: bo
     return origin is not None and _matches(cfg["excluded"], _kb_relative(origin))
 
 
+def places_above(vault_root: Path, rel_path: str) -> set[str]:
+    """Each place that closes `rel_path` when the `excluded` tier names it: its own and each folder around it.
+
+    A deleted file has the places that it was deleted from too. With `closed_places` this gives the answer of
+    `is_indexable` also later, when the file is gone and only digests of these places are left.
+    """
+    from . import layout, trash_metadata  # both import modules that import access.
+
+    origin = trash_metadata.deleted_from(vault_root, rel_path)
+    places = {place for rel in (rel_path, origin) if rel is not None for place in layout.tier_places(_kb_relative(rel))}
+    return {"/".join(parts[:end]) for place in places for parts in (place.split("/"),) for end in range(1, len(parts) + 1)}
+
+
+def closed_places(vault_root: Path) -> set[str] | None:
+    """The places that the `excluded` tier closes now, or None while an unreadable policy closes the whole vault."""
+    from . import layout
+
+    _fingerprint, cfg, fail_closed = _policy_state(vault_root)
+    return None if fail_closed else {_place(entry) for entry in layout.tier_selectors(tuple(cfg["excluded"]))} - {""}
+
+
 def is_indexable(vault_root: Path, rel_path: str) -> bool:
     """False only for `excluded` paths — everything else is searchable."""
     return access_tier(vault_root, rel_path) != TIER_EXCLUDED

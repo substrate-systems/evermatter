@@ -10,6 +10,7 @@ import time
 import pytest
 from test_capture_attempts import authored, reserve
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_source_removal_stays import close
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_served import call as served_call
 from test_vault_store_served import commit, store_thread
@@ -117,6 +118,31 @@ def test_the_answer_names_no_title_path_or_text(service):
     answers.append(erase(service, reference, source_hash))
     said = json.dumps(answers).casefold()
     assert "survey" not in said and "dawn" not in said
+
+
+def test_complete_erasure_counts_kept_copies_without_naming_them(service):
+    """Defect: erasure reported complete with a staged copy and supplied no evidence that one stayed."""
+    _, result, reference, source_hash = capture(service)
+    staged = service / "_Imports" / "Check later" / "staged.md"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(body_of(service, result["source"]["path"]).encode())
+
+    early = erase(service, reference, source_hash)
+    assert early["status"] == "pending" and early["copies_stay"] == {"staged": 1}
+    clean(service)
+    done = erase(service, reference, source_hash)
+    assert done["status"] == "complete" and done["copies_stay"] == {"staged": 1}
+    assert erase(service, reference, source_hash, operation="erase-two") == done
+    assert "_Imports" not in json.dumps(done) and staged.exists()
+
+    # Defect: with the Source's folder closed, the call answered complete and left out a copy that it knows about.
+    close(service, "Sources")
+    assert erase(service, reference, source_hash) == done
+    close(service)
+
+    staged.unlink()
+    again = erase(service, reference, source_hash)
+    assert again["status"] == "complete" and "copies_stay" not in again
 
 
 def test_another_hash_or_identity_removes_nothing(service):

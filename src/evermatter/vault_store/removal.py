@@ -32,6 +32,7 @@ from ..collection_store import schema
 from . import path_keys
 
 if TYPE_CHECKING:
+    from .removal_stays import Survey
     from .write import PagePut, StoreChange
 
 MARKERS, KEYS = schema.REMOVAL_TABLES
@@ -61,7 +62,7 @@ class Confirmed:
 
     ``pages`` and ``originals`` map each path to the hash of its stored bytes. ``rewrites`` are the pages that stay and
     lose copied text; their expected revisions are in ``expect``. ``addresses`` are the saved addresses, none when the
-    Source itself stays. ``citing`` are the memory ids of the pages that stay and link to the set, for the reply.
+    Source itself stays. ``citing`` holds the citing pages' IDs and the path digests of the pages that they cite.
     ``parts`` are page files of the set that the store does not hold, with their hash and memory id: the further parts
     of a long text lie in a dot folder, which no store page can.
     """
@@ -72,7 +73,7 @@ class Confirmed:
     addresses: tuple[str, ...] = ()
     rewrites: tuple[PagePut, ...] = ()
     expect: Mapping[str, Any] = field(default_factory=dict)
-    citing: tuple[str, ...] = ()
+    citing: tuple[tuple[str, tuple[str, ...]], ...] = ()
     parts: Mapping[str, tuple[str, str | None]] = field(default_factory=dict)
 
     def content(self) -> tuple:
@@ -83,9 +84,11 @@ class Confirmed:
 
 @dataclass(frozen=True, slots=True)
 class Member:
-    """The removal member of a store change: the confirmed set, and how the commit reads that set again."""
+    """The removal member of a store change: the confirmed set, what stays of it, and how the commit reads the set
+    again."""
 
     confirmed: Confirmed
+    survey: Survey
     reread: Callable[[Connection], Confirmed] | None = None
 
 
@@ -173,7 +176,19 @@ def path_digest(rel: str) -> str:
     return digest(path_keys.key(rel))
 
 
-def _reference_digest(identity: str | None) -> str | None:
+def names_of(rel: str, identity: str | None) -> list[str]:
+    """The digests of the names that lead to a removed page or file: its path, its file name and its memory id."""
+    own = reference_digest(identity)
+    return [path_digest(rel), path_digest(rel.rpartition("/")[2]), *([own] if own else ())]
+
+
+def reference_digests(reference: str) -> tuple[str, ...]:
+    """The digest of the memory id that a memory reference names."""
+    own = reference_digest(reference.rpartition("/")[2])
+    return (own,) if own else ()
+
+
+def reference_digest(identity: str | None) -> str | None:
     normalized = memory_refs.normalize_id(identity) if identity else None
     return None if normalized is None else digest(normalized)
 
@@ -212,23 +227,43 @@ def _matches(conn: Connection, wanted: Iterable[tuple[str, str]]) -> dict[tuple[
     }
 
 
+def _import_key(sha256: str) -> str:
+    # A new save can retire an outside-file key without reopening an older import.
+    return digest(f"staged-import:{sha256}")
+
+
+def refused_imports(conn: Connection, *, began: float, digests: Iterable[str]) -> set[str]:
+    """The staged payloads removed since this import began."""
+    keys = {_import_key(sha256): sha256 for sha256 in digests}
+    found = _matches(conn, ((PAGE, key) for key in keys))
+    return {keys[key] for (_, key), removed_at in found.items() if removed_at >= began}
+
+
 def returned_page(conn: Connection, rel: str, body: bytes, *, sha256: str | None = None) -> bool:
     """Whether these bytes at ``rel`` are a page of a removed Source.
 
-    They match by bytes, or by path in any letter case with the removed page's own reference inside. Another file at
-    the same path is an ordinary file.
+    They match by bytes, or by the removed page's own reference inside, at any path and whatever else changed in them.
+    A new save has a new reference, so another file at the same path is an ordinary file. An edit of a page that the
+    store holds brings nothing back, so there only the bytes count.
     """
+    from ..governance import trusted_views
+
     if not present(conn):
         return False
-    page = (PAGE, sha256 or hashlib.sha256(body).hexdigest())
-    path = (PATH, path_digest(rel))
-    found = _matches(conn, (page, path))
-    if page in found:
-        return True
-    if path not in found:
-        return False
-    own = _reference_digest(_identity(_fields(body)))
-    return own is not None and (REFERENCE, own) in _matches(conn, ((REFERENCE, own),))
+    found = _matches(conn, _page_keys(body, sha256 or hashlib.sha256(body).hexdigest()))
+    return any(kind == PAGE for kind, _ in found) or bool(found) and conn.execute(
+        f"SELECT 1 FROM {trusted_views.source(conn, 'store_pages')} WHERE path = ?", (rel,)  # noqa: S608 - a trusted name
+    ).fetchone() is None
+
+
+def _page_keys(body: bytes | None, sha256: str) -> list[tuple[str, str]]:
+    own = reference_digest(_identity(_fields(body))) if body else None
+    return [(PAGE, sha256), *([(REFERENCE, own)] if own else ())]
+
+
+def file_keys(rel: str, sha256: str, body: bytes | None) -> list[tuple[str, str]]:
+    """Each key that a file on the disk can match."""
+    return [*_page_keys(body, sha256), (ORIGINAL, sha256), (PATH, path_digest(rel))]
 
 
 def returned_binary(conn: Connection, sha256: str) -> bool:
@@ -237,8 +272,8 @@ def returned_binary(conn: Connection, sha256: str) -> bool:
 
 
 def returned_file(conn: Connection, rel: str, sha256: str, body: bytes | None) -> bool:
-    """Whether a file on the disk is a removed Source's. ``body`` is None for an original, and for a page that only
-    its bytes can name: one too large to read, or one outside the store's own paths."""
+    """Whether a file on the disk is a removed Source's. ``body`` is None for an original, and for a page that is too
+    large to read, which only its bytes can name."""
     from . import ownership
 
     source = ownership.relation_source(rel)
@@ -284,12 +319,13 @@ def original_gone(root: Path, sha256: str) -> bool:
         return conn is not None and returned_binary(conn, sha256)
 
 
-def note_returned(conn: Connection, sha256: str, rel: str) -> None:
-    """Record on each matching marker that a file returned. The marker never holds the file's path."""
+def note_returned(conn: Connection, keys: list[tuple[str, str]]) -> None:
+    """Record on each marker that one of a file's ``keys`` matches (``file_keys``) that a file returned. The marker
+    never holds the file's path."""
     conn.execute(
         f"UPDATE {MARKERS} SET returned = 1 WHERE returned = 0 AND id IN ("  # noqa: S608 - fixed names
-        f"SELECT removal FROM {KEYS} WHERE (kind IN (?, ?) AND digest = ?) OR (kind = ? AND digest = ?))",
-        (PAGE, ORIGINAL, sha256, PATH, path_digest(rel)),
+        f"SELECT removal FROM {KEYS} WHERE (kind, digest) IN (SELECT value->>0, value->>1 FROM json_each(?)))",
+        (json.dumps(keys),),
     )
 
 
@@ -394,16 +430,17 @@ def take_rows(tx: Connection, member: Member) -> Taken:
     copies: list[tuple[str, ...]] = []
     payloads: list[str | None] = []
     captures: list[str | None] = []
-    pages, keys = [], [(PATH, path_digest(rel)) for rel in (*removed, *confirmed.originals)]
+    pages, keys = [], [(PATH, path_digest(rel)) for rel in (*confirmed.parts, *confirmed.originals)]
     # A link in a page that cites the Source can name it by its file name alone (`find`).
-    keys.extend((PATH, path_digest(rel.rpartition("/")[2])) for rel in confirmed.pages)
+    keys.extend((PATH, name) for rel in confirmed.pages for name in names_of(rel, None))
     for rel, sha256, fields, on_disk, body in tx.execute(
         "SELECT p.path, p.sha256, p.frontmatter_json, m.sha256, p.body FROM json_each(?) j "
         "CROSS JOIN store_pages p ON p.path = j.value LEFT JOIN store_manifest m ON m.path = p.path", (paths,),
     ).fetchall():
-        payloads.append(write_intake_removal.payload_of(rel, bytes(body)))
+        payload = write_intake_removal.payload(rel, bytes(body))
+        payloads.append(payload.sha256 if payload else None)
         fields = json.loads(fields) if fields else {}
-        copies.extend(tuple(copy) for copy in removal_replicas.copies_named(fields, dict(confirmed.originals)))
+        copies.extend(removal_replicas.copies_named(fields, confirmed.originals))
         captures.append(write_intake_removal.capture_digest(fields.get("source_identity")))
         pages.append((rel, sha256, _identity(fields)))
         # The file holds the page with its relations block, so its bytes return under their own hash.
@@ -411,7 +448,7 @@ def take_rows(tx: Connection, member: Member) -> Taken:
     for rel, (sha256, identity) in confirmed.parts.items():
         pages.append((rel, sha256, identity))
         keys.append((PAGE, sha256))
-    keys.extend((REFERENCE, own) for *_, identity in pages if (own := _reference_digest(identity)) is not None)
+    keys.extend((REFERENCE, own) for *_, identity in pages if (own := reference_digest(identity)) is not None)
     keys.extend(
         (ADDRESS, digest(address))
         for url in confirmed.addresses if (address := _address({"url": url})) is not None
@@ -475,38 +512,48 @@ _EDGES = (
 
 def related_pages(conn: Connection, pages: Iterable[str], *, incoming: bool = False) -> tuple[str, ...]:
     """The pages outside ``pages`` that have a relationship to one of them, or with ``incoming`` those that state it."""
+    return tuple(sorted({path for path, _ in related_page_pairs(conn, pages, incoming=incoming)}))
+
+
+def related_page_pairs(conn: Connection, pages: Iterable[str], *, incoming: bool = False) -> tuple[tuple[str, str], ...]:
+    """Each retained page and the removed page that its relationship is about."""
     from ..governance import trusted_views
     from . import relationships
 
     units, edges = relationships.unit_source(conn), relationships.edge_source(conn)
-    ends, outgoing = ("r.source_unit_id", "") if incoming else (
-        "r.source_unit_id, r.target_unit_id", "r.source_unit_id IN own OR ")
-    return tuple(path for (path,) in conn.execute(
+    ends, targets = ("r.source_unit_id", "t.parent_path, r.target_page_path") if incoming else (
+        "r.source_unit_id, r.target_unit_id", "s.parent_path, t.parent_path, r.target_page_path")
+    return tuple(conn.execute(
         "WITH going AS (SELECT value FROM json_each(?)), "  # noqa: S608 - trusted source names
-        f"own AS (SELECT id FROM {units} WHERE parent_path IN going) "
-        f"SELECT DISTINCT u.parent_path FROM {edges} r JOIN {units} u ON u.id IN ({ends}) "
-        f"WHERE r.retired_revision IS NULL AND ({outgoing}r.target_unit_id IN own "
-        "OR r.target_page_path IN going) AND u.parent_path NOT IN going "
-        f"AND u.parent_path IN (SELECT path FROM {trusted_views.source(conn, 'store_pages')}) ORDER BY 1",
+        f"own AS (SELECT id, parent_path FROM {units} WHERE parent_path IN going) "
+        f"SELECT DISTINCT u.parent_path, g.value FROM {edges} r JOIN {units} u ON u.id IN ({ends}) "
+        "LEFT JOIN own s ON s.id = r.source_unit_id LEFT JOIN own t ON t.id = r.target_unit_id "
+        f"JOIN json_each(json_array({targets})) g "
+        "WHERE r.retired_revision IS NULL AND g.value IN going AND u.parent_path NOT IN going "
+        f"AND u.parent_path IN (SELECT path FROM {trusted_views.source(conn, 'store_pages')})",
         (json.dumps(sorted(pages)),),
     ))
 
 
-def filed(conn: Connection, digests: Iterable[str]) -> set[str]:
-    """The originals among ``digests`` that the store still files, whichever page they belong to.
+def filing(conn: Connection, digests: Iterable[str]) -> dict[str, list[str]]:
+    """What files each original among ``digests`` that the store still files: its pages first, then its own record.
 
     The store's own pages and records decide: the derived media ledger can answer "unknown". An original that lives in
     the pool, or that was evicted, has no record of its own, so the page that names its digest is its only filing.
     """
-    wanted = (json.dumps(sorted(set(digests))),)
-    return {value for (value,) in conn.execute(
-        "SELECT sha256 FROM store_binaries WHERE sha256 IN (SELECT value FROM json_each(?1)) "
-        "UNION SELECT frontmatter_json->>'$.binary_sha256' FROM store_pages "
-        "WHERE frontmatter_json->>'$.binary_sha256' IN (SELECT value FROM json_each(?1)) "
-        "UNION SELECT frontmatter_json->>'$.governance_companion.artifact_sha256' FROM store_pages "
-        "WHERE frontmatter_json->>'$.governance_companion.artifact_sha256' IN (SELECT value FROM json_each(?1))",
-        wanted,
-    )}
+    from ..governance import trusted_views
+
+    pages = trusted_views.source(conn, "store_pages")
+    wanted = json.dumps(sorted(set(digests)))
+    named = " UNION ".join(
+        f"SELECT {expr} AS sha256, 0 AS own, path FROM {pages} "  # noqa: S608 - fixed expressions and names
+        f"WHERE {expr} IN (SELECT value FROM json_each(?1))" for _, expr in schema.STORE_ORIGINAL_DIGESTS
+    )
+    record = " UNION SELECT sha256, 1, path FROM store_binaries WHERE sha256 IN (SELECT value FROM json_each(?1))"
+    found: dict[str, list[str]] = {}
+    for sha256, _, path in conn.execute(f"{named}{record} ORDER BY own, path", (wanted,)):  # noqa: S608
+        found.setdefault(sha256, []).append(path)
+    return found
 
 
 def _unit_prefixes(identity: str) -> tuple[str, ...]:
@@ -518,21 +565,31 @@ def _unit_prefixes(identity: str) -> tuple[str, ...]:
 
 def record(tx: Connection, member: Member, taken: Taken, revision: int) -> int:
     """Write the marker, its work and its keys, after the commit has deleted the set's records."""
-    confirmed = member.confirmed
-    digests = sorted({sha256 for _, sha256 in taken.originals})
-    shared = filed(tx, digests)
+    from . import removal_replicas, removal_stays
+
+    confirmed, survey = member.confirmed, member.survey
+    stays = [*removal_stays.in_store(tx, survey.files, survey.identities, replicas=survey.replicas), *survey.disk]
+    shared = {entry["at"] for entry in stays if entry["kind"] == removal_stays.SHARED}
+    inherited = removal_replicas.last_filing(tx, (sha256 for _, sha256 in survey.files if sha256 not in shared))
+    tracked = {tuple(entry["at"]) for entry in stays if entry["kind"] == removal_stays.REPLICA}
+    stays.extend(removal_replicas.stay(copy, removal_replicas.WAITING)
+                 for copy in inherited if tuple(copy[:2]) not in tracked)
+    copies = dict.fromkeys((*taken.copies, *(tuple(copy) for copy in inherited)))
     work = {
         "pages": [list(page) for page in taken.pages],
         "originals": [list(original) for original in taken.originals],
         "rewritten": [put.rel for put in confirmed.rewrites],
         "related": list(taken.related),
         "earlier": list(taken.earlier),
-        "copies": [list(copy) for copy in taken.copies],
+        "copies": [list(copy) for copy in copies],
         "citing": list(confirmed.citing),
         # A later save retires the keys below, so the work on waiting saves, uploads and links has its own list.
         "addresses": [value for kind, value in taken.keys if kind == ADDRESS],
         "payloads": list(taken.payloads),
         "captures": list(taken.captures),
+        "contents": dict(survey.contents),
+        "stays": stays,
+        "where": dict(survey.where),
         "places": {},
     }
     cursor = tx.execute(
@@ -542,7 +599,11 @@ def record(tx: Connection, member: Member, taken: Taken, revision: int) -> int:
     )
     marker = cursor.lastrowid
     assert marker is not None
-    keys = [*taken.keys, *((ORIGINAL, value) for value in digests if value not in shared)]
+    keys = [
+        *taken.keys,
+        *((ORIGINAL, value) for value in sorted({sha256 for _, sha256 in taken.originals} - shared)),
+        *((PAGE, _import_key(value)) for value in survey.contents),
+    ]
     tx.executemany(
         f"INSERT OR IGNORE INTO {KEYS}(kind, digest, removal) VALUES (?, ?, ?)",  # noqa: S608 - a fixed name
         [(kind, key, marker) for kind, key in keys],
@@ -570,21 +631,27 @@ def markers(conn: Connection, *, state: str | None = None) -> list[Marker]:
     )]
 
 
-def find(conn: Connection, named: str) -> Marker | None:
-    """The latest removal of the page that ``named`` led to: a memory reference, a path, or what a link holds."""
+def find(conn: Connection, named: str, *, closed: frozenset[str] | None = frozenset()) -> Marker | None:
+    """The latest removal of the page that ``named`` led to: a memory reference, a path, or what a link holds.
+
+    With ``closed`` (``removal_stays.closed_now``), a page that lay in a folder that is closed now is no answer.
+    """
+    from .removal_stays import seen
+
     if not present(conn):
         return None
     target = named.strip().removeprefix("[[").removesuffix("]]").partition("|")[0].partition("#")[0].strip()
-    if (own := _reference_digest(target.rpartition("/")[2])) is not None:
+    if (own := reference_digest(target.rpartition("/")[2])) is not None:
         kind, digests = REFERENCE, {own}
     else:
         paths = (target, f"{target}.md")
         kind, digests = PATH, {path_digest(rel) for path in paths for rel in (path, kbdir.managed_join(path))}
-    row = conn.execute(
-        f"SELECT {_COLUMNS} FROM {MARKERS} WHERE id = (SELECT MAX(removal) FROM {KEYS} "  # noqa: S608 - fixed names
-        "WHERE kind = ? AND digest IN (SELECT value FROM json_each(?)))", (kind, json.dumps(sorted(digests))),
-    ).fetchone()
-    return None if row is None else _marker(row)
+    rows = conn.execute(
+        f"SELECT {_COLUMNS} FROM {MARKERS} WHERE id IN (SELECT removal FROM {KEYS} "  # noqa: S608 - fixed names
+        "WHERE kind = ? AND digest IN (SELECT value FROM json_each(?))) ORDER BY id DESC",
+        (kind, json.dumps(sorted(digests))),
+    )
+    return next((marker for marker in map(_marker, rows) if seen(marker.work["where"], digests, closed)), None)
 
 
 def latest(conn: Connection) -> int:
@@ -608,13 +675,16 @@ def remove(
     """
     from ..collection_store import preview
     from ..governance import lifecycle
-    from . import media, write
+    from . import media, removal_stays, write
 
     root = Path(root).resolve()
+    # Before the commit and outside the store thread, because it reads files.
+    with reader(root) as conn:
+        survey = None if conn is None else removal_stays.survey(root, conn, confirmed)
 
     def work() -> int:
         writer = preview.bound_writer(root)
-        if writer is None:
+        if writer is None or survey is None:
             raise OpError("VAULT_STORE_NOT_ACTIVE", "a Source can be removed only where the service runs the vault store")
         # The lifecycle holds the vault boundary while it opens a transition, and this work holds it too.
         if lifecycle.open_on(root, (*confirmed.pages, *confirmed.parts, *confirmed.originals)):
@@ -636,15 +706,14 @@ def remove(
                 **{rel: write.Expect(sha256=sha256)
                    for rel, sha256 in (*confirmed.pages.items(), *recorded.items())},
             },
-            removal=Member(confirmed, reread),
+            removal=Member(confirmed, survey, reread),
         )
         try:
             write.commit(writer, change)
         except write.StoreConflict as conflict:
-            raise OpError(
-                CODE_CHANGED, f"the set changed after it was shown: {conflict.reason}",
-                "Show the new set and confirm it again.",
-            ) from conflict
+            # Without the conflict's own reason: it can tell of a page in a folder that the access file closes.
+            raise OpError(CODE_CHANGED, "the set changed after it was shown",
+                          "Show the new set and confirm it again.") from conflict
         return latest(writer.connection)
 
     return media.holding_boundary(root, "source_removal", work, lambda: _guard(root))
@@ -735,10 +804,7 @@ def keep_returned(root: Path, file: Returned) -> None:
         if kind is ownership.Ownership.PAGE:
             assert disk.body is not None
             put, seen = write.outside_page(writer.connection, file.path, disk.body, disk.sha256, disk.mtime_ns)
-            old = _identity(_fields(put.body))
-            if old is not None:
-                # Every mention of the page inside itself follows its new identity.
-                body = put.body.replace(old.encode(), memory_refs.new_id().encode())
+            if (body := _with_new_identity(put.body)) != put.body:
                 put = write.PagePut(file.path, body)
                 seen = (write.FileSeen(file.path, disk.sha256, disk.size, disk.mtime_ns),)
             change = write.StoreChange(write.Origin.GOVERNED, "kept a returned file", puts=(put,), files_seen=seen,
@@ -750,6 +816,9 @@ def keep_returned(root: Path, file: Returned) -> None:
             )
         else:
             # The store does not own the path: the file only becomes searchable again.
+            if disk.body is not None and (body := _with_new_identity(disk.body)) != disk.body:
+                with held_fs.acquire(projector.anchor(root)).require() as filesystem:
+                    projector.replace_exact(filesystem, file.path, body, disk)
             change = write.StoreChange(write.Origin.GOVERNED, "kept a returned file", refresh=(file.path,))
             with writer.handle.transaction(collection_free=True) as tx:
                 retire(tx, ((PAGE, disk.sha256),))
@@ -757,6 +826,12 @@ def keep_returned(root: Path, file: Returned) -> None:
 
     media.holding_boundary(root, "source_removal", work, lambda: _guard(root))
     _forget_return(root)
+
+
+def _with_new_identity(body: bytes) -> bytes:
+    """A returned page under a new memory id, which every mention of the page inside itself follows."""
+    old = _identity(_fields(body))
+    return body if old is None else body.replace(old.encode(), memory_refs.new_id().encode())
 
 
 def _shown(root: Path, filesystem, file: Returned):

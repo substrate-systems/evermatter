@@ -13,7 +13,16 @@ from contextlib import closing, suppress
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from . import ownership, places, projector, relationship_files, removal, state_registry, write
+from . import (
+    ownership,
+    places,
+    projector,
+    relationship_files,
+    removal,
+    removal_stays,
+    state_registry,
+    write,
+)
 from .removal_work import (
     Task,
     Unfinished,
@@ -57,16 +66,17 @@ def files(task: Task) -> None:
     pages = [*task.pages, *task.rewritten, *task.marker.work.get("related", ())]
     paths = json.dumps([*pages, *map(relationship_files.path_for, pages), *(path for path, _ in task.originals)])
     with task.read() as conn:
+        # A reason tells no number of files: one of them can lie in a folder that the access file closes.
         waiting, held = conn.execute(
-            f"SELECT (SELECT COUNT(*) FROM store_projection_queue WHERE path {_WITHIN} OR from_path {_WITHIN}), "  # noqa: S608
-            f"(SELECT COUNT(*) FROM store_held WHERE path {_WITHIN} AND path NOT IN (SELECT value FROM json_each(?2)))",
+            f"SELECT EXISTS (SELECT 1 FROM store_projection_queue WHERE path {_WITHIN} OR from_path {_WITHIN}), "  # noqa: S608
+            f"EXISTS (SELECT 1 FROM store_held WHERE path {_WITHIN} AND path NOT IN (SELECT value FROM json_each(?2)))",
             (paths, json.dumps(task.paths)),
         ).fetchone()
         free = json.loads(task.binds(conn)["free"])
     if waiting:
-        raise Unfinished(f"{waiting} files wait to be written or deleted")
+        raise Unfinished("files wait to be written or deleted")
     if held:
-        raise Unfinished(f"{held} changed files wait for the owner, and the service did not write over them")
+        raise Unfinished("changed files wait for the owner, and the service did not write over them")
     for rel, sha256, _ in task.marker.work.get("pages", ()):
         if rel in free and ownership.classify(rel) is ownership.Ownership.NONE:
             task.store(lambda _writer, rel=rel, sha256=sha256: _delete_part(task.root, rel, sha256))
@@ -80,20 +90,41 @@ def files(task: Task) -> None:
 
 
 def _delete_part(root: Path, rel: str, sha256: str) -> None:
+    _delete_exact(root, rel, sha256)
+    with suppress(OSError):  # another file still lies in the folder
+        (root / rel).parent.rmdir()
+
+
+def _delete_exact(root: Path, rel: str, sha256: str) -> None:
     from .. import held_fs
 
     with held_fs.acquire(projector.anchor(root)).require() as filesystem:
         disk = projector.observe(filesystem, rel)
         if disk is not None and disk.sha256 == sha256:
             projector.unlink_exact(filesystem, rel, disk)
-    with suppress(OSError):  # another file still lies in the folder
-        (root / rel).parent.rmdir()
+
+
+def imports(task: Task) -> None:
+    """Delete each staged copy of the Source whose import is done. Any other one is on the list of what stays."""
+    contents = task.marker.work["contents"]
+    with task.read() as conn:
+        kept = removal.filing(conn, contents)
+    going, _ = removal_stays.imports(task.root, contents, kept)
+    for rel, sha256 in going:
+        # This thread holds the vault boundary, which a filing holds too, and not the store thread: it can be a long file.
+        with projector._holding_boundary(task.root, "source_removal"):
+            with task.read() as conn:
+                shared = removal.filing(conn, (sha256,))
+            if not shared and removal_stays.import_done(task.root, removal_stays.stage_of(rel)):
+                _delete_exact(task.root, rel, sha256)
+        if task.stopped():
+            raise Unfinished("the service stopped")
 
 
 def _note_if_returned(writer: CollectionWriter, rel: str, disk: projector.OnDisk) -> None:
     with writer.handle.transaction(collection_free=True) as tx:
         if removal.returned_file(tx, rel, disk.sha256, disk.body):
-            removal.note_returned(tx, disk.sha256, rel)
+            removal.note_returned(tx, removal.file_keys(rel, disk.sha256, disk.body))
 
 
 def exports(task: Task) -> None:
@@ -202,7 +233,7 @@ def originals(task: Task) -> None:
 
 def _drop_originals(root: Path, conn: Connection, digests: list[str]) -> None:
     """Runs inside the vault boundary, which a filing of the same bytes also holds until the store has it."""
-    held = removal.filed(conn, digests)
+    held = removal.filing(conn, digests)
     for digest in digests:
         if digest not in held:
             _drop_original(root, digest)
@@ -357,7 +388,5 @@ def _optimize_store(task: Task, writer: CollectionWriter, index: str) -> None:
             (json.dumps([*task.paths, *task.rewritten]),),
         ).fetchone()
         if waiting:
-            raise Unfinished(
-                f"{waiting} pages wait for the search index" + (f", and {failed} of them failed" if failed else "")
-            )
+            raise Unfinished("pages wait for the search index" + (", and some of them failed" if failed else ""))
         tx.execute(f'INSERT INTO "{index}"("{index}") VALUES (\'optimize\')')  # noqa: S608 - a name of the schema
