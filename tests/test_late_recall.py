@@ -55,17 +55,17 @@ def mcp(vault: Path, monkeypatch: pytest.MonkeyPatch):
 class _Held:
     """A step of the release that waits for something that never looks at the clock, until `free` is set."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, step: str = "guard_working_set") -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, step: str = "guard_working_set", owner: object = egress) -> None:
         self.free = threading.Event()
         self.reached = threading.Event()
-        runs = getattr(egress, step)
+        runs = getattr(owner, step)
 
         def waits_for_a_held_lock(*args, **kwargs):
             self.reached.set()
             assert self.free.wait(30)
             return runs(*args, **kwargs)
 
-        monkeypatch.setattr(egress, step, waits_for_a_held_lock)
+        monkeypatch.setattr(owner, step, waits_for_a_held_lock)
 
 
 async def _recall(client: Client, **arguments):

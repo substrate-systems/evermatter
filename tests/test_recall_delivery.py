@@ -61,6 +61,7 @@ from evermatter import (
     working_set_learning,
     working_set_runtime,
 )
+from evermatter.governance import egress
 from evermatter.governance.principal import library_scope
 
 TURN = "What is known about the harbour?"
@@ -161,13 +162,15 @@ def _everything_is_given_out(vault: Path, packet: dict, detail: str) -> None:
 
 
 @pytest.mark.parametrize("detail", ["compact", "full"])
-@pytest.mark.parametrize("waits_at", ["guard_working_set", "emit_boundary_receipt"])
+@pytest.mark.parametrize(("waits_at", "owner"), [
+    ("guard_working_set", egress), ("emit_boundary_receipt", egress), ("begin_release", request_budget),
+], ids=["filter", "receipt", "release"])
 def test_a_left_recall_gives_out_nothing_and_the_next_one_gives_out_everything(
-    owing, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_deadline, waits_at: str, detail: str,  # noqa: F811
+    owing, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_deadline, waits_at: str, owner, detail: str,  # noqa: F811
 ) -> None:
     mcp, vault = owing
     with monkeypatch.context() as patched:
-        late = _call(mcp, _Held(patched, waits_at), response_detail=detail)
+        late = _call(mcp, _Held(patched, waits_at, owner), response_detail=detail)
 
     assert late["user_summary"].startswith("Memory was not checked in time") and not late.keys() & ONCE
     assert "served_context_id" not in late
@@ -235,7 +238,7 @@ def test_a_left_recall_of_the_older_form_neither_advises_nor_marks_its_session(
     _call(server, session="other")
     before = working_set_heat.load(learning_vault).sessions
     with monkeypatch.context() as patched:
-        late = _call(server, _Held(patched, "emit_boundary_receipt"), **asked)
+        late = _call(server, _Held(patched, "begin_release", request_budget), **asked)
 
     assert late["user_summary"].startswith("Memory was not checked in time") and "learning" not in late
     [missed] = working_set_learning.misses(learning_vault)
