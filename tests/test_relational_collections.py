@@ -1035,8 +1035,8 @@ def test_a_link_that_cannot_work_is_refused_before_the_person_is_asked_to_confir
 
     assert unmapped["code"] == "UNSUPPORTED_REFERENCE_TARGET"
     assert asked["code"] == "AUTOMATIC_CREATION_REFUSED"
-    created = served_call(batches, "record_memory", **asked["retry_call"])
-    assert [link["reference"] for link in inspected(batches, created["collection_id"])["references"]] == ["batch"]
+    served_call(batches, "record_memory", **asked["retry_call"])
+    assert [link["reference"] for link in inspected(batches, id_of(batches, READINGS_OF))["references"]] == ["batch"]
 
 
 def test_the_add_record_tool_passes_on_a_link_that_maps_every_key_field(batches):
