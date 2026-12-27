@@ -98,7 +98,7 @@ The plan SHALL list every blocking citation and the edit that frees the item. A 
 
 ### Requirement: A record that only refers to the item stays
 
-A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds a searched phrase SHALL block the plan, unless the owner answers that it may stay.
+A record version, a receipt or a page that nobody can edit SHALL stay when it only refers to the item. The plan SHALL list it with the words that stay readable. One that holds a searched phrase SHALL block the plan, unless the owner answers that it may stay.
 
 #### Scenario: A record names the Source it came from
 
