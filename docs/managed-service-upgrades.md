@@ -1477,6 +1477,8 @@ tries three times, 30 s apart, then refuses.
 `scripts/upgrade.sh` prints a line that starts with `Vault:`. It says whether the vault
 moved, stayed in files and why, was declined, or is unknown, and what is in the store.
 The report of an unattended run holds the same text in `vault_store`.
+The service journal omits page titles and paths from refusals. Run the owner's dry run in a
+private terminal to see which files stopped the preflight.
 
 After a failure or a timeout, the supervisor reads the vault's records again.
 `handoff.vault_store.in_store` then says whether the pages are in the store and how

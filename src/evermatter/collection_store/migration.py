@@ -1144,9 +1144,9 @@ def _discard_empty_staging(root):
             if _require_stageable(root) is None:
                 for directory in _staging_directories(root):
                     _discard(directory, empty_only=True)
-    except (OpError, CollectionStoreError, OSError, sqlite3.Error):
-        logger.warning("the default migration left its empty staging in place; the next run stages again",
-                       exc_info=True)
+    except (OpError, CollectionStoreError, OSError, sqlite3.Error) as error:
+        logger.warning("the default migration left its empty staging in place (%s). The next run stages again.",
+                       type(error).__name__)
 
 
 def _cutover(session, manager, fence_client, *, deadline, create_empty) -> dict:

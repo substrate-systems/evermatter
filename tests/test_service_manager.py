@@ -493,8 +493,8 @@ def test_a_failed_store_migrator_still_proves_its_process_tree_stopped(tmp_path)
             async def wait(self):
                 return 1
 
-        async def spawn(command, *, environment=None, stdout=None):
-            stdout.write(b'{"success": false, "error": {"message": "not_configured"}}')
+        async def spawn(command, *, environment=None, stdout=None, stderr=None):
+            stdout.write(b'{"success": false, "error": {"message": "not_configured", "journal_safe": true}}')
             stdout.flush()
             runtime.child = Child()
 
@@ -526,7 +526,7 @@ def test_a_store_migrator_without_its_result_cannot_be_reported_as_migrated(tmp_
             async def wait(self):
                 return 0
 
-        async def spawn(command, *, environment=None, stdout=None):
+        async def spawn(command, *, environment=None, stdout=None, stderr=None):
             stdout.write(b"not json")
             stdout.flush()
             runtime.child = Child()
@@ -559,7 +559,7 @@ def test_a_timed_out_store_migrator_is_stopped_and_named(tmp_path):
             async def wait(self):
                 await asyncio.sleep(60)
 
-        async def spawn(command, *, environment=None, stdout=None):
+        async def spawn(command, *, environment=None, stdout=None, stderr=None):
             runtime.child = Child()
 
         async def stop(timeout):
@@ -732,7 +732,7 @@ def test_the_owner_decline_survives_a_failed_transition_resume(tmp_path):
 def test_a_store_migration_refusal_leaves_the_verified_release_serving_file_mode(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _store_default_supervisor(
-            tmp_path, migration_error=RuntimeError("not_configured")
+            tmp_path, migration_error=_manager().StoreMoveFailed("not_configured")
         )
         result = await manager.upgrade(target)
         assert result["ok"] is True
@@ -755,7 +755,7 @@ def test_a_failed_or_timed_out_store_migration_reports_what_really_moved(tmp_pat
     """Defect: a migrator that committed and then failed or ran out of time was recorded as a refusal."""
     async def scenario():
         manager, _ingress, runtime, target = _store_default_supervisor(
-            tmp_path, migration_error=RuntimeError("default vault-store migration timed out")
+            tmp_path, migration_error=_manager().StoreMoveFailed("default vault-store migration timed out")
         )
         runtime.in_store = in_store
         result = await manager.upgrade(target)
@@ -764,7 +764,7 @@ def test_a_failed_or_timed_out_store_migration_reports_what_really_moved(tmp_pat
         assert recorded["state"] == state
         assert recorded["in_store"] == (None if state == "unknown" else in_store)
         assert "timed out" in recorded["reason"]
-        assert ("the records did not open" in recorded["reason"]) is (state == "unknown")
+        assert ("The store records could not be read" in recorded["reason"]) is (state == "unknown")
         assert runtime.events[-1] == "start"
 
     asyncio.run(scenario())

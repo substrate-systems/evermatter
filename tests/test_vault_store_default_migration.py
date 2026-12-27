@@ -791,6 +791,86 @@ def test_the_managed_migrator_command_reports_a_backup_refusal_as_json(vault_roo
     assert mode.state(vault_root) == mode.FILE_MODE
 
 
+def _ready_backup_in_target(runtime):
+    probe = runtime._interpreter_probe
+    source = str(Path(service_manager.__file__).parents[1])
+    prelude = (
+        f"import sys; sys.path.insert(0, {source!r})\n"
+        "from exomem import vault_backup\n"
+        "from exomem.collection_store import capability\n"
+        "capability.RELEASED |= {capability.VAULT_STORE_V1}\n"
+        "vault_backup.require_recent = vault_backup.require_ready = lambda root: None\n"
+    )
+
+    async def with_ready_backup(interpreter, code, **options):
+        return await probe(interpreter, prelude + code, **options)
+
+    runtime._interpreter_probe = with_ready_backup
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The test runs the Linux upgrade supervisor")
+def test_store_move_refusals_keep_page_names_out_of_managed_output(vault_root, monkeypatch, tmp_path, capfd):
+    from evermatter import server_runtime
+
+    init_vault(vault_root)
+    notes = managed_root(vault_root) / "Notes"
+    names = ("Seed Log.md", "seed log.md")
+    for name in names:
+        (notes / name).write_text("---\ntitle: Seed Log\ntype: note\n---\n# Seed Log\n", encoding="utf-8")
+    if (notes / names[0]).samefile(notes / names[1]):
+        pytest.skip("the fixture needs a filesystem that keeps both spellings")
+    _recording_backup(monkeypatch, [])
+
+    assert cli.main(["store-mode", "migrate", "--dry-run", "--vault", str(vault_root)]) == 1
+    owner_refusal = capfd.readouterr().err
+    assert all(name in owner_refusal for name in names)
+
+    async def managed_refusals():
+        runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: (OPERATOR_SECRET, None)
+        _ready_backup_in_target(runtime)
+        with pytest.raises(service_manager.StoreMoveRefused) as planned:
+            await runtime.store_default_plan({"python": sys.executable})
+
+        older_python = tmp_path / "older-python"
+        old_reason = f"the move refused at {notes / names[0]}"
+        older_python.write_text(
+            f"#!{sys.executable}\nimport json, sys\nreason = {old_reason!r}\n"
+            "print(json.dumps({'error': {'message': reason}}))\nprint(reason, file=sys.stderr)\nsys.exit(1)\n"
+        )
+        older_python.chmod(0o700)
+        with pytest.raises(service_manager.StoreMoveFailed) as older:
+            await runtime.migrate_store_default({"python": str(older_python)}, timeout=10)
+        assert all(name not in str(older.value) for name in names)
+
+        older_python.write_text(
+            f"#!{sys.executable}\nimport json, sys\nreason = {old_reason!r}\n"
+            "print(json.dumps({'data': {'collections': {'outcome': 'blocked', 'reason': reason}}}))\n"
+            "print(reason, file=sys.stderr)\n"
+        )
+        runtime.collections_migration = {"state": "requested"}
+        runtime.store_migration_owner = True
+        await runtime.migrate({"python": str(older_python)}, timeout=30)
+        assert runtime.collections_migration == {"state": "ran", "outcome": "blocked"}
+        return str(planned.value)
+
+    planned_refusal = asyncio.run(managed_refusals())
+    assert cli.main(["maintain", "--vault", str(vault_root), "--migrate-state", "--offline",
+                     "--migrate-store-default", "--json"]) == 1
+    captured = capfd.readouterr()
+    migrator_refusal = json.loads(captured.out)["error"]["message"]
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_FIRST_START_V1})
+    monkeypatch.delenv(server_runtime.STORE_MIGRATION_OWNER_ENV, raising=False)
+    with pytest.raises(RuntimeError) as first_start:
+        server_runtime._migrate_file_mode_at_first_start(vault_root)
+    assert first_start.value.__suppress_context__
+    for refusal in (planned_refusal, migrator_refusal, str(first_start.value)):
+        assert all(name not in refusal for name in names)
+        assert "CASE_COLLISION" in refusal and "store-mode migrate --dry-run" in refusal
+    assert all(name not in captured.out + captured.err for name in names)
+    assert mode.state(vault_root) == mode.FILE_MODE
+
+
 def test_a_rejected_operator_token_refuses_the_move_before_the_second_stop(vault_root, monkeypatch, tmp_path):
     from evermatter import writer_lease
 
@@ -802,20 +882,7 @@ def test_a_rejected_operator_token_refuses_the_move_before_the_second_stop(vault
         manager, _, worker, target = _store_default_supervisor(tmp_path)
         runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
         runtime._operator_credential = lambda: ("rejected-fixture-credential", None)
-        probe = runtime._interpreter_probe
-
-        async def with_ready_backup(interpreter, code, **options):
-            source = str(Path(service_manager.__file__).parents[1])
-            prelude = (
-                f"import sys; sys.path.insert(0, {source!r})\n"
-                "from exomem import vault_backup\n"
-                "from exomem.collection_store import capability\n"
-                "capability.RELEASED |= {capability.VAULT_STORE_V1}\n"
-                "vault_backup.require_recent = vault_backup.require_ready = lambda root: None\n"
-            )
-            return await probe(interpreter, prelude + code, **options)
-
-        runtime._interpreter_probe = with_ready_backup
+        _ready_backup_in_target(runtime)
         worker.store_default_plan = runtime.store_default_plan
         refused = await manager.upgrade(target)
         assert refused["ok"] is True

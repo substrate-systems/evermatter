@@ -5716,10 +5716,18 @@ def _simple_maintain_main(argv: list[str]) -> int:
                 arm_connector_boundary=args.arm_connector_boundary,
             )
         except (OSError, RuntimeError, ValueError) as error:
-            if args.json:
-                print(json.dumps({"success": False, "error": {"message": str(error)}}))
+            refusal = {}
+            if args.migrate_store_default:
+                from .vault_store import default_migration
+
+                reason = default_migration.journal_refusal(error)
+                refusal["journal_safe"] = True
             else:
-                print(f"Error: {error}", file=sys.stderr)
+                reason = str(error)
+            if args.json:
+                print(json.dumps({"success": False, "error": {"message": reason, **refusal}}))
+            else:
+                print(f"Error: {reason}", file=sys.stderr)
             return 1
         store_default = None
         if args.migrate_store_default:
@@ -5732,13 +5740,11 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
-                # The upgrade shows this text and nothing else, so it carries the remedy, as the plan's refusal does.
-                refusal = " ".join(filter(None, (
-                    str(error) or type(error).__name__, getattr(error, "remediation", None))))
+                reason = default_migration.journal_refusal(error)
                 if args.json:
-                    print(json.dumps({"success": False, "error": {"message": refusal}}))
+                    print(json.dumps({"success": False, "error": {"message": reason, "journal_safe": True}}))
                 else:
-                    print(f"Error: {refusal}", file=sys.stderr)
+                    print(f"Error: {reason}", file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:

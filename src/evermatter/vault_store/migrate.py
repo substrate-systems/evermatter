@@ -63,6 +63,17 @@ from . import (
 )
 from .write import Origin, frontmatter_json
 
+PRIVATE_MOVE_PREFLIGHT = "Run `evermatter store-mode migrate --dry-run` in a private terminal for details."
+
+
+class MigrationRefusal(OpError):
+    """The owner sees full evidence and the service journal sees a content-free reason."""
+
+    def __init__(self, code: str, message: str, remediation: str, *, journal_reason: str, details: dict | None = None):
+        super().__init__(code, message, remediation, details=details)
+        self.journal_reason = journal_reason
+
+
 #: A migration's private directory beside the live store; a run that died leaves one, and the next migrate or rollback removes it.
 STAGING_PREFIX = ".exomem-vault-store-migration-"
 _COPY_BATCH = 5000
@@ -677,13 +688,16 @@ def refuse_case_twins(paths: Iterable[str]) -> None:
         for twin in twins[:mode.CASE_TWINS_SHOWN]
     )
     more = f", and {len(twins) - mode.CASE_TWINS_SHOWN} more" if len(twins) > mode.CASE_TWINS_SHOWN else ""
-    raise OpError(
+    pairs = "pair" if len(twins) == 1 else "pairs"
+    raise MigrationRefusal(
         "CASE_COLLISION",
         f"this vault holds {len(twins)} case twins that store mode cannot keep apart ({shown}{more})",
         "Merge each pair of folders with the path-variants preview and apply, and rename each pair of "
         "files by hand, since path-variants merges folders only. A pair under `_trash/` counts too: "
         "recover the entry you still need and rename it, or remove by hand the trash entry you no longer "
         "need. Then run the migration again. The vault stays in file mode.",
+        journal_reason=(f"The vault has {len(twins)} {pairs} of names that differ only by case. "
+                        f"{PRIVATE_MOVE_PREFLIGHT}"),
     )
 
 
@@ -951,7 +965,13 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
                     conn.execute("ROLLBACK")
                     raise
         if comparison.differences or unprojected:
-            raise OpError(
+            tables = ", ".join(difference.table for difference in comparison.differences)
+            journal_reason = "The verification found differences. Nothing was installed."
+            if tables:
+                journal_reason += f" The differing tables are {tables}."
+            if unprojected:
+                journal_reason += f" The store could not reproduce {len(unprojected)} page(s)."
+            raise MigrationRefusal(
                 "VAULT_STORE_VERIFICATION_FAILED",
                 "the staged rows do not equal what the files derive; nothing was installed. "
                 + "; ".join(difference.describe() for difference in comparison.differences)
@@ -973,6 +993,7 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
                     "tables": [difference.describe() for difference in comparison.differences],
                     "unprojected": unprojected[: verify.KEYS_REPORTED],
                 },
+                journal_reason=journal_reason + " Run the owner's move in a private terminal for details.",
             )
         started = time.perf_counter()
         _install(
@@ -1010,10 +1031,11 @@ def _next_revision(conn: sqlite3.Connection) -> int:
 def _refuse_partial_walk(skipped: Iterable[ownership.Skipped]) -> None:
     unreadable = [item.rel for item in skipped if item.reason is ownership.SkipReason.UNREADABLE]
     if unreadable:
-        raise OpError(
+        raise MigrationRefusal(
             "VAULT_STORE_WALK_INCOMPLETE",
             f"{len(unreadable)} path(s) could not be read, so the store would miss files, e.g. {', '.join(unreadable[:5])}",
             "Make them readable, then run this command again.",
+            journal_reason=f"The move could not read {len(unreadable)} file(s). {PRIVATE_MOVE_PREFLIGHT}",
         )
 
 

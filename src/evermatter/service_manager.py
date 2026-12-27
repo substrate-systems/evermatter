@@ -1100,8 +1100,9 @@ class Supervisor:
         try:
             held = await self.runtime.store_default_outcome(target)
             pages = held["pages"]
-        except Exception as error:  # noqa: BLE001 - nothing moves either way; the record says what is unknown
-            return {"state": "unknown", "in_store": None, "reason": f"{reason or 'the move was declined'}; {error}"}
+        except Exception:  # noqa: BLE001 - nothing moves either way; the record says what is unknown
+            note = reason or "the move was declined"
+            return {"state": "unknown", "in_store": None, "reason": f"{note}. The store records could not be read"}
         if pages:
             return {"state": "already-store"}
         if reason is not None:
@@ -1114,12 +1115,15 @@ class Supervisor:
         The migrator can commit and then fail, or stop between the collections and the pages, so its error does
         not say what moved. Records that cannot be read are unknown, never a refusal.
         """
+        from .vault_store.default_migration import journal_refusal
+
+        reason = str(error) if isinstance(error, StoreMoveFailed) else journal_refusal(error)
         try:
             left = await self.runtime.store_default_outcome(target)
             state = "migrated" if left["pages"] else "refused"
-        except Exception as unread:  # noqa: BLE001 - the worker starts either way; the record says what is unknown
-            return {"state": "unknown", "in_store": None, "reason": f"{error}; what moved is unknown: {unread}"}
-        return {"state": state, "in_store": left, "reason": str(error)}
+        except Exception:  # noqa: BLE001 - the worker starts either way; the record says what is unknown
+            return {"state": "unknown", "in_store": None, "reason": f"{reason}. The store records could not be read"}
+        return {"state": state, "in_store": left, "reason": reason}
 
     async def _run_store_default_move(
         self, target: dict[str, Any], placement: str | None, interruptions: int,
@@ -1748,10 +1752,15 @@ class Supervisor:
                             handoff["vault_store"] = {
                                 "state": "refused", "reason": str(error), **_file_mode_collections(error.in_store),
                             }
-                        except Exception as error:  # noqa: BLE001 - the verified worker still runs, and nothing moves
+                        except TargetProbeTimeout as error:
                             handoff["vault_store"] = {
                                 "state": "unknown", "in_store": None,
                                 "reason": f"the target did not answer whether the vault can move: {error}",
+                            }
+                        except Exception:  # noqa: BLE001 - the verified worker still runs, and nothing moves
+                            handoff["vault_store"] = {
+                                "state": "unknown", "in_store": None,
+                                "reason": "the target could not verify whether the vault can move",
                             }
                         else:
                             expected = plan["downtime"]["expected_seconds"]
@@ -2091,6 +2100,10 @@ class StoreMoveRefused(RuntimeError):
     def __init__(self, reason: str, in_store: dict[str, Any] | None = None) -> None:
         super().__init__(reason)
         self.in_store = in_store
+
+
+class StoreMoveFailed(RuntimeError):
+    """The supervisor's content-free store migrator failure."""
 
 
 def _file_mode_collections(held: Any) -> dict[str, Any]:
@@ -2834,6 +2847,7 @@ class WorkerRuntime:
         standby: bool = False,
         environment: dict[str, str] | None = None,
         stdout: int | None = None,
+        stderr: int | None = None,
     ) -> None:
         """Start one owned child; ``environment`` is overlaid for that child alone."""
         occupied = self.standby if standby else self.child
@@ -2852,6 +2866,7 @@ class WorkerRuntime:
                 start_new_session=True,
                 env=inherited,
                 stdout=stdout,
+                stderr=stderr,
             )
         )
         try:
@@ -2953,15 +2968,17 @@ class WorkerRuntime:
 
             try:
                 before = handoff_state.left(vault)
-            except Exception:  # noqa: BLE001 - without it a timed-out migrator fails the upgrade, as before
-                log.warning("collection store state before the migrator could not be read", exc_info=True)
+            except Exception as error:  # noqa: BLE001 - without it a timed-out migrator fails the upgrade, as before
+                log.warning("collection store state before the migrator could not be read (%s)", type(error).__name__)
         # A private unlinked file, not a pipe: a pipe could fill before the child exits, and a
         # descendant holding it open would keep its end from ever arriving. It is read only
-        # once the child is gone, here or by the stop that follows a timed-out wait, so the
-        # journal keeps what a migrator wrote until it was stopped.
-        self._migrator_output = tempfile.TemporaryFile() if collections else None
+        # once the child is gone, here or by the stop that follows a timed-out wait.
+        # The default store handoff keeps the structured outcome, not the raw report.
+        private_output = self.store_migration_owner
+        self._migrator_output = tempfile.TemporaryFile() if collections or private_output else None
         try:
-            await self._spawn(command, environment=environment, stdout=self._migrator_output)
+            await self._spawn(command, environment=environment, stdout=self._migrator_output,
+                              **({"stderr": asyncio.subprocess.DEVNULL} if private_output else {}))
             await asyncio.wait_for(self.child.wait(), deadline.remaining(timeout))
         except TimeoutError:
             if before is None:
@@ -2996,30 +3013,34 @@ class WorkerRuntime:
             f"problem = {problem!r}\n"
             # Release boundary: the estimate comes from the target release under the managed placement.
             "from exomem.server_runtime import resolve_managed_placement\n"
-            "from exomem.vault_store.default_migration import downtime_estimate, in_store, refuse_against_the_owner\n"
+            "from exomem.vault_store import default_migration as move\n"
             "from exomem.writer_lease import configured_schema_fence_operator_client\n"
+            "class CredentialRefused(RuntimeError): pass\n"
             "try:\n"
             "    root = resolve_managed_placement()[0]\n"
-            "    held = in_store(root)\n"
-            "except Exception as error:\n"
-            "    plan = {'unread': str(error) or type(error).__name__}\n"
+            "    held = move.in_store(root)\n"
+            "except Exception:\n"
+            "    plan = {'unread': 'the store records could not be read'}\n"
             "else:\n"
             "    try:\n"
             "        operator = None\n"
             # A vault in the store needs no credential, and the owner's choice counts before a missing one.
             "        if not held['pages']:\n"
-            "            refuse_against_the_owner(root)\n"
+            "            move.refuse_against_the_owner(root)\n"
             "            if problem:\n"
-            "                raise RuntimeError(problem)\n"
+            "                raise CredentialRefused\n"
             "            operator = configured_schema_fence_operator_client()\n"
-            "        plan = downtime_estimate(root)\n"
+            "        plan = move.downtime_estimate(root)\n"
             # Older targets keep their own preflight. The target that can prove the move checks its exact route.
             "        probe = getattr(operator, 'probe_collection_store_fence_move', None)\n"
             "        if probe is not None:\n"
             "            probe()\n"
+            "    except CredentialRefused:\n"
+            "        plan = {'refused': problem}\n"
             "    except Exception as error:\n"
-            "        plan = {'refused': ' '.join(filter(None, (str(error) or type(error).__name__,\n"
-            "                                                  getattr(error, 'remediation', None))))}\n"
+            "        describe = getattr(move, 'journal_refusal', None)\n"
+            "        reason = describe(error) if describe else 'run the move preflight in a private terminal for details'\n"
+            "        plan = {'refused': reason}\n"
             "    plan['in_store'] = held\n"
             "print(json.dumps(plan))"
         )
@@ -3065,19 +3086,22 @@ class WorkerRuntime:
         if token is None:
             token, problem = self._operator_credential()
             if problem is not None:
-                raise RuntimeError(problem)
+                raise StoreMoveFailed(problem)
         command = self._migration_command(
             target, "--migrate-state", "--offline", "--migrate-store-default", "--json"
         )
         output = tempfile.TemporaryFile()
         try:
-            await self._spawn(command, environment={OPERATOR_TOKEN_ENV: token}, stdout=output)
+            # Only the rendered refusal goes to the journal. Libraries and older targets can write names to stderr.
+            await self._spawn(
+                command, environment={OPERATOR_TOKEN_ENV: token}, stdout=output, stderr=asyncio.subprocess.DEVNULL,
+            )
             try:
                 await asyncio.wait_for(self.child.wait(), deadline.remaining(timeout))
             except TimeoutError as error:
                 # Never restart the verified worker beside a migrator that may still own the lease.
                 await self.stop(timeout=5)
-                raise RuntimeError("default vault-store migration timed out") from error
+                raise StoreMoveFailed("default vault-store migration timed out") from error
             except BaseException:
                 await self.stop(timeout=5)
                 raise
@@ -3089,16 +3113,23 @@ class WorkerRuntime:
             envelope = json.loads(payload)
         except (TypeError, ValueError):
             envelope = {}
-        reason = ((envelope.get("error") or {}).get("message") if isinstance(envelope, dict) else None)
-        data = envelope.get("data", {}) if isinstance(envelope, dict) else {}
+        if not isinstance(envelope, dict):
+            envelope = {}
+        failure = envelope.get("error")
+        data = envelope.get("data")
         returncode = self.child.returncode if self.child is not None else None
         # A completed migrator is not proof its children have stopped, whichever way it exited.
         await self.stop(timeout=deadline.remaining(timeout))
         if returncode != 0:
-            raise RuntimeError(reason or "default vault-store migration failed")
-        result = data.get("vault_store")
+            from .vault_store.migrate import PRIVATE_MOVE_PREFLIGHT
+
+            message = failure.get("message") if isinstance(failure, dict) else None
+            if isinstance(message, str) and failure.get("journal_safe") is True:
+                raise StoreMoveFailed(message)
+            raise StoreMoveFailed(f"Default vault-store migration failed. {PRIVATE_MOVE_PREFLIGHT}")
+        result = data.get("vault_store") if isinstance(data, dict) else None
         if not isinstance(result, dict) or not result.get("status"):
-            raise RuntimeError("default vault-store migration reported no result")
+            raise StoreMoveFailed("default vault-store migration reported no result")
         return result
 
     async def _settle_stopped_migrator(self, vault: Path, before: Any) -> None:
@@ -3155,11 +3186,15 @@ class WorkerRuntime:
                 self.collections_migration = {**rerun, "first_attempt": first}
 
     def _release_migrator_output(self) -> bytes:
-        """Pass the exited migrator's output on to the journal and close it; its bounded tail."""
+        """Close the exited migrator's output and return its bounded tail."""
         output, self._migrator_output = getattr(self, "_migrator_output", None), None
         if output is None:
             return b""
         with output:
+            if self.store_migration_owner:
+                end = output.seek(0, os.SEEK_END)
+                output.seek(max(0, end - _MIGRATOR_OUTPUT_MAX_BYTES))
+                return output.read()
             return _pass_through(output)
 
     async def start(self, target: dict[str, Any], timeout: float):

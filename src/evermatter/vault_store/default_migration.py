@@ -7,6 +7,7 @@ verified vault-store migration; it owns no storage format of its own.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 from collections import Counter
@@ -97,6 +98,32 @@ def refuse_against_the_owner(root: Path) -> None:
             "this vault went back to files with `store-mode rollback`, so no upgrade moves it again; "
             f"when you want that, {OWNER_MOVE_STEPS}",
         )
+
+
+def journal_refusal(error: Exception) -> str:
+    """Return a store-move refusal that can go into a unit's journal."""
+    code = getattr(error, "code", None)
+    if not isinstance(code, str) or not code.isascii() or not code.isidentifier():
+        code = type(error).__name__
+    if isinstance(error, vault_migrate.MigrationRefusal):
+        return f"{error.code}: {error.journal_reason}"
+    # These codes are raised with fixed text by owner-choice checks, governance admission and the operator probe.
+    if code in (KEPT_IN_FILES, ROLLED_BACK, availability.GOVERNANCE_CATALOG, availability.GOVERNANCE_BUSY,  # nosemgrep: ep-word-membership -- closed refusal codes
+                "SCHEMA_FENCE_OPERATOR_UNAVAILABLE"):
+        return " ".join(filter(None, (str(error), getattr(error, "remediation", None))))
+    if code == vault_backup.NOT_CONFIGURED:
+        return f"{code}: configure a backup target for this vault first."
+    if code in (vault_backup.BACKUP_NOT_RECENT, BACKUP_INCOMPLETE):
+        return f"{code}: take a complete backup with `evermatter backup run`, then try again."
+    if isinstance(error, vault_backup.BackupError):
+        return f"{code}: run `evermatter backup status` in a private terminal for details."
+    if code == MIGRATION_IN_PROGRESS:
+        return f"{code}: wait for the other migration to finish, then try again."
+    if code == "COLLECTION_MARKER_MALFORMED":
+        return f"{code}: the collection marker cannot be read. {vault_migrate.PRIVATE_MOVE_PREFLIGHT}"
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        return "ENOSPC: free space for the move, then try again."
+    return f"{code}: {vault_migrate.PRIVATE_MOVE_PREFLIGHT}"
 
 
 def downtime_estimate(vault_root: Path) -> dict:
@@ -274,8 +301,8 @@ def _collections_answer_after_a_failure(root: Path):
 
                 cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
                 _move_collections(root)
-        except Exception:  # noqa: BLE001 - the move's own error is the one to report
-            log.warning("the collections step of a failed move did not finish", exc_info=True)
+        except Exception as error:  # noqa: BLE001 - the move's own error is the one to report
+            log.warning("the collections step of a failed move did not finish (%s)", type(error).__name__)
         raise
 
 

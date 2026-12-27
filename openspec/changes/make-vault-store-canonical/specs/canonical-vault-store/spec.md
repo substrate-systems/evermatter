@@ -1030,7 +1030,7 @@ A store with twins SHALL start and allow writes in either spelling, moves into t
 - **AND** `x.md` keeps its stored bytes and its file, and the projector deletes no file
 
 ### Requirement: The migration preflight refuses case twins
-The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The refusal SHALL name up to five pairs, count the rest, and name the rename that resolves them: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode.
+The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The owner's command SHALL name up to five pairs, count the rest, and name the rename that resolves them: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode. Service-unit output SHALL omit page titles and paths from every store-move refusal.
 
 #### Scenario: A vault with a folder split keeps file mode at migration
 - **WHEN** `store-mode migrate` runs a dry run on a vault that holds `Notes/Research Food/` and `Notes/Research food/`
@@ -1142,7 +1142,7 @@ From the release that makes store mode the default, a managed upgrade SHALL migr
 
 #### Scenario: A vault with case twins keeps file mode at upgrade
 - **WHEN** a managed upgrade finds `Notes/Research food` beside `Notes/Research Food`
-- **THEN** the migration preflight refuses with `CASE_COLLISION`, naming the pair and the path-variants merge
+- **THEN** the migration preflight refuses with `CASE_COLLISION` and gives the owner the dry-run command without including the pair in the service output
 - **AND** the vault stays in file mode
 
 ### Requirement: A managed upgrade does not move a vault against its owner or without end
