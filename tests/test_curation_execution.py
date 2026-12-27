@@ -1434,3 +1434,31 @@ def test_a_plan_folds_several_copies_of_one_original_and_the_canonical_lists_eve
     assert [family["category"] for family in kept["families"]] == ["letters", "exhibits", "annexes"]
     assert not (vault / first.removesuffix(".md")).exists() and not (vault / second.removesuffix(".md")).exists()
     assert (vault / canonical.removesuffix(".md")).read_bytes() == data
+
+
+def test_undo_restores_the_exact_file_link_and_its_inbound_row(vault):
+    from test_belongs_to import FIRST, note
+    from test_curation_relocation import _compensate
+
+    from evermatter.governance.principal import library_scope
+
+    with library_scope():
+        target = note(vault, "pilot", FIRST)
+        saved = commands.op_preserve_evidence(vault, scope="quay", category="raw", filename="day.txt",
+                                              content="Soundings.", belongs_to=[FIRST])
+        path = saved["sidecar_path"]
+        page = vault / path
+        before = page.read_bytes()
+        plan = _propose(vault, {"step_id": "clear", "kind": "edit", "args": {
+            "path": path, "why": "The log names another pilot.",
+            "operation": {"kind": "patch_frontmatter", "field": "belongs_to", "value": [],
+                          "expected_hash": content_hash(before.decode())},
+        }})
+        _apply(vault, plan)
+        assert page.read_bytes() == b"".join(
+            b"belongs_to: []\n" if line.startswith(b"belongs_to:") else line for line in before.splitlines(True)
+        )
+        assert not commands.op_list_inbound_links(vault, target)["inbound"]
+        assert _compensate(vault, plan["run_id"])["phase"] == "compensated"
+        assert page.read_bytes() == before
+        assert [row["path"] for row in commands.op_list_inbound_links(vault, target)["inbound"]] == [path]

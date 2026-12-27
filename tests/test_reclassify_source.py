@@ -2764,3 +2764,17 @@ def test_a_cold_preview_resolver_on_a_busy_registry_is_built_in_the_background(
     assert find.await_recall_resolver_warm()
     # The background build certified a resolver that the next preview can borrow.
     assert find.borrow_preview_resolver(vault) is not None
+
+
+def test_a_source_keeps_its_page_links_after_changing_kind(vault):
+    from evermatter import commands, writer_lease
+
+    source = _legacy_source(vault)
+    page = vault / source
+    link = "[[Knowledge Base/Notes/Insights/pilot]]"
+    page.write_text(page.read_text().replace("tags:", f"belongs_to: ['{link}']\ntags:"))
+    command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "manage_memory_file")
+    result = writer_lease.invoke_command(command, vault, operation="reclassify", path=source,
+                                         source_kind="dataset", reason="A table of measurements")
+    assert result["path"] != source
+    assert _front(vault, result["path"])["belongs_to"] == [link]

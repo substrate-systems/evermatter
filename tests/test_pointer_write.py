@@ -445,3 +445,25 @@ def test_the_shipped_pointer_set() -> None:
         "governance_companion", "raw_protection", "discussion", "transcripts", "transcripts_matched",
         "text_from", "belongs_to", "sensitivity",
     }
+
+
+@pytest.mark.parametrize("identified", [False, True])
+def test_file_links_follow_a_moved_page(vault, source_schema, identified):
+    from test_belongs_to import FIRST, MEMORY_ID, note
+
+    from evermatter import move_file
+    from evermatter import vault as pages
+
+    with library_scope():
+        old = note(vault, "pilot", FIRST, **({"exomem_id": MEMORY_ID} if identified else {}))
+        new = old.replace("pilot.md", "master.md")
+        source = commands.op_capture_source(vault, source_schema, title="Chart", source_kind="session",
+                                            content="Soundings.", belongs_to=[FIRST])
+        proof = commands.op_preserve_evidence(vault, scope="quay", category="raw", filename="day.txt",
+                                              content="Tides.", belongs_to=[FIRST])
+        files = {source["source"]["path"], proof["sidecar_path"]}
+        preview = move_file.move_file(vault, old_path=old, new_path=new, preview=True)
+        move_file.move_file(vault, old_path=old, new_path=new, preview_digest=preview.preview_digest)
+        for path in files:
+            assert pages.parse_frontmatter((vault / path).read_text())[0]["belongs_to"] == [f"[[{new[:-3]}]]"]
+        assert {row["path"] for row in commands.op_list_inbound_links(vault, new)["inbound"]} == files
