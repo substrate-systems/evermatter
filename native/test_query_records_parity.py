@@ -949,6 +949,18 @@ def edit_names(root: Path, *statements: str) -> None:
             names.execute(statement)
 
 
+def damage_names(root: Path, table: str) -> None:
+    """Overwrite the first page of one table. Opening the index does not read it, so only a search meets the damage."""
+    path = row_name_index.sidecar_path(root)
+    with contextlib.closing(sqlite3.connect(path)) as names:
+        names.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        size, = names.execute("PRAGMA page_size").fetchone()
+        page, = names.execute("SELECT rootpage FROM sqlite_schema WHERE name=?", (table,)).fetchone()
+    with path.open("r+b") as file:
+        file.seek((page - 1) * size)
+        file.write(b"\xff" * size)
+
+
 def titles_of(reply: dict) -> list[str]:
     return [row["title"] for row in reply["matches"]]
 
@@ -1002,6 +1014,11 @@ def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask
             await asker.compare({"title": "Quay"}, "current")
             edit_names(vault_root, change)
             await unread(change)
+        for table in ("counts", "names"):
+            row_name_index.reset(vault_root)
+            await read_names(vault_root)
+            damage_names(vault_root, table)
+            await unread(f"a damaged page of {table}")
         row_name_index.reset(vault_root)
         await read_names(vault_root)
         row_name_index.reset(vault_root)
@@ -1071,8 +1088,11 @@ def test_a_title_finds_every_spelling_of_a_name_and_the_typed_one_first(ask, vau
         for title in (long, "\u2026"):
             assert titles_of(await asker.compare({"title": title}, title)) == [title]
             assert titles_of(await asker.compare({"title": title.rstrip() + "."}, title)) == []
-        found = await asker.compare({"title": "THE LANTERNS HOUR"}, "each spelling")
-        assert {"The Lantern\u2019s Hour", "Lanterns' hour"} <= set(titles_of(found)), found
+        # In each field, the form without the article is looked for only where no row has the typed one.
+        found = await asker.compare({"title": "THE LANTERNS HOUR"}, "a title with its article")
+        assert titles_of(found) == ["The Lantern\u2019s Hour", "Lanterns' hour"], found
+        found = await asker.compare({"title": "LANTERNS HOUR"}, "each spelling")
+        assert titles_of(found) == ["The Lantern\u2019s Hour", "lanterns hour", "LANTERNS H\u00d3UR", "Lanterns' hour"], found
         found = await asker.compare({"title": "Dunlin"}, "the typed spelling first")
         assert titles_of(found) == ["Dunlin"] * 3 + ["dunlin ", " Dunlin"]
         assert [row["field"] for row in found["matches"]] == ["pilot", "remark", "name", "pilot", "pilot"]
@@ -1133,7 +1153,8 @@ def test_a_value_that_many_rows_share_is_counted_and_a_part_of_their_key_lists_t
         found = await asker.compare({"title": "Long night"}, "another shared value")
         assert (found["matches"], found["shared"][0]["rows"]) == ([], 7), found
         found = await asker.compare({"title": "The Long Night"}, "a value that adds an article to a shared one")
-        assert titles_of(found) == ["The Long Night"], found
+        assert titles_of(found) == ["The Long Night"] and "shared" not in found, found
+        assert "skips" not in found["summary"], found
         await add(client, PILOTS, {"pilot": "Torn"})
         await read_names(vault_root)
         found = await asker.compare({"title": "torn"}, "a shared value beside a row")
