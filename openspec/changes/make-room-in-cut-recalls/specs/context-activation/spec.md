@@ -137,6 +137,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   34. `ambiguity`;
   35. `turn_slice`;
   36. in the shortest status, the first lead, which then does not go at 31
+- **AND** the entries of `records` with a row found by its name do not go at 17 but after 28, and the collection of the first one with the call that reads the row goes after all other parts
 
 #### Scenario: A short reply holds the turn's material
 
@@ -186,6 +187,30 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 
 - **WHEN** a rules block that holds no rule and the first lead do not both fit, also without the block's text
 - **THEN** the whole block goes and `omitted` names it
+
+### Requirement: A reply with leads holds the first one before the owner's approaches
+
+A cut reply SHALL place the first lead before the owner's approaches for the task, and those before the other leads. An approach SHALL NOT count as a lead. The first two leads and the approaches SHALL outlive the owed lines, the third lead only the stance lines beyond the first half, a later lead none. Where the first lead fits beside the shortest status, the reply SHALL hold it, and a larger reply SHALL NOT lose the first lead that a smaller one holds, except to a row found by its name.
+
+#### Scenario: A selected approach with a long contract
+
+- **WHEN** the packet holds a selected approach and leads, and the approach leaves no room for a lead beside the whole status
+- **THEN** the status takes a shorter form and the reply holds the first lead
+
+#### Scenario: The next step names an approach that was cut
+
+- **WHEN** `next_action` says to follow the contract of a returned method, and the reply holds the first lead but no approach
+- **THEN** `next_action` names a step for what the reply holds
+
+#### Scenario: A long approach leaves no room for the stance
+
+- **WHEN** the approach's contract and the first two leads leave no room for an owed stance
+- **THEN** the approach and the two leads stay, and `limits` counts the stance lines that the reply lacks
+
+#### Scenario: A row found by its name and the first lead do not both fit
+
+- **WHEN** the turn says the name of a row, and beside the shortest status the first lead does not fit together with that row's collection and the call that reads the row
+- **THEN** the reply holds the collection and the call, and `omitted` names `task_context`
 
 ### Requirement: The day's items shorten for an owed line
 
