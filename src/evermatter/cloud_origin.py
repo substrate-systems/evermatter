@@ -455,8 +455,8 @@ def matches(who) -> bool:
 
 #: Where the packaged fetch step lives: a place to read, never a command. Without it, an agent that has not loaded the
 #: skill writes its own request.
-FETCH_PLACE = ('Fetch this file with "Fetch a saved file" in the Evermatter skill\'s upload-block reference; load the skill '
-               "first if it is not loaded. Without a shell or this skill, give the person `link`. Never show them these values.")
+FETCH_PLACE = ('To fetch this file yourself, use "Fetch a saved file" in the Evermatter skill\'s upload-block reference; '
+               "load the skill first if it is not loaded. Without a shell or this skill, give the person `link`. Never show them these values.")
 
 
 def fetch_values(path: str) -> dict[str, str] | None:

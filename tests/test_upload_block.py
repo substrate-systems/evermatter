@@ -1198,7 +1198,7 @@ def test_the_block_reads_a_drive_path_as_absolute(shell, given, opened):
     Only the block's own rule runs here. That Git Bash and its curl then open the path needs a real Windows machine.
     """
     text = built()
-    start = text.index("case $f in")
+    start = text.index("case $f in\n")
     rule = text[start:text.index("\n[ -f", start)]
     script = f'pwd() {{ echo /work; }}\nf=$1\n{rule}\nprintf %s "$f"'
     ran = subprocess.run([shell, "-c", script, "sh", given], capture_output=True, text=True, check=True)
