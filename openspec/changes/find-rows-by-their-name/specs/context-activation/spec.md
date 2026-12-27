@@ -1,0 +1,80 @@
+## ADDED Requirements
+
+### Requirement: Recall finds a Records row by its whole name
+
+For the unrestricted owner, recall SHALL serve the current rows whose whole name stands in the turn or the caller's focus, whatever else the turn reached. A name is the value of a field that the schema makes part of the key, a title or a required text field. Its words SHALL stand together and in order, apart from letter case, apostrophes and leading stopwords, and at least one SHALL be uncommon in the vault.
+
+#### Scenario: A row is named in a question about it
+
+- **WHEN** a collection keyed by a code holds a row with the required title "The Lantern's Hour", and the turn asks "what did I think of the lanterns hour?"
+- **THEN** the `records` block serves that row, although the turn does not name the collection and its manifest declares no title lookup
+
+#### Scenario: The words stand apart
+
+- **WHEN** the turn is "the hour was late and the lantern's glass broke"
+- **THEN** the name brings no row
+
+#### Scenario: A name of common words
+
+- **WHEN** a row is named "why not now" and the turn holds these words
+- **THEN** the name brings no row
+
+#### Scenario: A row was renamed after the index read it
+
+- **WHEN** the current value of the row no longer holds the name
+- **THEN** recall does not serve the row for it
+
+### Requirement: A name of one word counts only as it is written
+
+A name of one word SHALL find its row only when the turn writes it as the row does, with a capital first letter, and not as the first word of a sentence.
+
+#### Scenario: A title that is also a verb
+
+- **WHEN** a row is titled "Sailing" and the turn asks about "sailing boats"
+- **THEN** the name brings no row
+
+#### Scenario: A one-word title inside a sentence
+
+- **WHEN** the turn is "have we watched Quillmere?" and a row has that title
+- **THEN** recall serves the row
+
+### Requirement: A row found by name comes first and stays bounded
+
+A row found by its name SHALL come before rows that recall serves for being new. Recall SHALL serve at most five rows for one name and at most three collections found by name, and SHALL give the count and the `query_records` call for the rest. When a reply has no room for the rows, it SHALL keep the collection's title and that call before any lead that shares only words with the turn.
+
+#### Scenario: Many rows share a name
+
+- **WHEN** 40 rows hold the name that the turn says
+- **THEN** the entry serves five and names the call that lists all 40
+
+#### Scenario: A small reply
+
+- **WHEN** the reply has no room for the row
+- **THEN** it names the collection and the call that reads the row
+
+### Requirement: Recall says when names were not checked
+
+When the lookup of names was cut by time, was left out, or its index does not cover the current rows of a collection, `limits` SHALL say that names in Records were not checked in full. The reply SHALL then not say that memory holds nothing on the subject.
+
+#### Scenario: The index is behind
+
+- **WHEN** a commit has changed rows that the index has not read
+- **THEN** `limits` says that names in some Records were not checked, and gives the call that checks
+
+### Requirement: The setting for row names is on by default
+
+`EVERMATTER_RECALL_ROW_NAMES` SHALL be on unless it is set to `off`. With `off`, recall and title lookup SHALL answer as they do without this capability. An engine that cannot serve a row found by name SHALL hand that recall to one that can.
+
+#### Scenario: The engine finds a name
+
+- **WHEN** the Rust engine reads a turn that holds the name of a row
+- **THEN** the recall is served with that row
+
+### Requirement: The lookup of names tells a restricted caller nothing
+
+A caller other than the unrestricted owner SHALL get neither a row, a count nor a limit from the lookup of names.
+
+#### Scenario: A restricted caller says a hidden name
+
+- **WHEN** a restricted caller's turn holds the name of a row that it may not read
+- **THEN** the reply is the same as when no such row exists
