@@ -604,13 +604,13 @@ def test_another_process_sees_which_saves_the_store_thread_owes_each_login(servi
     assert owed(saver) is None, "the worker has told nothing yet"
     with ThreadPoolExecutor(max_workers=1) as pool, store_thread_held(server):
         saving = pool.submit(_call_over, app, saver, root, "record_memory", action="append", collection=CID,
-                             item={"title": "Told"}, why="a save that waits")
+                             item={"title": "Told afterwards"}, why="a save that waits")
         _until(lambda: client_saves.owed(root))
         assert [owed(token) for token in (saver, refreshed, other)] == [1, 1, 0]
         assert owed(saver, "Any title") == 1, "a title may name the collection"
         assert owed(saver, "12345678-90ab-4def-9234-567890abcdef") == 0
         told = runtime_state.vault_file(runtime_state.SAVES_FILE, root).read_text(encoding="utf-8")
-        assert "Told" not in told and "reader" not in told
+        assert "Told afterwards" not in told and "reader" not in told
     assert saving.result(timeout=10)["outcome"] == "committed"
     _until(lambda: owed(saver) == 0)
 
