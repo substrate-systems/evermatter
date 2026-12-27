@@ -18,4 +18,4 @@
 
 ## 4. Delivery
 
-- [ ] 4.1 Add the user note, synchronise the requirements and archive the change.
+- [x] 4.1 Add the user note, synchronise the requirements and archive the change.
