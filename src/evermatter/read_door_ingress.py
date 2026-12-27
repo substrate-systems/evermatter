@@ -158,6 +158,7 @@ class Copy:
     def __init__(self, body: bytes, command: str, unseen: str | None, missed: Callable[[Copy, str], None],
                  first: str | None = None, sampled: bool = False) -> None:
         self.id, self.first, self.sampled = secrets.token_hex(8), first, sampled
+        self.vocabulary: bytes = b""
         self.body, self.command, self.unseen, self._missed = body, command, unseen, missed
         self.canary = read_door.is_canary(body)
         self.ended = asyncio.Event()
@@ -178,7 +179,10 @@ class Copy:
             value += " anew"
         elif self.first is not None or self.sampled:
             value += " again"
-        return [] if self.unseen is not None else [(read_door.SHADOW_HEADER, value.encode("ascii"))]
+        if self.unseen is not None:
+            return []
+        return [(read_door.SHADOW_HEADER, value.encode("ascii")),
+                *([(read_door.VOCABULARY_HEADER, self.vocabulary)] if self.vocabulary else ())]
 
     def begin(self) -> None:
         """The worker is asked now."""
@@ -307,10 +311,14 @@ class DoorUpstream:
                     scope["method"], self._client.base_url.copy_with(raw_path=target), headers=[*headers, *asked], content=body))
             finally:
                 rest.ended(reason)
-                if sample is not None and (reply is None or reply.kept != sample.id.encode("ascii")):
-                    if reply is not None:
-                        self._missed(sample, "memory" if reply.kept == b"memory" else "door_not_ready")
-                    sample, self._sampling = None, False
+                if sample is not None:
+                    kept, _, basis = (reply.kept if reply is not None else b"").partition(b" ")
+                    if kept == sample.id.encode("ascii"):
+                        sample.vocabulary = basis
+                    else:
+                        if reply is not None:
+                            self._missed(sample, "memory" if kept == b"memory" else "door_not_ready")
+                        sample, self._sampling = None, False
             if reply is not None:
                 self._served += 1
                 # nosemgrep: ep-lexical-intent -- a tag that the door sets itself, no text of a person
@@ -484,6 +492,7 @@ class DoorUpstream:
         async def once_more() -> Copy:
             async with self._repeating:
                 repeat = Copy(copy.body, copy.command, None, self._missed, first=copy.id, sampled=copy.sampled)
+                repeat.vocabulary = copy.vocabulary
                 await with_the_worker(repeat)
                 return repeat
 
@@ -522,6 +531,8 @@ class DoorUpstream:
                 response = await sending
             outcome = b"".join(value for name, value in response.headers.raw if name.lower() == read_door.OUTCOME_HEADER)
             reason = None if outcome == read_door.SERVED else read_door.pass_reason(outcome) or "door_protocol"
+            if reason == read_door.AGAIN:
+                copy.vocabulary = _said(response, read_door.SAMPLE_HEADER)
             unkept = response.status_code != 200 or reason == "door_protocol"
         except TimeoutError:
             reason, unkept = "door_silent", True
