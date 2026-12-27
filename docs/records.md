@@ -82,7 +82,8 @@ would have made, for the agent to make after you confirm.
 `"references": {"batch": "Batches"}` says that `batch` names a row of Batches. When several
 fields together identify that row, the link names the field of the new row that holds each one:
 `"references": {"batch": {"collection": "Batches", "key": {"fruit": "fruit", "batch": "batch"}}}`.
-`options.references`, for a field that `new_fields` adds, takes both forms.
+A title alone is refused for such a parent, with a proposed `key` to check. `options.references`,
+for a field that `new_fields` adds, takes both forms.
 
 A collection is rarely complete at its first row. When a later fact has no field, such as a
 claim from an outside source, the agent adds the field in the same call that writes the row:

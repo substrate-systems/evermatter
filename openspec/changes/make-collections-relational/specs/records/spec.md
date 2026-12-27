@@ -126,8 +126,17 @@
 
 #### Scenario: A target named without its whole key is refused with the mapping to send
 - **WHEN** a readable target's natural key has several fields and the call gives its title alone, or a `key` that leaves one of them out
-- **THEN** the call is refused with `UNSUPPORTED_REFERENCE_TARGET`, nothing is created, and the message names the target's key fields and the `references` to send, each key field mapped to the field of the row that has its name
-- **AND** the details carry that `references` value as `send_instead` only when every key field is mapped to a field of the row and the declaring field is one of them
+- **THEN** the call is refused with `UNSUPPORTED_REFERENCE_TARGET`, nothing is created, and the message names the target's key fields and proposes a `key` that maps each of them to the field of the collection that has its name and type, and leaves any other place open
+- **AND** the message says which places were filled by name alone and must be checked, and the reply offers no finished call
+- **AND** when the collection's natural key holds the declaring field but not every mapped field, the message says that rows of two parents can share one identity
+
+#### Scenario: A target that no reference can match is refused as such
+- **WHEN** a readable target's natural key has several fields and one of them is a number
+- **THEN** the refusal says that a key field must be a string, date or datetime, and proposes no `key`
+
+#### Scenario: A link that would be refused is refused before the person is asked
+- **WHEN** `proactive_capture` is `advisory` and `new_collection.references` names such a target without its whole key
+- **THEN** the call is refused for the link, and not with `AUTOMATIC_CREATION_REFUSED` and a create that would fail once it is confirmed
 
 #### Scenario: A withheld target is refused as a missing one
 - **WHEN** one call names a reference target that the agent cannot read and its twin names a title that does not exist
@@ -259,7 +268,7 @@
 
 #### Scenario: A new field links to a parent that several fields identify
 - **WHEN** `new_fields` names `batch` and `options.references` maps it to `{collection, key}` for a readable store collection whose natural key has several fields
-- **THEN** the field is added with that reference and the row commits; with the title alone the call is refused with the mapping to send, and the collection and its fields are unchanged
+- **THEN** the field is added with that reference and the row commits; with the title alone the call is refused with a proposed `key`, and the collection and its fields are unchanged
 
 #### Scenario: A reference field does not count toward the field bound of a new field
 - **WHEN** an automatic collection declares 24 content fields and `new_fields` adds one field that `options.references` maps to a readable store collection

@@ -8,6 +8,9 @@ that names what is wrong with it.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Sequence
+
 from .. import structured_collections as collections
 
 
@@ -26,7 +29,7 @@ def require_declarations(operation, proposed: collections.CollectionManifest,
     held = set() if current is None else set(collections.declared_references(current.schema))
     for declaration in collections.declared_references(proposed.schema):
         if declaration not in held:
-            _require_target(operation, declaration)
+            _require_target(operation, declaration, proposed.schema)
     # After the target, because a key that misses a target key field is best answered with the target's key fields.
     _require_declaring_field_mapped(proposed)
 
@@ -87,7 +90,7 @@ def _readable(operation, cid: str) -> collections.CollectionManifest | None:
     return None if plan.natural_key_withheld else target
 
 
-def _require_target(operation, declaration: collections.ReferenceDeclaration) -> None:
+def _require_target(operation, declaration: collections.ReferenceDeclaration, source: collections.CollectionSchema) -> None:
     field = f"{declaration.location}.references.collection"
     cid = declaration.collection
     generic = collections.CollectionError(
@@ -102,11 +105,11 @@ def _require_target(operation, declaration: collections.ReferenceDeclaration) ->
     target = None if row is None else _readable(operation, cid)
     if target is None:
         raise generic
-    require_target_shape(target, declaration, derived=bool(row[0]), field=field)
+    require_target_shape(target, declaration, derived=bool(row[0]), field=field, source=source)
 
 
 def require_target_shape(target: collections.CollectionManifest, declaration: collections.ReferenceDeclaration,
-                         *, derived: bool, field: str) -> None:
+                         *, derived: bool, field: str, source: collections.CollectionSchema | None = None) -> None:
     """Refuse a target that a reference cannot resolve through, by its manifest and the declaration alone.
 
     A reference matches text, so every natural-key field of the target is typed string, date or
@@ -114,7 +117,9 @@ def require_target_shape(target: collections.CollectionManifest, declaration: co
     A several-field key needs ``key`` to map every field to a field of the row, the declaring field
     among them, and each field other than the declaring one has the type of the key field it supplies.
     Create calls this for a stored target and pack preview calls it for a pack part's own manifest, so
-    preview refuses every target that create would.
+    preview refuses every target that create would. A target that no reference can match is refused as such before
+    its key is discussed. With ``source``, the schema that declares the reference, the refusal of an unmapped key
+    proposes one.
     """
     key = target.schema.natural_key
     types = {name: target.schema.fields[name].type for name in key}
@@ -124,6 +129,19 @@ def require_target_shape(target: collections.CollectionManifest, declaration: co
                    "mapped by key when there are several",
                    "example": "pick a collection that keeps one natural-key field, such as a code or an id, or add "
                               "key: {<target key field>: <field of this collection>, ...} for every key field"}
+    for key_type in types.values():
+        if key_type not in collections.REFERENCE_KEY_TYPES:
+            raise collections.CollectionError(
+                "UNSUPPORTED_REFERENCE_TARGET",
+                "a reference matches text, so the target's natural-key field must be a string, date or datetime",
+                {**unsupported, "received": key_type},
+            )
+    if derived:
+        raise collections.CollectionError(
+            "UNSUPPORTED_REFERENCE_TARGET",
+            "a derived collection keeps its rows outside the store, so a reference cannot resolve through it",
+            {**unsupported, "received": "a derived collection"},
+        )
     if len(key) == 1 and mapped:
         raise collections.CollectionError(
             "UNSUPPORTED_REFERENCE_TARGET",
@@ -146,20 +164,38 @@ def require_target_shape(target: collections.CollectionManifest, declaration: co
             raise collections.CollectionError(
                 "UNSUPPORTED_REFERENCE_TARGET",
                 f"the target's natural key has the fields {', '.join(key)}, so the reference must map each "
-                f"of them in key to a field of this collection: {'; '.join(item for item in problems if item)}",
+                f"of them in key to a field of this collection: {'; '.join(item for item in problems if item)}"
+                + (_proposal(key, types, declaration, source) if unmapped and source is not None else ""),
                 {**unsupported, "received": {name: part.source for name, part in mapped.items()} or list(key),
                  "key_fields": list(key), "without_valid_source": [*unmapped, *mistyped, *unknown]},
             )
-    for key_type in types.values():
-        if key_type not in collections.REFERENCE_KEY_TYPES:
-            raise collections.CollectionError(
-                "UNSUPPORTED_REFERENCE_TARGET",
-                "a reference matches text, so the target's natural-key field must be a string, date or datetime",
-                {**unsupported, "received": key_type},
-            )
-    if derived:
-        raise collections.CollectionError(
-            "UNSUPPORTED_REFERENCE_TARGET",
-            "a derived collection keeps its rows outside the store, so a reference cannot resolve through it",
-            {**unsupported, "received": "a derived collection"},
-        )
+
+
+def _proposal(key: Sequence[str], types: dict[str, str], declaration: collections.ReferenceDeclaration,
+              source: collections.CollectionSchema) -> str:
+    """The key to consider for a reference that leaves key fields unmapped, as the end of its refusal.
+
+    Equal names are no proof of equal meaning, so the text says that a filled place is a guess to check. A key field
+    without a field of its name and type keeps an open place, because only the caller knows which field holds it.
+    """
+    declaring, sent = declaration.path[0], {part.key: part.source for part in declaration.key}
+
+    def held(name: str) -> str | None:
+        spec = source.fields.get(name)
+        return name if spec is not None and (name == declaring or spec.type == types[name]) else None
+
+    filled = {name: sent.get(name) or held(name) for name in key}
+    proposed = {"collection": "<the same target>",
+                "key": {name: field or f"<your field for {name}, type {types[name]}>" for name, field in filled.items()}}
+    guessed = [name for name in key if name not in sent and filled[name]]
+    text = f". Give {declaring!r} a reference such as {json.dumps(proposed, ensure_ascii=False)}"
+    if guessed:
+        text += (f"; {', '.join(repr(name) for name in guessed)} is filled in by its name alone, so check that your "
+                 "field holds the same thing")
+    if None in filled.values():
+        text += "; add a field for an open place when you have none"
+    if declaring not in filled.values():
+        text += f"; one key field must map to {declaring!r}, the field that holds the link"
+    if declaring in source.natural_key and not set(filled.values()) <= set(source.natural_key):
+        text += "; put every mapped field in the natural key too, or rows of two parents can share one identity"
+    return text

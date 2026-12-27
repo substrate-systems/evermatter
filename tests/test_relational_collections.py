@@ -32,6 +32,7 @@ from test_governance_egress import write_rule, write_scope
 from evermatter import (
     automatic_collection,
     commands,
+    envelope,
     measurement_units,
     public_surface,
     public_tools,
@@ -984,14 +985,49 @@ def test_a_child_links_by_every_part_of_its_parents_key_in_the_call_that_creates
     assert row["batch.dried"] == 600
 
 
-def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_the_references_that_work(batches):
+def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_a_key_to_check(batches):
     refused = refused_reading(batches, {"batch": BATCHES})
 
     assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET" and READINGS_OF not in titles(batches)
-    fixed = refused["send_instead"]
-    assert fixed == {"new_collection.references": MAPPED}
-    assert json.dumps(MAPPED) in refused["message"]
-    assert add_reading(batches, fixed["new_collection.references"])["created_collection"]["title"] == READINGS_OF
+    assert json.dumps(MAPPED["batch"]["key"]) in refused["message"]
+    # Equal names are a guess, so the reply never offers the mapping as a finished call.
+    assert "check that your field holds the same thing" in refused["message"]
+    assert not {"send_instead", "retry", "retry_with"} & set(refused)
+
+
+def test_a_key_field_of_the_same_name_and_another_type_is_not_proposed(batches):
+    refused = refused_reading(batches, {"batch": BATCHES}, READING | {"fruit": 7})
+
+    assert '"fruit": "<your field for fruit, type string>", "batch": "batch"' in refused["message"]
+
+
+def test_a_parent_whose_key_holds_a_number_is_refused_as_no_target_at_all(served):
+    served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
+                item={"fruit": "pear", "batch": 1, "dried": 600}, new_collection={"natural_key": ["fruit", "batch"]})
+
+    refused = refused_reading(served, {"fruit": BATCHES})
+
+    assert "must be a string, date or datetime" in refused["message"] and "such as" not in refused["message"]
+
+
+def test_a_child_key_that_leaves_out_a_mapped_field_is_named_in_the_refusal(batches):
+    call = {"action": "append", "collection": READINGS_OF, "item": READING, "why": WHY}
+    partial = refusal(batches, **call, new_collection={"natural_key": ["batch", "hour"], "references": {"batch": BATCHES}})
+    whole = refused_reading(batches, {"batch": BATCHES})
+
+    assert "in the natural key too" in partial["message"] and "in the natural key too" not in whole["message"]
+
+
+def test_a_link_that_cannot_work_is_refused_before_the_person_is_asked_to_confirm(batches):
+    """Defect: with capture set to ask first, the proposed create carried the unmapped link and failed once confirmed."""
+    envelope.set_disposition("proactive_capture", "advisory")
+    unmapped = refused_reading(batches, {"batch": BATCHES})
+    asked = refused_reading(batches, MAPPED)
+
+    assert unmapped["code"] == "UNSUPPORTED_REFERENCE_TARGET"
+    assert asked["code"] == "AUTOMATIC_CREATION_REFUSED"
+    created = served_call(batches, "record_memory", **asked["retry_call"])
+    assert [link["reference"] for link in inspected(batches, created["collection_id"])["references"]] == ["batch"]
 
 
 def test_the_add_record_tool_passes_on_a_link_that_maps_every_key_field(batches):
@@ -1012,8 +1048,8 @@ def test_a_key_field_that_no_field_of_the_row_is_named_after_is_left_for_the_cal
     refused = refusal(batches, action="append", collection=READINGS_OF, item=item, why=WHY,
                       new_collection={"natural_key": ["kind", "batch", "hour"], "references": {"batch": BATCHES}})
 
-    assert "send_instead" not in refused and READINGS_OF not in titles(batches)
-    assert "'fruit'" in refused["message"] and '"key": {"fruit": "<field of the row>", "batch": "batch"}' in refused["message"]
+    assert READINGS_OF not in titles(batches)
+    assert '"key": {"fruit": "<your field for fruit, type string>", "batch": "batch"}' in refused["message"]
 
 
 def test_a_new_field_links_by_every_part_of_its_parents_key(batches):
@@ -1021,10 +1057,10 @@ def test_a_new_field_links_by_every_part_of_its_parents_key(batches):
     row = {"run": "r2", "fruit": "pear", "batch": "B"}
     refused = refusal(batches, action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
                       references={"batch": BATCHES})
-    assert refused["send_instead"] == {"references": MAPPED}
+    assert json.dumps(MAPPED["batch"]["key"]) in refused["message"]
 
     served_call(batches, "record_memory", action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
-                references=refused["send_instead"]["references"])
+                references=MAPPED)
 
     assert [link["reference"] for link in inspected(batches, created["collection_id"])["references"]] == ["batch"]
 
