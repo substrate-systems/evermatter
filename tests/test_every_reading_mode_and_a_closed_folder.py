@@ -231,7 +231,7 @@ def _of(command: str, name: str, *values: str) -> tuple[str, ...]:
 UNMOVED = {
     **_all("it previews or checks a write, and test_access_doors.py asks the writes for each kind of place",
            "create_guarded_note", "supersede_guarded_note", "remember", "edit_memory", "replace_memory",
-           *_of("observe_memory", "operation", "validate", "assess", "move", "supersede", "embed"),
+           *_of("observe_memory", "operation", "validate", "assess", "move", "remove", "supersede", "embed"),
            *_of("manage_memory_file", "operation", "move", "append", "classify", "create"),
            *_of("record_memory", "action", "validate", "import"), *_of("record_memory", "on_reject", "abort", "skip"),
            "plan_memory action=validate"),
