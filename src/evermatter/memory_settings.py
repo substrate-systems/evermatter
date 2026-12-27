@@ -653,9 +653,13 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
 
     lagged = None
     try:
+        from .governance import egress
         from .vault_store import read as store_read
 
         lagged = store_read.request_registry_notice(vault_root)
+        if lagged and egress.caller_restricted(vault_root):
+            # The count of waiting saves covers the whole vault, so a withheld page alone can make it nonzero.
+            lagged = store_read.request_registry_notice(vault_root, include_pending_pages=False)
     except Exception:  # noqa: BLE001 - a missing notice means nothing to report
         lagged = None
     try:

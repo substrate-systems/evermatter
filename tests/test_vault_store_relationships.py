@@ -25,6 +25,7 @@ from evermatter import (
     find,
     held_operation,
     memory_refs,
+    memory_settings,
     observe_memory,
     read_engine_unit_state,
     request_budget,
@@ -2760,8 +2761,12 @@ def test_a_waiting_save_of_a_withheld_page_leaves_no_notice_in_any_reader(
         "map": lambda root: commands.op_read_memory(root, path="evermatter://map"),
         "recall": lambda root: commands.op_activate_context(root, turn="When do I light the lamp?"),
     }
+    behind = "Indexing is behind"
     with library_scope():
         assert "notice" in commands.op_graph_context(served, path=SIGNAL), "control: the owner is told"
+        assert behind in str(memory_settings.op_memory_settings(served)), "control: the owner is told in the settings"
+    with request_scope(EXTERNAL):
+        assert behind not in str(memory_settings.op_memory_settings(served))
     for name, read in readers.items():
         with request_scope(EXTERNAL):
             reply, other = read(served), read(control)
