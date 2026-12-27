@@ -1236,6 +1236,9 @@ def _with_new_fields(
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
+            if targets is not None:
+                # As in `_append_creating`: a link that the revise would refuse is refused before the person is asked.
+                _field_revision(vault_root, manifest, text, added, values["why"])
             raise CollectionError(
                 refusal.code, refusal.reason,
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),

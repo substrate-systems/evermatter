@@ -956,6 +956,12 @@ def add_reading(root, references, item=READING):
                        new_collection={"natural_key": ["fruit", "batch", "hour"], "references": references})
 
 
+def id_of(root, title) -> str:
+    [found] = [entry["collection_id"] for entry in served_call(root, "record_memory", action="inspect")["collections"]
+               if entry["title"] == title]
+    return found
+
+
 def refused_reading(root, references, item=READING) -> dict:
     return refusal(root, action="append", collection=READINGS_OF, item=item, why=WHY,
                    new_collection={"natural_key": ["fruit", "batch", "hour"], "references": references})
@@ -990,6 +996,7 @@ def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_a_key_to_
 
     assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET" and READINGS_OF not in titles(batches)
     assert json.dumps(MAPPED["batch"]["key"]) in refused["message"]
+    assert f'{{"collection": "{id_of(batches, BATCHES)}", "key"' in refused["message"]
     # Equal names are a guess, so the reply never offers the mapping as a finished call.
     assert "check that your field holds the same thing" in refused["message"]
     assert not {"send_instead", "retry", "retry_with"} & set(refused)
@@ -1012,10 +1019,11 @@ def test_a_parent_whose_key_holds_a_number_is_refused_as_no_target_at_all(served
 
 def test_a_child_key_that_leaves_out_a_mapped_field_is_named_in_the_refusal(batches):
     call = {"action": "append", "collection": READINGS_OF, "item": READING, "why": WHY}
-    partial = refusal(batches, **call, new_collection={"natural_key": ["batch", "hour"], "references": {"batch": BATCHES}})
-    whole = refused_reading(batches, {"batch": BATCHES})
+    said = {tuple(key): "in the natural key too" in refusal(
+        batches, **call, new_collection={"natural_key": key, "references": {"batch": BATCHES}})["message"]
+        for key in (["batch", "hour"], ["fruit", "hour"], ["hour"], ["fruit", "batch", "hour"])}
 
-    assert "in the natural key too" in partial["message"] and "in the natural key too" not in whole["message"]
+    assert said == {("batch", "hour"): True, ("fruit", "hour"): True, ("hour",): False, ("fruit", "batch", "hour"): False}
 
 
 def test_a_link_that_cannot_work_is_refused_before_the_person_is_asked_to_confirm(batches):
@@ -1063,6 +1071,18 @@ def test_a_new_field_links_by_every_part_of_its_parents_key(batches):
                 references=MAPPED)
 
     assert [link["reference"] for link in inspected(batches, created["collection_id"])["references"]] == ["batch"]
+
+
+def test_a_new_field_whose_link_cannot_work_is_refused_before_the_person_is_asked_to_confirm(batches):
+    """Defect: with capture set to ask first, the person was asked to confirm a field whose link then failed."""
+    create_child(batches, {"run": "r1", "fruit": "pear"})
+    envelope.set_disposition("proactive_capture", "advisory")
+    call = {"action": "append", "collection": CHILD, "item": {"run": "r2", "fruit": "pear", "batch": "B"}, "why": WHY,
+            "new_fields": ["batch"]}
+
+    assert refusal(batches, **call, references={"batch": BATCHES})["code"] == "UNSUPPORTED_REFERENCE_TARGET"
+    asked = refusal(batches, **call, references=MAPPED)
+    assert asked["code"] == "AUTOMATIC_FIELDS_REFUSED" and asked["retry_call"]["action"] == "revise"
 
 
 @pytest.mark.parametrize("target", [

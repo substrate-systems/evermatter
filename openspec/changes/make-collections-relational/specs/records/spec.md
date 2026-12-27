@@ -124,19 +124,19 @@
 - **WHEN** an agent appends a row to a new title with `references: {batch: {collection: "Batches", key: {fruit: fruit, batch: batch}}}`, and "Batches" is a readable store collection keyed on `fruit` and `batch`
 - **THEN** the collection is created with that reference, the row commits, and a query that names `batch` reads the parent row that both values name
 
-#### Scenario: A target named without its whole key is refused with the mapping to send
+#### Scenario: A target named without its whole key is refused with a proposed key
 - **WHEN** a readable target's natural key has several fields and the call gives its title alone, or a `key` that leaves one of them out
 - **THEN** the call is refused with `UNSUPPORTED_REFERENCE_TARGET`, nothing is created, and the message names the target's key fields and proposes a `key` that maps each of them to the field of the collection that has its name and type, and leaves any other place open
 - **AND** the message says which places were filled by name alone and must be checked, and the reply offers no finished call
-- **AND** when the collection's natural key holds the declaring field but not every mapped field, the message says that rows of two parents can share one identity
+- **AND** when the collection's natural key holds some of the mapped fields but not all, the message says that rows of two parents can share one identity
 
 #### Scenario: A target that no reference can match is refused as such
 - **WHEN** a readable target's natural key has several fields and one of them is a number
 - **THEN** the refusal says that a key field must be a string, date or datetime, and proposes no `key`
 
 #### Scenario: A link that would be refused is refused before the person is asked
-- **WHEN** `proactive_capture` is `advisory` and `new_collection.references` names such a target without its whole key
-- **THEN** the call is refused for the link, and not with `AUTOMATIC_CREATION_REFUSED` and a create that would fail once it is confirmed
+- **WHEN** `proactive_capture` is `advisory` and `new_collection.references`, or `options.references` with `new_fields`, names such a target without its whole key
+- **THEN** the call is refused for the link, and not with `AUTOMATIC_CREATION_REFUSED` or `AUTOMATIC_FIELDS_REFUSED` and a change that would fail once it is confirmed
 
 #### Scenario: A withheld target is refused as a missing one
 - **WHEN** one call names a reference target that the agent cannot read and its twin names a title that does not exist

@@ -185,7 +185,7 @@ def _proposal(key: Sequence[str], types: dict[str, str], declaration: collection
         return name if spec is not None and (name == declaring or spec.type == types[name]) else None
 
     filled = {name: sent.get(name) or held(name) for name in key}
-    proposed = {"collection": "<the same target>",
+    proposed = {"collection": declaration.collection,
                 "key": {name: field or f"<your field for {name}, type {types[name]}>" for name, field in filled.items()}}
     guessed = [name for name in key if name not in sent and filled[name]]
     text = f". Give {declaring!r} a reference such as {json.dumps(proposed, ensure_ascii=False)}"
@@ -196,6 +196,7 @@ def _proposal(key: Sequence[str], types: dict[str, str], declaration: collection
         text += "; add a field for an open place when you have none"
     if declaring not in filled.values():
         text += f"; one key field must map to {declaring!r}, the field that holds the link"
-    if declaring in source.natural_key and not set(filled.values()) <= set(source.natural_key):
+    identity = set(source.natural_key)
+    if identity & set(filled.values()) and not set(filled.values()) <= identity:
         text += "; put every mapped field in the natural key too, or rows of two parents can share one identity"
     return text
