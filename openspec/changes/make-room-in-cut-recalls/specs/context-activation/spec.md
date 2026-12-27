@@ -4,6 +4,11 @@
 
 Unless the disposition is `off`, the `capture_policy` block SHALL carry one sentence under the key `durable`; the shortest form only where the cut leaves it room. The sentence SHALL say that durable material is also found in what the person says beside another request. It SHALL lift no limit that stands: a fleeting preference, a one-off, an incidental association and trivia get no note, as `durable-personal-baseline-capture` states. The `say` text SHALL NOT carry it. It SHALL count as map room.
 
+#### Scenario: A reply is cut to its size
+
+- **WHEN** a recall reply cannot hold everything at its size, and "The complete order" reaches the key
+- **THEN** the reply leaves the key `durable` out, and keeps the rest of the policy's shortest form
+
 #### Scenario: The shortest form names an idea
 
 - **WHEN** the disposition is `silent` or `advisory`, a reply has room for the shortest form of the policy only, and the key fits beside all that goes after it

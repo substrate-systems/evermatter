@@ -5,7 +5,7 @@
 ## 1. The base
 
 - [ ] 1.1 Rebase on the batch that changes `write_intake_recall.py`, `recall_fit.py` and `recall_summary.py`, on the change that takes `_REDEEM_STEP` away, and on `keep-an-idea-said-in-passing`. Verify that the tests of the three pass before this change adds anything.
-- [ ] 1.2 Compare each MODIFIED block of this change with the text of the change that it restates, and take over what moved since. Read the table "Requirements that this shape touches or leaves" in `design.md` again against the text that moved.
+- [x] 1.2 Compare each MODIFIED block of this change with the text of the change that it restates, and take over what moved since. Read the table "Requirements that this shape touches or leaves" in `design.md` again against the text that moved.
 - [ ] 1.3 Before anything is built, measure the room of the short sentence with the product's own functions and set it against the gate of task 5.3, for a signed login and for a caller without a last check. If only the signed login misses the gate, the room of the withheld block is the reason and not the sentence: stop there and report it. If both miss it, the sentence is too long.
 
 ## 2. The place of the key: tests first
