@@ -145,6 +145,8 @@ class DoorReply:
     body: bytes
     #: What the door says of the comparison that it was asked for (``read_door.SAMPLE_HEADER``).
     kept: bytes = b""
+    #: The vocabulary basis that it says after that, for the second read of a recall to start from.
+    vocabulary: bytes = b""
     #: The copy to compare this reply with, for ``DoorUpstream.compare_served`` once the caller has the reply.
     sample: Copy | None = None
 
@@ -158,6 +160,7 @@ class Copy:
     def __init__(self, body: bytes, command: str, unseen: str | None, missed: Callable[[Copy, str], None],
                  first: str | None = None, sampled: bool = False) -> None:
         self.id, self.first, self.sampled = secrets.token_hex(8), first, sampled
+        self.vocabulary: bytes = b""
         self.body, self.command, self.unseen, self._missed = body, command, unseen, missed
         self.canary = read_door.is_canary(body)
         self.ended = asyncio.Event()
@@ -178,7 +181,10 @@ class Copy:
             value += " anew"
         elif self.first is not None or self.sampled:
             value += " again"
-        return [] if self.unseen is not None else [(read_door.SHADOW_HEADER, value.encode("ascii"))]
+        if self.unseen is not None:
+            return []
+        return [(read_door.SHADOW_HEADER, value.encode("ascii")),
+                *([(read_door.VOCABULARY_HEADER, self.vocabulary)] if self.vocabulary else ())]
 
     def begin(self) -> None:
         """The worker is asked now."""
@@ -316,6 +322,8 @@ class DoorUpstream:
                 # nosemgrep: ep-lexical-intent -- a tag that the door sets itself, no text of a person
                 if reply.kept == b"memory":
                     self._shadow_ended(command, "memory")
+                if sample is not None:
+                    sample.vocabulary = reply.vocabulary
                 return replace(reply, sample=sample)
         self._passes[reason] += 1
         header = read_door.pass_header(reason, (time.monotonic() - started) * 1000)
@@ -358,9 +366,9 @@ class DoorUpstream:
         if outcome != read_door.SERVED:
             return read_door.pass_reason(outcome) or "door_protocol", None
         ours = (read_door.OUTCOME_HEADER, read_door.SAMPLE_HEADER)
+        kept, _, vocabulary = _said(response, read_door.SAMPLE_HEADER).partition(b" ")
         return None, DoorReply(
-            response.status_code, [pair for pair in response.headers.raw if pair[0].lower() not in ours], content,
-            _said(response, read_door.SAMPLE_HEADER))
+            response.status_code, [pair for pair in response.headers.raw if pair[0].lower() not in ours], content, kept, vocabulary)
 
     async def _whole(self, request: httpx.Request, begun: list[httpx.Response]) -> bytes:
         """The whole body of the reply. ``begun`` gets the response once its headers came. The connection is given back in
@@ -484,6 +492,7 @@ class DoorUpstream:
         async def once_more() -> Copy:
             async with self._repeating:
                 repeat = Copy(copy.body, copy.command, None, self._missed, first=copy.id, sampled=copy.sampled)
+                repeat.vocabulary = copy.vocabulary
                 await with_the_worker(repeat)
                 return repeat
 
@@ -522,6 +531,8 @@ class DoorUpstream:
                 response = await sending
             outcome = b"".join(value for name, value in response.headers.raw if name.lower() == read_door.OUTCOME_HEADER)
             reason = None if outcome == read_door.SERVED else read_door.pass_reason(outcome) or "door_protocol"
+            if reason == read_door.AGAIN:
+                copy.vocabulary = _said(response, read_door.SAMPLE_HEADER)
             unkept = response.status_code != 200 or reason == "door_protocol"
         except TimeoutError:
             reason, unkept = "door_silent", True
