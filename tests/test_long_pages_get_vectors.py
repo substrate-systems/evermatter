@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from evermatter import embedding_index, embeddings, find_corpus, runtime_resources, semantic_index
+from evermatter.vault_store import vectors
 
 HEAD = "---\ntype: insight\ntitle: Long page\n---\n\n"
 REL = "Knowledge Base/Notes/Insights/long.md"
@@ -89,18 +90,71 @@ def test_a_page_that_cannot_fit_is_still_refused(tmp_path: Path) -> None:
     assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
 
 
-def test_the_claim_reader_keeps_the_larger_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    source = (HEAD + "a line\n" * 2_000).encode()
-    with runtime_resources.parser_preparation(len(source)) as preparation:
-        preparation.hold(source, vectors=True)
-        vectors_only = preparation.parser_bytes
+#: Pages for which the bound on vectors alone is the larger one.
+DEAR = {
+    "a frontmatter list of links": HEAD.replace("---\n\n", "sources:\n" + "- '[[Some page]]'\n" * 1_500 + "---\n\n") + "text\n",
+    "a list of long items in a two-byte script": HEAD + ("- " + "\u0430" * 1_000 + "\n") * 300,
+    "long items with links in a two-byte script": HEAD + ("- " + "\u0430" * 400 + " [[a]] [[b]] [[c]]\n") * 300,
+}
+
+
+def general_charge(source: str, page, chunks: list[str], units, *, timed: int = 0) -> tuple[int, int, int]:
+    """What every reader of the page is charged to parse, cut and publish it."""
+    lines = runtime_resources._source_line_bound(source)
+    frontmatter = find_corpus.FRONTMATTER_PATTERN.match(source).group(1)
+    parse = 8 * len(source.encode()) + 4096 * lines + 512 * len(frontmatter.encode())
+    parse += 2 * runtime_resources._yaml_expanded_cost(frontmatter, maximum=1 << 40)
+    count = page.body.count("\n") + (len(page.body) + 249) // 250 + 1
+    text = len(page.body.encode()) + count * len(page.title.encode())
+    reuse = (4 if len(source.encode()) > 1024 else 1) * 1024 * 1024
+    cut_page = parse + 4 * text + (count + lines) * (4096 + 32 * max(1, timed)) + reuse
+    text = sum(len(chunk.encode()) for chunk in chunks) + sum(len(unit.content.encode()) for unit in units)
+    return parse, cut_page, parse + 4 * text + (len(chunks) + len(units)) * (4096 + 32 * WIDTH) + reuse
+
+
+def charges(monkeypatch, source: str, page, chunks: list[str], units, *, timed: int = 0) -> tuple[int, int, int]:
+    """What a page prepared for its vectors is charged at each of the three stages."""
+    asked: list[int] = []
+    monkeypatch.setattr(runtime_resources.SemanticPreparation, "reserve", lambda _self, amount: asked.append(amount))
+    with runtime_resources.parser_preparation(len(source.encode())) as preparation:
+        preparation.limit = 1 << 40
+        preparation.hold(source.encode(), vectors=True)
+        parsed = asked[-1]
+        preparation.check_page(page, vector_dim=timed)
+        preparation.check_projections(chunks, units, vector_dim=WIDTH)
+    return parsed, asked[-2], asked[-1]
+
+
+@pytest.mark.parametrize("timed", [0, WIDTH])
+@pytest.mark.parametrize("kind", [*KINDS, *DEAR])
+def test_no_page_is_charged_more_than_every_other_reader_of_it(tmp_path: Path, monkeypatch, kind: str, timed: int) -> None:
+    source = DEAR.get(kind) or HEAD + KINDS[kind] * 40
+    page, chunks, state = cut(tmp_path, source)
+
+    held = charges(monkeypatch, source, page, chunks, state.occurrences, timed=timed)
+    general = general_charge(source, page, chunks, state.occurrences, timed=timed)
+
+    assert all(ours <= theirs for ours, theirs in zip(held, general, strict=True))
+
+
+@pytest.mark.parametrize("line", ["a line\n", "12 " * 400, "\u0430" * 1_000 + "\n"])
+def test_the_claim_reader_keeps_the_general_charge_at_every_stage(tmp_path: Path, monkeypatch, line: str) -> None:
     monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
-    with runtime_resources.parser_preparation(len(source)) as preparation:
-        preparation.hold(source, vectors=True)
-        with_claims = preparation.parser_bytes
-        preparation.hold(source)
-        assert preparation.parser_bytes == with_claims
-    assert vectors_only < with_claims
+    source = HEAD + line * 50
+    page, chunks, state = cut(tmp_path, source)
+
+    held = charges(monkeypatch, source, page, chunks, state.occurrences)
+
+    assert held == general_charge(source, page, chunks, state.occurrences)
+
+
+def test_a_waiting_page_is_charged_for_the_text_it_keeps(tmp_path: Path) -> None:
+    source = HEAD + "word " * 1_000 + "\N{GRINNING FACE}\n"
+    _page, _chunks, state = cut(tmp_path, source)
+    none = np.zeros((0, WIDTH), dtype=np.float32)
+    rows = embeddings.ParentRows(replacement=None, unit=(state, none, 1.0), producer=None)
+
+    assert vectors._rows_bytes(rows) >= 4 * len(state.body)
 
 
 def test_a_file_in_slices_holds_one_array_and_keeps_the_order(monkeypatch: pytest.MonkeyPatch) -> None:

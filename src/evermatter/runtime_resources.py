@@ -508,6 +508,8 @@ def _source_line_bound(source: str) -> int:
 #: text in memory, per line, per link, and per list item or heading, which can each become a
 #: statement with its own record. Each is above the largest peak that a dense page of that kind
 #: reached. `tests/test_long_pages_get_vectors.py` measures the peaks again.
+#: A change here also raises `embedding_index.PARKED_ATTEMPTS` and the version in
+#: `semantic_drain`, or a page that was refused under the older charge is never tried again.
 _PAGE_SOURCE_COPIES = 19
 _PAGE_TEXT_COPIES = 2
 _PAGE_LINE_BYTES = 1024
@@ -518,7 +520,7 @@ _PAGE_ENTRY_RE = re.compile(rf"(?:\A|(?<=[{_LINE_ENDS}]))[^\S{_LINE_ENDS}]*(?:[-
 _VECTOR_ROW_BYTES = 1024
 
 
-def _text_bytes(text: str) -> int:
+def text_in_memory(text: str) -> int:
     """What `text` takes in memory. One character outside Latin-1 widens every other one too."""
     width = 4 if re.search("[\U00010000-\U0010ffff]", text) else 2 if re.search("[\u0100-\uffff]", text) else 1
     return width * len(text)
@@ -529,7 +531,7 @@ def _vector_page_bytes(source: str) -> int:
     entries = sum(1 for _ in _PAGE_ENTRY_RE.finditer(source))
     return (
         _PAGE_SOURCE_COPIES * len(source.encode("utf-8"))
-        + _PAGE_TEXT_COPIES * _text_bytes(source)
+        + _PAGE_TEXT_COPIES * text_in_memory(source)
         + _PAGE_LINK_BYTES * source.count("[[")
         + _PAGE_LINE_BYTES * _source_line_bound(source)
         + _PAGE_ENTRY_BYTES * entries
@@ -619,6 +621,9 @@ class SemanticPreparation:
         self.guard: Any = None
         self.source_bytes = source_bytes
         self.parser_bytes = 0
+        #: What reading and cutting the page takes when it is only prepared for its vectors. None for
+        #: every other reader, which `parser_bytes` and the general charges cover.
+        self.vector_page_bytes: int | None = None
 
     def reserve(self, amount: int) -> None:
         global _preparation_bytes, _preparation_peak
@@ -642,69 +647,90 @@ class SemanticPreparation:
         self.source_bytes = source_bytes
 
     def reserve_parser(
-        self, source: str, *, yaml_text: str | None = None, json_bytes: int = 0, parse_bytes: int | None = None,
+        self, source: str, *, yaml_text: str | None = None, json_bytes: int = 0, vector_page: int | None = None,
     ) -> None:
         # YAML's dense nodes and alias expansion need their existing larger charge.
         # JSON has no aliases; its node/string copies use a separate conservative charge.
         yaml_bytes = len(yaml_text.encode("utf-8")) if yaml_text is not None else 0
-        if parse_bytes is None:
-            parse_bytes = 8 * len(source.encode("utf-8")) + 4096 * _source_line_bound(source)
-        self.parser_bytes = parse_bytes + 512 * yaml_bytes + 64 * json_bytes
-        self.reserve(self.parser_bytes)
+        extra = 512 * yaml_bytes + 64 * json_bytes
+        self.parser_bytes = 8 * len(source.encode("utf-8")) + 4096 * _source_line_bound(source) + extra
+        self.vector_page_bytes = None if vector_page is None else vector_page + extra
+        parse = self._lower(self.parser_bytes, self.vector_page_bytes)
+        self.reserve(parse)
         if yaml_text is not None:
-            expanded = _yaml_expanded_cost(
-                yaml_text, maximum=(self.limit - self.parser_bytes) // 2, check=self.check,
-            )
+            expanded = _yaml_expanded_cost(yaml_text, maximum=(self.limit - parse) // 2, check=self.check)
             self.parser_bytes += 2 * expanded
-            self.reserve(self.parser_bytes)
+            if self.vector_page_bytes is not None:
+                self.vector_page_bytes += 2 * expanded
+            self.reserve(parse + 2 * expanded)
+
+    @staticmethod
+    def _lower(general: int, vectors: int | None) -> int:
+        """The general charge, or the one for a page that is only prepared for vectors where that is less.
+
+        Both cover such a page. Taking the lower one means that no page is refused which the general
+        charge admits.
+        """
+        return general if vectors is None else min(general, vectors)
 
     def hold(self, source: bytes, *, vectors: bool = False) -> None:
         """Decode the source and charge the parser for it, before anything parses it.
 
         `vectors` is for a caller that only prepares the page's vectors. It is charged what reading
-        and cutting such a page takes, not the larger bound that covers every other reader.
+        and cutting such a page takes, where that is less than the bound that covers every reader.
         """
         from . import claims, find_corpus
 
         self.source = source.decode("utf-8")
         frontmatter = find_corpus.FRONTMATTER_PATTERN.match(self.source)
-        yaml_text = frontmatter.group(1) if frontmatter else None
-        # The claim reader parses every inline mark of the page, which only the larger bound covers.
-        if vectors and not claims.claim_level_enabled():
-            self.reserve_parser(self.source, yaml_text=yaml_text, parse_bytes=_vector_page_bytes(self.source))
-        else:
-            self.reserve_parser(self.source, yaml_text=yaml_text)
+        # The claim reader parses every inline mark of the page, which only the general charge covers.
+        vector_page = _vector_page_bytes(self.source) if vectors and not claims.claim_level_enabled() else None
+        self.reserve_parser(self.source, yaml_text=frontmatter.group(1) if frontmatter else None, vector_page=vector_page)
 
     def check_page(self, page: Any, *, vector_dim: int) -> None:
         """Charge the cut before the chunker allocates it.
 
-        `hold` charged the page's text and lines. The title is repeated in every chunk, at most one per
-        line and per 250 characters. Pass the width only before timed segmentation, which encodes one
-        window of lines per line, and a few at the ends, and holds up to three copies of those vectors.
-        For every other page `check_projections` charges the vectors of the actual cut before any encode.
+        The general charge counts an upper bound of paragraphs, hard-split pieces and one possible
+        unit per line, four bytes per codepoint, and eight vector copies: retained encode parts,
+        concatenation and reuse assembly, both projections and publication blobs.
+        `vector_page_bytes` already holds the page's text and lines, so only the title is added, which
+        every chunk repeats: at most one chunk per line and per 250 characters.
+        Pass the width only before timed segmentation, which encodes one window of lines per line, and
+        a few at the ends, and holds up to three copies of those vectors. For every other page
+        `check_projections` charges the vectors of the actual cut before any encode.
         """
         body = page.body or ""
         chunks = body.count("\n") + (len(body) + 249) // 250 + 1
-        amount = self.parser_bytes + 4 * chunks * len((page.title or "").encode("utf-8")) + self.reuse_allowance
-        if vector_dim:
-            windows = _source_line_bound(body) + 8
-            amount += 8 * max(_text_bytes(body), len(body.encode("utf-8"))) + windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
-        self.reserve(amount)
+        titles = 4 * chunks * len((page.title or "").encode("utf-8"))
+        general = (
+            self.parser_bytes + 4 * len(body.encode("utf-8")) + titles
+            + (chunks + _source_line_bound(self.source)) * (4096 + 8 * max(1, vector_dim) * 4)
+        )
+        vectors = self.vector_page_bytes
+        if vectors is not None:
+            vectors += titles
+            if vector_dim:
+                windows = _source_line_bound(body) + 8
+                vectors += 8 * max(text_in_memory(body), len(body.encode("utf-8")))
+                vectors += windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
+        self.reserve(self._lower(general, vectors) + self.reuse_allowance)
 
     def check_projections(self, chunks: list[str], units: list[Any], *, vector_dim: int) -> None:
         """Charge the bounded, actual shape before reuse, encoding or blobs.
 
-        At most two copies of a vector are alive at once: the fresh vectors and the array that joins
-        them with reused ones, or the finished array and the unit rows made from it.
+        A page that is only prepared for vectors has at most two copies of a vector alive at once: the
+        fresh vectors and the array that joins them with reused ones, or the finished array and the
+        unit rows made from it.
         """
         count = len(chunks) + len(units)
         text_bytes = sum(len(text.encode("utf-8")) for text in chunks)
         text_bytes += sum(len(unit.content.encode("utf-8")) for unit in units)
-        self.reserve(
-            self.parser_bytes + 2 * text_bytes
-            + count * (_VECTOR_ROW_BYTES + 2 * max(1, vector_dim) * 4)
-            + self.reuse_allowance
-        )
+        width = 4 * max(1, vector_dim)
+        general = self.parser_bytes + 4 * text_bytes + count * (4096 + 8 * width)
+        vectors = self.vector_page_bytes
+        if vectors is not None:
+            vectors += 2 * text_bytes + count * (_VECTOR_ROW_BYTES + 2 * width)
+        self.reserve(self._lower(general, vectors) + self.reuse_allowance)
 
     @contextlib.contextmanager
     def set_apart(self, amount: int):

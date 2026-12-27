@@ -642,12 +642,16 @@ _STATEMENT_RECORD_BYTES = 4096
 
 
 def _rows_bytes(rows: ParentRows) -> int:
-    """The bound on one page's prepared rows, with the copy of each that its publication makes."""
+    """The bound on one page's prepared rows and its text, with the copy of each row that publication makes."""
     state, unit_vectors, _mtime = rows.unit
     _path, chunks, vectors, _ = rows.replacement or ("", [], unit_vectors[:0], 0.0)
     text_bytes = sum(len(chunk.encode("utf-8")) for chunk in chunks)
     text_bytes += sum(len(unit.content.encode("utf-8")) for unit in state.occurrences)
-    return 2 * (vectors.nbytes + unit_vectors.nbytes + text_bytes) + _STATEMENT_RECORD_BYTES * len(state.occurrences)
+    return (
+        2 * (vectors.nbytes + unit_vectors.nbytes + text_bytes)
+        + _STATEMENT_RECORD_BYTES * len(state.occurrences)
+        + runtime_resources.text_in_memory(state.body)
+    )
 
 
 def _prepare(
