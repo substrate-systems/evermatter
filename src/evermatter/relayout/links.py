@@ -252,6 +252,7 @@ class LinkRewriter:
                 self._vault_root,
                 resolver=self._resolver,
                 strict=True,
+                visible=vault.every_page,  # A closed page moves too, and the links to it follow.
                 retired=lambda _path: None,
             )
         except vault.AmbiguousWikilinkError:

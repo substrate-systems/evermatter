@@ -242,11 +242,15 @@ def test_access_policy_transition_purges_stale_vector_row(
     assert not recall_policy.is_recall_candidate(tmp_path, page)
     monkeypatch.setattr("evermatter.governance.receipts.reconcile", lambda *_args, **_kwargs: {})
 
-    assert reconcile_module.reconcile(tmp_path, dry_run=True).semantic_suppressed_drift == [
-        {"component": "vector", "path": rel}
-    ]
-    reconcile_module.reconcile(tmp_path)
+    def rows() -> int:
+        with _committed(index._connect()) as conn:
+            return conn.execute("SELECT count(*) FROM chunks WHERE file_path = ?", (rel,)).fetchone()[0]
+
+    # The run removes the row of a page in a closed folder, and its report names no such page.
+    assert reconcile_module.reconcile(tmp_path, dry_run=True).semantic_suppressed_drift == []
+    assert rows() == 1
     assert reconcile_module.reconcile(tmp_path).semantic_suppressed_drift == []
+    assert rows() == 0
 
 
 def test_disabled_features_purge_unit_only_vector_without_creating_absent_sidecars(

@@ -259,9 +259,15 @@ def never_asked_report(vault_root: Path) -> dict[str, Any] | None:
     """How many eligible pages were never asked, and the day that was counted. None before any run.
 
     A count taken at the last rotation, not a live one: pages written or retired since are
-    not in it, so it always carries its day.
+    not in it, so it always carries its day. A count from before a folder was closed can hold its
+    pages, so it is no count until the next rotation.
     """
+    from . import access
+
     payload = state(vault_root)
+    fingerprint, opened = access.indexable_filter(vault_root)
+    if opened is not None and payload.get("access") != fingerprint:
+        return None
     count = payload.get("never_asked")
     counted_on = payload.get("counted_on")
     if type(count) is not int or not isinstance(counted_on, str):
@@ -452,6 +458,8 @@ def _rotate_locked(
     limit: int | None,
     read_means: Callable[[Path, list[str]], Mapping[str, np.ndarray]] | None,
 ) -> list[str]:
+    from . import access
+
     limit = rotation_daily() if limit is None else limit
     previous = state(vault_root)
     if limit <= 0 or previous.get("rotated_on") == today.isoformat():
@@ -489,6 +497,7 @@ def _rotate_locked(
             "rotated_on": today.isoformat(),
             "counted_on": today.isoformat(),
             "never_asked": remaining,
+            "access": access.policy_fingerprint(vault_root),
             "next_project": last,
             "projects": projects,
         },

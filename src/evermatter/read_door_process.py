@@ -69,9 +69,9 @@ BUSY_SECONDS = 30.0
 
 #: What a reply says somewhere when it is an error. Text of a page holds these quotes only behind a backslash.
 _ERROR = re.compile(rb'"isError"\s*:\s*true|"error"\s*:')  # nosemgrep: ep-word-regex -- the protocol's own member names
-#: How many replies wait for the worker's answer at most: the copies of recalls that the ingress sends at a time, and one
-#: sample.
-HELD_REPLIES = 9
+#: How many replies wait for the worker's second answer at most: the copies of recalls and those of the other commands
+#: that the ingress sends at a time, and one sample.
+HELD_REPLIES = 17
 
 
 @dataclass(frozen=True)
@@ -451,7 +451,7 @@ class Gate:
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
         taken = DOOR.takes(
             attempt, scope, body, compares=read_door.header(scope, read_door.COMPARES_HEADER) is not None)
-        before = self._moment() if taken and attempt.sampled else ()
+        before = self._moment(DOOR.routes.command(scope, body)) if taken and attempt.sampled else ()
         try:
             if taken:
                 reply = await self._attempt(attempt, scope, body, receive)
@@ -473,10 +473,14 @@ class Gate:
             DOOR.finished(attempt, taken=taken)
 
     @staticmethod
-    def _moment() -> tuple[Any, ...]:
-        from . import read_door_shadow, vault
+    def _moment(command: str) -> tuple[Any, ...]:
+        """What decides a reply to this command now. A recall is also answered from the index and the catalogue, which
+        follow a save later."""
+        from . import read_door_recall, read_door_shadow, vault
 
-        return read_door_shadow.moment(vault.resolve_vault())
+        root = vault.resolve_vault()
+        recall = read_door.command_of(command) == read_door.RECALL
+        return (*read_door_shadow.moment(root), *(read_door_recall.rows(root) if recall else ()))
 
     @staticmethod
     def _hold(sample: bytes, attempt: read_door.Attempt, reply: list[dict[str, Any]], before: tuple[Any, ...]) -> bytes:
@@ -512,7 +516,8 @@ class Gate:
             attempt.served, attempt.reason = False, "error"
         finally:
             read_door.ATTEMPT.reset(token)
-        if attempt.served and (not reply or reply[0].get("status") != 200 or self._refusal(self._body(reply))):
+        if attempt.served and (not reply or reply[0].get("status") != 200
+                               or self._refusal(self._body(reply), rest=scope["path"] != "/mcp")):
             attempt.served, attempt.reason = False, "reply_failed"
         if attempt.served and sum(len(message.get("body", b"")) for message in reply) > read_door.REPLY_BYTES:
             # Close to the limit only, so with a receipt that over-reports: `read_door_serve` passes before it writes one.
@@ -529,30 +534,37 @@ class Gate:
         reply that this door has ``served`` it takes that one, and answers nothing again.
 
         A difference beside a change that may explain it is kept as not compared, and the ingress asks both once more.
-        That copy names the ``first`` one, whose result it replaces if the two replies could be compared this time. Only
+        That copy names the ``first`` one. A new answer can confirm a fault but cannot earn the first a match. Only
         a served read is repeated, so never a write.
 
         A served reply that was wrong is asked about once more, too. If the two differ again while nothing moved, this
         release's door serves the command no longer. If not, the first result stands: the caller got that reply. The row
         of the first copy says that it was wrong, so a door that has started again since knows it as well. A
         commit excuses no reply that shows what the caller may not see, so one of those confirms a first wrong reply at
-        any store. Beside an earlier map that is a page which this door's own release step did not let go. One that it
-        let go may be newer than the map, so there a commit leaves the pair not compared.
+        any store. In a recall that is a page which this door's own release step did not let go. One that it let go may be
+        newer than the worker's earlier map, and there a commit leaves the pair not compared. Or it went before the worker
+        read. Then the first row stays, and only a second read at a store that stood still confirms it.
+
+        A login may end between the two reads of a served reply. When both sides refuse it in the second read, the first
+        one counts as not compared (``read_door_shadow.LOGIN_ENDED``). A door that lets it in again was wrong. A login that
+        the worker lets in first and refuses only in the second read ended in between, so that read says nothing of any
+        reply: the first result stands, and it confirms nothing.
 
         A recall that the worker answered from an earlier map is no wrong reply yet. The worker answers that one again,
         without the map, and the engine's first reply is judged by it: an engine that has caught up meanwhile cannot
         stand in for the one that answered. The notice of failed saves is judged apart. When the first two differed in
-        it, the engine answers once more for that alone, so that both were asked twice. Only a commit since then puts a
-        new reply of the engine's in the place of the first. The ingress makes such a second read wait for its turn
-        (``read_door_ingress.MAP_PAUSE``), and the first reply waits here. When a commit came meanwhile, or this process
-        never had that reply, two equal ones say nothing of it: an engine that was wrong may be right by now. Such a read
-        counts as not compared (``read_door_shadow.FIRST_REPLY_GONE``). Two that differ still count.
+        it, the engine answers once more for that alone, so that both were asked twice. Only a commit since then, or a new
+        build of the index or the catalogue, puts a new reply of the engine's in the place of the first. The ingress makes
+        such a second read wait for its turn (``read_door_ingress.MAP_PAUSE``), and the first reply waits here. When one of
+        them came meanwhile, or this process never had that reply, two equal ones say nothing of it: an engine that was
+        wrong may be right by now. Such a read counts as not compared (``read_door_shadow.FIRST_REPLY_GONE``). Two that
+        differ still count.
         """
-        from . import media_brakes, read_door_serve, read_door_shadow, reply_judge, vault
+        from . import media_brakes, read_door_serve, read_door_shadow, reply_judge
 
         sampled = read_door_shadow.SAMPLED in more
         first = next((word for word in more if word != read_door_shadow.SAMPLED), None)
-        attempt = read_door.Attempt(shadow=True)
+        attempt = read_door.Attempt(shadow=True, confirms=sampled and first is not None)
         body, rest = await read_door_shadow.received(receive, int(length))
         routes = DOOR.routes if sampled else DOOR.shadowed
         command = None if routes is None else routes.command(scope, body)
@@ -560,16 +572,15 @@ class Gate:
         if command is None or DOOR.shadow is None or sampled and first is None and held is None:
             await _reply(send, 503, [read_door.pass_header("door_not_ready", attempt.elapsed_ms())])
             return
-        root = vault.resolve_vault()
         arguments = read_door_shadow.asked(scope, body)
-        before, later, newer = read_door_shadow.moment(root), attempt, []
-        without_a_map = first is not None and held is not None
-        if without_a_map and held.before != before:
+        before, later, newer = self._moment(command), attempt, []
+        rechecking = first is not None and held is not None
+        if rechecking and held.before != before:
             held = None
-        if held is None or without_a_map and held.notice:
+        if held is None or rechecking and held.notice:
             if media_brakes.short_of_memory():
                 later.reason = "memory"
-            elif scope["path"] != "/mcp":
+            elif scope["path"] != "/mcp" and command != read_door.RECALL_REST:
                 later.reason = read_door_serve.unserved_surface(command, arguments)
             else:
                 # The application may listen for the caller's end while it answers. A copy has no caller.
@@ -579,17 +590,18 @@ class Gate:
             attempt, reply, before, took = held.attempt, held.reply, held.before, held.took
         worker = await rest()
         # What decides a release may move as well as the store does.
-        moved = read_door_shadow.moved(before, read_door_shadow.moment(root), worker) or attempt.reason.endswith("_moved")
+        moved = read_door_shadow.moved(before, self._moment(command), worker) or attempt.reason.endswith("_moved")
 
         def settle() -> bool:
             """Keep the result. True when both are to read once more."""
             compared, marks, canary, behind, uneven = None, None, read_door.is_canary(body), False, False
-            let_in = worker is not None and worker.status is not None and worker.status not in read_door.NOT_LET_IN
+            refused = worker is not None and worker.status in read_door.NOT_LET_IN
+            let_in = worker is not None and worker.status is not None and not refused
             reads: list[read_door_shadow.Read] = []
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
             if attempt.served or attempt.kept_back and let_in:
-                compared, marks = self._compare(attempt, reply, worker, copy)
+                compared, marks = self._compare(attempt, reply, worker, copy, took, rest=scope["path"] != "/mcp")
                 if compared is not None:
                     behind = compared.verdict == read_door_shadow.WORKER_BEHIND
                     uneven, again = compared.notice is not None, first is not None
@@ -598,32 +610,56 @@ class Gate:
                         again = held.notice
                         if again:
                             compared = dataclasses.replace(compared, notice=read_door_shadow.told_of_saves(
-                                worker.body, self._body(newer) if later.served else None))
+                                worker.body, self._body(newer) if later.served else None, rest=scope["path"] != "/mcp"))
                     # Nobody got this reply, so a second read may decide whether a change explains a page too many.
                     at_once = sampled or first is not None or not let_in
                     compared = read_door_shadow.settled(
                         compared, moved=moved, marked=marks is not None, again=again, at_once=at_once)
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
-            confirmed = first is not None and attempt.served and bool(wrong) and not moved
-            if confirmed:  # before anything that can fail here
+            login = f"$.status.{worker.status}:value" if refused else None
+            earlier = DOOR.shadow.compared(first) if refused and first is not None else None
+            # Python may name another status each time that it lets a caller in nowhere.
+            never_let_in = earlier is not None and any(
+                f"$.status.{status}:value" in earlier.classes for status in read_door.NOT_LET_IN)
+            ended_since = refused and first is not None and not never_let_in
+            confirmed = first is not None and attempt.served and bool(wrong) and not moved and not ended_since
+            if confirmed:  # before anything that can fail here, but for the first row, which may excuse a refusal
                 DOOR.withdraw(command, wrong)
-            earlier = None if first is None else DOOR.shadow.compared(first)
+            if first is not None and not refused:
+                earlier = DOOR.shadow.compared(first)
             doubted = sampled and earlier is not None and bool(
                 read_door_shadow.forbidding(earlier.verdict, earlier.classes))
-            if doubted and not confirmed and attempt.served and reply_judge.GOVERNANCE in wrong:
+            if (doubted and not confirmed and not ended_since and attempt.served
+                    and reply_judge.GOVERNANCE in wrong and not compared.let_go):
                 confirmed = True
                 DOOR.withdraw(command, wrong)
             gone = (earlier is not None and held is None and compared is not None and compared.verdict == "same"
                     and read_door_shadow.WORKER_BEHIND in (earlier.verdict, *earlier.classes))
-            if gone:
-                compared = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
-            # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
-            stands = first is not None and not gone and (
-                compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
-            if stands:
-                pass
-            elif attempt.served or attempt.owners and (let_in or worker is None):
+            ended = (refused and never_let_in
+                     and bool(newer) and newer[0].get("status") in read_door.NOT_LET_IN)
+            # Without a decision the first row stands: that the read was not compared, or that the served reply was wrong.
+            decision = None
+            if ended:
+                decision = read_door_shadow.Compared(read_door_shadow.LOGIN_ENDED, (login,))
+            elif gone:
+                decision = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
+            elif earlier is not None and compared is not None and not ended_since and (confirmed or not doubted):
+                # A first reply that was wrong stands as it is, unless the second one confirms it.
+                if compared.verdict in ("differs", read_door_shadow.ONLY_THE_DOOR):
+                    # Preserve a first blocking class even when the second reply fails differently.
+                    prior = read_door_shadow.forbidding(earlier.verdict, earlier.classes)
+                    decision = dataclasses.replace(compared, classes=tuple(dict.fromkeys([*prior, *compared.classes])))
+                elif (held is not None and earlier.verdict == read_door_shadow.TITLES_UNKNOWN and not moved
+                      and compared.verdict == "same" and marks is not None
+                      and read_door.mark({"kind": read_door.COLD_TITLES}) not in marks[0]):
+                    # Only a warm Python answer at the same store can vouch for the original titles and pictures.
+                    decision = read_door_shadow.Compared(read_door.COLD_TITLES, earlier.classes)
+                elif (held is not None and earlier.verdict == read_door_shadow.WORKER_BEHIND
+                      and compared.verdict == "same"):
+                    # This is the original engine packet, checked against Python without its stale map.
+                    decision = compared
+            if first is not None or attempt.served or attempt.owners and (let_in or worker is None):
                 asked_for, digest = read_door_shadow.named(command, arguments)
                 answered = read_door_shadow.SAMPLED if sampled else None
                 reads.append(read_door_shadow.Read(
@@ -637,15 +673,16 @@ class Gate:
                 tallies.append(read_door_shadow.Tally(command, attempt.reason, canary=canary))
             if worker is not None and time.monotonic() - worker.ended > read_door.SETTLE_SECONDS:
                 raise TimeoutError("the ingress counted this read as one the door did not answer")
-            DOOR.shadow.keep(reads, tallies, instead_of=None if stands else first)
-            if wrong and not doubted:
+            DOOR.shadow.keep(reads, tallies, retry_of=first, decision=decision)
+            if wrong and not doubted and not ended_since:
                 # The caller has this reply already. The class names where it differs, and never what it says.
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
             if first is not None:
                 return False
-            if behind:  # whatever else explains the difference as well
+            if behind or compared is not None and compared.verdict == read_door_shadow.TITLES_UNKNOWN and not moved:
                 DOOR.hold(copy, Served(attempt, reply, before, took, uneven))
-            return bool(wrong) or compared is not None and read_door_shadow.asks_again(compared)
+            return bool(wrong) or compared is not None and (
+                read_door_shadow.asks_again(compared) or moved and reply_judge.GOVERNANCE in compared.classes)
 
         try:
             repeat = await asyncio.to_thread(settle)
@@ -659,7 +696,7 @@ class Gate:
             else read_door.pass_header(attempt.reason, took)])
 
     @staticmethod
-    def _refusal(body: bytes) -> bool:
+    def _refusal(body: bytes, *, rest: bool = False) -> bool:
         """Whether the reply says an error, which MCP sends with the status 200. The flow never releases one, so something
         failed after the release: the tool's own wrapper, or the server that puts the reply into its frame."""
         if not _ERROR.search(body):
@@ -667,7 +704,7 @@ class Gate:
         from .read_door_shadow import Answer
 
         try:
-            return Answer.read(body).refused is not None
+            return Answer.read(body, rest=rest).refused is not None
         except ValueError:
             return True
 
@@ -676,11 +713,12 @@ class Gate:
         return b"".join(message.get("body", b"") for message in reply if message["type"] == "http.response.body")
 
     @staticmethod
-    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str) -> tuple[Any, Any]:
+    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, took: float, *,
+                 rest: bool = False) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
         was nothing to compare with. And the marks of what both reads leave to record."""
         from . import reply_judge
-        from .read_door_shadow import Compared, compare, handed_back
+        from .read_door_shadow import Answer, Compared, compare, handed_back
 
         if worker is None or not worker.whole:
             return Compared("worker_unfinished"), None
@@ -690,16 +728,27 @@ class Gate:
             # The door released a read to a caller whom the worker refused.
             return Compared("differs", (reply_judge.GOVERNANCE, f"$.status.{worker.status}:value")), None
         if worker.status != 200:
-            return Compared("worker_failed"), None
+            # Over REST a refusal has a status of its own, and says its code in the envelope.
+            try:
+                refused = Answer.read(worker.body, rest=True).refused if rest else None
+            except ValueError:
+                refused = None
+            if refused is None:
+                return Compared("worker_failed"), None
         left = None if DOOR.link is None else DOOR.link.marks(copy)
         ours = [read_door.mark({name: value for name, value in intent.items() if name not in ("request_id", "client")})
                 for intent in (attempt.intents if attempt.noted is None else attempt.noted) if intent["kind"] != "call"]
         marks = None if left is None else (left, ours)
         try:
             if not attempt.served:
-                return handed_back(worker.body, left, attempt.kept_back), marks
+                return handed_back(worker.body, left, attempt.kept_back, rest=rest), marks
+            # All three processes share a monotonic clock. For a held reply use its original duration.
+            epoch = time.time() - time.monotonic()
+            end, start = epoch + worker.ended, epoch + attempt.started
             return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
-                           recall=attempt.command == read_door.RECALL, lets_go=attempt.lets_go), marks
+                           observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
+                           recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
+                           lets_go=attempt.lets_go), marks
         except ValueError:
             return Compared("unreadable"), marks
 

@@ -245,6 +245,30 @@ def review_applies(disposition_kind: str) -> bool:
     return disposition_kind in {"missing", "stale", "reviewed_none"}
 
 
+def creation_review_applies(
+    validation: CreationDraftValidation, supplied: Mapping[str, object | None]
+) -> bool:
+    """Whether a creation takes the reviewed-none decision that it carries.
+
+    The first page of an empty vault commits without a decision. It records a complete one that
+    binds this draft, so later edits carry the caller's reason; anything less is ignored, because
+    a page that commits without a decision is never refused for one.
+    """
+    disposition = validation.contract_result.relation_disposition
+    if "record_bootstrap_review" not in disposition.actions:
+        return review_applies(disposition.kind)
+    if (
+        supplied.get("relation_disposition") != "reviewed_none"
+        or supplied.get("relation_review_hash") != validation.draft_hash
+    ):
+        return False
+    try:
+        review_reason(supplied.get("relation_review_reason"))
+    except RelationReviewError:
+        return False
+    return True
+
+
 def check_review_fields(
     supplied: Mapping[str, object | None], review_applicable: bool
 ) -> ReviewFieldCheck:
@@ -2183,9 +2207,7 @@ def _prepared_primary_binding(
 ) -> tuple[LifecyclePrimaryBinding, tuple[str, ...]]:
     owner_paths = tuple(
         path
-        for path in corpus.identity_census.paths_by_identity.get(
-            prepared.page_identity, ()
-        )
+        for path in corpus.identity_owners(prepared.page_identity) or ()
         if not trash_metadata.is_inside_trash(path)
     )
     if len(owner_paths) == 1 and owner_paths[0] in corpus.pages:
@@ -2213,9 +2235,7 @@ def _trash_proof_for_prepared(
 ) -> tuple[LifecycleTrashProof | None, tuple[vault.PathGuard, ...]]:
     live_owner_paths = tuple(
         path
-        for path in corpus.identity_census.paths_by_identity.get(
-            prepared.page_identity, ()
-        )
+        for path in corpus.identity_owners(prepared.page_identity) or ()
         if not trash_metadata.is_inside_trash(path)
     )
     target_guards: list[vault.PathGuard] = []
@@ -3612,7 +3632,7 @@ def load_relation_review(
     try:
         if page_state.identity_kind != "exomem_id":
             return None
-        paths = corpus.identity_census.paths_by_identity.get(page_state.identity)
+        paths = corpus.identity_owners(page_state.identity)
         if paths != (page_state.path,):
             return None
         if page_state.review_fingerprint is not None:
@@ -4010,7 +4030,7 @@ def _attempt(
             language_registry=corpus_language,
             status_basis=status_basis,
         )
-    id_paths = before.identity_census.paths_by_identity.get(identity, ())
+    id_paths = before.identity_owners(identity) or ()
     exact_destination = False
     if destination_exists and id_paths == (destination,):
         state = before.pages.get(destination)
@@ -4522,7 +4542,7 @@ def _commit_plan(
     result = attempt.result
     record: RelationReviewRecord | None = None
     if requested_review:
-        if not review_applies(result.relation_disposition.kind):
+        if result.relation_disposition.kind == "qualifying_relation":
             raise RelationReviewError(
                 "RELATION_REVIEW_NOT_APPLICABLE", "reviewed-none is not applicable"
             )
@@ -4721,13 +4741,13 @@ def prepare_commit_creation_draft(
         )
         # Whether the page needs a review is only known once it is evaluated, so the
         # field check follows the attempt: a page that needs none drops the fields.
+        supplied = {
+            "relation_disposition": relation_disposition,
+            "relation_review_hash": relation_review_hash,
+            "relation_review_reason": relation_review_reason,
+        }
         fields = check_review_fields(
-            {
-                "relation_disposition": relation_disposition,
-                "relation_review_hash": relation_review_hash,
-                "relation_review_reason": relation_review_reason,
-            },
-            review_applies(preliminary.result.relation_disposition.kind),
+            supplied, creation_review_applies(preliminary.validation, supplied)
         )
         if fields.missing:
             raise missing_review_fields_error(

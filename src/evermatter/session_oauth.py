@@ -39,6 +39,8 @@ from typing_extensions import override
 from . import local_ingress, write_intake_confirmation, write_intake_settle
 from .auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
+    READ_SCOPE,
+    WRITE_SCOPE,
     InvalidRefreshToken,
     SessionAuthority,
     SessionIdentity,
@@ -55,9 +57,8 @@ from .governance.principal import (
 
 logger = logging.getLogger(__name__)
 
-# The scope names stay `exomem:*` (D0): registered clients and stored consents hold them.
-OAUTH_AUTHORIZATION_SCOPES = ("offline_access", "exomem:read", "exomem:write")
-OAUTH_RESOURCE_SCOPES = ("exomem:read", "exomem:write")
+OAUTH_AUTHORIZATION_SCOPES = ("offline_access", READ_SCOPE, WRITE_SCOPE)
+OAUTH_RESOURCE_SCOPES = (READ_SCOPE, WRITE_SCOPE)
 # A colon is outside the connector transaction ID's URL-safe alphabet.
 _REVIEW_STATE_PREFIX = "kept-save:"
 
@@ -86,6 +87,8 @@ class EvermatterSessionAccessToken(AccessToken):
     # origin through the same store and stale-grace cache. Never serialized.
     _verifier: Any = PrivateAttr(default=None)
     _login_family: str | None = PrivateAttr(default=None)
+    # Whether the person approved this session for writes too (`load_access_token`).
+    _may_write: bool = PrivateAttr(default=True)
 
 
 class SessionStoreUnavailableMiddleware:
@@ -252,6 +255,7 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         )
         verified._verifier = self._session_authority
         verified._login_family = record.family_id
+        verified._may_write = not record.reads_only
         return verified
 
     def _presented_on_mcp_path(self) -> bool:
