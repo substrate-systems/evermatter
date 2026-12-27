@@ -78,8 +78,7 @@ impl Query {
             return Err(Reason::ArgsUnported);
         }
         let norm = text.to_lowercase().trim_matches(space).to_owned();
-        // An empty query lists the newest pages: another path, not ported.
-        if norm.is_empty() || norm.contains('\0') {
+        if norm.contains('\0') {
             return Err(Reason::ArgsUnported);
         }
         let units = |text: &str| words::units(text, true).map_err(|_| Reason::ArgsUnported);
@@ -98,6 +97,11 @@ impl Query {
         let most = |hits: i64| usize::try_from(hits).map_or(1, |hits| hits.min(MOST_HITS));
         let (shown, pool) = (most(asked), most(asked.saturating_add(spare.min(asked))));
         Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool })
+    }
+
+    /// A search without words lists the newest pages (`browse`), and no lane ranks them.
+    pub fn lists(&self) -> bool {
+        self.norm.is_empty()
     }
 
     pub fn words(&self) -> impl Iterator<Item = &str> {

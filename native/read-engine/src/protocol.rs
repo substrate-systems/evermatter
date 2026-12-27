@@ -41,6 +41,8 @@ pub enum Reason {
     Surface,
     /// An argument or option the port does not serve.
     ArgsUnported,
+    /// The same with the argument's own name, which [`unported`] gives.
+    Unported(&'static str),
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -108,6 +110,14 @@ pub enum Reason {
     Reranker,
     /// A page's file does not hold the store's bytes yet, and Python names a hit by its file.
     ProjectionBehind,
+    /// The statement is one that Python refuses, or that it bounds in another way than the engine.
+    StatementRefused,
+    /// The statement reads a column that the port does not copy: a link, a reference's target or an instant's day.
+    StatementColumn,
+    /// The statement opens more than one table, and Python plans it with another release of SQLite.
+    SqliteVersion,
+    /// The process that runs a statement did not start, or did not speak as it should.
+    Sandbox,
     /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
     QuestionTooLong,
     /// The collection's storage or schema is one the port does not read.
@@ -123,6 +133,23 @@ pub enum Reason {
     DueRowsLate,
     /// Python shows stored links for this page or unit, or reports that it could not check the unit.
     UnitLinks,
+}
+
+macro_rules! named {
+    ($($name:literal)*) => { &[$(($name, concat!("args_unported_", $name))),*] };
+}
+
+/// What the tools' descriptions offer and the port does not serve, so that the shadow counts each by itself. A name
+/// that is not here comes from the caller, and no count may carry it.
+const NAMED: &[(&str, &str)] = named!(
+    "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters" "history"
+    "include_agent_history" "item_key" "kinds" "links" "mode" "more" "options" "output_format" "pending_write_refs"
+    "people" "projects" "query" "relations" "relationship_after" "relationship_limit" "result_level" "timeline" "view"
+);
+
+/// The refusal of the argument or option `name`.
+pub fn unported(name: &str) -> Reason {
+    NAMED.iter().find(|(known, _)| *known == name).map_or(Reason::ArgsUnported, |(_, token)| Reason::Unported(token))
 }
 
 impl Serialize for Reason {
@@ -150,6 +177,7 @@ impl Reason {
             Reason::ConnectorBoundary => "connector_boundary",
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
+            Reason::Unported(token) => token,
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",
@@ -158,6 +186,10 @@ impl Reason {
             Reason::MemoryGrant => "memory_grant",
             Reason::Reranker => "reranker",
             Reason::ProjectionBehind => "projection_behind",
+            Reason::StatementRefused => "statement_refused",
+            Reason::StatementColumn => "statement_column",
+            Reason::SqliteVersion => "sqlite_version",
+            Reason::Sandbox => "sandbox",
             Reason::VaultLayout => "vault_layout",
             Reason::HeldFs => "held_fs",
             Reason::Governance => "governance",
