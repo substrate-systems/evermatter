@@ -14,7 +14,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -305,7 +305,13 @@ def dry_run(vault_root: Path) -> dict:
     admission.require_owner(root, "store-mode rollback")
     current = mode.state(root)
     if current == mode.FILE_MODE:
-        raise _not_active()
+        if not marker.hand_back_owed(root):
+            raise _not_active()
+        return {
+            "status": "dry-run",
+            "hand_back_owed": True,
+            "note": "the store is already in file mode; the apply step publishes that to the vault's replica",
+        }
     if current == mode.INTERRUPTED_ACTIVATION:
         return {
             "status": "dry-run",
@@ -339,7 +345,12 @@ def dry_run(vault_root: Path) -> dict:
 
 
 def _not_active() -> OpError:
-    return OpError("VAULT_STORE_NOT_ACTIVE", "this vault is not in store mode")
+    return OpError(
+        "VAULT_STORE_NOT_ACTIVE",
+        "this vault is not in store mode",
+        "Its files are its pages, so there is nothing to roll back. Start the service. If the vault should be in "
+        "store mode, set EVERMATTER_STATE_ROOT to the directory that holds its store.",
+    )
 
 
 def _named(paths: list[str]) -> dict:
@@ -359,8 +370,12 @@ def apply_route(
         raise ValueError("a store-mode rollback needs a reason")
     root = Path(vault_root).resolve()
     admission.require_owner(root, "store-mode rollback")
+    owed = False
     if mode.state(root) == mode.FILE_MODE:
-        raise _not_active()
+        # A run that stopped after it dropped the id left file mode, and a replica that does not say so yet.
+        owed = marker.hand_back_owed(root)
+        if not owed:
+            raise _not_active()
     destination = Path(export_to)
     placement = custody.verify_backup_destination(root, destination)
     if not placement.verified:
@@ -372,7 +387,7 @@ def apply_route(
         "store-mode rollback",
         lambda session, token, writer: _rollback(
             root, session, token, writer, destination=destination, why=why,
-            export_held=export_held, export_aliased=export_aliased, rebuild=rebuild,
+            export_held=export_held, export_aliased=export_aliased, rebuild=rebuild, owed=owed,
         ),
     )
     migrate.refresh_review_advice(root, result)
@@ -382,16 +397,21 @@ def apply_route(
 
 def _rollback(
     root: Path, session, token, writer, *, destination: Path, why: str, export_held: bool, export_aliased: bool = False,
-    rebuild: bool = True,
+    rebuild: bool = True, owed: bool = False,
 ) -> dict:
     conn = writer.connection
     authority_check = lambda: session.require(token)  # noqa: E731 - the one closure both id calls share
     migrate.remove_stale_staging(root)
     row = conn.execute("SELECT mode, revision, changed_at FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
-        return _rerun(root, writer, authority_check, committed=row is not None, rebuild=rebuild)
+        return _rerun(root, writer, authority_check, committed=row is not None, owed=owed, rebuild=rebuild)
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
-        raise OpError("VAULT_STORE_EXPORT_DESTINATION", "the export directory must be new or empty")
+        raise OpError(
+            "VAULT_STORE_EXPORT_DESTINATION",
+            "the export directory must be new or empty",
+            "Give --export-to a new directory and keep the earlier one: when a rollback that stopped wrote it, it "
+            "can hold the only copy of an edit that the rollback replaced.",
+        )
     timings: dict[str, float] = {}
     started = time.perf_counter()
     activation_id = _activation_id(conn, row[2])
@@ -414,7 +434,9 @@ def _rollback(
             "VAULT_STORE_HELD_ITEMS",
             f"{found.unexported} file(s) hold a person's edit or delete that the store has not taken in, e.g. "
             f"{', '.join(paths[:_PATHS_REPORTED])}",
-            "Run again with --export-held to keep those edits in the export and project the store's version.",
+            "Run again with --export-held to keep those edits in the export and project the store's version. A page "
+            "that you renamed comes back under its old name, beside your file. To keep one name, give the file its "
+            "old name, or start the service until it has taken the rename in, stop it and run this command again.",
         )
     started = time.perf_counter()
     exported, relation_digests = _export(
@@ -471,8 +493,12 @@ def _activation_id(conn: sqlite3.Connection, fallback: str) -> str:
     return decision.id if decision else fallback
 
 
-def _rerun(root: Path, writer, authority_check, *, committed: bool, rebuild: bool = True) -> dict:
+def _rerun(root: Path, writer, authority_check, *, committed: bool, owed: bool, rebuild: bool = True) -> dict:
     """Finish what an earlier run left: the id alone, or a committed rollback that stopped before its last steps.
+
+    ``owed`` says that the vault's replica did not know of the rollback when this run began, so the id is gone
+    already. The route's admission has published the replica when this step runs; the vacuum and the rebuild may
+    remain.
 
     ``committed`` says the store's mode row exists, so a rollback committed and only the id, the vacuum or the
     sidecar rebuild remain. Without a row, an activation died before its commit, the store holds nothing of
@@ -482,7 +508,7 @@ def _rerun(root: Path, writer, authority_check, *, committed: bool, rebuild: boo
     """
     conn = writer.connection
     recorded = state_migration.recorded_descriptor_ids(root) or ()
-    if state_migration.VAULT_STORE_COMPATIBILITY_ID not in recorded:
+    if state_migration.VAULT_STORE_COMPATIBILITY_ID not in recorded and not owed:
         raise _not_active()
     with writer.handle.transaction() as tx:
         marker.clear(tx, root)
@@ -607,6 +633,12 @@ def _export(
         # Where each file whose page the store no longer holds goes: a free path in the trash.
         "absent_from_store": absent_from_store,
         "relations_custody": recovery.custody,
+        # A file on its way out moves here first. What is left at the end still held bytes that a writer changed.
+        "pages_custody": {},
+        # Files that a person changed after the export read them, under ``changed/``.
+        "changed_during_rollback": [],
+        # Pages where a person saved a file in the meantime: it stays, and the store's version is under ``not-installed/``.
+        "not_installed": [],
     }
     if aliased_referrers:
         projection.write_file(
@@ -635,9 +667,27 @@ def _export(
     if recovery.custody:
         write_summary()
     # The rebuild starts from the store's state: each file that differs gets the store's bytes, and the edit stays in the export.
-    for rel in (*found.edited, *found.deleted, *found.projected_blocks):
-        (body,) = conn.execute("SELECT body FROM store_pages WHERE path = ?", (rel,)).fetchone()
-        projection.write_file(root, rel, body, durable=True)
+    replaced = (*found.edited, *found.projected_blocks)
+    if replaced or found.deleted:
+        summary["pages_custody"] = {rel: _page_slot(rel) for rel in replaced}
+        write_summary()
+        exported = {
+            rel: {hashlib.sha256(versions[rel]).hexdigest() for versions in (kept, beside) if rel in versions}
+            for rel in replaced
+        }
+
+        def write_remaining() -> None:
+            summary["pages_custody"] = {
+                rel: slot for rel, slot in summary["pages_custody"].items() if os.path.lexists(root / slot)}
+            write_summary()
+
+        try:
+            _install_pages(root, conn, destination, found, exported, summary, authority_check)
+        except BaseException:
+            with suppress(Exception):  # Why a page was refused matters more, and the summary before it names every slot.
+                write_remaining()
+            raise
+        write_remaining()
     for rel, trashed in absent_from_store.items():
         try:
             projector.move_into_custody(root, rel, trashed)
@@ -660,9 +710,130 @@ def _export(
         "unrewritten_unit_aliases": summary["unrewritten_unit_aliases"],
         "held_edits": len(kept),
         "on_disk_beside_held": len(beside),
-        "held_deletes": len(held_deletes),
+        "held_deletes": len(summary["held_deletes"]),
         "moved_to_trash": len(absent_from_store),
+        "changed_during_rollback": len(summary["changed_during_rollback"]),
+        "not_installed": len(summary["not_installed"]),
     }, relation_digests
+
+
+def _page_slot(rel: str) -> str:
+    """A free sibling dot name for the file at ``rel``: on its volume, and outside the ownership walk."""
+    return f"{rel.rpartition('/')[0]}/.{uuid4().hex}.prior.held".removeprefix("/")
+
+
+def _install_pages(
+    root: Path, conn: sqlite3.Connection, destination: Path, found: Findings, exported: dict[str, set[str]],
+    summary: dict, authority_check: Callable[[], None],
+) -> None:
+    """Put the store's version of each page on disk, and lose no save that lands after the export read the files.
+
+    The current file first moves to its slot by one rename, and only then is compared with ``exported``, the hashes of
+    the versions that the export holds, and with Evermatter's own bytes. So a save after the inspection is in the
+    slot, and its bytes go to ``changed/<path>``. The store's version is installed only where no file stands: a save
+    after the move keeps its path, and the store's version goes to ``not-installed/<path>`` instead.
+    A slot goes once the export holds its bytes; one that a writer still changes stays, named in ``pages_custody``.
+    A kill between the move and the install leaves the bytes in that slot, and the next run finds the page deleted.
+    """
+    slots = summary["pages_custody"]
+    with held_fs.acquire(projector.anchor(root)).require() as filesystem:
+        for rel in (*found.edited, *found.deleted, *found.projected_blocks):
+            body, *own = conn.execute(
+                "SELECT p.body, p.sha256, m.sha256 FROM store_pages p LEFT JOIN store_manifest m ON m.path = p.path "
+                "WHERE p.path = ?", (rel,),
+            ).fetchone()
+            slot, taken = slots.get(rel), None
+            try:
+                authority_check()
+                if slot is not None:
+                    taken = _take_page(filesystem, rel, slot)
+                    if taken is None:
+                        # The person deleted the file since: the store's version returns, as for an earlier delete.
+                        summary["held_deletes"] = sorted({*summary["held_deletes"], rel})
+                    elif taken.sha256 not in {*own, *exported[rel]}:
+                        unexpected = projector._with_file(filesystem, slot, lambda file: filesystem.read(file).require())
+                        assert unexpected is not None
+                        projection.write_file(destination / "changed", rel, unexpected, durable=True)
+                        summary["changed_during_rollback"].append(rel)
+                if not _install_page(filesystem, rel, body, taken, authority_check):
+                    projection.write_file(destination / "not-installed", rel, body, durable=True)
+                    summary["not_installed"].append(rel)
+            except BaseException as error:
+                where = _put_back(filesystem, rel, slot)  # A lost lease or an interrupt leaves no page missing either.
+                if not isinstance(error, (projector.Deferred, held_fs.HeldFsError, OSError)):
+                    raise
+                raise _page_refused(rel, where, error) from error
+            if taken is not None:
+                try:
+                    projector._unlink(filesystem, slot, taken, authority_check)
+                except (projector.Deferred, held_fs.HeldFsError, OSError):
+                    pass  # The bytes are safe where they are, and the summary names the slot.
+
+
+def _take_page(filesystem: held_fs.HeldFilesystem, rel: str, slot: str) -> projector.OnDisk | None:
+    """Move the file at ``rel`` to ``slot``, whatever its bytes are now; None when no file is there."""
+    try:
+        projector.take_into_custody(filesystem, rel, slot)
+    except held_fs.HeldFsError as error:
+        if error.code != "MISSING":
+            raise
+        return None
+    return projector.observe(filesystem, slot)
+
+
+def _install_page(
+    filesystem: held_fs.HeldFilesystem, rel: str, body: bytes, taken: projector.OnDisk | None,
+    authority_check: Callable[[], None],
+) -> bool:
+    """Write the store's version at ``rel`` unless a file stands there; return whether it did and was still there.
+
+    An editor that saves by a rename can replace the page between the install and the check after it. Its
+    file stays, as one that lands a moment earlier does.
+    """
+    installed: list[held_fs.StableIdentity] = []
+    try:
+        projector._publish(
+            filesystem, rel, body, None, authority_check, rename_new=True,
+            permissions=None if taken is None else taken.permissions, after_install=installed.append,
+        )
+    except projector.Deferred:
+        if not installed:
+            raise
+        return False
+    except held_fs.HeldFsError as error:
+        if error.code != ("MISSING" if installed else "DESTINATION_EXISTS"):
+            raise
+        return False
+    return True
+
+
+def _put_back(filesystem: held_fs.HeldFilesystem, rel: str, slot: str | None) -> str:
+    """Move the file in ``slot`` back to ``rel`` if nothing stands there; else return what the person does with it."""
+    if slot is None:
+        return ""
+    try:
+        projector.take_into_custody(filesystem, slot, rel)
+    except (projector.Deferred, held_fs.HeldFsError, OSError) as kept:
+        code = getattr(kept, "code", None)
+        if code == "DESTINATION_EXISTS":
+            # After an install that a later step failed, the file at the path is the store's own.
+            return (" The file at that path now must stay: it is newer, or it is the store's version. "
+                    f"{json.dumps(slot)} is the older one that was there before; keep it until you have compared the two.")
+        if code != "MISSING":  # Missing: the file never left its path.
+            return f" The file that was there is now {json.dumps(slot)}; move it back first."
+    return ""
+
+
+def _page_refused(rel: str, where: str, error: Exception) -> OpError:
+    """The refusal for a page that could not be replaced; ``where`` says what to do with a file that stayed in its slot."""
+    reason = getattr(error, "code", None) or f"{type(error).__name__}: {error}"
+    return OpError(
+        "VAULT_STORE_PAGE_REFUSED",
+        f"the store's version of {json.dumps(rel)} could not be put on disk: {reason}; the vault stays in store mode",
+        f"Make it a regular file in a folder that Evermatter can write, and free disk space if there is none.{where} "
+        "Then run this command again with a new export directory, and keep this one: it holds the edits of the "
+        "pages that were replaced before it stopped.",
+    )
 
 
 def _export_relationships(

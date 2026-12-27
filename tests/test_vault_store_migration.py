@@ -97,33 +97,44 @@ def _lease_environment(tmp_path, url):
 SHORT_LEASE_TTL = "3"
 
 
-@pytest.fixture
-def vault(tmp_path, monkeypatch, coordinator_url, capsys, request):  # noqa: F811
-    """A file-mode vault with built indexes, a collection store, and a single-host lease the owner can take."""
+def patch_store_mode(tmp_path, monkeypatch, url):
+    """A store-mode owner's process: its state root, its single-host lease and a build that ships store mode."""
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(OPERATOR, raising=False)
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
-    for name, value in _lease_environment(tmp_path, coordinator_url).items():
+    for name, value in _lease_environment(tmp_path, url).items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(capability, "RELEASED", RELEASED)
     if capability.vault_store_migration_platform_refusal():
         # Qualify the real NTFS migration path beyond the shipped platform refusal.
         monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="linux"))
+
+
+def file_mode_vault(tmp_path, **shape):
+    """A file-mode vault with three linked files, its collections migrated and its indexes built."""
+    root = legacy_vault(tmp_path / "vault", **shape)
+    (root / ALPHA).write_text(
+        "---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nThe lighthouse keeper logs the tide in [[Beta]].\n"
+    )
+    (root / DIAGRAM).write_bytes(DIAGRAM_BYTES)
+    (root / BETA).write_text(
+        "---\ntitle: Beta\ntype: note\n---\n# Beta\n\nThe tide table that the lighthouse keeper reads.\n"
+    )
+    with pytest.MonkeyPatch.context() as shell:
+        shell.setenv(OPERATOR, OPERATOR_SECRET)
+        assert cli._collections_main(["migrate", "--vault", str(root), "--apply"]) == 0
+    build_indexes(root)
+    return root
+
+
+@pytest.fixture
+def vault(tmp_path, monkeypatch, coordinator_url, capsys, request):  # noqa: F811
+    """A file-mode vault with built indexes, a collection store, and a single-host lease the owner can take."""
+    patch_store_mode(tmp_path, monkeypatch, coordinator_url)
     with library_scope():
-        root = legacy_vault(tmp_path / "vault", **getattr(request, "param", {}))
-        (root / ALPHA).write_text(
-            "---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nThe lighthouse keeper logs the tide in [[Beta]].\n"
-        )
-        (root / DIAGRAM).write_bytes(DIAGRAM_BYTES)
-        (root / BETA).write_text(
-            "---\ntitle: Beta\ntype: note\n---\n# Beta\n\nThe tide table that the lighthouse keeper reads.\n"
-        )
-        with pytest.MonkeyPatch.context() as shell:
-            shell.setenv(OPERATOR, OPERATOR_SECRET)
-            assert cli._collections_main(["migrate", "--vault", str(root), "--apply"]) == 0
-        build_indexes(root)
+        root = file_mode_vault(tmp_path, **getattr(request, "param", {}))
         capsys.readouterr()
         yield root
     stop_writer()
@@ -635,16 +646,33 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
     check_stored_links()
 
 
+#: The source of the relationships that `portable_relations` writes: its page is not in the vault, its relations file is.
+KEEPER = "Knowledge Base/Notes/Keeper.md"
+
+
+def portable_relations(root, *targets, anchor="watch"):
+    """Write the relations file of a page that supports each of ``targets``; return the lines of the block on each."""
+    source = relationships.UnitIdentity("keeper-unit", KEEPER, anchor)
+    edges = [relationships.Relationship(f"keeper-{number}", source.id, "supports", target_page_path=target)
+             for number, target in enumerate(targets)]
+    (root / relationship_files.path_for(KEEPER)).write_bytes(b"".join(relationship_files.lines(
+        KEEPER, 1, (source,), (relationships.BoundRelationship(edge, source, None) for edge in edges),
+    )))
+    return [
+        "### Stored relationships", "- Incoming supports for page: 1", f"- page \u00b7 supports from {KEEPER}#{anchor}",
+    ]
+
+
 def test_a_migration_strips_projected_relationship_text_before_indexing(vault):
     source = (vault / ALPHA).read_bytes()
     (vault / ALPHA).write_bytes(relationship_files.splice_block(
-        source, ["### Stored relationships", "luminous decorative trident"],
+        source, portable_relations(vault, ALPHA, anchor="luminous-decorative-trident"),
     ))
     build_indexes(vault)
     assert migrate_apply(vault) == 0
     with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
         assert store.execute("SELECT body FROM store_pages WHERE path=?", (ALPHA,)).fetchone() == (source,)
-        assert b"luminous decorative trident" not in str(store.execute(
+        assert b"luminous-decorative-trident" not in str(store.execute(
             "SELECT * FROM pages WHERE path=?", (ALPHA,),
         ).fetchone()).encode()
 
@@ -653,16 +681,104 @@ VIDEO_PAGE = "Knowledge Base/Evidence/Video/clip.mp4.md"
 FRAME = "Knowledge Base/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"
 
 
-def _with_block(body):
+def test_a_move_refuses_a_relationships_block_that_no_relations_file_accounts_for(vault, capsys):
+    """The page came from a store-mode vault without the relations file that holds what its block counts."""
+    source = (vault / ALPHA).read_bytes()
+    lines = portable_relations(vault, ALPHA)
+    kept = vault / relationship_files.path_for(KEEPER)
+    portable = kept.read_bytes()
+    kept.unlink()
+    projected = relationship_files.splice_block(source, lines)
+    (vault / ALPHA).write_bytes(projected)
+    build_indexes(vault)
+    capsys.readouterr()
+
+    assert store_mode(vault, "migrate") == 1  # the dry run meets the same refusal
+    assert "VAULT_STORE_RELATIONS_MISSING" in capsys.readouterr().err
+    assert migrate_apply(vault) == 1
+    refusal = capsys.readouterr().err
+    assert "VAULT_STORE_RELATIONS_MISSING" in refusal and ALPHA in refusal
+    assert "relations files" in refusal and "evermatter:relations-end" in refusal
+    assert not mode.store_mode_active(vault)
+    assert (vault / ALPHA).read_bytes() == projected
+
+    kept.write_bytes(portable)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        assert store.execute("SELECT body FROM store_pages WHERE path = ?", (ALPHA,)).fetchone() == (source,)
+
+
+def test_a_move_reports_a_block_that_is_out_of_date_and_a_copied_one_and_goes_on(vault, capsys):
+    """The other end got another anchor after the block was written, and a sync tool left a copy of the page."""
+    source = (vault / ALPHA).read_bytes()
+    projected = relationship_files.splice_block(source, portable_relations(vault, ALPHA))
+    portable_relations(vault, ALPHA, anchor="another-watch")
+    copy = ALPHA.replace(".md", " (held).md")
+    for page in (ALPHA, copy):
+        (vault / page).write_bytes(projected)
+    build_indexes(vault)
+    capsys.readouterr()
+
+    expected = {"count": 2, "pages": sorted([copy, ALPHA])}
+    assert store_mode(vault, "migrate") == 0
+    assert printed(capsys)["relations_blocks_out_of_date"] == expected
+    assert migrate_apply(vault) == 0
+    assert printed(capsys)["relations_blocks_out_of_date"] == expected
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        for page in (ALPHA, copy):
+            assert store.execute("SELECT body FROM store_pages WHERE path = ?", (page,)).fetchone() == (source,)
+
+
+def test_a_block_that_arrives_after_the_checks_is_refused_while_the_move_loads_the_files(vault, capsys, monkeypatch):
+    projected = relationship_files.splice_block((vault / ALPHA).read_bytes(), portable_relations(vault, ALPHA))
+    (vault / relationship_files.path_for(KEEPER)).unlink()
+    checks = migrate.preflight
+
+    def synced_after(*args, **options):
+        report = checks(*args, **options)
+        (vault / ALPHA).write_bytes(projected)
+        return report
+
+    monkeypatch.setattr(migrate, "preflight", synced_after)
+    capsys.readouterr()
+    assert migrate_apply(vault) == 1
+    refusal = capsys.readouterr().err
+    assert "VAULT_STORE_RELATIONS_MISSING" in refusal and ALPHA in refusal
+    assert not mode.store_mode_active(vault)
+    assert (vault / ALPHA).read_bytes() == projected
+
+
+def test_a_move_refuses_a_block_whose_removal_would_join_two_authored_lines(vault, capsys):
+    head = (vault / ALPHA).read_bytes().rstrip(b"\n")
+    projected = relationship_files.splice_block(head, portable_relations(vault, ALPHA))
+    (vault / ALPHA).write_bytes(projected + b"A line below the block.\n")
+    build_indexes(vault)
+    capsys.readouterr()
+    assert migrate_apply(vault) == 1
+    refusal = capsys.readouterr().err
+    assert "VAULT_STORE_RELATIONS_BLOCK_JOINS" in refusal and ALPHA in refusal
+    assert not mode.store_mode_active(vault)
+    assert (vault / ALPHA).read_bytes() == projected + b"A line below the block.\n"
+
+    # The remedy: an empty line after the block keeps the two lines apart.
+    (vault / ALPHA).write_bytes(projected + b"\nA line below the block.\n")
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        assert store.execute("SELECT body FROM store_pages WHERE path = ?", (ALPHA,)).fetchone() == (
+            head + b"\nA line below the block.\n",)
+
+
+def _with_block(root, page, body):
     """A page that still carries the managed relationships block in file mode, as a copied store-mode file does."""
-    return relationship_files.splice_block(body.encode(), ["A relationship line."])
+    return relationship_files.splice_block(body.encode(), portable_relations(root, page))
 
 
 def _classed_video_with_a_frame(root):
     """A video page that has a relationships block and a sensitivity class, and one frame that inherits from it."""
     (root / FRAME).parent.mkdir(parents=True)
     (root / VIDEO_PAGE.removesuffix(".md")).write_bytes(b"\0video")
-    (root / VIDEO_PAGE).write_bytes(_with_block("---\ntitle: Clip\ntype: source\nsensitivity: [health]\n---\n\nA clip.\n"))
+    (root / VIDEO_PAGE).write_bytes(_with_block(root, VIDEO_PAGE, "---\ntitle: Clip\ntype: source\nsensitivity: [health]\n---\n\nA clip.\n"))
     (root / FRAME).write_text(
         "---\ntitle: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n---\n\nA frame.\n"
     )
@@ -686,7 +802,7 @@ def test_a_page_with_a_relationships_block_and_a_class_migrates_queued_and_migra
 
     # Twice: the block can reach a vault again after a rollback.
     for attempt in ("first", "after-rollback"):
-        (vault / ALPHA).write_bytes(_with_block(source))
+        (vault / ALPHA).write_bytes(_with_block(vault, ALPHA, source))
         build_indexes(vault)
         assert migrate_apply(vault) == 0, capsys.readouterr().err
         with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
