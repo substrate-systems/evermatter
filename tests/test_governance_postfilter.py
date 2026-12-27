@@ -397,9 +397,8 @@ def test_query_cursor_stops_retrying_when_every_candidate_is_blocked(monkeypatch
     codec = CursorCodec(base64.urlsafe_b64encode(bytes(32)))
     ivs = iter([COLLIDING_IV] * 8)
     monkeypatch.setattr("cryptography.fernet.os", SimpleNamespace(urandom=lambda size: next(ivs)))
-    with pytest.raises(QueryError, match="QUERY_UNAVAILABLE: Could not issue a continuation") as error:
+    with pytest.raises(QueryError, match="QUERY_BUSY: could not issue a continuation"):
         codec.seal({"listing": "sql-describe", "after": "item-0050"})
-    assert error.value.repair == "Retry the same page."
 
 
 def test_credential_named_fields_are_never_structural() -> None:

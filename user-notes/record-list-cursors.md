@@ -1,4 +1,4 @@
 ---
-title: Long record lists finish
+title: Long lists can be read to the end
 ---
-Long record lists keep loading without the occasional error that stopped them partway through.
+Long lists of records, entity types and relations can now be read page by page to the end, without the error that sometimes stopped them.

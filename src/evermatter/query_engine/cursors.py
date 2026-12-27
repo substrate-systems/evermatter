@@ -27,7 +27,6 @@ from .typed_rows import (
 
 _MAX_TOKEN_BYTES = 4096
 _MINT_ATTEMPTS = 4
-_TOKEN_SEGMENT_LENGTH = 30
 _TOKEN_KEYS = frozenset({"v", "query", "principal", "schema", "authorization", "visible", "lineage", "as_of", "boundary"})
 
 
@@ -47,15 +46,13 @@ class CursorCodec:
 
     def _encrypt(self, plain: bytes) -> str:
         for _ in range(_MINT_ATTEMPTS):
-            encoded = self._cipher.encrypt(plain).decode("ascii")
-            # Long base64url runs often trigger entropy scanning in MCP text blocks.
-            token = "~".join(encoded[start:start + _TOKEN_SEGMENT_LENGTH]
-                             for start in range(0, len(encoded), _TOKEN_SEGMENT_LENGTH))
+            token = scrubber.in_segments(self._cipher.encrypt(plain).decode("ascii"))
             if len(token) > _MAX_TOKEN_BYTES:
                 raise QueryError("QUERY_RESULT_TOO_LARGE")
+            # Random text can still hold the shape of a credential by chance.
             if scrubber.scrub_text(token) == (token, False):
                 return token
-        raise QueryError("QUERY_UNAVAILABLE", "Could not issue a continuation.", repair="Retry the same page.")
+        raise QueryError("QUERY_BUSY", "could not issue a continuation")
 
     def _decrypt(self, token: str):
         if not isinstance(token, str) or not 0 < len(token) <= _MAX_TOKEN_BYTES:
