@@ -122,13 +122,46 @@ def _in_time(until):
 def _choose(root, session, index, texts, stretches, until, state):
     """The names that the turn means, with their rows. A cut keeps each name that was finished.
 
-    The longest stretch goes first, so a cut never serves a name inside a longer one that it did not reach.
+    The longest stretch goes first, so a cut never serves a name inside a longer one that it did not reach. What the turn
+    writes comes before the other spellings of a strong name.
     """
     spans = sorted(((span, key) for key, held in stretches.items() for span in held),
                    key=lambda each: (each[0].start - each[0].end, each[0].source, each[0].start))
     asked = json.dumps(list(dict.fromkeys(key for _, key in spans)))
-    hits, stems, admitted, done = {}, {}, {}, []
-    unproven = []
+    hits, stems, admitted, stored = {}, {}, {}, {}
+    taken, later, done, unproven = [], [], [], []
+    # By collection, the spellings served so far, each by its field, with the key that found it.
+    placed = {}
+    # By collection and name, the rows shown so far.
+    visible = {}
+
+    def serve(place, key, core, text, spellings, *, fresh):
+        """Keep the rows that hold one of these spellings, without those of a name before it. Only a `fresh` name has
+        `MAX_ROWS` rows of its own. Any other shares them with the names before it that differ only in signs."""
+        for cid, held in hits[key].items():
+            before = placed.setdefault(cid, {})
+            found = {name: [one for one in stored[key][cid, name] if one in spellings and (name, one) not in before]
+                     for name, *_ in held}
+            found = {name: new for name, new in found.items() if new}
+            if not found:
+                continue
+            new = {(name, one): key for name, each in found.items() for one in each}
+            counts = {name: n for name, _, n in held}
+            whole = len(found) == 1 and all(len(each) == len(stored[key][cid, name]) for name, each in found.items())
+            count = counts[next(iter(found))] if whole else _count(index.db, cid, new)
+            shown = tuple(name for name, flags, n in held
+                          if name in found and (n <= row_names.MAX_ROWS or flags != row_name_index.KEY_PART))
+            ids = sorted({row_id for name in shown for one in found[name]
+                          for row_id in _first_rows(index.db, cid, (key, name, one), until)})
+            seen = visible.get((cid, core), frozenset())
+            room = row_names.MAX_ROWS if fresh else max(0, row_names.MAX_ROWS - len(seen))
+            ids = [*seen.intersection(ids), *[row_id for row_id in ids if row_id not in seen][:room]]
+            total = _count(index.db, cid, before | new) if before else count
+            visible[cid, core] = seen | set(ids)
+            before.update(new)
+            group = row_names.Group(key, text, tuple(found), shown if ids else (), frozenset(one for _, one in new), count)
+            done.append(((*place, cid), total, cid, group, ids))
+
     # Half of the time is left for the spellings and the rows, so what this step found is not lost when it is cut.
     halfway = (time.monotonic() + until) / 2
     try:
@@ -158,45 +191,32 @@ def _choose(root, session, index, texts, stretches, until, state):
                 if stems else frozenset())
         if rare is None:
             state = record_word_recall.INCOMPLETE
-        stored, taken, triples = {}, [], {}
         for span, key in spans:
-            if key not in hits or any(other.source == span.source and other.start <= span.start and span.end <= other.end
-                                      for other in taken):
+            around = [core for other, core in taken
+                      if other.source == span.source and other.start <= span.start and span.end <= other.end]
+            if key not in hits or any(core != key for core in around):
                 continue
             _in_time(until)
             strong = span.real >= 3 or span.real == 2 and bool(stems[key].intersection(rare or ()))
-            text, spellings = span.text, frozenset()
+            told = []
             if strong or span.weak:
                 if key not in stored:
                     stored[key] = {(cid, name): _spellings(index.db, key, cid, name, until)
                                    for cid, held in hits[key].items() for name, *_ in held}
-                text, spellings = row_names.meant(texts[span.source], span, key, set().union(*stored[key].values()),
-                                                  strong=strong)
-            if not spellings:
+                told = row_names.meant(texts[span.source], span, key, set().union(*stored[key].values()), strong=strong)
+            if not told:
                 if span.likely:
                     unproven.append(span)
                 continue
-            taken.append(span)
-            for cid, held in hits[key].items():
-                # One name is served once, however often the turn says it.
-                new = spellings.difference(*(group.spellings for _, _, other, group, _ in done if (other, group.key) == (cid, key)))
-                places = {name: [(key, name, one) for one in stored[key][cid, name] if one in new] for name, *_ in held}
-                places = {name: found for name, found in places.items() if found}
-                if not places:
-                    continue
-                shown = tuple(name for name, flags, n in held
-                              if name in places and (n <= row_names.MAX_ROWS or flags != row_name_index.KEY_PART))
-                every = [one for found in places.values() for one in found]
-                counts = {name: n for name, _, n in held}
-                whole = len(places) == 1 and all(len(found) == len(stored[key][cid, name]) for name, found in places.items())
-                count = counts[next(iter(places))] if whole else _count(index.db, cid, every)
-                group = row_names.Group(key, text, tuple(places), shown, frozenset(one for *_, one in every), count)
-                ids = sorted({row_id for name in shown for one in places[name]
-                              for row_id in _first_rows(index.db, cid, one, until)})[:row_names.MAX_ROWS]
-                before = triples.get(cid, [])
-                total = _count(index.db, cid, before + every) if before else count
-                triples[cid] = before + every
-                done.append(((not strong, span.source, span.start, cid), total, cid, group, ids))
+            # A strong name is the same without its leading stopwords, so the rows stored without them count too.
+            core = row_names.keys(span.text, index.stops)[-1] if strong else key
+            if not around:
+                taken.append((span, core if core != key else None))
+            serve((not strong, span.source, span.start), key, core, *told[0], fresh=not around)
+            later += [((2, span.source, span.start), key, core, *name) for name in told[1:]]
+        # No spelling that the turn does not write takes the time or the place of one that it does.
+        for name in later:
+            serve(*name, fresh=False)
     except _Late:
         state = record_word_recall.INCOMPLETE
     except sqlite3.OperationalError as error:
@@ -239,9 +259,9 @@ def _first_rows(db, cid, place, until):
         (key, cid, name, spelling, row_names.MAX_ROWS))]
 
 
-def _count(db, cid, places):
-    """The distinct rows of one collection at these keys, fields and spellings."""
+def _count(db, cid, spellings):
+    """The distinct rows of one collection that hold one of these spellings, each given by its field and with its key."""
     return db.execute(
         "SELECT count(DISTINCT n.row_id) FROM json_each(?) q CROSS JOIN names n ON n.key=json_extract(q.value,'$[0]') "
         "AND n.collection=? AND n.field=json_extract(q.value,'$[1]') AND n.spelling=json_extract(q.value,'$[2]')",
-        (json.dumps(places, ensure_ascii=False), cid)).fetchone()[0]
+        (json.dumps([(key, *place) for place, key in spellings.items()], ensure_ascii=False), cid)).fetchone()[0]

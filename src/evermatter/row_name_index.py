@@ -7,6 +7,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 import unicodedata
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -190,6 +191,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
         return False
     stops = row_names.stopwords(root)
     version = rules(stops)
+    settled, started = True, time.monotonic()
     try:
         with foreground_priority.bulk(stop=stop), closing(connection.open_reader(path)) as store, _writer(root) as db:
             standing, _ = shared._standing(store)
@@ -206,7 +208,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
                     continue
                 shared._go_on(root)
                 try:
-                    shared.visit_settled(store, db, now, before, partial(_visit, root, store, db, stops))
+                    settled &= shared.visit_settled(store, db, now, before, partial(_visit, root, store, db, stops))
                 except (structured_collections.CollectionError, typed_storage.TypedStorageError, ValueError):
                     log.warning("could not read a collection for row names", exc_info=True)
                     with shared._writing(db):
@@ -218,7 +220,9 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
         _mark(root, error)
         log.warning("could not finish the pass over row names", exc_info=True)
         return False
-    return True
+    if not settled:
+        request_pass(root, rest=time.monotonic() - started)
+    return settled
 
 
 _runner = shared.PassRunner("evermatter-row-names", lambda root, stop: run_pass(root, stop=stop))
