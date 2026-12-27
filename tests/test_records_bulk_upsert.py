@@ -835,6 +835,79 @@ def test_a_withheld_item_makes_the_whole_collection_read_as_absent(scalar_vault_
     assert _state(vault_root) == before
 
 
+@pytest.mark.parametrize("title", [" ", "Pull :)", "(easy)"])
+def test_a_row_whose_heading_no_reader_finds_never_reaches_the_log(tmp_path: Path, title: str) -> None:
+    """Defect: a bulk save wrote such a row, the log no longer parsed, and every later save to it was refused. A single
+    save wrote it too, and the row was missing from every read."""
+    from record_fixtures import copy_x3_fixture
+
+    fixture = copy_x3_fixture(tmp_path)
+    log = tmp_path / "Knowledge Base/log.md"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("# Activity\n", encoding="utf-8")
+    _evidence(tmp_path)
+
+    def stored():
+        return record_formats.load_adapter(
+            tmp_path, collections.load_manifest(tmp_path, fixture / "_collection.md")).read()
+
+    def save(rows):
+        return records.bulk_upsert_records(
+            tmp_path, fixture / "_collection.md", rows=rows, why="import sessions",
+            expected_container_hash=stored().source_versions[-1].hash, source=EVIDENCE)
+
+    before = stored()
+    file = tmp_path / before.source_versions[-1].path
+    content = file.read_bytes()
+    rows = _x3_rows()
+    rows[1]["item"]["title"] = title
+
+    refused = save(rows)
+
+    [rejected] = [row for row in refused["rows"] if row["outcome"] == "rejected"]
+    assert (rejected["index"], rejected["code"]) == (1, "UNREPRESENTABLE_RECORD_VALUE")
+    assert "could not be read back" in rejected["message"] and "'title'" in rejected["message"]
+    with pytest.raises(collections.CollectionError, match="could not be read back"):
+        records.append_record(tmp_path, fixture / "_collection.md", item=rows[1]["item"], why="one session",
+                              expected_container_hash=before.source_versions[-1].hash)
+    assert file.read_bytes() == content
+
+    assert _outcomes(save(_x3_rows())) == ["inserted"] * 3
+    [first, *_] = stored().records
+    with pytest.raises(collections.CollectionError, match="could not be read back"):
+        records.update_record(tmp_path, fixture / "_collection.md", item_key=first.identity.key, changes={"title": title},
+                              why="rename", expected_container_hash=stored().source_versions[-1].hash,
+                              expected_item_version=first.source.hash)
+    assert len(stored().records) == len(before.records) + 3
+
+
+def test_a_log_row_is_proved_by_the_reader_and_the_refusal_names_the_field_at_fault(tmp_path: Path) -> None:
+    from record_fixtures import copy_x3_fixture
+
+    path = copy_x3_fixture(tmp_path) / "_collection.md"
+    manifest = collections.load_manifest(tmp_path, path)
+    values = {"occurred_on": "2026-08-06", "status": "completed", "title": "Pull"}
+
+    def fault(manifest, **given):
+        with pytest.raises(collections.CollectionError) as refused:
+            records._require_readable_row(manifest, {**values, **given})
+        return refused.value.details.get("field")
+
+    for title in ("Pull (easy)", "Pull ", " Pull"):
+        records._require_readable_row(manifest, {**values, "title": title})
+    assert fault(manifest, title=" ", note="easy") == "title"
+    assert fault(manifest, title="Pull :)") == "title"
+
+    # The reader takes the note out of the title, and a note of a closed type then makes the whole list unreadable.
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("  fields:\n    occurred_on:\n      type: date\n",
+                                 "  fields:\n    note: {type: enum, enum: [Partial]}\n    occurred_on:\n      type: date\n"),
+                    encoding="utf-8")
+    closed = collections.load_manifest(tmp_path, path)
+    records._require_readable_row(closed, {**values, "note": "Partial"})
+    assert fault(closed, title="Pull (easy)") == "title"
+
+
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
 def test_a_withheld_source_reads_exactly_like_an_absent_one(scalar_vault_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from granted_writer import grant_writer

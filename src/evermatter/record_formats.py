@@ -35,6 +35,8 @@ from .governance import egress, scrubber
 from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
+#: The item id of a candidate that is rendered only to prove that it reads back. No stored row has it.
+PROBE_ITEM_KEY = "00000000-0000-4000-8000-000000000000"
 # A title is words with spaces between them, or one space character when the line has nothing else.
 _HEADING = re.compile(rb"^(#{1,6})\s+(\S+(?:[^\S\n]+\S+)*|[^\S\n])\s*(?:\r?\n|$)")
 _FENCE_OPEN = re.compile(rb"^ {0,3}((?:`{3,}|~{3,}))[^\r\n]*(?:\r?\n|$)")
@@ -3825,6 +3827,30 @@ def _heading_grammar(value: Mapping[str, Any]) -> _HeadingGrammar:
             )
         note = _HeadingNote(field_name, opening, closing)
     return _HeadingGrammar(level, tuple(fields), separator, note)
+
+
+def log_row_is_readable(manifest: collections.CollectionManifest, values: Mapping[str, Any]) -> bool:
+    """Whether the log's own reader finds one record in the block that ``render_markdown_log_item`` makes from ``values``.
+
+    The values that it reads may differ: a title keeps no outer spaces, and a note in it is split off. A block that
+    cannot be made at all is left to the render's own refusal.
+    """
+    descriptor = manifest.storage.descriptor
+    heading, section = descriptor.get("item_heading"), descriptor.get("section")
+    if not isinstance(heading, Mapping) or not isinstance(section, Mapping):
+        return True
+    grammar = _heading_grammar(heading)
+    try:
+        derived = _status_values(descriptor, values.get(grammar.note.field) if grammar.note else None)
+        block = render_markdown_log_item(manifest, {**values, **derived}, PROBE_ITEM_KEY, "\n")
+    except (collections.CollectionError, ValueError):
+        return True
+    log = f"{'#' * section['level']} {section['title']}\n\n{block}"
+    try:
+        read = MarkdownLogAdapter(Path(), manifest).read_bytes(log.encode("utf-8"))
+    except collections.CollectionError:
+        return False
+    return [record.identity.key for record in read.records] == [PROBE_ITEM_KEY]
 
 
 def _bounded_literal(value: object) -> bool:
