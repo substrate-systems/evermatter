@@ -56,6 +56,7 @@ KINDS = {
     "long statements with an emoji": "- [decision] " + "word " * 400 + "😀\n",
     "one line of single letters": "я " * 60,
     "one line of number signs": "## " * 60,
+    "one line of short sentences": "1." * 100,
     "relations with many targets": "## Decision\n- relations: " + "a: [[b]], " * 200 + "\n",
     "relations with short targets": "## Decision\n- relations: " + "a," * 400 + "\n",
     "a long Russian relation": "## Decision\n- relations: " + "слово" * 400 + "\n",
