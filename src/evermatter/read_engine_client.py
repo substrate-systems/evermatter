@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .page_fields import SHIPPED_LIFE_DATE_FIELDS
+
 #: ``off`` (default), ``shadow`` or ``on``. Any other value is off, and status names it.
 SWITCH_ENV = "EVERMATTER_READ_ENGINE"
 #: The engine's socket. Only the service manager sets it, and only while it supervises an engine.
@@ -652,11 +654,13 @@ def status() -> dict[str, Any]:
 #: (`extraction_parts.count_of`). The engine's port boundary, not vocabulary: a page that names one is refused.
 UNPORTED_FRONTMATTER_KEYS = (  # nosemgrep: ep-word-set -- the port's own closed refusal set, see above
     "raw_protection", "container_member", "extraction_parts",
+    *sorted(SHIPPED_LIFE_DATE_FIELDS),
 )
 
-#: Those of them that also change a read of the frontmatter alone: what decides whether the page may be read.
+#: Those of them that also change a read of the frontmatter alone, including the age derived by Python.
 UNPORTED_HEADER_KEYS = (  # nosemgrep: ep-word-set -- a part of the closed set above
     "raw_protection", "container_member",
+    *sorted(SHIPPED_LIFE_DATE_FIELDS),
 )
 
 
@@ -1033,7 +1037,7 @@ def records_frame_state(
     )
     from . import structured_collections as collections
     from .collection_store import ownership, title_lookup
-    from .governance import artifact_census, lifecycle, policy
+    from .governance import artifact_census, lifecycle
     from .query_engine import ir
     from .vault_store import mode
 
@@ -1055,7 +1059,6 @@ def records_frame_state(
         "store_mode": mode.store_mode_active(root),
         "admitted": sorted(owned.admitted),
         "released": _released_whole(root),
-        "policy_empty": policy.load(root).empty,
         "tombstones": None if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones
         else sorted(value.casefold() for value in tombstones),
         "file_titles": sorted(vault.title_key(manifest.title) for manifest in files

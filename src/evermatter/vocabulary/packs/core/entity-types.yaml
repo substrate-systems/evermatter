@@ -8,6 +8,7 @@
 # `link` checks when it writes an entity page (no other writer reads them); `traits` lists closed
 # behaviours that code implements (`person`: the type's pages are people, for the relation census
 # and for name resolution). Only this pack sets `traits`.
+# A type may set `life_span: false` to opt out of life dates. A child does not inherit it.
 schema_version: 1
 registry: entity-types
 entries:
@@ -29,6 +30,7 @@ entries:
       folder: Organizations
       cue_nouns: [organization, organizations, organisation, organisations, company, companies, institution, institutions]
       self_identity: true
+      life_span: false
   concept:
     label: Concept
     aliases: [concepts, idea, ideas]
@@ -37,6 +39,7 @@ entries:
       folder: Concepts
       optional_frontmatter: [domain]
       cue_nouns: [concept, concepts, idea, ideas]
+      life_span: false
   library:
     label: Library
     aliases: [libraries, software-library, software-libraries, package, packages]
@@ -45,6 +48,7 @@ entries:
       folder: Libraries
       optional_frontmatter: [language, repo, license, used_in]
       cue_nouns: [library, libraries, software-library, software-libraries, package, packages]
+      life_span: false
   decision:
     label: Decision
     aliases: [decisions, adr, adrs]
@@ -56,3 +60,4 @@ entries:
       frontmatter_values:
         decision_status: [proposed, accepted, superseded]
       cue_nouns: [decision, decisions, adr, adrs]
+      life_span: false

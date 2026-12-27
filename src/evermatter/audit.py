@@ -272,10 +272,12 @@ ALL_CATEGORIES: tuple[str, ...] = (
 )
 # The two exact-duplicate checks (`duplicate_audit`). Selectable through `audit` and `attention`, and out of the default union.
 DUPLICATE_CATEGORIES: tuple[str, ...] = ("duplicate_content", "duplicate_source_url")
+ROW_LINK_REACH = "row_link_reach"
 OPTIONAL_CATEGORIES: tuple[str, ...] = (
     "relation_registry",
     "missing_sources",
     "derivation_double_counting",
+    ROW_LINK_REACH,
     "semantic_contract_drift",
     "semantic_malformed_unit",
     "semantic_category_governance",
@@ -662,7 +664,7 @@ def audit(
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
         RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, HOLD_REVIEW_CATEGORY,
-        "owner_identity", "skill_findings", "project_binding",
+        "owner_identity", "skill_findings", "project_binding", ROW_LINK_REACH,
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -746,6 +748,17 @@ def audit(
                 if budget is None or coverage == "complete":
                     completed.append(name)
 
+    if ROW_LINK_REACH in selected:
+        from . import row_link_audit
+
+        with stage(ROW_LINK_REACH) as run:
+            if run:
+                row_link_findings, row_link_report = row_link_audit.check(vault_root)
+                findings.extend(row_link_findings)
+                metadata[ROW_LINK_REACH] = row_link_report
+                metadata.setdefault("coverage", {})[ROW_LINK_REACH] = row_link_report["status"]
+        metadata.setdefault(ROW_LINK_REACH, row_link_audit.unchecked_inventory())
+
     role_families = selected & {"artifact_role_promotion", "transient_state_review"}
     with stage(role_families) as run:
         if run:
@@ -815,6 +828,7 @@ def audit(
     with stage('frontmatter_compliance') as run:
         if run:
             findings.extend(_check_frontmatter_compliance(pages, vault_root, status_basis=status_basis))
+            findings.extend(_check_redundant_life_date_facets(vault_root))
     with stage('entity_type_unregistered') as run:
         if run:
             findings.extend(_check_unregistered_entity_types(vault_root, pages))
@@ -7722,6 +7736,27 @@ def _check_question_aging(
 
 
 # ---------------- check: note_cohesion ----------------
+
+
+def _check_redundant_life_date_facets(vault_root: Path) -> list[AuditFinding]:
+    from . import page_fields
+
+    fields = page_fields.life_date_fields(vault_root).values()
+    types = entity_types_module.load_entity_types(vault_root)
+    findings = []
+    for type_id, facets in types.facets.items():
+        for facet in facets:
+            # A facet of several values is no life date, and with `life_span: false` the facet is what allows one.
+            if facet.name not in fields or facet.cardinality == "multi" or not types.has_life_span(type_id):
+                continue
+            findings.append(AuditFinding(
+                category="frontmatter_compliance",
+                severity="warn",
+                path=entity_types_module.extension_registry_path(vault_root).relative_to(vault_root).as_posix(),
+                detail=f"The {facet.name!r} facet on {type_id!r} is no longer needed to define the field.",
+                proposed_fix=f"Remove {facet.name!r} from the facets for {type_id!r}.",
+            ))
+    return findings
 
 
 def entity_facet_claims(body: str, document: Any) -> list[semantic_units.ClaimTarget]:

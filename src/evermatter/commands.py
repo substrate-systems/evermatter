@@ -284,6 +284,10 @@ _QueryFilters = _public_filter_annotation()
 
 _CONNECT_MEMORY_DEFAULT_OPERATION = "suggest-links"
 _ADOPT_VAULT_DEFAULT_MODE = "scan-only"
+_AuditCategories = Annotated[
+    list[str] | None,
+    Field(description=f"Audit category filter. Use {audit_module.ROW_LINK_REACH} to find stored row links that lead nowhere."),
+]
 _AuditSampleLimit = Annotated[
     StrictInt,
     Field(
@@ -754,7 +758,13 @@ class SearchResponse(TypedDict):
     results: list[SearchResult]
 
 
-class FetchResponse(TypedDict):
+class _LifeDateRead(TypedDict, total=False):
+    life_dates: dict[str, str]
+    age: str
+    life_date_warning: str
+
+
+class FetchResponse(_LifeDateRead):
     id: str
     title: str
     text: str
@@ -762,7 +772,7 @@ class FetchResponse(TypedDict):
     metadata: NotRequired[dict[str, str]]
 
 
-class GetResponse(TypedDict):
+class GetResponse(_LifeDateRead):
     path: str
     frontmatter: dict[str, Any]
     body: NotRequired[str]
@@ -1206,12 +1216,25 @@ def op_bootstrap(
             "resolution_required": workflow_resolution_required,
             "status": workflow_public_status,
         }
+    from . import life_dates, page_fields
     from .vocabulary.contract import selected_admission_refusal
 
     entity_registry_refusal = selected_admission_refusal(vault_root, entity_types_module.SPEC)
     entity_type_registry = entity_types_module.load_entity_types(
         None if entity_registry_refusal else vault_root
     )
+    date_fields = page_fields.admitted_life_date_fields(vault_root)
+    date_rule = life_dates.bootstrap_rule(date_fields)
+    life_date_names = set(date_fields.values())
+    entity_facets = {
+        definition.id: facets
+        for definition in entity_type_registry.active_definitions
+        if (facets := {
+            facet.name: f"{facet.cardinality} {facet.value}"
+            for facet in entity_type_registry.facets_for(definition.id)
+            if facet.name not in life_date_names
+        })
+    }
     entity_recurrence_available = listed("review_memory")
     if entity_recurrence_available:
         ordinary_mode = (
@@ -1912,18 +1935,9 @@ def op_bootstrap(
         "entity_registry": entity_registry_refusal or {
             # The live types are in `vocabulary` (by use); a compact payload lists
             # here only what that block does not carry: declared facets.
-            **({
-                "facets": {
-                    definition.id: {
-                        facet.name: f"{facet.cardinality} {facet.value}"
-                        for facet in entity_type_registry.facets_for(definition.id)
-                    }
-                    for definition in entity_type_registry.active_definitions
-                    if entity_type_registry.facets_for(definition.id)
-                }
-            } if vocabulary_projection is not None and profile == "compact"
-            and any(entity_type_registry.facets_for(item) for item in entity_type_registry.active_ids)
-            else {}),
+            **({"life_dates": date_rule} if date_rule else {}),
+            **({"facets": entity_facets} if vocabulary_projection is not None and profile == "compact"
+               and entity_facets else {}),
             **({} if vocabulary_projection is not None and profile == "compact" else {"types": [
                 {
                     **({
@@ -1940,13 +1954,7 @@ def op_bootstrap(
                         "label": definition.label,
                         "capture_guidance": definition.capture_guidance,
                     }),
-                    # Only a type with vault-declared facets carries this key.
-                    **({
-                        "facets": {
-                            facet.name: f"{facet.cardinality} {facet.value}"
-                            for facet in entity_type_registry.facets_for(definition.id)
-                        }
-                    } if entity_type_registry.facets_for(definition.id) else {}),
+                    **({"facets": entity_facets[definition.id]} if definition.id in entity_facets else {}),
                 }
                 for definition in entity_type_registry.active_definitions
             ]}),
@@ -2080,7 +2088,7 @@ def op_bootstrap(
                     else "advisory in the default committed response. kind='rename': a write changed the page's title so that its file name no longer follows it; it carries the outcome, the current and planned names and the spelled-out relocate call for that page, and the user's edit is the approval. kind='ownership': the written page is asked whether it belongs in its current project and home folder while its review item is open; it carries the item's ref and fingerprint and one question, and the runtime never says the page is misfiled. kind='note_cohesion': the written compiled page reached a size step while its review item is open; it carries units, step_units, next_step_units, the item's ref and fingerprint, and one question. The runtime measures size and never says the page is overloaded. kind='source_classification_debt': carries strength (strong|moderate) and ordered reasons; the vault holds sources with no chosen kind, counted with their Sources/ folders"
                 ),
                 "structure_suggestion_handling": (
-                    "rename: preview the call, tell the user the new name in one line and apply it; the user's retitle is the approval. ownership: answer its question about the page in hand and never change the page to answer it. Serves the project's goal: "
+                    "rename: preview the call, tell the user the new name in one line (say only that it changes when the reply marks the name) and apply it; the user's retitle is the approval. ownership: answer its question about the page in hand and never change the page to answer it. Serves the project's goal: "
                     + call_text("triage_memory", {"item_id": "<id>", "action": "dismiss", "why": "intentional: <the project goal>"})
                     + ". Unsure: dismiss with a `deferred:` reason or make no call. Elsewhere or several: tell the user, and on their yes propose it with "
                     + call_text("maintain_memory", {"mode": "curation", "curation_action": "propose"})
@@ -3888,6 +3896,42 @@ def _frontmatter_metadata(path: str, frontmatter: dict[str, Any]) -> dict[str, s
     return _string_metadata(**items)
 
 
+def _released_life_dates(
+    vault_root: Path, path: str, released: Mapping[str, Any], original: Mapping[str, Any],
+) -> _LifeDateRead:
+    from . import life_dates, page_fields
+    from .vocabulary.registry import RegistryError
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(released) or not (
+        note_types.Basis(vault_root).selects(released.get("type"), note_types.entity_role)
+    ):
+        return {}
+    fields = page_fields.life_date_fields(vault_root)
+    if not any(field in released for field in fields.values()):
+        return {}
+    today = life_dates.owner_day(vault_root)
+    try:
+        dates = life_dates.check_page(vault_root, path, released, fields, today)
+    except life_dates.LifeDateError as error:
+        return {"life_date_warning": str(error)}
+    except RegistryError:
+        return {"life_date_warning": "The page's entity type registry is unavailable. Recheck its registry binding."}
+    if not dates:
+        return {}
+    out: _LifeDateRead = {"life_dates": {fields[bound]: value.display for bound, value in dates.items()}}
+    birth = dates.get(page_fields.LIFE_DATE_START)
+    # An age needs every life date that the page holds. A death that is withheld, retired in the registry or
+    # held as a list cannot count as living.
+    if birth is not None and all(
+        field in out["life_dates"] and original[field] == released.get(field)
+        for field in page_fields.SHIPPED_LIFE_DATE_FIELDS.intersection(original)
+    ):
+        age = life_dates.age(birth, dates.get(page_fields.LIFE_DATE_END), today)
+        if age is not None:
+            out["age"] = age
+    return out
+
+
 def _title_from_page(path: str, frontmatter: dict[str, Any], body: str = "") -> str:
     return vault.resolve_display_title(frontmatter, body, path)
 
@@ -4078,6 +4122,7 @@ def op_fetch(
         "text": text_out,
         "url": _citation_url(page.path),
         "metadata": metadata,
+        **_released_life_dates(vault_root, page.path, released_frontmatter, page.frontmatter),
     }
     return _attach_memory_ref(vault_root, out, page.path, snapshot_ref=snapshot_ref)
 
@@ -4527,7 +4572,7 @@ def op_add(
 
 def op_audit(
     vault_root: Path,
-    categories: list[str] | None = None,
+    categories: _AuditCategories = None,
     detail: Literal["actionable", "full"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
 ) -> dict:
@@ -4541,6 +4586,7 @@ def op_audit(
       Skips wikilinks inside fenced code blocks and inline code spans.
       Bare names resolve against filename stems AND frontmatter `title:`
       (so date-prefixed sources with a title match are not flagged).
+    - `row_link_reach` (opt-in): declared links in stored rows, with confirmed failures and coverage gaps.
     - `orphan_entity`: `Entities/...` file with no inbound wikilinks
     - `unprocessed_source`: source without a live citing derivative (no page
       in its `ingested_into:` is live and cites it in its own `sources:`)
@@ -4610,6 +4656,10 @@ def op_audit(
         detail=detail,
         legacy_sample_limit=legacy_sample_limit,
     )
+    if row_links := (report.metadata or {}).get(audit_module.ROW_LINK_REACH):
+        from . import row_link_audit
+
+        result = {"user_summary": row_link_audit.summary(row_links), **result}
     budget = request_budget_module.current()
     block = budget.as_response_block() if budget is not None else None
     if block is not None:
@@ -5268,6 +5318,7 @@ def op_get(
             vault_root, result, ref=out["ref"],
             full_release=out.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL,
         ))
+    out.update(_released_life_dates(vault_root, result.path, out.get("frontmatter") or {}, result.frontmatter))
     return out
 
 
@@ -5821,18 +5872,20 @@ def op_replace(
 
 def _replacement_predecessor_hash(vault_root: Path, old_path: str) -> str:
     unavailable = f"OLD_NOT_FOUND: replacement predecessor is unavailable: {old_path}"
+    # One path for each question, so a short spelling is not judged as another file than the one that is read.
+    target, rel = kb_page_target(vault_root, old_path)
     try:
         # A restricted writer's predecessor is decided before it is read.
-        admit_write_target(vault_root, kb_page_target(vault_root, old_path)[1])
+        admit_write_target(vault_root, rel)
     except VaultPathError as refusal:
         raise ValueError(f"{refusal.code}: {refusal.reason}") from None
     # A predecessor the caller may not see is unavailable exactly as a missing
     # one is, and is never read.
-    if excluded_path(vault_root, old_path) or egress_module.write_target_withheld(vault_root, old_path):
+    if excluded_path(vault_root, rel) or egress_module.write_target_withheld(vault_root, rel):
         raise ValueError(unavailable)
     try:
         return hashlib.sha256(read_bytes_without_pinning(
-            Path(vault_root) / old_path, vault_root=vault_root,
+            target, vault_root=vault_root,
         )).hexdigest()
     except OSError as error:
         raise ValueError(unavailable) from error
@@ -5979,8 +6032,9 @@ def op_link(
             different identity; the fingerprint comes from the preparation
             or refusal for this exact name.
         facets: Values for facets the registry declares for this type: a
-            string for a single facet, a list for a multi one. Undeclared
-            names are refused.
+            string for a single facet, a list for a multi one. A type with a
+            life span also takes the life dates. Other undeclared names are
+            refused.
         aliases: Other names the entity answers to, in any script, written to
             its `aliases`. Give the native-script spelling of a name written
             in another script (a Japanese name for an English-titled page) so
@@ -6672,6 +6726,35 @@ def _authorize_dataset_path(vault_root: Path, rel_path: str) -> bool:
     return False
 
 
+def _refuse_bad_life_date_form(vault_root: Path, frontmatter: Mapping[str, Any]) -> None:
+    from . import life_dates, page_fields
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(frontmatter) or not (
+        note_types.Basis(vault_root).selects(frontmatter.get("type"), note_types.entity_role)
+    ):
+        return
+    try:
+        life_dates.check_forms(frontmatter, page_fields.life_date_fields(vault_root))
+    except life_dates.LifeDateError as error:
+        raise ValueError(f"{life_dates.INVALID_LIFE_DATE}: {error}") from error
+
+
+def _refuse_unreadable_life_date(vault_root: Path, content: str) -> None:
+    # The YAML constructor may refuse an impossible day before the write contract sees it.
+    # Read the submitted scalars as text to name that field in the refusal.
+    import yaml
+
+    match = vault._FM_PATTERN.match(content)
+    if not match:
+        return
+    try:
+        frontmatter = yaml.load(match.group(1), Loader=yaml.BaseLoader)  # noqa: S506 - scalars stay strings
+    except yaml.YAMLError:
+        return
+    if isinstance(frontmatter, dict):
+        _refuse_bad_life_date_form(vault_root, frontmatter)
+
+
 def op_create_file(
     vault_root: Path,
     path: str,
@@ -6776,7 +6859,17 @@ def op_create_file(
             relation_review_reason=relation_review_reason,
         )
     except create_file_module.CreateFileError as e:
+        if (
+            frontmatter is None and isinstance(e.__cause__, vault.FrontmatterError)
+            and e.__cause__.code == "INVALID_FRONTMATTER"
+        ):
+            _refuse_unreadable_life_date(vault_root, content)
         raise ValueError(_leaf_error_message(e)) from e
+    except ValueError:
+        # A structured value may fail while the YAML writer renders the candidate.
+        if frontmatter is not None:
+            _refuse_bad_life_date_form(vault_root, frontmatter)
+        raise
     return result.as_dict()
 
 
@@ -7802,9 +7895,10 @@ def op_ask_memory(
 
         # Inside the measured call, so the whole-call timing covers the shaping too.
         if isinstance(result, (list, dict)):
-            result = _agent_search_reply(result, internals=bool(include_timings or explain))
-            # The citations are decided under the purpose the search declared, as its hits were.
+            # The count and the citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
+                result = _agent_search_reply(
+                    result, internals=bool(include_timings or explain), vault_root=vault_root)
                 _cite_search_hits(vault_root, result["hits"])
             # A listing without a query asks for the project's pages, not for matches a filter could hide.
             if projects and query.strip() and continuation is None and not deep:
@@ -7981,13 +8075,17 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
         hit.update(found.get(hit.get("ref"), {}))
 
 
-def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
+def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Path) -> dict:
     """Shape a search result for the agent: a summary, the hits, and one notice when partial.
 
     Index, warming, budget, dimension-check and partial-coverage state become a `notice` sentence; a
     dimension check that dropped hits after the limit also leads the summary with its count. A caller that asked
     for timings or an explanation asked to see retrieval internals, so those raw blocks stay
     beside them.
+
+    The release check of the whole answer comes later and can still drop a hit. A restricted caller's count and
+    dimension groups leave such a hit out, because a count above the hits would tell them that something is
+    withheld. So call this under the purpose that the search declared, as the hits were decided.
     """
     from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
 
@@ -7998,6 +8096,12 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         else hit
         for hit in envelope.pop("hits", ())
     ]
+    shown = len(hits)
+    if hits and egress_module.caller_restricted(vault_root):
+        released = egress_module.filter_assembled(vault_root, {"hits": hits})["hits"]
+        shown = len(released)
+        if groups := envelope.get("dimension_groups"):
+            envelope["dimension_groups"] = [dimension_display_module.recounted(group, released) for group in groups]
     partial = _search_notice(envelope)
     if partial:
         read_door_module.left_to_record(read_door_module.CUT_SEARCH)
@@ -8013,20 +8117,20 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     if dimension_check:
         # The limit applied before the dimension check. `checked` is the pool the server fetched,
         # which can exceed the caller's limit, so the sentence names only what the check kept.
-        kept = dimension_check["kept"]
+        kept = dimension_check["kept"] - (len(hits) - shown)
         summary = (
             "The dimension filter ran only on the best matches and kept "
             f"{kept} {'match' if kept == 1 else 'matches'}; more may exist."
         )
-    elif hits:
-        summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
+    elif shown:
+        summary = f"Found {shown} {'match' if shown == 1 else 'matches'}."
     elif during_parser_pass:
         # An empty list is no proof that nothing matches while pages are still being re-read.
         summary = "Found no matches so far."
     else:
         summary = "Found no matches."
     groups = envelope.get("dimension_groups")
-    if groups and hits:
+    if groups and shown:
         # Each requested group leads with its label and counts, which the hit count repeats.
         grouped = dimension_display_module.outcome(groups)
         summary = f"{summary} {grouped}" if dimension_check else grouped
@@ -8060,7 +8164,8 @@ def deep_engine_reply(
     envelope |= {name: reply[name] for name in ("referents", "notice") if name in reply}
     if block := None if active_budget is None else active_budget.as_response_block():
         envelope["budget"] = block
-    shaped = _agent_search_reply(envelope, internals=False)
+    with principal_module.declared_purpose_scope(purpose):
+        shaped = _agent_search_reply(envelope, internals=False, vault_root=vault_root)
     return {**shaped, **({"next_action": reply["next_action"]} if "next_action" in reply else {})}
 
 
@@ -10601,7 +10706,7 @@ def op_observe_memory(
         reason: Rationale kept with the prior interpretation.
         target_fingerprints: Exact corrective refs/current fingerprints.
             Omit for page/heading links; echo for episode unit leaves.
-        validate_only: Preview a supersede, assess, embed or move without writing; echo its transition_token.
+        validate_only: Preview a supersede, assess, remove, embed or move without writing; echo its transition_token.
 
     Returns:
         The unit, its stable reference, parent hashes and feedback. Echo
@@ -14764,7 +14869,7 @@ def op_connect_memory(
         identity_decision: create-entity only. When the name already denotes
             active entities, `{outcome: "distinct", candidate_fingerprint}` from
             the preparation or refusal commits a separate identity.
-        facets: create-entity only. Registry-declared facet values.
+        facets: create-entity only. Registry-declared facet values, and life dates.
         entity_family: Registry family: resolve-entity matches its leaf types;
             context and graph-context keep only its entity neighbours.
         registry_scope: create-entity instance selector; public or a canonical private Scope ID.
@@ -15414,7 +15519,7 @@ def op_maintain_memory(
         "held-resolve",
         "unit-reference-resolve",
     ] = "audit",
-    categories: list[str] | None = None,
+    categories: _AuditCategories = None,
     dry_run: bool | None = None,
     rebuild_embeddings: bool = False,
     rebuild_graph: bool = False,
@@ -17937,7 +18042,7 @@ def op_record_memory(
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
     new_fields: _NewFieldNames = None,
-    references: dict[str, str] | None = None,
+    references: dict[str, Any] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
@@ -17978,9 +18083,9 @@ def op_record_memory(
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
         automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
-        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
+        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref, or {"collection", "key": {its key field: field of the row}} for a several-field key}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
         new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
-        references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.
+        references: With new_fields: {added field: target}, a target as in new_collection; the added field refers to that existing collection.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
