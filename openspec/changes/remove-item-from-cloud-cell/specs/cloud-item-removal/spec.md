@@ -52,6 +52,11 @@ Apply SHALL wait once in a case, from the first approval: 24 hours with a second
 - **WHEN** a listed place changed after the first approval
 - **THEN** the last plan shows that line as open, and after its answer and approval apply starts without a second wait
 
+#### Scenario: The request note names another item
+
+- **WHEN** the item or the recipients in the note changed after the first approval
+- **THEN** a new case starts with its own wait
+
 ### Requirement: Only the account holder can read the words of the plan
 
 The titles, paths and words of the plan SHALL be encrypted inside the pod to the recipients in the request note, and only to those. The operator SHALL get line ids, kinds, counts, codes, digests and dates. The request, the pod logs and the termination message SHALL hold no title, path or word of the account.
