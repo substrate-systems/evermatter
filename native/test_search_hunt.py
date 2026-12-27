@@ -154,6 +154,8 @@ async def compared(side: Side, client, args: dict) -> tuple[str, str]:
 
 # --- The generator ---------------------------------------------------------------------------
 
+#: Labels of observations as people write them: the shipped ones, other spellings of them, and one that nothing declares.
+UNIT_LABELS = ("finding", "findings", "Finding", "decision", "risk", "fact", "constraint", "design", "zolvarn")
 WORDS = ("harbor tide kelp crane winch barrel lantern quay pilot fee marks measured boats running ran runner stones holds "
          "the a of is what how who and for to on two 7 12 2025 2025-03-01 v1.2 3.5 e-mail don't it's co-op re_use C++ "
          "relational generously skies dying news inning early only singly bias").split()
@@ -353,6 +355,41 @@ def request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict
     return {**args, "options": options} if options else args
 
 
+def page_of_units(rng: random.Random, title: str, pages: dict[str, str], odd: float, flavour: Flavour) -> str:
+    """A page as above that also holds observations and headed statements, as people write their labels."""
+    units = []
+    for _ in range(rng.choice((0, 1, 2, 5))):
+        words = " ".join(some(rng, 1, 9, odd / 4, flavour))
+        labels = rng.sample(UNIT_LABELS, rng.choice((1, 1, 2, 3)))
+        end = rng.choice(("", "", " #kelp", " (at the quay)", " ^slip", f" {link_to(rng, pages)}" if rng.random() < 0.2 else ""))
+        if rng.random() < 0.6:
+            units.append(f"- [{rng.choice((', ', ',')).join(labels)}] {words}{end}")
+        else:
+            rows = rng.sample(("- id: plan", f"- category: {', '.join(labels)}", "- tags: kelp, harbor", "- context: at dusk"), rng.randint(0, 3))
+            units.append("\n".join((f"\n## {rng.choice(('Decision', 'Finding', 'Open question', 'Tide', 'decision'))}\n", *rows, "", words, "")))
+    return page(rng, title, pages, odd / 4, flavour) + "\n\n" + "\n".join(units) + "\n"
+
+
+def newer_request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict:
+    """A search in a form that the engine took over later: by category or kind, or with a limit below one."""
+    args = request(rng, pages, flavour)
+    if rng.random() < 0.25:
+        return args | {"limit": rng.choice((0, 0, -1, -7, -(2 ** 63)))} | rng.choice(({}, {"more": None}))
+    options = {name: args.get("options", {})[name] for name in ("scope", "rerank") if name in args.get("options", {})}
+    axis = rng.random()
+    if axis < 0.7:
+        options["categories"] = rng.sample(UNIT_LABELS, rng.choice((1, 1, 2)))
+    if axis > 0.5:
+        options["kinds"] = rng.sample(("observation", "Observation", "decision", "finding", "open question", "tide"), rng.choice((1, 1, 2)))
+    options |= rng.choice(({}, {}, {"mode": "keyword"}, {"mode": "hybrid"}, {"result_level": "unit"}, {"result_level": "auto"}))
+    asked = {name: args[name] for name in ("limit", "detail", "types", "tags") if name in args}
+    if rng.random() < 0.15:
+        asked["projects"] = [rng.choice(("tide-pool", "quay", "nonsense"))]
+    if rng.random() < 0.5:
+        asked["query"] = rng.choice((args["query"], " ".join(some(rng, 1, 2, 0, flavour)), " "))
+    return asked | {"options": options}
+
+
 class Tally:
     """What the generator compared, and each difference with the vault that shows it."""
 
@@ -362,7 +399,8 @@ class Tally:
         self.found: list[dict] = []
 
 
-async def generate(side: Side, client, rng: random.Random, tally: Tally, until: float, asked: int = 40, layout: str = "nested") -> None:
+async def generate(side: Side, client, rng: random.Random, tally: Tally, until: float, asked: int = 40, layout: str = "nested",
+                   asks=request, writes=page) -> None:
     """Change the vault and search it, again and again, until the time `until`."""
     flavour = Flavour(rng)
     files = rng.random() < 0.6
@@ -378,7 +416,7 @@ async def generate(side: Side, client, rng: random.Random, tally: Tally, until: 
             path = rng.choice([*pages]) if pages and rng.random() < 0.3 else f"{rng.choice(folders(layout))}/{name}.md"
             batch[path] = title
         known = {**pages, **batch}
-        written = {path: page(rng, title, known, odd, flavour) for path, title in batch.items()}
+        written = {path: writes(rng, title, known, odd, flavour) for path, title in batch.items()}
         for path, text in written.items():
             try:
                 await side.write({path: text})
@@ -414,7 +452,7 @@ async def generate(side: Side, client, rng: random.Random, tally: Tally, until: 
         await settled(side.root, [*pages])
         tally.vaults += 1
         for _ in range(asked):
-            args = request(rng, pages, flavour)
+            args = asks(rng, pages, flavour)
             outcome, found = await compared(side, client, args)
             tally.requests += 1
             tally.outcomes[outcome] += 1
@@ -436,6 +474,21 @@ def test_generated_vaults_and_searches_agree(side):
     asyncio.run(run())
     assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
     assert tally.outcomes["served"] > 40, tally.outcomes
+
+
+def test_generated_vaults_and_the_newer_searches_agree(side):
+    """The same over pages with labelled statements, with searches by category and kind and limits below one."""
+    tally = Tally()
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await generate(side, client, random.Random(20250311), tally, time.monotonic() + 35,
+                           asks=newer_request, writes=page_of_units)
+
+    asyncio.run(run())
+    assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
+    assert tally.outcomes["served"] > 30, tally.outcomes
 
 
 # --- What the generator found ----------------------------------------------------------------
