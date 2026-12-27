@@ -624,7 +624,7 @@ def test_a_cell_over_its_limit_hears_when_to_send_again(cloud, origin):
 
 def test_a_long_list_in_a_non_latin_script_is_delivered(cloud, origin):
     rows = [{"title": f"ზღვის ძველი სიმღერა ნომერი {n}", "artists": ["მოქცევის ცხრილები", "ნაპირის გუნდი"],
-             "album": "ზამთრის ალმანახი და სხვა სიმღერები"} for n in range(200)]
+             "album": "ზამთრის ალმანახი და სხვა სიმღერები ნაპირიდან და მთებიდან"} for n in range(200)]
     assert 64 * 1024 < len(json.dumps(rows, ensure_ascii=False).encode()) < MAX_LIST_BYTES
 
     assert cloud.deliver(rows)["outcome"] == "delivered" and origin.posts[0]["tracklist"] == rows
@@ -651,6 +651,7 @@ def test_a_broker_that_cannot_be_reached_says_that_nothing_went_out(cloud, origi
         reply = cloud.deliver()
 
     assert reply["outcome"] == "failed" and "nothing was delivered" in reply["message"]
+    assert "This service" in reply["message"] and "Soundiiz" not in reply["message"]
     assert "10.0.0.7" not in json.dumps(reply) and "8767" not in json.dumps(reply)
 
 
@@ -747,3 +748,37 @@ def test_an_agent_on_cloud_hears_that_the_platform_switches_the_provider_on(monk
     (entry,) = [one for one in connected_sources.contract("destination")["providers"] if one["provider"] == "soundiiz"]
 
     assert entry["available_here"] and ("condition" in entry) is told
+
+
+@pytest.fixture
+def busy_fetches():
+    """Every worker of the file and link fetches is taken."""
+    pools = (client_artifacts._RETRIEVAL_WORKERS, client_artifacts._DNS_WORKERS)
+    taken = [pool for pool in pools for _ in range(4) if pool.acquire(blocking=False)]
+    assert len(taken) == 8
+    yield
+    for pool in taken:
+        pool.release()
+
+
+def test_lists_and_files_share_no_worker(busy_fetches, start, gateway, origin):
+    assert post(start(), gateway.grant()).json()["result"] == "answered" and len(origin.posts) == 1
+
+
+def test_an_address_lookup_for_a_provider_shares_no_worker_with_files(busy_fetches):
+    found = RESOLVE("provider.example", 443, resolver=lambda *_: ["8.8.8.8"],
+                    deadline=client_artifacts._monotonic() + 5, slots=provider_request.LOOKUPS)
+
+    assert found == ("8.8.8.8",)
+
+
+def test_a_cell_waits_longer_than_the_broker_does(monkeypatch):
+    waited = []
+    monkeypatch.setattr(client_artifacts.request_budget, "bounded_blocking_call",
+                        lambda operation, *, remaining, slots: waited.append((remaining(), slots)) or operation())
+
+    client_artifacts._bounded_retrieval_call(
+        lambda: None, deadline=client_artifacts._monotonic() + 35, slots=provider_request.WORKERS, longest=35)
+
+    ((seconds, slots),) = waited
+    assert seconds > provider_request.TIMEOUT_SECONDS + 10 and slots is provider_request.WORKERS

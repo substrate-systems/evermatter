@@ -262,6 +262,9 @@ An empty `cellIds` list means no cell. The chart also gives the broker each cell
 column has the provider off, such as `business`, even under `allCells`. A cell with no column is `hosted`. A change to
 a column restarts the broker while a provider is on, as well as the cells that it concerns.
 
+The broker reads the columns and not the `hosts` of the link acquisition setting. To stop a provider at the broker,
+use `artifactBroker.providers`.
+
 The provider row's `cloud_limits` holds the limits. When a provider asks for a pause, the broker sends nothing to it
 until that time has passed. A restart clears the counters.
 

@@ -175,8 +175,10 @@ def deliver(vault_root: Any, connection: Any, title: Any, rows: Any) -> dict[str
             # The list went out; only the answer failed, so the destination may hold it.
             return {"outcome": FAILED, "message": f"No import link came back from {row.label}, though it may have "
                     "received the list. Try again in a minute.", "diagnostics": {**failure, "request_sent": True}}
-        return {"outcome": FAILED, "message": f"{row.label} could not be reached, so nothing was delivered; try again "
-                "in a minute.", "diagnostics": failure}
+        away = "This service could not send the list" if connected_sources.through_broker() else (
+            f"{row.label} could not be reached")
+        return {"outcome": FAILED, "message": f"{away}, so nothing was delivered; try again in a minute.",
+                "diagnostics": failure}
     diagnostics["status"] = answer.status
     if answer.status == 429:
         wait = answer.wait_seconds or 60

@@ -144,7 +144,8 @@ def _exchange(endpoint: tuple[str, int], grant: str, body: bytes) -> tuple[int, 
     cancel = partial(artifacts._cancel_connection, connection)  # noqa: SLF001 - the fetcher's own interrupt
 
     def bounded(operation: Any) -> Any:
-        return artifacts._bounded_retrieval_call(operation, deadline=deadline, cancel=cancel)  # noqa: SLF001
+        return artifacts._bounded_retrieval_call(  # noqa: SLF001
+            operation, deadline=deadline, cancel=cancel, slots=provider_request.WORKERS, longest=_BROKER_SECONDS)
 
     started = False
     try:

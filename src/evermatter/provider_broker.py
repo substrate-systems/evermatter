@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 #: The platform's switch, one JSON object: `providers` maps a provider's key to `{cellIds, allCells}`, `column` is the
 #: deployment column of every cell and `cellColumns` the column of each cell that has its own.
 SWITCH_ENV = "EVERMATTER_ARTIFACT_BROKER_PROVIDERS"
-#: Requests to providers at one time, apart from the slots of the file and link fetches.
+#: Requests to providers at one time. `provider_request` has workers of its own, so none of them holds up a file.
 SLOTS = 8
 #: Used grants kept until they expire. A grant lives one minute, so this is far above what the paces let through.
 USED_GRANTS = 4096
