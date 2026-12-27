@@ -100,10 +100,16 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   also save who is in it, when, why the person showed it, what was decided or promised and what
   followed, on the pages of the people and the work, with a [[link]] to the kept picture's page in
   that text. A picture that shows nothing lasting gets no such note.
+- **An idea the person is only thinking of**: something they may do, want or consider in their own
+  life or work beyond the day they say it, such as a change, a purchase, a project or a habit,
+  however unsure. Save it in the turn they say it, also beside another request, as an idea:
+  attributed, with the day they said it and its doubt, never as decided, agreed or promised, and
+  with no date they did not name.
 
-Not a stepping-stone: mid-thought exploration, brainstorm tangents and incidental names. A write
-never mentions what stays unwritten. Capture at the landing, not during the flight. Do not wait to
-be asked: "Did you save that?" after a result landed is the failure, not the prompt.
+Not a stepping-stone: thinking aloud about the task at hand, what is over by tomorrow, such as
+what to eat tonight, a feeling about the moment, a question that somebody else asked, and incidental
+names. A write never mentions what stays unwritten. Capture at the landing, not during the flight.
+Do not wait to be asked: "Did you save that?" after a result landed is the failure, not the prompt.
 
 ## Review the episode once
 
