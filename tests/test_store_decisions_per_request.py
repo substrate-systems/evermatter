@@ -316,7 +316,7 @@ def test_a_read_that_reuses_the_due_state_memo_asks_the_store_once_for_its_pages
     Bootstrap and activation serve the build that way. The verdicts stay the same either way, so only the
     request count shows a recheck that went back to one store request per page.
 
-    No rule can withhold a page from an owner without limits, so that read asks about no page. A tombstone withholds
+    While no rule names the owner, none can withhold a page from them, so that read asks about no page. A tombstone withholds
     from the owner too: once there is one, the same kept build is rechecked page by page for the owner as for anyone.
     """
     root, who = service.root, _who(caller)

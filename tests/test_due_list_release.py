@@ -134,7 +134,8 @@ def test_a_rule_that_names_the_owner_still_withholds_the_page(vault, ready, monk
 
 @pytest.mark.parametrize("withheld_by", ["a rule for the owner", "a tombstone", "a closed folder"])
 def test_what_is_withheld_after_the_list_was_kept_leaves_the_kept_list(vault, ready, withheld_by, monkeypatch):  # noqa: F811
-    """Catches a kept list that answers an owner without asking what withholds a page now."""
+    """Catches a kept list that answers an owner without asking what withholds a page now. A rule and a tombstone are asked
+    again on each use of the list; a closed folder is part of the key that the list is kept under."""
     shown, held = _due(vault, "shown"), _due(vault, "held", "tags: [secret]\n")
     restrict_external(vault, "tags: [secret]")
     ready()
