@@ -148,6 +148,15 @@ def build_cell_image(tag: str, *, labels: list[str] | None = None, source: Path 
     )
 
 
+def pull_published_cell(run_id: str) -> str:
+    """The published cell image, unchanged, under this run's own tag."""
+
+    tag = f"{CELL_REPOSITORY}:{run_id}-published"
+    run(["docker", "pull", "--quiet", images.PUBLISHED_CELL], timeout=1800)
+    run(["docker", "tag", images.PUBLISHED_CELL, tag])
+    return tag
+
+
 def release_store_cloud(run_id: str, workdir: Path, base: str, tag: str) -> None:
     """`base` with `vault-store-cloud-v1` released, as the release that enables the batch will be."""
 

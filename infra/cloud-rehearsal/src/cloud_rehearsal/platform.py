@@ -111,6 +111,8 @@ class PlatformConfig:
     upgrade_force_minutes: int | None = None
     gateway_hold_budget_seconds: int | None = None
     catalogue_prewarm: CataloguePrewarm | None = None
+    # The store-move mode: each backup and restore checks the store, as the runbook asks before a move.
+    store_backup_checks: bool = False
 
     @property
     def renders_local_storage(self) -> bool:
@@ -187,6 +189,8 @@ def chart_values(stack: Stack, config: PlatformConfig) -> dict[str, Any]:
         cellctl["upgradeWindow"]["idleMinutes"] = config.upgrade_idle_minutes
     if config.upgrade_force_minutes is not None:
         cellctl["upgradeWindow"]["forceMinutes"] = config.upgrade_force_minutes
+    if config.store_backup_checks:
+        cellctl["storeBackupChecks"] = True
     if (prewarm := config.catalogue_prewarm) is not None:
         cellctl["cataloguePrewarm"] = True
         cellctl["upgradeWindow"] |= {"idleMinutes": prewarm.idle_minutes, "forceMinutes": prewarm.force_minutes}

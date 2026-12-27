@@ -1175,6 +1175,43 @@ PROOFS: list[tuple[int, Callable[[Rollout, StepRecord], Awaitable[None]], tuple[
 ]
 
 
+async def run_proofs(ctx: Context, subject: Any, proofs: list[tuple[int, Callable[[Any, StepRecord], Awaitable[None]], tuple[int, ...]]],
+                     outcome: dict[int, str]) -> None:
+    """Run every proof on `subject`, recording each as a step. A proof whose predecessor did not pass is blocked,
+    naming it."""
+
+    # The step whose failure started each chain of blocked steps, so a blocked proof names where to look.
+    origin: dict[int, set[int]] = {}
+    for number, proof, needs in proofs:
+        name = proof.__name__
+        record = StepRecord(number=number, name=name)
+        ctx.report.steps.append(record)
+        unmet = [n for n in needs if outcome.get(n) != PASSED]
+        if unmet:
+            origin[number] = set().union(*({n} if outcome[n] == FAILED else origin[n] for n in unmet))
+            record.failure = {"type": "Blocked", "message": f"depends on step(s) {unmet}, which did not pass; "
+                                                            f"the failed step is {sorted(origin[number])}"}
+            outcome[number] = BLOCKED
+            print(f"[rehearsal] step {number} {name}: BLOCKED by {unmet}", flush=True)
+            continue
+        record.started_at = dt.datetime.now(dt.UTC).isoformat()
+        print(f"[rehearsal] step {number} {name}: start", flush=True)
+        started = time.monotonic()
+        try:
+            await proof(subject, record)
+            record.status = PASSED
+        except Exception as raised:  # noqa: BLE001 - recorded, and the run continues with what does not depend on it
+            error = innermost(raised)
+            record.status = FAILED
+            record.failure = failure_record(error)
+            if isinstance(error, CrossLaneDefect):
+                ctx.report.defects.append({"step": number, **record.failure})
+        record.seconds = round(time.monotonic() - started, 2)
+        outcome[number] = record.status
+        detail = "" if record.status == PASSED else f" -- {record.failure.get('message', '')[:300]}"  # type: ignore[union-attr]
+        print(f"[rehearsal] step {number} {name}: {record.status.upper()} in {record.seconds}s{detail}", flush=True)
+
+
 async def run_release_rollout(ctx: Context) -> None:
     """Run every proof, recording each as a step. A proof whose predecessor did not pass is blocked, naming it."""
 
@@ -1186,37 +1223,8 @@ async def run_release_rollout(ctx: Context) -> None:
     }
     rollout = Rollout(ctx)
     outcome = rollout.outcome
-    # The step whose failure started each chain of blocked steps, so a blocked proof names where to look.
-    origin: dict[int, set[int]] = {}
     try:
-        for number, proof, needs in PROOFS:
-            name = proof.__name__
-            record = StepRecord(number=number, name=name)
-            ctx.report.steps.append(record)
-            unmet = [n for n in needs if outcome.get(n) != PASSED]
-            if unmet:
-                origin[number] = set().union(*({n} if outcome[n] == FAILED else origin[n] for n in unmet))
-                record.failure = {"type": "Blocked", "message": f"depends on step(s) {unmet}, which did not pass; "
-                                                                f"the failed step is {sorted(origin[number])}"}
-                outcome[number] = BLOCKED
-                print(f"[rehearsal] step {number} {name}: BLOCKED by {unmet}", flush=True)
-                continue
-            record.started_at = dt.datetime.now(dt.UTC).isoformat()
-            print(f"[rehearsal] step {number} {name}: start", flush=True)
-            started = time.monotonic()
-            try:
-                await proof(rollout, record)
-                record.status = PASSED
-            except Exception as raised:  # noqa: BLE001 - recorded, and the run continues with what does not depend on it
-                error = innermost(raised)
-                record.status = FAILED
-                record.failure = failure_record(error)
-                if isinstance(error, CrossLaneDefect):
-                    ctx.report.defects.append({"step": number, **record.failure})
-            record.seconds = round(time.monotonic() - started, 2)
-            outcome[number] = record.status
-            detail = "" if record.status == PASSED else f" -- {record.failure.get('message', '')[:300]}"  # type: ignore[union-attr]
-            print(f"[rehearsal] step {number} {name}: {record.status.upper()} in {record.seconds}s{detail}", flush=True)
+        await run_proofs(ctx, rollout, PROOFS, outcome)
     finally:
         await rollout.stop_all_pollers()
         await rollout.stop_writes()

@@ -175,6 +175,8 @@ class Context:
     c: Tenant = field(default_factory=lambda: Tenant("C", f"neighbour-{secrets.token_hex(3)}@rehearsal.test", paid=False))
     # The release mode: run the rollout proofs after provisioning (release_rollout.py).
     release_rollout: bool = False
+    # The store-move mode: move existing file cells into the vault store after provisioning (store_move.py).
+    store_move: bool = False
     browser: HeadlessBrowser = field(init=False)
     log_snapshots: list[str] = field(default_factory=list)
 
@@ -1438,6 +1440,14 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
                 with stage(ctx.report, "release_rollout"):
                     raise StepFailure("the release proofs need the canary's connector, and step 3 did not pass")
             await run_release_rollout(ctx)
+        if number == 3 and ctx.store_move:
+            from .store_move import run_store_move
+
+            # Not wrapped in `stage`, for the same reason as the release proofs.
+            if record.status != PASSED:
+                with stage(ctx.report, "store_move"):
+                    raise StepFailure("the store-move proofs need the canary's connector, and step 3 did not pass")
+            await run_store_move(ctx)
         if number == 2 and ctx.catalogue_prewarm is not None:
             from .catalogue_prewarm import run_catalogue_prewarm
 
@@ -1466,6 +1476,9 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
     if ctx.release_rollout and "release_rollout" not in ctx.report.stages:
         with stage(ctx.report, "release_rollout"):
             raise StepFailure("the requested release proofs require the canary's connector at step 3")
+    if ctx.store_move and "store_move" not in ctx.report.stages:
+        with stage(ctx.report, "store_move"):
+            raise StepFailure("the requested store-move proofs require the canary's connector at step 3")
     if ctx.catalogue_prewarm is not None and "catalogue_prewarm" not in ctx.report.stages:
         with stage(ctx.report, "catalogue_prewarm"):
             raise StepFailure("the requested catalogue-prewarm stage requires provisioning at step 2")

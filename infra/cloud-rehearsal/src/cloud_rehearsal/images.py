@@ -17,6 +17,9 @@ K3S_GATE = REPO_ROOT / "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"
 K3S = json.loads(K3S_GATE.read_text(encoding="utf-8"))["k3sImage"]
 POSTGRES = "postgres:17.11@sha256:d74eeac9a635390a49bc21bd49fccd973de707e2a53a76ac49b552b8712ec46f"
 PG_DATABASE_BOOT = "postgres"
+# The published cell image of release v0.262.0, from before the Cloud store move was released. The store-move mode's
+# cells start on it.
+PUBLISHED_CELL = "ghcr.io/substrate-systems/evermatter@sha256:89fea8cd8642f0780ab9e9801422322d3491d961ab219d7c8e520d55f223d196"
 S3_DOUBLE = "versity/versitygw:v1.8.0@sha256:30292fc2eeacc67a36993b01f7a7a5e3361a19cced0e80c1d71cfa2a4b0a2499"
 TRAEFIK = "traefik:v3.5@sha256:16acb89c6db341182970d6fdafece31303b0a380a8ed7aa51682e225229bf1d2"
 HELM = "alpine/helm:3.19@sha256:b1a7293aa1f89f1c234d223b9cfc441abe4af4b4534ae6ba11a4824f647771be"
