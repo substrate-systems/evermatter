@@ -86,11 +86,28 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 
 ### Requirement: Managed upgrades reserve the serving worker before a stop
 
-The managed operator SHALL verify support before a protected stop. A handoff or launcher refresh SHALL reserve the stop before writing its transition receipt or detaching streams. A matrix warm or full lexical repair SHALL prevent the reservation. A worker SHALL defer this work while the stop is reserved and preserve pending repair work.
+The operator SHALL verify support and reserve a protected stop before writing a receipt or detaching streams. New long work SHALL wait while a stop waits or holds its reservation. A matrix warm SHALL give up unless a search waits for it. A backfill SHALL end after its batch. A full rebuild and an in-place reconcile's read-only walk SHALL give up at a safe checkpoint. Work that outlasts the wait SHALL prevent reservation. The worker SHALL keep unfinished repairs.
 
-#### Scenario: Background work wins the reservation
+#### Scenario: Background work ends for the stop
 
-- **WHEN** a matrix warm or full lexical repair has claimed the right to run
+- **WHEN** a matrix warm with no search waiting, a passage-terms backfill or an in-place lexical repair runs while a stop waits
+- **THEN** the warm gives up, the backfill ends after its batch, and the repair ends after its pass
+- **AND** the stop goes ahead, and what is left starts again in the next worker
+
+#### Scenario: A full lexical rebuild gives up its temporary catalogue
+
+- **WHEN** a stop waits while a full lexical rebuild fills its temporary catalogue from scratch or from a copy
+- **THEN** the rebuild stops between pages or at a checkpoint before or after the copy or its integrity check, and removes the temporary catalogue
+- **AND** the serving catalogue stays in place and the next worker retries the rebuild
+
+#### Scenario: An in-place rebuild still walks the vault
+
+- **WHEN** a stop waits while an in-place rebuild walks the vault before changing the catalogue
+- **THEN** the walk gives up without starting the write
+
+#### Scenario: Background work outlasts the wait
+
+- **WHEN** a reconcile has begun to write and still runs at the end of the bounded wait
 - **THEN** the upgrade declines the stop, leaves the current worker and streams serving, and reports what holds the stop
 - **AND** the attempt leaves no stop receipt
 
