@@ -1,7 +1,7 @@
 ## 1. Index
 
-- [ ] 1.1 Add the key rule with a shared table of cases: case, accents, apostrophes, marks, leading stopwords, unspaced text, digits, long titles.
-- [ ] 1.2 Add the index file with its own state, the count for each value, and a seek by row. Keep it current with a pass that only the lease holder runs.
+- [ ] 1.1 Add the key rule with a shared table of cases: case, accents, apostrophes, marks, leading stopwords, unspaced text, scripts without capitals, digits, signs, long titles.
+- [ ] 1.2 Add the index file with its own states, the count for each value, and a seek by row. Register it with the derived files and the reserved paths. Keep it current with a pass that only the lease holder runs.
 - [ ] 1.3 Test an upgrade, a downgrade, a changed manifest, the switch off and on again with changes between, a value that a sixth row takes, and a renamed, deleted and restored row.
 
 ## 2. Answers
@@ -14,11 +14,11 @@
 
 ## 3. Proof
 
-- [ ] 3.1 Count the 120 ordinary messages of the word lookup with the finished code. At most 2 may get a row by name.
-- [ ] 3.2 Count stored names in plain questions without a model: at least 85 of 100 strong names bring their row, and every title lookup of 100 stored titles returns it. Then ask 12 such questions, blind, in a client that has only the public tools, before and after the change. At least 11 must get the row after it.
+- [ ] 3.1 Count the 120 ordinary messages of the word lookup with the finished code. At most 2 may get a row by name. These messages helped to choose the rule, so this proves the finished code and not the rule. Count the messages of a second set too, written by someone who does not know the rule.
+- [ ] 3.2 Count stored names in plain questions without a model, on names that were not used to choose the rule: at least 85 of 100 strong names bring their row, and every title lookup of 100 stored titles returns it. Report the share of weak names beside it. Then ask 12 such questions, blind, in a client that has only the public tools, before and after the change. At least 11 must get the row after it. The clients run on a subscription and cost no metered money.
 - [ ] 3.3 Count the hand-overs of the Rust engine and time them over MCP and REST. Measure the first pass, one save and the file size at 200,000 rows. A save may not become slower.
 
 ## 4. Delivery
 
 - [ ] 4.1 Add the user note, synchronise the requirements and archive the change.
-- [ ] 4.2 Remove the open change `fold-record-title-lookup` and the unused code of its first release, after a check that no stored plan names a fold key.
+- [ ] 4.2 Remove the open change `fold-record-title-lookup` and the unused code of its first release, after a check that no stored plan names a fold key. A manifest with `title_lookup` and no index stays valid.

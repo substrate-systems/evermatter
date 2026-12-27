@@ -2,7 +2,7 @@
 
 ### Requirement: Recall finds a Records row by its whole name
 
-For the unrestricted owner, recall SHALL serve the current rows whose whole name stands in the turn or the caller's focus, whatever else the turn reached. A name is a short text value that is part of the key or the declared title, or that at most five rows of the collection hold. Its words SHALL stand together and in order, apart from letter case, accents, apostrophes and leading stopwords. It SHALL have three words that are no stopwords, or two of which one is uncommon in the vault.
+For the unrestricted owner, recall SHALL serve the current rows whose whole name stands in the turn or the caller's focus, whatever else the turn reached. A name is a short text value that is part of the key or the declared title, or that at most five rows of the collection hold in one field. Its words SHALL stand together and in order, apart from letter case, accents, apostrophes and leading stopwords.
 
 #### Scenario: A row is named in a question about it
 
@@ -16,7 +16,7 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 
 #### Scenario: A value that many rows share
 
-- **WHEN** forty rows hold the same city, and the turn names that city
+- **WHEN** forty rows hold the same city in a field that is neither key nor declared title, and the turn names that city
 - **THEN** the city brings none of them as a row found by name
 
 #### Scenario: A mark inside the name
@@ -31,7 +31,7 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 
 ### Requirement: A weak name counts only as it is written
 
-A name of one word, or one of common words only, SHALL find its row only when the turn writes it exactly as the row does, with a capital letter, and not at the start of a sentence.
+A name is strong when it has three words that are no stopwords, or two of which one is uncommon in the vault. Every other name is weak, and SHALL find its row only when the turn writes it exactly as the row does, with a capital letter where the script has capitals, and not at the start of a sentence.
 
 #### Scenario: A title that is also a verb
 
@@ -64,12 +64,17 @@ A row found by its name SHALL come before rows that recall serves only for being
 
 ### Requirement: Recall says when names were not checked
 
-When the lookup of names was cut by time, was left out, or its index does not cover the current rows of a collection, `limits` SHALL say that names in Records were not checked in full. The reply SHALL then not say that memory holds nothing on the subject.
+When the lookup of names was cut by time or left out, or its index has not read a commit yet, `limits` SHALL say that names in Records were not checked in full. For a collection that the index never covers, `limits` SHALL say so when recall found nothing. The reply SHALL then not say that memory holds nothing on the subject.
 
 #### Scenario: The index is behind
 
 - **WHEN** a commit has changed rows that the index has not read
 - **THEN** `limits` says that names in some Records were not checked, and gives the call that checks
+
+#### Scenario: One collection is kept in files
+
+- **WHEN** recall found leads, and one collection is kept in files
+- **THEN** the reply says nothing of names that were not checked
 
 ### Requirement: The setting for row names is on by default
 

@@ -24,6 +24,11 @@
 - **WHEN** the unrestricted owner looks up "1984", or a stored title of twelve words
 - **THEN** the reply returns the row that holds it
 
+#### Scenario: A title is looked up right after its save
+
+- **WHEN** a row was just saved in a collection with a declared title index, and the index of names has not read it yet
+- **THEN** the lookup returns the row with its declared details
+
 #### Scenario: Many rows hold the value
 
 - **WHEN** more than five rows hold the value in a field that is neither key nor declared title
