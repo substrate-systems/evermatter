@@ -35,7 +35,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter.collection_store import connection, runtime
-from evermatter.governance import egress
+from evermatter.governance import egress, lifecycle
 from evermatter.governance.principal import RequestPrincipal, request_scope
 
 SHARED = "Knowledge Base/Notes/Shared/quorvel-tansid-survey.md"
@@ -315,6 +315,9 @@ def test_a_read_that_reuses_the_due_state_memo_asks_the_store_once_for_its_pages
 
     Bootstrap and activation serve the build that way. The verdicts stay the same either way, so only the
     request count shows a recheck that went back to one store request per page.
+
+    While no rule names the owner, none can withhold a page from them, so that read asks about no page. A tombstone withholds
+    from the owner too: once there is one, the same kept build is rechecked page by page for the owner as for anyone.
     """
     root, who = service.root, _who(caller)
     pages = _seed(root, caller)
@@ -328,10 +331,12 @@ def test_a_read_that_reuses_the_due_state_memo_asks_the_store_once_for_its_pages
 
     def build(vault_root, *, today, now, principal=None, purpose=None, **_inputs):
         # As the real build does: record the verdict the release plane gave each page it asked about.
-        keep = egress.release_walk_filter(vault_root, principal=principal, purpose=purpose)
+        builds.append(1)
+        keep = egress.due_list_filter(vault_root, principal=principal, purpose=purpose)
         asked = {page: True if keep is None else bool(keep(page)) for page in [SHARED, *pages]}
         return [{"ref": "exomem://memory/1", "kind": "open", "path": SHARED}], None, asked, None
 
+    builds: list[int] = []
     monkeypatch.setattr(due_state, "_served_entries_uncached", build)
     due_state.reset_serve_cache()
     try:
@@ -340,10 +345,17 @@ def test_a_read_that_reuses_the_due_state_memo_asks_the_store_once_for_its_pages
         store_requests.kwargs.clear()
         with request_scope(who):
             due_state.served_entries(root, now=now, principal=who)
+        unlimited = len(store_requests.kwargs)
+        store_requests.kwargs.clear()
+        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({"Notes/removed.md"}))
+        with request_scope(who):
+            due_state.served_entries(root, now=now, principal=who)
     finally:
         due_state.reset_serve_cache()
 
-    assert len(store_requests.kwargs) == 1, "the memo's store pages were rechecked one store request each"
+    assert unlimited == (1 if caller == "external" else 0)
+    assert len(store_requests.kwargs) == 1, "the memo's store pages were rechecked one store request each, or not at all"
+    assert builds == [1], "both rechecks were of the kept build"
 
 
 @pytest.mark.timeout(180)
