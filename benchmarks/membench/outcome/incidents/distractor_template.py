@@ -21,6 +21,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -35,6 +36,9 @@ else:
 
 #: How long a Windows runner waits for another runner's template before it plants directly.
 WINDOWS_LOCK_SECONDS = 900
+
+#: The id line of a collection manifest: the product draws a new one for the plan list of every new vault.
+_MANIFEST_ID = re.compile(rb"(?m)^exomem_id: [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 
 #: Off only for the control run that compares a unit's stages with and without the template.
 ENABLED = True
@@ -74,6 +78,21 @@ def snapshot(vault: Path) -> dict[str, str]:
         for path in sorted(vault.rglob("*"))
         if path.is_file()
     }
+
+
+def scaffold(vault: Path) -> dict[str, str]:
+    """``snapshot`` with the id of each collection manifest left out, so that two fresh vaults of one arm are equal.
+
+    Everything else still counts: a collection that a unit seeded is a file more, and a manifest that a unit changed
+    has other bytes beside its id.
+    """
+    files = snapshot(vault)
+    for path in vault.rglob("_collection.md"):
+        if path.is_file():
+            files[str(path.relative_to(vault))] = hashlib.sha256(
+                _MANIFEST_ID.sub(b"exomem_id:", path.read_bytes(), count=1)
+            ).hexdigest()
+    return files
 
 
 def files_digest(*paths: Path) -> str:
@@ -133,7 +152,7 @@ def _make(
     try:
         started = time.monotonic()
         vault = make_vault(scratch)
-        baseline = snapshot(vault)
+        baseline, bare = snapshot(vault), scaffold(vault)
         plant(scratch, vault)
         finished = time.time()
         after = snapshot(vault)
@@ -142,7 +161,7 @@ def _make(
         manifest = {
             "key": key,
             "parts": parts,
-            "baseline": baseline,
+            "baseline": bare,
             "files": files,
             "digest": _digest(files),
             "finished_at": finished,
@@ -208,7 +227,7 @@ def lay(
             _prune(base, parts.get("day"))
     except Exception as error:  # noqa: BLE001 - fail open: a template that cannot be had is a direct planting, said so
         return {"state": "direct", "reason": f"{type(error).__name__}: {error}"[:300]}
-    if snapshot(vault) != manifest["baseline"]:
+    if scaffold(vault) != manifest["baseline"]:
         # The unit seeded something of its own first: the template's indexes and logs were built on a bare scaffold.
         return {
             "state": "direct",

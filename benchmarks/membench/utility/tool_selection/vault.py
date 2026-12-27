@@ -15,7 +15,6 @@ import copy
 import hashlib
 import json
 import os
-import shutil
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -23,6 +22,8 @@ from typing import Any
 
 import yaml
 from markdown_it import MarkdownIt
+
+from membench.starting_list import remove_starting_list
 
 from .templates import PLAN_COMMAND, RECORD_COMMAND, SeedStep
 
@@ -51,8 +52,7 @@ def seed_vault(vault: Path, steps: Sequence[SeedStep]) -> None:
 
     vault.mkdir(parents=True, exist_ok=True)
     init_vault(vault, vault_layout="nested")
-    # A fixture declares each collection it holds, so the plan list that a new vault starts with goes.
-    shutil.rmtree(vault / "Knowledge Base" / "Planning", ignore_errors=True)
+    remove_starting_list(vault)
     apply_steps(vault, steps)
 
 

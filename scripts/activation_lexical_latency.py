@@ -86,6 +86,7 @@ import math
 import mimetypes
 import os
 import random
+import shutil
 import socket
 import statistics
 import subprocess
@@ -706,6 +707,8 @@ def _store_arm(
     with library_scope():
         # A new vault is `root` layout by default; the knowledge-base folders this corpus uses are `nested`.
         init_vault(vault, vault_layout=Layout.NESTED)
+        # The corpus declares its one collection, so the plan list that a new vault starts with goes.
+        shutil.rmtree(vault / "Knowledge Base" / "Planning", ignore_errors=True)
         paths, named = build_vault(vault, pages, seed, script=script, shared=shared)
         records.create_collection(
             vault, COLLECTION_PATH, COLLECTION_MANIFEST, why="harness collection"

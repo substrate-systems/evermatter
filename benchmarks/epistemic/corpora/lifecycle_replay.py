@@ -36,12 +36,13 @@ import hashlib
 import json
 import logging
 import re
-import shutil
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType, ModuleType
+
+from membench.starting_list import remove_starting_list
 
 #: The corpus a scenario names in its expectation ``subject``. The assertions
 #: read the fold by this id; they never read the transcript.
@@ -708,8 +709,7 @@ def _seed(
     """The seed itself, with its collaborators passed in so a test can poison it."""
 
     init_vault(root, vault_layout="nested")
-    # The corpus names each collection it expects, so the plan list that a new vault starts with goes.
-    shutil.rmtree(root / "Knowledge Base" / "Planning", ignore_errors=True)
+    remove_starting_list(root)
     planning.create_collection(
         root, PLANNING_PATH, planning_manifest(), why="file intended deliverables"
     )

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from membench.starting_list import remove_starting_list
 from membench.trackc.natural_prompt_driver import write_mcp_config
 from membench.trackc.witness_join import parse_stream_json_transcript
 
@@ -41,6 +42,7 @@ def seed_inputs(corpus: ReplayCorpus, root: Path) -> None:
     from evermatter.init import init_vault
 
     init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     if corpus.family_id == "f28":
         events = corpus.expected_records()
         groups = [[row] for row in events] if corpus.expect_candidate else [events]
