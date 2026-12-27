@@ -1175,8 +1175,9 @@ def whole(over_rest, vault, monkeypatch, tmp_path):
     ("on", {"anchor": PAGE}, "args_unported", "fallback"),
     ("shadow", {}, None, "python"),
 ], ids=["served", "passed", "in the shadow"])
-def test_one_request_of_the_hook_leaves_one_row_of_each_kind(whole, monkeypatch, tmp_path, mode, more, way, implementation):
-    """Catches a request that the ledger, the log or the watch counts twice, because the door notes a pass, a copy or a
+def test_one_request_of_the_hook_leaves_one_row_of_each_kind(
+        whole, monkeypatch, tmp_path, caplog, mode, more, way, implementation):
+    """Catches a request that the ledger, the log, the watch or the count of the owner's key counts twice, because the door notes a pass, a copy or a
     comparison too, one that a served reply loses, and one that counts as an MCP call."""
     from evermatter import command_surface, metrics, runtime_readiness
 
@@ -1192,9 +1193,12 @@ def test_one_request_of_the_hook_leaves_one_row_of_each_kind(whole, monkeypatch,
 
     async def scenario():
         async with whole:
-            return await whole.ask({"turn": TURN, "client": "claude-code", **more}, **HOOK)
+            return await whole.ask({"turn": TURN, "client": "claude-code", **more}, **HOOK, **{"cf-ray": "a-ray"})
 
-    reply = asyncio.run(scenario())
+    with caplog.at_level("INFO", logger="evermatter.local_ingress"):
+        reply = asyncio.run(scenario())
+    assert [line for line in caplog.messages if "owner_credential_transit" in line] == [
+        "event=owner_credential_transit credential=rest_api_key transit=cloudflare"]
     status = whole.door.status()
     assert reply["success"] is True and reply["data"]
     assert (status["served"], status["passes"]) == (int(way == "served"), {} if way in (None, "served") else {way: 1})
