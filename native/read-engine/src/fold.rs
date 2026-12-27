@@ -153,6 +153,12 @@ pub fn is_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
 }
 
+/// `preserve.extracted_heading_at`: where the line that `heading` opens starts. A site's own title above it can hold the
+/// same words.
+pub fn heading_at(text: &str, heading: &str) -> Option<usize> {
+    text.match_indices(heading).map(|(at, _)| at).find(|at| *at == 0 || text[..*at].ends_with('\n'))
+}
+
 /// `str.lower()`, or none where the supported Pythons do not agree: the text holds a case pair that a version
 /// after `OLDEST` added, or a capital sigma beside a character whose part in the final-sigma rule changed.
 pub fn lower(text: &str) -> Option<String> {

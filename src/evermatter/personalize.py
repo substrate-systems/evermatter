@@ -304,9 +304,11 @@ def _ask_yn(input_fn, prompt: str, default: bool) -> bool:
 
 
 def _render_proposals(report: PersonalizeReport, print_fn) -> None:
+    from .cli_ops import one_line
+
     for p in report.proposals:
         if p.already_configured is None and p.classification != CLASS_UNMANAGED:
-            print_fn(f"  {p.folder}/  -> {p.classification}  ({p.reason})")
+            print_fn(one_line(f"  {p.folder}/  -> {p.classification}  ({p.reason})"))
     if report.cap_omitted:
         print_fn(
             f"  note: {report.cap_omitted} more top-level folder(s) beyond the scan cap "

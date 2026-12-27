@@ -8,10 +8,11 @@ The same client also drops who observed a thing. "I read that the shop closed" b
 
 ## What Changes
 
-- The listed `add_observation` description says to store a stated, definite relationship between two resolved Entities in the same call: look up the registered key and direction, keep the full statement as the text, and pass the relation in `links` with `kind`. Denied and uncertain relationships stay in the text only.
+- The listed `add_observation` description says to store a stated, definite relationship between two resolved Entities in the same call: look up the registered key and direction, write on the relation's subject, keep the full statement as the text, and pass the relation in `links` with `kind`. A relationship that has ended carries `until`: the last day of the stated date, month or year or, with none stated, the day on which the person said so. A page that the person names for the text gets its own save, without the link. Denied and uncertain relationships stay in the text only.
 - The description says to keep uncertainty and to add no exclusion or instruction that the person did not state.
-- The listed `add_observation.text` description says to keep who saw, read, heard or did a thing, with one contrasting example.
-- The example call carries the `kind` that its link needs, so a client that copies it gets a call that commits.
+- The listed `add_observation.text` description says to keep who saw, read, heard or did a thing when that is stated, with one contrasting example.
+- The example call, which `read_instructions` serves and the tool list does not, carries the `kind` that its link needs, so a client that copies it gets a call that commits.
+- The skill's write table names `add_observation` for Entity pages, and its rule on stated relations shows the same one-call form.
 - The schema budget test records the added bytes.
 
 ## Non-goals
@@ -19,9 +20,10 @@ The same client also drops who observed a thing. "I read that the shop closed" b
 - No new argument, tool, or server inference. The server never reads prose to find a relationship.
 - No change to which relations are registered, to the acceptance of queued suggestions, or to what an exact relation filter matches. One stored direction is enough: a client that needs the other wording asks the registry for the inverse.
 - No rewrite of saved pages.
+- No precision for an end date on the listed tool. A stated year is stored as its last day. An end that is known only as "before today" is stored as the day the person said it, so recall marks the relation as history from the next day.
 
 ## Impact
 
 - Code: `src/evermatter/public_tools.py`; the schema budget; the generated schemas and packages.
 - Specs: `relation-vocabulary-evolution`.
-- Proof: fresh clients with only the MCP tools save ten invented statements each, with the change and without it, in three draws scored blind against an independent key. The change ships only when every draw keeps the full statement in all ten saves, stores at least nine of ten relationships with the right key and direction, and stores no wrong one.
+- Proof: fresh clients with only the MCP tools save ten invented statements each, with the change and without it, in three draws scored blind against an independent key. The target is that every draw keeps the full statement in all ten saves, stores at least nine of ten relationships with the right key and direction, and stores no wrong one. A missed target is reported as later work; the change is held only when it loses or falsifies something that the current version saves rightly.

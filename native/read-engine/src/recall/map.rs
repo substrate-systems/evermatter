@@ -34,9 +34,18 @@ impl Part for Index {
         let described = spelling.room(packet);
         let reserve = (((packet + draft.reserved) as f64 * recall.frame.slice.share) as i64).min(described.max(0));
         let held = recall.asked.token.map.as_ref();
-        let map = map(&recall.world, spelling, &recall.graph, held, described - reserve, |row| recall.state(row))?;
+        let (graph, stale) = (&recall.graph, recall.trail.is_some());
+        if let Some(trail) = &recall.trail {
+            trail.off_the_map(&recall.world, recall.catalogue, &recall.anchors)?;
+        }
+        let map = map(&recall.world, spelling, graph, held, stale, described - reserve, |row| recall.state(row))?;
         for (row, state) in &map.lines {
-            recall.serves(draft, row, state.as_ref(), spelling.line(row, state.as_ref()))?;
+            // The caller holds the lines of an unchanged map already. That they still hold is what the reply says.
+            if map.unchanged {
+                recall.holds(row, state.as_ref())?;
+            } else {
+                recall.serves(draft, row, state.as_ref(), spelling.line(row, state.as_ref()))?;
+            }
         }
         draft.used += map.chars;
         draft.prose += map.chars;
@@ -85,10 +94,12 @@ impl State {
     }
 }
 
-/// The map block, the lines that it serves, and the characters that they take.
+/// The map block, the lines that it stands for, and the characters that it takes.
 struct Map {
     block: Vec<(String, J)>,
     lines: Vec<(Arc<Row>, Option<State>)>,
+    /// Whether the caller holds these lines already, so that the block has none of them.
+    unchanged: bool,
     chars: i64,
 }
 
@@ -97,6 +108,7 @@ fn map(
     spelling: &Spelling,
     graph: &str,
     held: Option<&String>,
+    stale: bool,
     max_chars: i64,
     state: impl FnMut(&Row) -> Result<Option<State>, Reason>,
 ) -> Result<Map, Reason> {
@@ -125,7 +137,7 @@ fn map(
         ("ref".to_owned(), J::str(&spelling.reference)),
         ("state".to_owned(), J::str("ready")),
         ("generation".to_owned(), J::Str(generation)),
-        ("stale".to_owned(), J::Bool(false)),
+        ("stale".to_owned(), J::Bool(stale)),
         ("items".to_owned(), J::Arr(items)),
         ("continuation".to_owned(), J::Null),
         ("membership_graph".to_owned(), J::str(graph)),
@@ -133,7 +145,7 @@ fn map(
     ];
     if unchanged {
         block.push(("unchanged".to_owned(), J::Bool(true)));
-        return Ok(Map { block, lines: Vec::new(), chars: length(description) });
+        return Ok(Map { block, lines, unchanged, chars: length(description) });
     }
     if !overflow.is_empty() {
         block.push(("overflow".to_owned(), J::Str(overflow)));
@@ -141,7 +153,7 @@ fn map(
     if world.empty {
         block.push(("reason".to_owned(), J::str("empty")));
     }
-    Ok(Map { block, lines, chars })
+    Ok(Map { block, lines, unchanged, chars })
 }
 
 impl Spelling {

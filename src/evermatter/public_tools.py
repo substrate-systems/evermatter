@@ -556,8 +556,8 @@ class AddObservation(Wire):
     category: str | list[str] = Field(
         description="Observation category, such as decision or finding. A list, primary first, files it under each.")
     text: str = Field(description=(
-        "The observation, on one line. Say who saw, read, heard or did it: 'the user read that the shop closed', "
-        f"not 'the shop closed'. {LINK_NAMED_IDENTITIES_GUIDANCE}"
+        "The observation, on one line. Keep who saw, read, heard or did it when that is stated: 'the user read that "
+        f"the shop closed', not 'the shop closed'. {LINK_NAMED_IDENTITIES_GUIDANCE}"
     ))
     tags: list[str] | None = None
     context: str | None = None
@@ -1639,16 +1639,19 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           new_content=True),
     _tool("add_observation", "Add observation",
           "Add one observation to an existing page. Keep uncertainty. Do not invent exclusions or instructions. "
-          "When two resolved Entities have a stated, "
-          "definite relationship, save it in this call. Use connections.resolve_relation for the "
-          "registered key and direction. Set note to the subject, text to the full fact, kind to 'claim' "
-          "and links to [{relation: key, page: target}]. Keep denied or uncertain ties in text only.",
+          "When two resolved Entities have a stated, definite relationship, save it in this call. Get the "
+          "registered key and direction from inspect_memory with connections.resolve_relation. Set note to the "
+          "relation's subject, so that note, relation and page read as stated; text to the full fact; kind to "
+          "'claim'; and links to [{relation: key, page: target}]. If it has ended, set until to the last "
+          "day of the stated date, month or year (2015-12-31 for 'until 2015'), or with none stated to the day the "
+          "person said so. If the person names another page for the text, save it there too, without this link. "
+          "Keep denied or uncertain ties in text only.",
           AddObservation, "write", _add_observation,
           [Route("observe_memory", when={"operation": "add"},
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
            Route("observe_memory", when={"operation": "validate"}, add={"preview": True},
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE})],
-          example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "kind": "claim", "links": [{"relation": "refines", "page": "Event schema v3"}]},
+          example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "kind": "decision", "links": [{"relation": "refines", "page": "Event schema v3"}]},
           claims=(("observe_memory", "observation"), ("observe_memory", "add")),
           captures=True,
           writes_pages=True),

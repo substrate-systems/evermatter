@@ -1204,6 +1204,47 @@ def test_a_one_line_observation_that_cites_a_source_lifts_it_to_the_page_in_stor
     assert inbound["count"] >= 1 and note in {item["path"] for item in inbound["inbound"]}, inbound
 
 
+def test_an_ended_relationship_saved_in_one_call_reads_as_history_in_store_mode(stored, monkeypatch):  # noqa: F811
+    """A client with only the tool list saves "used to work at" as one claim with `until`, then checks its save."""
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import principal
+
+    person = "Knowledge Base/Entities/People/ida-berg.md"
+    firm = "Knowledge Base/Entities/Organizations/harbour-bakery.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.", puts=(
+                write.PagePut(person, (
+                    b"---\ntitle: Ida Berg\ntype: entity\nentity_type: person\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000093\n---\n\n# Ida Berg\n\nA baker.\n"
+                )),
+                write.PagePut(firm, (
+                    b"---\ntitle: Harbour Bakery\ntype: entity\nentity_type: organization\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000094\n---\n\n# Harbour Bakery\n\nA bakery.\n"
+                )),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        saved = _tool(mcp, "add_observation", {
+            "note": person, "category": "fact", "kind": "claim", "until": "2020-12-31",
+            "text": "Ida Berg worked at [[Harbour Bakery]] until 2020",
+            "links": [{"relation": "works_at", "page": firm}],
+        })
+        assert "error" not in saved, saved
+        read = _tool(mcp, "read_page", {"page": person, "options": {"unit_ref": saved["unit_ref"]}})
+    links = read["stored_relationships"]["items"]
+    assert [(link["kind"], link["target_path"], link["until"], link["history"]) for link in links] == [
+        ("works_at", firm, "2020-12-31", True),
+    ], read
+
+
 def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcome_line(stored, monkeypatch):  # noqa: F811
     """Defect (2026-12-24): a link call whose link the observation already held changed nothing and answered with
     the writer's raw record, without a line the agent could repeat."""

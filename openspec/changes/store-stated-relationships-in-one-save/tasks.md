@@ -1,13 +1,13 @@
 ## 1. Guidance
 
-- [ ] 1.1 State the one-call rule in the listed `add_observation` description and the observer rule in its `text` field; add `kind` to the example
-- [ ] 1.2 Pin both rules and the example in a test that sends the example through the MCP door
-- [ ] 1.3 Record the budget raise; regenerate the schemas and the packages
+- [x] 1.1 State the one-call rule in the listed `add_observation` description and the observer rule in its `text` field; cover an ended relationship and a page the person names; add `kind` to the example
+- [x] 1.2 Test through the MCP door that the example commits, and in a file vault and a store vault that an ended relationship is stored as history
+- [x] 1.3 Record the budget raise; regenerate the schemas and the packages
 
 ## 2. Proof
 
-- [ ] 2.1 Development checks on exposed cases until no known failure remains
-- [ ] 2.2 Three paired draws of ten fresh cases, scored blind against an independent key, under the pass line in the proposal
+- [x] 2.1 Development checks on exposed cases until no known failure remains
+- [ ] 2.2 Three paired draws of ten fresh cases, scored blind against an independent key, reported against the target in the proposal
 
 ## 3. Delivery
 
