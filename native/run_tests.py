@@ -27,7 +27,7 @@ PARTS = {
         "search_hunt", "search_paging_parity", "search_parity", "title_parity", "vector_search_parity",
     )),
     "recalls": ("worksteal", (
-        "recall_behind", "recall_conversation_parity", "recall_day_hunt", "recall_day_parity", "recall_hunt",
+        "recall_behind", "recall_conversation_parity", "recall_day_hunt", "recall_day_parity", "recall_drawn", "recall_hunt",
         "recall_parity", "recall_units_parity", "recall_work_parity", "review_B1", "review_R1", "review_R2", "review_R3",
     )),
     "doors": ("loadfile", (

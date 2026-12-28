@@ -1001,6 +1001,11 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
             needed.add((source.parent / embedded).resolve())
     embedded_pack = ROOT / "src/evermatter/vocabulary/packs/core/note-types.yaml"
     assert embedded_pack in needed, "the engine embeds the note types; the search above no longer finds it"
+    # The frame of a recall carries the words that this module takes from a pack.
+    words = (ROOT / "src/evermatter/working_set_anaphora.py").read_text(encoding="utf-8")
+    sent_packs = re.findall(r'\bpack_text\("([^"]+)"\)', words)
+    assert sent_packs, "the words of a recall come from a pack; the search above no longer finds it"
+    needed |= {embedded_pack.with_name(name) for name in sent_packs}
 
     # The function that sends the frame, and each module of the package that it takes a part of the frame from.
     door = ast.parse((ROOT / "src/evermatter/read_door_serve.py").read_text(encoding="utf-8"))

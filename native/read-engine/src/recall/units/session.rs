@@ -2,8 +2,8 @@
 //! rules in force, the recorded positions and the profiles each take some of them. A unit stands on its own here: its
 //! words, its dates and its standing, with its page as a reference.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use regex::Regex;
 use rusqlite::Connection;
@@ -169,6 +169,7 @@ pub struct Session<'a> {
     pub units: &'a Vocabulary,
     pub graph: &'a graph::Config,
     pub today: (u32, u32, u32),
+    deadline: &'a Regex,
 }
 
 /// A unit and what the units of its page say of it.
@@ -186,6 +187,7 @@ impl<'a> Session<'a> {
             reader: recall.reader,
             pages: recall.pages,
             rules,
+            deadline: &recall.language.deadline,
             units: search.units(),
             graph: &search.graph,
             today: search.day()?,
@@ -328,7 +330,7 @@ impl<'a> Session<'a> {
                     title: self.pages.page(path)?.title.clone(),
                     date: match rows.as_of {
                         Some(day) => day,
-                        None => own_time(context.as_deref().unwrap_or_default())?,
+                        None => own_time(context.as_deref().unwrap_or_default(), self.deadline)?,
                     },
                     kind: unit.kind.clone(),
                     categories: self.categories(unit)?,
@@ -641,43 +643,33 @@ struct Rows {
     as_of: Option<String>,
 }
 
-/// `working_set_currency._DEADLINE_CUE`: the words before a day on which something is due.
-const DUE: &str =
-    r"(?:\bdue|\bby|\bbefore|\buntil|\btill|\bdeadline|\bexpir\w*|\bno later than)(?:\s+on)?[\s:,-]*$";
-
 /// `working_set_currency.own_time`: the first day that a unit's context names, unless something is due on it.
-fn own_time(context: &str) -> Result<String, Reason> {
-    thread_local! {
-        static PATTERNS: OnceCell<(Regex, Regex)> = const { OnceCell::new() };
-    }
-    let compiled = || {
-        let day = Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}");
-        let due = Regex::new(&format!("(?i){}", fold::python_pattern(DUE)));
-        (day.expect("a fixed pattern"), due.expect("a fixed pattern"))
-    };
+fn own_time(context: &str, deadline: &Regex) -> Result<String, Reason> {
+    static DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}").expect("a fixed pattern"));
     let text: String = context.chars().take(512).collect();
     if text.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
         return Err(Reason::PageUnported);
     }
-    PATTERNS.with(|patterns| {
-        let (day, due) = patterns.get_or_init(compiled);
-        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
-        let mut from = 0;
-        while let Some(found) = day.find_at(&text, from) {
-            let (before, after) = (&text[..found.start()], &text[found.end()..]);
-            if digit(before.chars().next_back()) || digit(after.chars().next()) {
-                // The pattern may start again within these digits.
-                from = found.start() + 1;
-                continue;
-            }
-            from = found.end();
-            let start = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
-            if !due.is_match(&fold::caseless(&before[start..])) && calendar_day(found.as_str()).is_some() {
-                return Ok(found.as_str().to_owned());
-            }
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let mut from = 0;
+    while let Some(found) = DAY.find_at(&text, from) {
+        let (before, after) = (&text[..found.start()], &text[found.end()..]);
+        if digit(before.chars().next_back()) || digit(after.chars().next()) {
+            // The pattern may start again within these digits.
+            from = found.start() + 1;
+            continue;
         }
-        Ok(String::new())
-    })
+        from = found.end();
+        let start = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
+        let prefix = &before[start..];
+        if prefix.chars().any(fold::recent) {
+            return Err(Reason::PageUnported);
+        }
+        if !deadline.is_match(&fold::caseless(prefix)) && calendar_day(found.as_str()).is_some() {
+            return Ok(found.as_str().to_owned());
+        }
+    }
+    Ok(String::new())
 }
 
 /// A label that `canonicalize_category` accepts, in plain letters.
@@ -733,9 +725,14 @@ mod tests {
         assert_eq!((served.omitted, served.expired), (1, 1));
     }
 
+    /// `working_set_currency._DEADLINE_CUE`: what the worker sends with each recall.
+    const DUE: &str =
+        r"(?:\bdue|\bby|\bbefore|\buntil|\btill|\bdeadline|\bexpir\w*|\bno later than)(?:\s+on)?[\s:,-]*$";
+
     /// Catches a rule dated by the day on which something else is due, or by digits that are no day.
     #[test]
     fn a_unit_is_dated_by_its_context() {
+        let deadline = crate::recall::turn::deadline(DUE).unwrap();
         for (context, day) in [
             ("2026-01-02", "2026-01-02"),
             ("due on 2026-01-02, said 2026-01-01", "2026-01-01"),
@@ -748,11 +745,16 @@ mod tests {
             ("due\u{1c}2026-01-02", ""),
             ("e\u{301}by 2026-01-02", ""),
             ("expire\u{301} 2026-01-02", "2026-01-02"),
+            // A newer pictograph is no letter in any version.
+            ("\u{1fae8}by 2026-01-02", ""),
             ("12026-01-02", ""),
             ("2026-13-01 2026-02-28", "2026-02-28"),
         ] {
-            assert_eq!(own_time(context).unwrap(), day, "{context}");
+            assert_eq!(own_time(context, &deadline).unwrap(), day, "{context}");
         }
-        assert_eq!(own_time("\u{663} 2026-01-02"), Err(Reason::PageUnported));
+        // A digit of another script, and a letter that the oldest Python does not know.
+        for context in ["\u{663} 2026-01-02", "\u{1e030}by 2026-01-02"] {
+            assert_eq!(own_time(context, &deadline), Err(Reason::PageUnported), "{context}");
+        }
     }
 }
