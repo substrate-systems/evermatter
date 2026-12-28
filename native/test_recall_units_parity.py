@@ -356,6 +356,8 @@ class _Connector(_Conversation):
         yield {"turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
         yield {"turn": TOPICS[1]}
         yield {"turn": TOPICS[0], "response_detail": "full"}
+        yield {"turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
+        yield {"turn": TOPICS[0], "response_detail": "full", "max_chars": 2000}
         self._games(f"[goal] Seat six people {CREW}and never seven, see [[Table plan]].", count=30)
         yield {"turn": TOPICS[0]}
 
@@ -375,7 +377,7 @@ def test_a_connector_recall_brings_the_whole_profile_as_python_does(
     monkeypatch.setattr(read_door_recall, "let_go", lambda answer: answers.append(answer) or let_go(answer))
     talk = _Connector(root, packets)
     files = {talk.placed(path): text for path, text in (WHOLE_VOCABULARY | WHOLE_DOMAINS).items()}
-    small, whole, held, edited, both, full, cut = same_parts(root, engine, tmp_path, packets, files, talk)
+    small, whole, held, edited, both, full, after, small_full, cut = same_parts(root, engine, tmp_path, packets, files, talk)
 
     def games(packet: dict) -> dict:
         return next(entry for entry in packet["domain_profiles"]["profiles"] if entry["domain"] == "games")
@@ -389,7 +391,8 @@ def test_a_connector_recall_brings_the_whole_profile_as_python_does(
     [edited_goal] = [line["text"] for line in games(edited)["lines"] if "never seven" in line["text"]]
     assert edited_goal.endswith("(except during a tournament)"), edited_goal
     assert not games(both)["omitted"], both["domain_profiles"]
-    assert games(full)["omitted"] and "never seven" not in str(full), full["domain_profiles"]
+    assert "never seven" in goals(full) and games(after)["state"] == "unchanged", full["domain_profiles"]
+    assert games(small_full)["omitted"] and "never seven" not in str(small_full), small_full["domain_profiles"]
     assert games(cut)["omitted"] and games(cut)["lines"], cut["domain_profiles"]
 
     # The engine recorded the page behind an added line, so the door keeps the reply back when that page may not leave.
@@ -403,6 +406,45 @@ def test_a_connector_recall_brings_the_whole_profile_as_python_does(
         assert hidden not in read_door_recall.withheld(root, answer, {"turn": TOPICS[0]})
         _withhold(root, hidden, ceiling=0)
         assert read_door_recall.withheld(root, answer, {"turn": TOPICS[0]}) == [hidden]
+
+
+class _TwoProducts(_Connector):
+    """A connector's conversation that keeps naming two products, of which the larger budget holds one whole."""
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        yield {"turn": TOPICS[1]}
+        yield {"turn": TOPICS[1], "continuity": self.seen[-1]["packet"]["continuity"]}
+        yield {"turn": TOPICS[1], "response_detail": "full"}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize("larger, together", [(3000, 1000), (1000, 400), (800, 60)], ids=["short", "filled", "named"])
+def test_a_second_profile_without_room_whole_is_served_as_python_serves_it(
+    vault_root, engine, tmp_path, packets, larger, together,  # noqa: F811
+):
+    """Catches an engine that only names the second product of a message while its short form has room, one that gives
+    that form the rest of the larger budget alone, and one that serves it where even that has no room."""
+    budgets = ("schema_version: 1\nbudgets:\n  profile_lexical_floor: 1.0\n  domain_profile_max_chars: 400\n"
+               f"  profiles_max_chars: {together}\n  connector_profiles_max_chars: {larger}\n")
+    files = WHOLE_VOCABULARY | WHOLE_DOMAINS | {CONVENTIONS: budgets}
+    both, held, full = same_parts(vault_root, engine, tmp_path, packets, files, _TwoProducts(vault_root, packets))
+
+    def served(packet: dict) -> dict[str, dict]:
+        return {entry["domain"]: entry for entry in packet["domain_profiles"]["profiles"]}
+
+    [first] = [name for name in ("games", "music") if name in served(both) and not served(both)[name]["omitted"]]
+    [second] = {"games", "music"} - {first}
+    for packet in (both, full):
+        named = {entry["domain"] for entry in packet["domain_profiles"]["omitted"]}
+        assert served(packet)[first]["lines"] and not served(packet)[first]["omitted"], packet["domain_profiles"]
+        if together == 60:
+            assert second in named and second not in served(packet), packet["domain_profiles"]
+        else:
+            assert second not in named and served(packet)[second]["lines"], packet["domain_profiles"]
+            assert served(packet)[second]["omitted"], packet["domain_profiles"]
+    # The first takes no room once the caller holds it, so the second has all of the larger budget.
+    assert served(held)[first]["state"] == "unchanged" and served(held)[second]["lines"], held["domain_profiles"]
+    assert bool(served(held)[second]["omitted"]) == (larger < 3000), held["domain_profiles"]
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

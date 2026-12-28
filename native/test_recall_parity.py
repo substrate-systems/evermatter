@@ -387,7 +387,7 @@ def recall_frame(root: Path, args: dict) -> dict:
     search = read_engine_search_state.search_frame_state(root)
     # The connector's seam says so around the door, as it does around Python's own recall (`command_surface.bind_vault`).
     compact = connector and args.get("response_detail", "compact") == "compact"
-    with connector_profiles.scope(compact=compact, whole=compact and connector_profiles.asked(args)):
+    with connector_profiles.scope(compact=compact, whole=connector and connector_profiles.asked(args)):
         recall = read_engine_recall_state.recall_frame_state(root, args)
     frame["state"] |= {"search": search, "recall": recall}
     folder = Path(frame["store"]["root"])

@@ -37,9 +37,8 @@ struct Profiles {
     /// How many domains the turn selects, and how many the subjects add.
     most_domains: usize,
     most_subjects: usize,
-    /// The characters of one profile and of all of them.
-    each: i64,
-    total: i64,
+    /// The forms in which a profile is served, the fullest first: the characters of one profile and of all of them.
+    forms: Vec<(i64, i64)>,
     /// How many profiles without room the block names. None names each.
     named: Option<usize>,
     /// Whether the connector serves the full authored sentence, including its suffixes.
@@ -156,7 +155,8 @@ impl Part for Profiles {
         let mut held = Vec::new();
         let mut shown: Vec<Profile> = Vec::new();
         let mut used = 0;
-        let mut stopped = false;
+        // The fullest form that still has room, and the characters that hold until it has none.
+        let (mut open, mut limit) = (0, self.forms.first().ok_or(Reason::BadFrame)?.1);
         let unfit = |domain: &str, label: &str, draft: &mut Draft| -> Result<J, Reason> {
             let page = by_domain[domain][0];
             draft.records.push(Record {
@@ -169,53 +169,63 @@ impl Part for Profiles {
             let named = [("domain", J::str(domain)), ("label", J::str(label)), ("ref", J::str(&page.reference))];
             self.entry(named, domain, &reading)
         };
-        for domain in order {
-            let Some(mut profile) = self.profile(domain, lines.remove(domain), session.today)? else { continue };
-            if profile.served.lines.is_empty() {
-                omitted.push(unfit(domain, profile.label, draft)?);
-                continue;
-            }
-            // The meaning of a category can change while its page does not.
-            let offered = J::Arr(self.meant(&profile.served)?.into_iter().map(|(reference, category, meaning)| {
-                J::Arr(vec![J::str(reference), J::obj([("category", J::str(category)), ("definition", J::str(meaning))])])
-            }).collect());
-            profile.generation = digest(&J::Arr(vec![J::Str(profile.generation), offered]))?;
-            if Token::of(&recall.asked.token.profiles, domain) == Some(&profile.generation) {
-                // The caller holds these lines, so they take no room and need no definition.
+        'domains: for domain in order {
+            let lines = lines.remove(domain).unwrap_or_default();
+            let mut label = "";
+            for (form, (each, _)) in self.forms.iter().enumerate() {
+                let Some(mut profile) = self.profile(domain, &lines, session.today, *each)? else { continue 'domains };
+                label = profile.label;
+                if profile.served.lines.is_empty() {
+                    continue;
+                }
+                // The meaning of a category can change while its page does not.
+                let offered = J::Arr(self.meant(&profile.served)?.into_iter().map(|(reference, category, meaning)| {
+                    J::Arr(vec![J::str(reference), J::obj([("category", J::str(category)), ("definition", J::str(meaning))])])
+                }).collect());
+                profile.generation = digest(&J::Arr(vec![J::Str(profile.generation), offered]))?;
+                if Token::of(&recall.asked.token.profiles, domain) == Some(&profile.generation) {
+                    // The caller holds these lines, so they take no room and need no definition.
+                    held.push((domain.to_owned(), profile.generation.clone()));
+                    let unchanged = profile.entry(domain, profile.generation.clone()).map(|(name, value)| match name {
+                        "state" => (name, J::str("unchanged")),
+                        "lines" => (name, J::Arr(Vec::new())),
+                        _ => (name, value),
+                    });
+                    profiles.push(self.entry(unchanged, domain, &reading)?);
+                    continue 'domains;
+                }
+                if form < open {
+                    continue;
+                }
+                let texts: Vec<String> =
+                    profile.served.lines.iter().map(|(line, due)| written(profile.label, line, due.as_deref())).collect();
+                let cost: i64 = texts.iter().map(|line| length(line) + 1).sum();
+                if used + cost > limit {
+                    // A weaker profile never passes over a stronger one that did not fit. It has the next form alone.
+                    open = form + 1;
+                    limit = self.forms.get(open).map_or(limit, |(_, total)| limit.max(used + total));
+                    continue;
+                }
+                used += cost;
+                for ((line, _), fragment) in profile.served.lines.iter().zip(texts) {
+                    draft.records.push(Record {
+                        path: line.path.clone(),
+                        unit: line.reference.clone(),
+                        revision: line.revision,
+                        fragment,
+                        whole: false,
+                    });
+                }
                 held.push((domain.to_owned(), profile.generation.clone()));
-                let unchanged = profile.entry(domain, profile.generation.clone()).map(|(name, value)| match name {
-                    "state" => (name, J::str("unchanged")),
-                    "lines" => (name, J::Arr(Vec::new())),
-                    _ => (name, value),
-                });
-                profiles.push(self.entry(unchanged, domain, &reading)?);
-                continue;
+                profiles.push(self.entry(profile.entry(domain, profile.generation.clone()), domain, &reading)?);
+                shown.push(profile);
+                continue 'domains;
             }
-            let texts: Vec<String> =
-                profile.served.lines.iter().map(|(line, due)| written(profile.label, line, due.as_deref())).collect();
-            let cost: i64 = texts.iter().map(|line| length(line) + 1).sum();
-            if stopped || used + cost > self.total {
-                // A weaker profile never passes over a stronger one that did not fit.
-                stopped = true;
-                omitted.push(unfit(domain, profile.label, draft)?);
-                continue;
-            }
-            used += cost;
-            for ((line, _), fragment) in profile.served.lines.iter().zip(texts) {
-                draft.records.push(Record {
-                    path: line.path.clone(),
-                    unit: line.reference.clone(),
-                    revision: line.revision,
-                    fragment,
-                    whole: false,
-                });
-            }
-            held.push((domain.to_owned(), profile.generation.clone()));
-            profiles.push(self.entry(profile.entry(domain, profile.generation.clone()), domain, &reading)?);
-            shown.push(profile);
+            omitted.push(unfit(domain, label, draft)?);
         }
         for domain in &cut {
-            if let Some(profile) = self.profile(domain, lines.remove(domain), session.today)? {
+            let lines = lines.remove(domain).unwrap_or_default();
+            if let Some(profile) = self.profile(domain, &lines, session.today, self.forms[0].0)? {
                 omitted.push(unfit(domain, profile.label, draft)?);
             }
         }
@@ -231,7 +241,7 @@ impl Part for Profiles {
         if more > 0 {
             block.push(("omitted_more", J::Int(i64::try_from(more).map_err(|_| Reason::StoreError)?)));
         }
-        if let Some((definitions, left_out)) = self.define(&shown, self.total - used)? {
+        if let Some((definitions, left_out)) = self.define(&shown, limit - used)? {
             block.extend([("category_definitions", J::Arr(definitions)), ("definitions_omitted", J::Int(left_out))]);
         }
         if !shown.is_empty() {
@@ -426,10 +436,10 @@ impl Profiles {
         Ok(J::obj(entry))
     }
 
-    /// `_profile`: the lines of one domain within its own bound. None when it has none to serve.
-    fn profile(&self, domain: &str, lines: Option<Vec<Line>>, today: (u32, u32, u32)) -> Result<Option<Profile<'_>>, Reason> {
+    /// `_profile`: the lines of one domain within `each` characters. None when it has none to serve.
+    fn profile(&self, domain: &str, lines: &[Line], today: (u32, u32, u32), each: i64) -> Result<Option<Profile<'_>>, Reason> {
         let label = self.domain(domain)?.label.as_str();
-        let served = session::serve(lines.unwrap_or_default(), today, self.each, |line, due| length(&written(label, line, due)));
+        let served = session::serve(lines.to_vec(), today, each, |line, due| length(&written(label, line, due)));
         if served.lines.is_empty() && served.omitted == 0 {
             return Ok(None);
         }
