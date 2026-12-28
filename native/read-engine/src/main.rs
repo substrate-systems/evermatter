@@ -5,6 +5,7 @@
 compile_error!("the read engine serves over a Unix domain socket; Windows has no engine yet");
 
 mod ask;
+mod backlinks;
 mod calendar;
 mod cells;
 mod citations;
@@ -47,7 +48,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: evermatter-read --socket PATH [--memory-grant-bytes N] [--watch-stdin]
-       evermatter-read prove-operands COPY_OF_A_STORE_FILE";
+       evermatter-read prove-operands COPY_OF_A_STORE_FILE
+       evermatter-read prove-search-text PYTHON_VECTORS";
 
 /// The release version. Only `pyproject.toml` carries it, so a release changes neither `Cargo.toml` nor `Cargo.lock`.
 fn version() -> &'static str {
@@ -113,8 +115,13 @@ fn bind(path: &PathBuf) -> std::io::Result<UnixListener> {
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if let [command, file] = arguments.as_slice() {
-        if command == "prove-operands" {
-            return match prove::run(file.as_ref()) {
+        let proof = match command.to_str() {
+            Some("prove-operands") => Some(prove::run(file.as_ref())),
+            Some("prove-search-text") => Some(search::prove_text(file.as_ref())),
+            _ => None,
+        };
+        if let Some(proof) = proof {
+            return match proof {
                 Ok(true) => ExitCode::SUCCESS,
                 Ok(false) => ExitCode::from(1),
                 Err(message) => {
