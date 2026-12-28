@@ -471,13 +471,12 @@ def _current(root: Path, paths: list[str]) -> list[str]:
     basis = lifecycle_statuses.Basis(root)
     current: list[str] = []
     for path in paths:
-        try:
-            text = (Path(root) / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        # Not from the file, which can trail the commit that made the page historical.
+        page = find_corpus.CACHE.get(Path(root) / path, Path(root))
+        if page is None:
             current.append(path)
             continue
-        frontmatter, _, _ = vault.parse_frontmatter(text)
-        lifecycle = basis.classify(frontmatter.get("status"), path=path, frontmatter=frontmatter)
+        lifecycle = basis.classify(page.frontmatter.get("status"), path=path, frontmatter=page.frontmatter)
         if lifecycle.lifecycle_class is None or not lifecycle.historical:
             current.append(path)
     return current
