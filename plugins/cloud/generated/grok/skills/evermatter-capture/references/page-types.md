@@ -75,8 +75,14 @@ abandoned. The class decides how a page serves, so read the registry before usin
 
 Keep identity documents, health records and financial statements in full, like any other
 material. Governance, not omission, decides who sees them, so never skip, cover or reduce one to
-a pointer to protect it. Only an authenticator is never kept: a payment card number, a security
-code, a password or a live credential. Ask for a copy with it covered, and say why.
+a pointer to protect it. The same holds for a gift voucher, a ticket or a booking that shows its code.
+
+An authenticator is a payment card number, a security code, a password or a login code. It stays out by
+default, and the person decides: when they ask to keep one, keep it, and say in your answer that every app
+signed in to this memory as its owner can read it. Only in the ChatGPT app keep none, also when they ask:
+OpenAI forbids it there. Say so, and that another app can keep it. When they want a code hidden, keep a copy with it
+covered, or save the facts without the file. The server still takes a card number or a long labelled key
+out of the text that it keeps beside a file, and the reply says so; the file's own bytes are never changed.
 
 `sensitivity` lists the classes you judge the material to hold. The server never infers one from
 content. `save_source`, `save_evidence`, `create_note` and `save_episode` take it, and so does `add_record` when

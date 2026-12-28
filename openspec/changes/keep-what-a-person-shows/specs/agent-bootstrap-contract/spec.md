@@ -21,7 +21,7 @@ The capture predicate for what the person says about themselves SHALL cover what
 
 ### Requirement: A picture the person shares is kept with its meaning
 
-When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes in that turn, as Evidence when it is proof and else as a Source, under `proactive_capture`, unless it shows a secret. When a later session would need its meaning, the agent SHALL save that too, as the next requirement states. For a picture with nothing lasting, keeping the file is optional, and it SHALL get no note and no page but that of a kept file.
+When the person shares a picture and the client can hand over its file, the agent SHALL keep the picture's exact bytes in that turn, as Evidence when it is proof and else as a Source, under `proactive_capture`. One that shows a password, a payment card or a login code waits for the person's request. When a later session would need its meaning, the agent SHALL save that too. For a picture with nothing lasting, keeping the file is optional, and it SHALL get no other page and no note.
 
 #### Scenario: A picture that is proof
 

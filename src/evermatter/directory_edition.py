@@ -105,8 +105,8 @@ handle, or when a server reply or a tool description names the upload block.
 
 ## Keep a file
 
-Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route. Ask for a copy
-with it covered, and say why.
+A payment card number, a card security code, a PIN, a password or a live key stays out until the person asks to keep it.
+Then keep it, and say in your answer that every app signed in to this memory as its owner can read it.
 
 Take the first route that fits the file.
 
