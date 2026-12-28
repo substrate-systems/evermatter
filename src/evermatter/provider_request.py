@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
@@ -21,6 +22,10 @@ from . import client_artifacts as artifacts
 
 #: The longest a provider may take to answer one request.
 TIMEOUT_SECONDS = 20.0
+#: Requests and address lookups at one time, apart from those of the file and link fetches: a provider that hangs
+#: holds up no attachment.
+WORKERS = threading.BoundedSemaphore(8)
+LOOKUPS = threading.BoundedSemaphore(8)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,14 +82,15 @@ def send(
     now = artifacts._monotonic()  # noqa: SLF001 - the fetcher's own clock, so tests that move it move both
     deadline = min(now + timeout, deadline if deadline is not None else math.inf)
     remaining = artifacts.remaining_retrieval_timeout(deadline)
-    address = artifacts.resolve_public_addresses(host, port, deadline=deadline)[0]
+    address = artifacts.resolve_public_addresses(host, port, deadline=deadline, slots=LOOKUPS)[0]
     connection = artifacts._PinnedHTTPSConnection(  # noqa: SLF001 - the shared pinned connection, not a second copy
         address, port, server_hostname=host, timeout=remaining)
     cancel = partial(artifacts._cancel_connection, connection)  # noqa: SLF001 - the fetcher's own interrupt
 
     def bounded(operation: Any) -> Any:
         # A socket timeout bounds each read, not the whole body; the bounded call holds one deadline across all of it.
-        return artifacts._bounded_retrieval_call(operation, deadline=deadline, cancel=cancel)  # noqa: SLF001
+        return artifacts._bounded_retrieval_call(  # noqa: SLF001
+            operation, deadline=deadline, cancel=cancel, slots=WORKERS)
     target = parsed.path or "/"
     if parsed.query:
         target += "?" + parsed.query

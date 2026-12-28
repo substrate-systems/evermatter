@@ -627,10 +627,11 @@ def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell
         for args in (
             {"columns": ["port"]}, {"columns": ["stops", "goods"]}, {"filters": [{"column": "port", "value": "Mole"}]},
             {"filters": [{"column": "stops", "op": "exists"}]}, {"sort_by": "cargo"}, {"columns": ["child_index"]},
-            {"options": {"expand_child": "stops"}}, {"options": {"expand_children": True}},
             {"options": {"aggregate": "sum:hours"}}, {"options": {"aggregate": "profile"}},
         ):
             assert await asker.agree({"collection": VOYAGED, **args}) == "args_unported", args
+        for name, value in (("expand_child", "stops"), ("expand_children", True)):
+            assert await asker.agree({"collection": VOYAGED, "options": {name: value}}) == f"args_unported_{name}"
 
     ask(scenario)
 
@@ -750,7 +751,7 @@ def test_drawn_child_table_queries_match_python_or_go_back_to_it(ask):
                 requests.append({"limit": rng.randint(1, len(rows)), **rng.choice(choices)})
             for args in requests:
                 reason = await asker.agree({"collection": identity, **args})
-                assert reason in {None, "args_unported", "page_unported"}, (shape, args, reason)
+                assert reason in {None, "args_unported", "args_unported_expand_child", "page_unported"}, (shape, args, reason)
                 equal += reason is None
                 asked += 1
         print(f"Child table parity: {equal} of {asked} replies equal")
@@ -1020,12 +1021,14 @@ def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
 
     async def scenario(client, asker):
         await collection(client, WORKS, HARBOR, [*VESSELS, *(
-            {"vessel": f"Skiff {n}", "tons": 0.1 * n, "rig": "ketch", "note": f"~{n},5 m"} for n in range(8))])
+            {"vessel": f"Skiff {n}", "tons": 0.1 * n, "rig": "ketch", "note": f"~{n},5 m"} for n in range(8)), *(
+            {"vessel": f"Yawl {n}", "note": note} for n, note in enumerate(("1:30:00", "0:45 run", "oak", "5: late", "<5", "1,234", "0,125", "2,5")))])
         by_field = [f"{function}:{field}" for function in ("sum", "avg", "min", "max", "distinct", "group")
                     for field in ("tons", "crew", "note", "vessel", "rig", "afloat", "built")]
         for aggregate in ("count", " count ", " sum : tons ", *by_field):
             found = await asker.compare({"collection": CID, "options": {"aggregate": aggregate}}, aggregate)
             assert found["aggregate"] and not found["rows"], aggregate
+            assert (aggregate in ("sum:note", "avg:note")) == ("left out" in found["aggregate"].get("note", "")), aggregate
         ketch = {"value": "ketch", "op": "eq", "column": "rig"}
         for args in (
             {"filters": [ketch], "options": {"aggregate": "sum:tons"}},

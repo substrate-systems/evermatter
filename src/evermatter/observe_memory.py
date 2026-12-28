@@ -56,7 +56,6 @@ ObserveOperation = Literal[
     "add", "insert", "update", "remove", "validate", "supersede", "assess", "embed", "move"
 ]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
-_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _UPDATED_RE = re.compile(r"^updated:.*$", re.MULTILINE)
 _TAG_RE = re.compile(r"^[^\s#]{1,64}$")
@@ -1259,7 +1258,9 @@ def observe_memory(
             else ([], 0)
         )
         try:
-            relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
+            relation_intent = (
+                f"\0{relationship_plan.digest}" if relationship_plan and relationship_plan.digest else ""
+            )
             log_plan = vault.plan_log_writes(
                 vault_root,
                 date_iso=temporal.stamp(today or temporal.now()),
@@ -3439,9 +3440,9 @@ def _observation_sections(body: str) -> list[_ObservationSection]:
             fence_length = len(marker)
             offset += len(line)
             continue
-        heading = _HEADING_RE.match(text)
+        heading = markdown_regions.heading_line(text, " \t")
         if heading is not None:
-            headings.append((offset, len(heading.group(1)), heading.group(2).strip()))
+            headings.append((offset, heading[0], heading[1].strip()))
         offset += len(line)
     for index, (start, level, title) in enumerate(headings):
         if level != 2 or semantic_language_registry.normalize_label(title) != "observations":

@@ -19,7 +19,16 @@ from dataclasses import dataclass, field
 from difflib import get_close_matches
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from . import planning_values, prominence, sensitivity_classes, serving_vault, vault_skills
@@ -181,6 +190,14 @@ class WireTool:
 
 #: The leaf fields of one reviewed-none decision. `unlinked_reason` carries it; the server binds the hash.
 _RELATION_DECISION = frozenset({"relation_disposition", "relation_review_reason", "relation_review_hash"})
+
+
+def sent(value: Any) -> bool:
+    """Whether a call sent a value: null, blank text, an empty list and an empty object are none.
+
+    A client may fill a declared parameter with one of them.
+    """
+    return bool(value.strip()) if isinstance(value, str) else value is not None and value != [] and value != {}
 
 
 def _given(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -888,8 +905,9 @@ def _is_id(value: object) -> bool:
 
 class SupersedeNote(Wire):
     note: Page = Field(description="The note to replace.")
-    title: str
-    content: str
+    by: str | None = Field(default=None, description="Existing note that replaces it: path, reference or short id, no title.")
+    title: str | None = Field(default=None, validate_default=True)
+    content: str | None = Field(default=None, validate_default=True)
     why: str
     type: str | None = None
     project: str | None = None
@@ -905,10 +923,30 @@ class SupersedeNote(Wire):
     preview: bool | None = _PREVIEW
     detail: Detail | None = _DETAIL
 
+    @model_validator(mode="before")
+    @classmethod
+    def _without_unsent(cls, call: Any) -> Any:
+        """Leave out a `by`, title or content that sends nothing, and beside `by` every other such value.
+
+        A client that fills every declared field can then name an existing note.
+        """
+        if not isinstance(call, Mapping):
+            return call
+        beside = sent(call.get("by"))
+        optional = {"by", "title", "content"}  # nosemgrep: ep-word-set -- this model's own field names.
+        return {key: value for key, value in call.items() if sent(value) or not (beside or key in optional)}
+
+    @field_validator("title", "content")
+    @classmethod
+    def _of_a_new_note(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None and "by" in info.data and info.data["by"] is None:
+            raise PydanticCustomError("missing", "Field required", {"instead": "by"})
+        return value
+
 
 def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
     leaf = {
-        "old_path": wire["note"], "title": wire["title"], "content": wire["content"],
+        "old_path": wire["note"], "by": wire.get("by"), "title": wire.get("title"), "content": wire.get("content"),
         "reason": wire["why"], "note_type": wire.get("type"), "project": wire.get("project"),
         "projects": wire.get("projects"), "sources": wire.get("sources"), "tags": wire.get("tags"),
         "validate_only": wire.get("preview"), "response_detail": wire.get("detail"),
@@ -1371,6 +1409,20 @@ def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
     return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "edit_record", leaf)
 
 
+class SearchPublicTranscripts(Wire):
+    topic: str | None = Field(default=None, description="A speaker's words for it, with other names: fridge refrigerator leaks. Nothing personal.")
+    maker: str | None = Field(default=None, description="Name or nickname as the person said it, @handle or channel link.")
+    read: bool | None = Field(default=None, description="false: only list videos.")
+    link: str | None = Field(default=None, description="With at: an earlier reply's link.")
+    at: str | None = Field(default=None, description="Minute to read around: 16:02.")
+    platform: str | None = None
+    limit: int | None = None
+
+
+def _search_public_transcripts(wire: dict[str, Any], ctx: Context) -> Translated:
+    return "search_public_transcripts", {key: value for key, value in wire.items() if value is not None}
+
+
 class QueryPlanItems(Wire):
     collection: str | None = Field(default=None, description="Omit to list plan collections.")
     filters: Filters = None
@@ -1623,6 +1675,11 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
+    _tool("search_public_transcripts", "Search what public videos say",
+          "What a maker or other people say in public videos, when no link was given. Also look in saved transcripts with search_memory: this tool does not see them. Sends topic and maker to the site; saves nothing.",
+          SearchPublicTranscripts, "read", _search_public_transcripts,
+          [Route("search_public_transcripts")], idempotent=True,
+          claims=(("search_public_transcripts", "find"),)),
     _tool("create_note", "Create note",
           "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
           CreateNote, "write", _create_note,

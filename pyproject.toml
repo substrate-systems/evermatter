@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.263.0" # x-release-please-version
+version = "0.264.0" # x-release-please-version
 description = "Memory and knowledge for AI assistants, over owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -253,9 +253,10 @@ vision = [
 # Interactive terminal UI (`evermatter tui`). Optional so lean/server installs never
 # carry a UI stack; the subcommand degrades to a clear install hint when the
 # extra is absent. Textual builds on rich (already an indirect dependency),
-# stays pure-Python, and renders on Windows Terminal, WSL, macOS, and Linux.
+# stays pure-Python, and renders on Windows Terminal, WSL, macOS, and Linux. The app
+# cleans every drawn line in `App.get_line_filters`, which Textual calls from 6.0.
 tui = [
-    "textual>=5.0",
+    "textual>=6.0",
 ]
 
 [dependency-groups]
@@ -349,6 +350,7 @@ timeout = 60
 timeout_method = "thread"
 markers = [
     "frame_codecs: mandatory native frame proof; run with --extra frame-codecs -m frame_codecs",
+    "page_text: needs the page-text extractor; skipped without it, run by name in the CI step that installs it",
     # Heavy tests that load the real bge/reranker models (needs `--extra embeddings`
     # and the HF model cache). Excluded from the lean matrix; run in the dedicated
     # `retrieval-eval` CI job via `pytest -m embeddings`.
