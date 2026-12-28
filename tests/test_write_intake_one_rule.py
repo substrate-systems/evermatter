@@ -11,6 +11,7 @@ another value in the same place, or the same text with markup added.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import sqlite3
 import time
@@ -401,8 +402,11 @@ def _changes_text(value: Any) -> bool:
         return True
 
 
-def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, Any], *, refused: bool) -> bool:
-    """What the rule says about the kept save when `case` lands."""
+def _closes(
+    custody: operation_entries.Custody, case: Case, call: Mapping[str, Any], *, refused: bool, names_a_type: bool = True,
+) -> bool:
+    """What the rule says about the kept save when `case` lands. `names_a_type`: a call without a note type lands
+    with the command's default one as its value."""
     name = case.argument.rpartition(".")[2]
     path, value = tuple(case.argument.split(".")), _value(call, case.argument)
     if name in NOT_STORED:
@@ -421,8 +425,9 @@ def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, A
         return False
     if _changes_text(value):
         return case.change == "marked"
-    # A save that leaves out the note type gives the default one, which is another word.
-    return case.change == "changed" or (case.change, name) == ("left out", "note_type")
+    # A save that leaves out the note type gives the default one, which is another word. A command that fills
+    # the default in later names none, so the row stays.
+    return case.change == "changed" or names_a_type and (case.change, name) == ("left out", "note_type")
 
 
 class _Kept:
@@ -521,12 +526,14 @@ def test_a_kept_save_is_closed_only_by_a_save_that_holds_each_of_its_values(
     for call in _calls(command, operation):
         kept = _Kept(vault, command, call)
         assert kept.is_closed_by(call), "the same call"
+        type_argument = inspect.signature(kept.command.leaf).parameters.get("note_type")
+        names_a_type = type_argument is not None and isinstance(type_argument.default, str)
         for case in _cases(call):
             said = []
             for refused in (False, True):
                 closed = kept.is_closed_by(case.call, case.refused if refused else frozenset())
                 said.append("closes" if closed else "stays")
-                if closed != _closes(kept.custody, case, call, refused=refused):
+                if closed != _closes(kept.custody, case, call, refused=refused, names_a_type=names_a_type):
                     wrong.append((case.argument, case.change, "refused" if refused else "not refused", said[-1]))
             table.append(f"{case.argument:34}{case.change:13}{said[0]:13}{said[1]}")
     print(f"{command} {operation}\n{'argument':34}{'later save':13}{'not refused':13}refused", *table, sep="\n")
