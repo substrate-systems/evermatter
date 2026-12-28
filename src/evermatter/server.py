@@ -9,7 +9,6 @@ tools from the command registry.
 from __future__ import annotations
 
 import asyncio
-import gc
 import inspect
 import logging
 import os
@@ -2054,8 +2053,7 @@ def run(
         # imports and the build above leave, a pause that can exceed an interactive query's
         # whole budget. They live as long as the process, so freeze them once, after
         # collecting what startup discarded.
-        gc.collect()
-        gc.freeze()
+        runtime_heap.collect_and_freeze()
 
         if transport == "stdio":
             log.info("evermatter starting on stdio")

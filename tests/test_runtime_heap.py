@@ -189,14 +189,34 @@ def test_the_frozen_objects_are_counted_only_when_a_thaw_could_be_due(
     assert (heap.due(), heap.added) == (due, left)
 
 
-def test_a_small_heap_is_left_alone_and_the_first_count_settles_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Catches a long pause for a small heap, and one right after the start."""
-    monkeypatch.setattr(runtime_heap.gc, "get_freeze_count", lambda: 700_000)
+def test_a_small_heap_is_left_alone_and_the_first_look_counts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a long pause for a small heap, and an hour after the start one that only counts what was added up already."""
+    monkeypatch.setattr(runtime_heap.gc, "get_freeze_count", lambda: pytest.fail("the look walked the frozen heap"))
     heap = runtime_heap._Heap()
     heap.added = runtime_heap.WORTH_A_THAW - 1
     assert not heap.due() and heap.settled is None
-    heap.added = runtime_heap.WORTH_A_THAW
-    assert not heap.due() and heap.settled == 700_000
+    heap.added = 700_000
+    assert not heap.due() and (heap.settled, heap.added) == (700_000, 0)
+
+
+@pytest.mark.parametrize("tended_heap", [True, False])
+def test_what_a_start_leaves_is_frozen_and_added_up(monkeypatch: pytest.MonkeyPatch, tended_heap: bool) -> None:
+    """Catches a start that is missing in the sum: the heap then counts as doubled long before it is."""
+    monkeypatch.setattr(runtime_heap, "LONG_SECONDS", 60.0)
+    heap, page = runtime_heap._Heap(), _Page()
+    if tended_heap:
+        gc.callbacks.append(heap.keep)
+    try:
+        gc.unfreeze()
+        runtime_heap.collect_and_freeze()
+        added = heap.added
+        gc.collect()
+    finally:
+        if tended_heap:
+            gc.callbacks.remove(heap.keep)
+    assert page.me is page and gc.get_freeze_count() > 0
+    assert added == (pytest.approx(gc.get_freeze_count(), rel=0.01) if tended_heap else 0)
+    assert heap.added == added, "a short collection after it freezes nothing"
 
 
 def test_a_server_that_ended_leaves_nothing_behind() -> None:

@@ -2,7 +2,8 @@
 
 A full collection walks every tracked object that is not frozen, and holds every thread for as long as that takes. The freeze
 at the start of a server and the one after its warm-up cover what exists then. Without more, whatever a later rebuild keeps
-would be walked by every full collection that comes after it.
+would be walked by every full collection that comes after it. Both freezes go through `collect_and_freeze`, so that they are
+part of the sum below.
 
 So when a full collection took long, whatever outlived it is frozen at its end. A short one freezes nothing: an object frozen
 while a request still used it would stay for good if it then died in a cycle, where the next collection takes it for nothing.
@@ -47,6 +48,19 @@ STOP_SECONDS = 10.0
 
 #: Set while the whole heap is thawed, until the full collection of it has ended.
 _thawed = False
+#: Set while a full collection runs whose rest is frozen however short it was.
+_freezing = False
+
+
+def collect_and_freeze() -> None:
+    """Collect, then freeze what is left. For a moment that leaves what lives as long as the process: a start, a warm-up."""
+    global _freezing
+    _freezing = True
+    try:
+        gc.collect()
+    finally:
+        _freezing = False
+    gc.freeze()  # nothing is left for it when the heap is tended
 
 
 def collect_all() -> int:
@@ -87,7 +101,7 @@ class _Heap:
             self.began = time.perf_counter()
         elif _thawed:
             self.settle()
-        elif self.began is not None and time.perf_counter() - self.began >= LONG_SECONDS:
+        elif _freezing or self.began is not None and time.perf_counter() - self.began >= LONG_SECONDS:
             self.added += _unfrozen()
             gc.freeze()
 
@@ -101,9 +115,10 @@ class _Heap:
     def due(self) -> bool:
         if self.added < max(self.settled or 0, WORTH_A_THAW):
             return False
+        if self.settled is None:  # the first heap of a process is what has been added up, and nothing asks for a count
+            self.settled, self.added = self.added, 0
+            return False
         frozen = gc.get_freeze_count()
-        if self.settled is None:
-            self.settled = frozen
         # Some of what was frozen has gone since. The sum goes on from what is left of it.
         self.added = max(0, frozen - self.settled)
         return self.added >= max(self.settled, WORTH_A_THAW)
