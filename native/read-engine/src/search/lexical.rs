@@ -1,7 +1,7 @@
 //! The two text lanes over the store's own index: BM25 over stems and the literal scan over trigrams
 //! (`lexstore.search_bm25`, `lexstore.search_keyword`). Both rank pages, as the worker does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params_from_iter, types::Value, Connection, OptionalExtension};
 
@@ -9,7 +9,7 @@ use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::store::{Control, IN_TIME};
 
-use super::filters::Eligible;
+use super::{filters::Eligible, long_rank};
 use super::query::Query;
 
 /// The shortest needle that a trigram index can match.
@@ -22,14 +22,8 @@ const MOST_STEPS: u64 = 100_000_000;
 /// What it takes to step to the next page of a word, in such comparisons.
 const ROW_STEPS: u64 = 16;
 
-fn quoted(term: &str) -> String {
+pub(super) fn quoted(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
-}
-
-fn paths(conn: &Connection, sql: &str, values: Vec<Value>) -> rusqlite::Result<Vec<String>> {
-    let mut statement = conn.prepare_cached(sql)?;
-    let rows = statement.query_map(params_from_iter(values), |row| row.get(0))?;
-    rows.collect()
 }
 
 /// Refuses a question by which SQLite would rank past the deadline, for nothing stops it within these two steps. On each
@@ -56,11 +50,11 @@ fn rankable(conn: &Connection, control: &Control, query: &Query) -> Result<(), R
     let mut text = conn.prepare_cached("SELECT stemmed FROM fts WHERE rowid = ?").map_err(fail)?;
     let mut rows = sizes.query([bytes]).map_err(fail)?;
     while let Some(row) = rows.next().map_err(fail)? {
+        control.stop_reason().map_or(Ok(()), Err)?;
         let size: Vec<u8> = row.get(1).map_err(fail)?;
         if size.iter().fold(0, |size, byte| (size << 7) | u64::from(byte & 0x7f)) < least {
             continue;
         }
-        control.stop_reason().map_or(Ok(()), Err)?;
         let page: i64 = row.get(0).map_err(fail)?;
         let stemmed: String = text.query_row([page], |row| row.get(0)).map_err(fail)?;
         within(stemmed.split(' ').filter_map(|stem| asked.get(stem)).sum::<u64>() * words)?;
@@ -85,23 +79,37 @@ pub fn bm25(reader: &Reader, query: &Query, depth: usize, eligible: Option<&Elig
     if query.stems.is_empty() {
         return Ok(Vec::new());
     }
-    rankable(reader.conn, reader.control, query)?;
-    ranked(reader.conn, query, depth, eligible).map_err(reader.fail(Reason::StoreError))
+    // A long question can go directly to posting-wise ranking. The combined MATCH
+    // remains cheaper for short questions whose phrases fit SQLite's uninterrupted steps.
+    if query.stems.len() <= 128 {
+        match rankable(reader.conn, reader.control, query) {
+            Ok(()) => return ranked(reader.conn, query, depth, eligible).map_err(reader.fail(Reason::StoreError)),
+            Err(Reason::QuestionTooLong) => {}
+            Err(reason) => return Err(reason),
+        }
+    }
+    let (sql, values) = ranking_query(query, eligible, String::new());
+    long_rank::ranked(reader.conn, reader.control, &query.stems, &sql, values, depth)
 }
 
-fn ranked(conn: &Connection, query: &Query, depth: usize, eligible: Option<&Eligible>) -> rusqlite::Result<Vec<String>> {
-    let terms: Vec<String> = query.stems.iter().map(|stem| quoted(stem)).collect();
+fn ranking_query(query: &Query, eligible: Option<&Eligible>, terms: String) -> (String, Vec<Value>) {
     let mut sql = format!(
         "SELECT fts.rowid, bm25(fts) FROM fts WHERE fts MATCH ? \
          AND +fts.rowid NOT IN (SELECT rowid FROM pages WHERE {} < 1) AND {IN_TIME}(fts.rowid)",
         query.scope()
     );
-    let mut values = vec![Value::Text(terms.join(" OR "))];
+    let mut values = vec![Value::Text(terms)];
     if let Some(eligible) = eligible {
         // The plus keeps this test out of the text index, which would run the match again for each row.
         sql.push_str(" AND +fts.rowid IN (SELECT value FROM json_each(?))");
         values.push(Value::Text(eligible.rows.clone()));
     }
+    (sql, values)
+}
+
+fn ranked(conn: &Connection, query: &Query, depth: usize, eligible: Option<&Eligible>) -> rusqlite::Result<Vec<String>> {
+    let terms: Vec<String> = query.stems.iter().map(|stem| quoted(stem)).collect();
+    let (mut sql, values) = ranking_query(query, eligible, terms.join(" OR "));
     sql.push_str(" ORDER BY bm25(fts)");
     let mut page = conn.prepare_cached("SELECT path FROM pages WHERE rowid = ?")?;
     let best = best_first(conn, &sql, values, depth, |at| page.query_row([at], |row| row.get(0)).optional())?;
@@ -145,8 +153,13 @@ pub fn best_first(
 
 /// The first `rows` pages that hold every needle in their title or body, the newest first.
 pub fn keyword(reader: &Reader, query: &Query, rows: usize, eligible: Option<&Eligible>) -> Result<Vec<String>, Reason> {
-    let long: Vec<String> =
-        query.needles.iter().filter(|needle| needle.chars().count() >= TRIGRAM).map(|needle| quoted(needle)).collect();
+    let mut seen = HashSet::new();
+    let needles: Vec<_> = query.needles.iter().filter(|needle| seen.insert(*needle)).collect();
+    // The trigrams only restrict the candidates. A bounded expression is enough, since
+    // every needle is tested as a literal even when SQLite cannot compile them all into MATCH.
+    const INLINE: usize = 16;
+    let long: Vec<String> = needles.iter().filter(|needle| needle.chars().count() >= TRIGRAM)
+        .take(INLINE).map(|needle| quoted(needle)).collect();
     let mut sql = "SELECT p.path FROM tri CROSS JOIN pages p ON p.rowid = tri.rowid WHERE ".to_owned();
     let mut values = Vec::new();
     if !long.is_empty() {
@@ -158,13 +171,27 @@ pub fn keyword(reader: &Reader, query: &Query, rows: usize, eligible: Option<&El
         sql.push_str(" AND +tri.rowid IN (SELECT value FROM json_each(?))");
         values.push(Value::Text(eligible.rows.clone()));
     }
-    for needle in &query.needles {
-        sql.push_str(" AND (instr(tri.title_lower, ?) > 0 OR instr(tri.body_lower, ?) > 0)");
-        values.extend([Value::Text(needle.clone()), Value::Text(needle.clone())]);
+    if needles.len() > INLINE {
+        sql.push_str(" AND NOT EXISTS (SELECT 1 FROM json_each(?) n \
+                     WHERE instr(tri.title_lower, n.value) = 0 AND instr(tri.body_lower, n.value) = 0)");
+        values.push(Value::Text(serde_json::to_string(&needles).expect("a list of strings")));
+    } else {
+        for needle in needles {
+            sql.push_str(" AND (instr(tri.title_lower, ?) > 0 OR instr(tri.body_lower, ?) > 0)");
+            values.extend([Value::Text(needle.clone()), Value::Text(needle.clone())]);
+        }
     }
     sql.push_str(" ORDER BY p.updated DESC, p.path DESC LIMIT ?");
     values.push(Value::Integer(rows as i64));
-    paths(reader.conn, &sql, values).map_err(reader.fail(Reason::StoreError))
+    let fail = reader.fail(Reason::StoreError);
+    let mut statement = reader.conn.prepare_cached(&sql).map_err(&fail)?;
+    let mut rows = statement.query(params_from_iter(values)).map_err(&fail)?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next().map_err(&fail)? {
+        reader.control.stop_reason().map_or(Ok(()), Err)?;
+        found.push(row.get(0).map_err(&fail)?);
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -222,11 +249,14 @@ mod tests {
     /// SQLite reads all the pages of each word of a question before it ranks the first one, a repeated word anew each time.
     #[test]
     fn only_a_question_whose_words_stand_on_too_many_pages_is_refused() {
-        let pasted = "tide ".repeat(9_999);
         let tide = asked("tide").stems.remove(0);
+        // Exercise the combined-MATCH cost guard independently of the worker's literal SQL limit.
+        let mut question = asked("tide");
+        question.stems = vec![tide.clone(); 9_999];
         let pages = |tides: usize| index((0..710).map(|at| (if at < tides { tide.as_str() } else { "kelp" }, true)));
-        assert_eq!(check(&pages(710), &pasted), Err(Reason::QuestionTooLong));
-        assert_eq!(check(&pages(10), &pasted), Ok(()));
+        let check = |count| rankable(&pages(count), &Control::after(1_000), &question);
+        assert_eq!(check(710), Err(Reason::QuestionTooLong));
+        assert_eq!(check(10), Ok(()));
     }
 
     /// Pages with one score come in no order from the text index, and a page outside the scope or without a row there would
