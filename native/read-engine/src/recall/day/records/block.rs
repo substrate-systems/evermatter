@@ -129,6 +129,11 @@ impl Item {
         }
     }
 
+    /// Whether its rows could not be read this time.
+    pub fn unavailable(&self) -> bool {
+        matches!(self.what, What::Read(Read { found: Found::Nothing(Why::Building), .. }))
+    }
+
     /// The forms from the fullest to the smallest. The last one is a line without rows.
     fn forms(&self) -> Vec<Form> {
         let page = match &self.what {

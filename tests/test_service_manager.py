@@ -327,23 +327,25 @@ class _FirstStartStoreRuntime(_StoreDefaultRuntime):
 
 
 _LEFT_UNFINISHED = {"pages": False, "collections": 0, "collections_unfinished": True}
+_LEFT_SET_ASIDE = {"pages": False, "collections": 2, "collections_unfinished": False, "collections_set_aside": True}
 
 
+@pytest.mark.parametrize("left", [_LEFT_UNFINISHED, _LEFT_SET_ASIDE], ids=["unfinished", "set_aside"])
 @pytest.mark.parametrize("ended", ["failed", "plan_refused", "too_long", "declined"])
-def test_every_outcome_records_that_the_collections_are_not_usable(tmp_path, ended):
+def test_every_outcome_records_that_the_collections_are_not_usable(tmp_path, ended, left):
     """Defect: the record of a move that did not happen left out that an earlier one had stopped half-way."""
     async def scenario():
         module = _manager()
-        slow = {"pages": 10, "store_mode": False, "in_store": _LEFT_UNFINISHED,
+        slow = {"pages": 10, "store_mode": False, "in_store": left,
                 "downtime": {"expected_seconds": module.STORE_DEFAULT_MIGRATION_SECONDS + 1}}
         manager, _ingress, runtime, target = _store_default_supervisor(
             tmp_path, migration_error=RuntimeError("no space") if ended == "failed" else None,
             plan=slow if ended == "too_long" else None,
         )
-        runtime.in_store = _LEFT_UNFINISHED
+        runtime.in_store = left
         if ended == "plan_refused":
             async def refused(_target):
-                raise module.StoreMoveRefused("no backup", _LEFT_UNFINISHED)
+                raise module.StoreMoveRefused("no backup", left)
             runtime.store_default_plan = refused
 
         result = await manager.upgrade(target, decline_store_migration=ended == "declined")
@@ -351,7 +353,7 @@ def test_every_outcome_records_that_the_collections_are_not_usable(tmp_path, end
         assert result["ok"] is True
         record = result["handoff"]["vault_store"]
         assert record["state"] == ("declined" if ended == "declined" else "refused")
-        assert record["in_store"] == _LEFT_UNFINISHED
+        assert record["in_store"] == left
 
     asyncio.run(scenario())
 

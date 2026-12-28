@@ -491,6 +491,19 @@ def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None 
         return 0
 
 
+def hold(packet: dict[str, Any], held: int) -> int:
+    """Charge the full room for the move after `attach`, as ``hold`` does there, and return what is charged now.
+
+    For a collection that a later step of the recall reached. Without room for it the attached move stays as it is.
+    """
+    budget = packet.get("budget")
+    more = MAX_CHARS - held
+    if budget is None or budget.get("used_chars", 0) + more > budget["limit_chars"]:
+        return held
+    budget["used_chars"] = budget.get("used_chars", 0) + more
+    return MAX_CHARS
+
+
 def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, trigger: str | None = None,
                    turn: str = "") -> None:
     """After the records block: swap in `records_query` when it ranks highest, and charge the final move's real length.
