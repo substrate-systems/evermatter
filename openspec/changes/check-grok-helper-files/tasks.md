@@ -6,6 +6,7 @@
 - [x] 1.4 Regenerate the hook copies and run the focused checks.
 - [x] 1.5 Read the creation time where the client writes it, and give the tests' records the fields of the client's structs.
 - [x] 1.6 Skip finished rows that are too long or no JSON, leave out every temporary folder, and count receipts of background commands and of commands that fail later.
+- [x] 1.7 Pass over a row of another shape alone, stop waiting for a last row that a dead helper left, and leave one row in the hook's log when the check gives something up.
 
 ## 2. Released client
 

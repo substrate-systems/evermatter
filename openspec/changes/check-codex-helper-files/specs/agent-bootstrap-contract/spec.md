@@ -49,5 +49,15 @@ contents.
 
 #### Scenario: A finished row cannot be read
 
-- **WHEN** a finished row is above the size limit or is no JSON
+- **WHEN** a finished row is above the size limit, is no JSON or has a shape that the check does not know
 - **THEN** the check passes over it and reads the rows after it
+
+#### Scenario: A log is abandoned
+
+- **WHEN** nobody has written for ten minutes to a log whose first row, last row or helper's turn is unfinished
+- **THEN** the check stops waiting for that log and names the files of the other reports
+
+#### Scenario: The check gives something up
+
+- **WHEN** a Stop's check passes over a row or a log, or ends on a fault
+- **THEN** the hook's log gains one row with the kinds and counts, and no name of a file or a folder

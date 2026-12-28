@@ -70,7 +70,7 @@ def append(path: Path, text: str) -> None:
 class Session:
     def __init__(self, base: Path, patch: pytest.MonkeyPatch, output: pytest.CaptureFixture[str]) -> None:
         self.patch, self.output = patch, output
-        self.work = base / "work"
+        self.work, self.log = base / "work", base / "state" / "evermatter-capture-nudge.log"
         self.day = base / "codex" / "sessions" / "2026" / "01" / "05"
         self.work.mkdir()
         self.day.mkdir(parents=True)
@@ -143,6 +143,11 @@ class Session:
         inside()
         append(self.root, line("response_item", type="custom_tool_call_output", call_id="cell", output=[
             {"type": "input_text", "text": text} for text in ("Script completed\nWall time 1.0 seconds\nOutput:\n", *shown)]))
+
+    def passed_over(self) -> list[str]:
+        """What the hook's log says that the file check gave up, a text for each Stop that did."""
+        rows = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return [row.split(" | ")[1] for row in rows if "file check gave up" in row]
 
     def stop(self, *, active: bool = False) -> str:
         data = {"hook_event_name": "Stop", "session_id": ROOT, "turn_id": "root-turn",
@@ -566,3 +571,55 @@ def test_known_helpers_are_read_before_the_search_for_new_ones(session: Session)
         assert session.stop() == ""
     memory = json.loads((session.root.with_suffix("") / "evermatter-files.json").read_bytes())[-1]
     assert proof["hash"] in memory["proofs"]
+
+
+def test_a_helper_that_died_in_its_turn_stops_the_check_only_for_a_time(session: Session) -> None:
+    report = session.file("tides.md")
+    dead = session.helper(2)
+    session.finish(session.helper(3), report.name)
+    assert session.stop() == ""  # it can still run
+    os.utime(dead, (1, 1))
+    assert report.name in session.stop()
+    session.stop()
+    assert session.passed_over() == ["codex: stalled helper 1"]  # once, and with no name of a file or a folder
+
+
+def test_a_last_row_that_nobody_finishes_stops_the_check_only_for_a_time(session: Session) -> None:
+    report = session.file("tides.md")
+    helper = session.helper(2)
+    session.finish(helper, report.name)
+    append(helper, line("event_msg", type="task_started", turn_id="next")[:-9])
+    assert session.stop() == ""  # the client can still write it
+    os.utime(helper, (1, 1))
+    assert report.name in session.stop()
+    assert session.passed_over() == ["codex: unfinished row 1"]
+
+
+@pytest.mark.parametrize("in_helper", [False, True])
+def test_a_finished_row_of_another_shape_hides_no_other_row(session: Session, in_helper: bool) -> None:
+    kept, missing = session.file("tides.md"), session.file("gauges.md")
+    helper = session.helper(2)
+    unknown = [json.dumps(row) + "\n" for row in (
+        {"timestamp": STOPPED, "type": "event_msg"},
+        {"timestamp": STOPPED, "type": "response_item", "payload": "text"},
+        {"timestamp": STOPPED, "type": "event_msg", "payload": {"type": "item_completed", "item": None}},
+        ["a", "list"],
+    )]
+    append(helper if in_helper else session.root, "".join(unknown))
+    session.day.joinpath(f"rollout-2026-01-05T10-00-00-{UUID(int=7)}.jsonl").write_text('{"type": "other"}\n', encoding="utf-8")
+    append(session.root, line("response_item", type="custom_tool_call_output", call_id="save", output=json.dumps(
+        {"stored_path": "stored.md", "hash": hashlib.sha256(kept.read_bytes()).hexdigest()})))
+    session.finish(helper, f"`{kept.name}` and `{missing.name}`")
+    reason = session.stop()
+    assert missing.name in reason and kept.name not in reason
+    assert session.passed_over() == ["codex: unread first row 1, unread row 4"]
+
+
+def test_a_check_that_ends_on_a_fault_leaves_one_row_without_a_name(session: Session) -> None:
+    report = session.file("tides.md")
+    session.finish(session.helper(2), report.name)
+    session.root = session.rollout(ROOT, id=str(UUID(int=8)))  # the log of another thread
+    assert session.stop() == ""
+    assert session.passed_over() == ["codex: fault ValueError 1"]
+    text = session.log.read_text(encoding="utf-8")
+    assert report.name not in text and str(session.work) not in text and session.root.name not in text

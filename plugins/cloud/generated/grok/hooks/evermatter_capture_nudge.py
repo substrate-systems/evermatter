@@ -1713,6 +1713,17 @@ def _log(text: str, outcome: str = "fired") -> None:
         pass
 
 
+def _log_gave_up(client: str, what: dict[str, int]) -> None:
+    """One row when a Stop's file check passed over a part of the logs or ended on a fault: kinds and counts, no name."""
+    try:
+        logp = _hook_home() / "evermatter-capture-nudge.log"
+        kinds = ", ".join(f"{kind} {count}" for kind, count in sorted(what.items()))
+        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} file check gave up | {client}: {kinds}\n"
+        _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
+    except Exception:  # noqa: BLE001 — logging must never break a stop hook
+        pass
+
+
 def _log_conflict(names: list[str], *, skipped: bool) -> None:
     """One row naming both variables of each conflict (never their values), and whether the turn was skipped."""
     try:
@@ -1801,7 +1812,8 @@ _LOOK_ENDS, _FILE_CHECK_ENDS, _SAVE_SECONDS = 1.5, 2.5, 0.5
 _OWN_LOOK_ENDS, _OWN_LOOK_RESTS = 2.0, 600.0
 #: A report or a folder gives this many names. A larger file does not count, and a report is in a transcript's last MiB.
 _LOOK_NAMES, _FILE_MAX_BYTES, _REPORT_BYTES = 2_000, 32 * 1024 * 1024, 1024 * 1024
-#: Seconds without a write after which a Codex log with no whole first row counts as abandoned.
+#: Seconds without a write after which a Codex or Grok log counts as abandoned: nobody will finish its first row, its
+#: last row or its helper's turn. A helper that is silent for longer in one command is read again when it writes.
 _LEFT_ALONE = 600
 #: A call in an `exec` cell of Codex to one of the client's own tools, of which one is the shell.
 _CLIENT_TOOL = re.compile(r"\btools\W+(?!mcp__)\w")
@@ -1983,6 +1995,7 @@ class _FileCheck:
         self.saved_at, self.stored, rows = 0.0, b"", []
         self.apart, self.trees, self.left_out, self.found = {}, {}, {}, {}  # what this look asked the file system
         self.drive: _Drive | None = None
+        self.gave_up: dict[str, int] = {}  # what this look passed over, by kind, for the hook's log
         self.memory = {"read": {}, "reports": [], "folders": {}, "calls": {}, "tickets": {}, "proofs": {}}
         with suppress(FileNotFoundError):
             self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
@@ -2119,6 +2132,20 @@ class _FileCheck:
                 if path := calls.pop(block.get("tool_use_id"), ""):
                     self.memory["tickets"].update(dict.fromkeys(_issued_tickets(block.get("content")), path))
                 self.memory["proofs"].update(dict.fromkeys(_proofs(block.get("content")), _row_time(row)))
+
+    def _is_left(self, info: os.stat_result, key: str, what: str) -> bool:
+        """Whether nobody wrote to the log `key` for `_LEFT_ALONE` seconds. The log notes it once for each size."""
+        left = self.memory.setdefault("left", {})
+        if time.time() - info.st_mtime <= _LEFT_ALONE:
+            left.pop(key, None)
+            return False
+        if left.get(key) != info.st_size:
+            left[key] = info.st_size
+            self._pass_over(what)
+        return True
+
+    def _pass_over(self, what: str) -> None:
+        self.gave_up[what] = self.gave_up.get(what, 0) + 1
 
     def _finished_rows(self, log: BinaryIO, most: int) -> Iterator[dict]:
         """Each row that the client has finished, from where `log` stands. A last one that it still writes ends them, and
@@ -2618,11 +2645,16 @@ class _CodexFileCheck(_FileCheck):
 
     @staticmethod
     def _metadata(path: Path) -> dict:
+        """What the first row says of a log, or `{}` when that row is whole and has another shape: it never changes."""
         with path.open("rb") as stream:
             first = stream.readline(_FILE_MAX_BYTES)
-        if not first.endswith(b"\n") or (row := json.loads(first))["type"] != "session_meta":
+        if not first.endswith(b"\n"):
             raise ValueError("unreadable Codex rollout header")
-        return row["payload"]
+        with suppress(ValueError, KeyError, TypeError):
+            row = json.loads(first)
+            if row["type"] == "session_meta" and isinstance(row["payload"], dict):
+                return row["payload"]
+        return {}
 
     def _rollouts(self, folder: Path, day: tuple[str, ...] = ()) -> Iterator[Path]:
         with os.scandir(folder) as entries:
@@ -2650,16 +2682,19 @@ class _CodexFileCheck(_FileCheck):
             try:
                 meta = self._metadata(path)
             except ValueError:
-                if time.time() - path.stat().st_mtime > _LEFT_ALONE:
+                if self._is_left(path.stat(), key, "no first row"):
                     continue  # a session that ended before its first row was whole
-                raise
+                raise _OutOfTime from None  # it can be a helper that just started, so this look ends and keeps what it read
             source = meta.get("source")
             subagent = source.get("subagent") if isinstance(source, dict) else None
             spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
-            if spawn and (spawn["parent_thread_id"] == self.root["id"] or meta.get("session_id") == self.root["id"]):
+            ours = isinstance(spawn, dict) and self.root["id"] in (spawn.get("parent_thread_id"), meta.get("session_id"))
+            if ours and isinstance(meta.get("cwd"), str):
                 waits = self._follow(path, meta) or waits
             else:
                 self.others[key] = 1
+                if ours or not meta:
+                    self._pass_over("unread first row")
         return waits
 
     def _follow(self, path: Path, meta: dict) -> bool:
@@ -2671,11 +2706,17 @@ class _CodexFileCheck(_FileCheck):
             at = stream.seek(read.get(key, 0))
             for row in self._finished_rows(stream, _REPORT_BYTES):
                 self._tick()
-                # A fork's log starts with a copy of its parent's rows, and the copy has a new time.
-                if row and not (own and row.get("ordinal", 0) < own):
-                    self._note_row(row, turn, meta, key)
+                try:
+                    # A fork's log starts with a copy of its parent's rows, and the copy has a new time.
+                    if not (own and row.get("ordinal", 0) < own):
+                        self._note_row(row, turn, meta, key)
+                except Exception:  # noqa: BLE001 - a row of a shape that this check does not know hides no other row
+                    self._pass_over("unread row")
                 at = read[key] = stream.tell()
-            return stream.tell() != at or turn["running"] is not None
+            if stream.tell() != at:
+                return not self._is_left(os.fstat(stream.fileno()), key, "unfinished row")
+            # A helper that died leaves its turn open for good, and would silence the check with it.
+            return turn["running"] is not None and not self._is_left(os.fstat(stream.fileno()), key, "stalled helper")
 
     def _note_row(self, row: dict, turn: dict, meta: dict, key: str) -> None:
         payload, when = row["payload"], _row_time(row)
@@ -2866,11 +2907,17 @@ class _GrokFileCheck(_FileCheck):
                 return False
             at = stream.seek(positions.get(session, 0))
             for row in self._finished_rows(stream, _FILE_MAX_BYTES):
-                if row and row["method"] == "session/update":
-                    self._read_tool(row["params"]["update"], session, cwd, row["timestamp"])
+                try:
+                    if "method" not in row:  # unreadable, or an envelope that this check does not know
+                        self._pass_over("unread row")
+                    elif row["method"] == "session/update":
+                        self._read_tool(row["params"]["update"], session, cwd, row.get("timestamp") or 0)
+                except Exception:  # noqa: BLE001 - a row of another shape hides no other row
+                    self._pass_over("unread row")
                 at = positions[session] = stream.tell()
                 self._tick()
-            return stream.tell() == at
+            # A helper that died leaves its last row unfinished for good, and would silence the check with it.
+            return stream.tell() == at or self._is_left(os.fstat(stream.fileno()), session, "unfinished row")
 
     def _read_tool(self, update: dict, session: str, cwd: str, timestamp: int) -> None:
         if update["sessionUpdate"] not in ("tool_call", "tool_call_update"):
@@ -2925,6 +2972,17 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
             return ""
         if client == "codex" and data.get("hook_event_name") != "Stop":
             return ""
+        gave_up: dict[str, int] = {}
+        try:
+            return look(gave_up)
+        except Exception as fault:
+            gave_up[f"fault {type(fault).__name__}"] = 1
+            raise
+        finally:  # these two read a log format that no client promises, so what they pass over leaves a trace
+            if gave_up and client in ("codex", "grok"):
+                _log_gave_up(client, gave_up)
+
+    def look(gave_up: dict[str, int]) -> str:
         path = Path(transcript).resolve()
         files: _FileCheck
         if client == "codex":
@@ -2937,6 +2995,7 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
             files = _AntigravityFileCheck(path, data)
         else:
             files = _FileCheck(path)
+        files.gave_up = gave_up
         ready = files.look(data)
         files.look_own()
         if client == "codex" and time.monotonic() >= _STARTED + _LOOK_ENDS:

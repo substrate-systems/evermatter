@@ -10,6 +10,7 @@
 - [x] 1.8 Give the tests' rows the fields of the client's structs, and replay the check read-only over logs of the released client.
 - [x] 1.9 Withdraw the user note and the guides' claims until a real client has run the check.
 - [x] 1.10 Hold no turn of a `codex exec` run.
+- [x] 1.11 Stop waiting for a log that nobody writes to, pass over a row of another shape alone, and leave one row in the hook's log when the check gives something up.
 
 ## 2. Released client
 

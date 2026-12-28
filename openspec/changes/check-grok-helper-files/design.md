@@ -43,7 +43,13 @@ without naming any file.
 
 A row that the client still writes can hold a receipt, so the check waits for
 it. A finished row above the size limit, or one that is no JSON, is skipped: to
-wait for it would silence the check for the rest of the session. A receipt
+wait for it would silence the check for the rest of the session. So is a row
+of a shape that the check does not know, such as an envelope without `method`.
+A helper that died leaves its last row unfinished for good: once nobody has
+written to a log for ten minutes, the check stops waiting for that row. Each
+Stop at which the check passed something over, or ended on a fault, adds one row
+to the hook's log with the kinds and their counts, and no name of a file or a
+folder. A receipt
 counts whatever the exit code of the command that printed it, because a later
 step can fail after a save.
 

@@ -306,3 +306,36 @@ def test_a_held_turn_records_proof_without_naming_a_file(session, monkeypatch, c
     assert session.stop(monkeypatch, capsys, stopHookActive=True) == ""
     assert session.files()[str(report)]["named"] == 1
     assert session.files()[str(report)]["kept"]
+
+
+def passed_over(session) -> list[str]:
+    """What the hook's log says that the file check gave up, a text for each Stop that did."""
+    log = session.work.parent / "state" / "evermatter-capture-nudge.log"
+    rows = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return [row.split(" | ")[1] for row in rows if "file check gave up" in row]
+
+
+@pytest.mark.parametrize("in_helper", [False, True])
+def test_a_row_of_another_shape_hides_no_other_row(session, monkeypatch, capsys, in_helper):
+    report, kept = session.file("tides.md"), session.file("gauges.md")
+    log = session.helper("2", report, kept)
+    log = log if in_helper else session.transcript
+    with log.open("a", encoding="utf-8") as stream:  # an envelope without `method`, and one whose update is no object
+        stream.write(json.dumps({"timestamp": 1, "params": {"update": {"sessionUpdate": "tool_call"}}}) + "\n")
+        stream.write(json.dumps({"timestamp": 1, "method": "session/update", "params": {"update": "text"}}) + "\n")
+    session.bash({"stored_path": "kept", "hash": hashlib.sha256(kept.read_bytes()).hexdigest()}, log=log)
+    reason = session.stop(monkeypatch, capsys)
+    assert FILE_CHECK in reason and report.name in reason and kept.name not in reason
+    assert passed_over(session) == ["grok: unread row 2"]
+
+
+def test_a_last_row_that_a_dead_helper_left_stops_the_check_only_for_a_time(session, monkeypatch, capsys):
+    report = session.file("tides.md")
+    child = session.helper("2", report)
+    with child.open("ab") as stream:
+        stream.write(b'{"timestamp":1,"method":"session/upd')
+    assert session.stop(monkeypatch, capsys) == ""  # the client can still write it
+    os.utime(child, (1, 1))
+    assert report.name in session.stop(monkeypatch, capsys)
+    session.stop(monkeypatch, capsys)
+    assert passed_over(session) == ["grok: unfinished row 1"]

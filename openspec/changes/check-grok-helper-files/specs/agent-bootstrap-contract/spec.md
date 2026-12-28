@@ -22,8 +22,18 @@ what to keep to the agent.
 
 #### Scenario: A finished row cannot be read
 
-- **WHEN** a log holds a finished row that is above the size limit or is no JSON
+- **WHEN** a log holds a finished row that is above the size limit, is no JSON or has a shape that the check does not know
 - **THEN** the check passes over that row and reads the rows after it
+
+#### Scenario: A dead helper left its last row unfinished
+
+- **WHEN** nobody has written for ten minutes to a log whose last row is unfinished
+- **THEN** the check stops waiting for that row
+
+#### Scenario: The check gives something up
+
+- **WHEN** a Stop's check passes over a row or a log, or ends on a fault
+- **THEN** the hook's log gains one row with the kinds and counts, and no name of a file or a folder
 
 #### Scenario: The Stop is already continuing the turn
 

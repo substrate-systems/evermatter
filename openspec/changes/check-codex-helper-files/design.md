@@ -122,10 +122,19 @@ receipt and naming state beside the root transcript using the hook's private
 writer. The check makes no service request, and an unavailable or unreadable
 log produces no file reminder.
 
-Two broken records must not silence the check for good. A call whose arguments
-are no JSON names no upload and is passed over. A log with no whole first row
-can be a helper that just started, so the check waits; once nobody has written
-to it for ten minutes, the check passes over it.
+What is broken or abandoned must not silence the check for good. A call whose
+arguments are no JSON names no upload and is passed over. A finished row of a
+shape that the check does not know is passed over alone, and so is a whole first
+row of another shape. A log that nobody has written to for ten minutes counts as
+abandoned: the check stops waiting for its first row, for its last row and for
+the end of its helper's turn. A helper that is only silent for longer, inside one
+long command, is read again as soon as it writes. Until then a reminder can come
+before its report, and its files are named when it ends.
+
+Each Stop at which the check passed something over, or ended on a fault, adds one
+row to the hook's log: the kinds and their counts, and no name of a file or a
+folder. A wait is counted once. A fault that returns at every Stop adds a row at
+every Stop, and the log has no size limit.
 
 ## Limits
 
