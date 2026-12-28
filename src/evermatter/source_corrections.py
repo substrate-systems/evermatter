@@ -41,10 +41,6 @@ class SourceCorrectionUnavailable(ValueError):
         super().__init__(message)
 
 
-class SourceCorrectionUnchecked(SourceCorrectionUnavailable):
-    """The scan of the Sources for the page that answers was incomplete, so none is known and none is ruled out."""
-
-
 # The same words whether the page is missing, withheld or no Source, so the refusal reveals none of them.
 _NAMES_NO_SOURCE = (
     "SOURCE_UNAVAILABLE: supersedes names no Source this connection can correct; "
@@ -64,6 +60,10 @@ def validate_correction(value: object) -> SourceCorrection:
             "read_page, not the file's SHA-256) and a nonempty reason"
         ) from None
     return correction
+
+
+class SourceCorrectionUnchecked(SourceCorrectionUnavailable):
+    """The scan of the Sources for the page that answers was incomplete, so none is known and none is ruled out."""
 
 
 def receipt_root(root: Path) -> Path:
