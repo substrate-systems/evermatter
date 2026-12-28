@@ -84,7 +84,7 @@ NATIVE_PATHS = (
     "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
     # Decides what a read may show.
     "src/evermatter/access.py", "src/evermatter/governance/", "src/evermatter/collection_store/governance.py",
-    "src/evermatter/collection_store/ownership.py", "src/evermatter/published_admission.py",
+    "src/evermatter/collection_store/ownership.py", "src/evermatter/provenance.py", "src/evermatter/published_admission.py",
     "src/evermatter/record_governance.py", "src/evermatter/reserved_paths.py", "src/evermatter/source_corrections.py",
     "src/evermatter/vault_store/ownership.py",
     # Carries the frame, or a value or file of it.

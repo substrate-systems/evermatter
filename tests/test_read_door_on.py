@@ -191,10 +191,11 @@ async def out_of_time(_attempt=None):
     (["deadline", "args_unported", "deadline", "late"], None),
     (["deadline", "slots", "deadline", "door_unreachable", "late"], "deadlines"),
     (["deadline", "full_list", "late", "saves_unknown", "gate_closed", "engine_off", "no_lease", "late"], "deadlines"),
+    (["deadline", "search_more_unported", "deadline", "people_store", "late"], "deadlines"),
     (["memory"], "memory"),
     (["deadline", "late", "deadline", None], "deadlines"),
 ], ids=["two", "three", "an answer between them", "a refusal between them", "no engine asked between them",
-        "handed back before the engine between them", "memory", "an answer that began before the rest"])
+        "handed back before the engine between them", "a search the door hands back between them", "memory", "an answer that began before the rest"])
 def test_three_deadlines_in_a_row_or_short_memory_begin_a_rest(ends, rests):
     """Catches a rest that one slow read begins, one that never begins because each second read asks no engine, and one
     that a reply from before it ends."""
