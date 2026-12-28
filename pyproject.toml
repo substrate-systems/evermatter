@@ -55,7 +55,7 @@ dependencies = [
     "python-slugify>=8.0",
     "python-dotenv>=1.2.0",     # the first release that knows PYTHON_DOTENV_DISABLED
     "python-multipart>=0.0.9",  # Starlette multipart parsing for the /upload route
-    "pyjwt[crypto]>=2.8",       # Cloudflare Access JWT verification for /upload (optional path)
+    "pyjwt[crypto]>=2.15",      # Cloudflare Access JWT verification for /upload (optional path)
     "rank-bm25>=0.2.2",
     "numpy>=1.26",
     "snowballstemmer==3.1.0",    # its English stems are ported to the read engine, which refuses any other version
@@ -174,7 +174,7 @@ media-cpu = [
     "evermatter[frame-codecs]",  # shared image/video codecs, without a model
     "onnx-asr[cpu]==0.12.0",  # pinned Whisper adapter and CPU execution provider
     "pypdfium2>=5.15,<6",  # PDFium (BSD-3-Clause, Apache-2.0): page text, page rendering for OCR, information dictionary
-    "pypdf>=7.1,<8",       # BSD-3-Clause: the XMP packet only, which PDFium has no call for
+    "pypdf>=7.2,<8",       # BSD-3-Clause: the XMP packet only, which PDFium has no call for
     # docx/xlsx/pptx/html/epub → markdown (Microsoft MarkItDown, MIT). The per-format extras
     # pull the office libs (mammoth/openpyxl/python-pptx); runs fully local. PDF stays on
     # PDFium (markitdown's PDF path is its weakest). txt/eml/ics use stdlib, no dep.
