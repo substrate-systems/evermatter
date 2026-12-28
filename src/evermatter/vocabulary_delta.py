@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import due_state, recall_delivery, request_budget
+from . import due_state, read_door, recall_delivery, request_budget
 from .vocabulary.bootstrap import one_line
 
 log = logging.getLogger(__name__)
@@ -59,6 +59,17 @@ class Pending:
 def size(block: Mapping[str, Any]) -> int:
     """The characters a block costs, as it travels."""
     return len(json.dumps(block, ensure_ascii=False, separators=(",", ":")))
+
+
+def without_block(packet: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of ``packet`` as it is without the block, also in what it says of its own size."""
+    from . import context_views
+
+    bare = {name: value for name, value in packet.items() if name != SCOPE}
+    if packet.get(SCOPE) and isinstance(bare.get("budget"), Mapping):
+        bare["budget"] = dict(bare["budget"])
+        context_views.count_attached(bare, -size(packet[SCOPE]))
+    return bare
 
 
 def _scopes(root: Path) -> list[str | None]:
@@ -280,26 +291,43 @@ def pending(vault_root: Path, *, session: str | None = None, limit: int = MAX_CH
         if key is not None:
             _keep_pass(kept)
     admitted, digest = kept.admitted, kept.digest
-    previous = due_state.acknowledged(SCOPE, vault_root=root, session=session)
+    replay = read_door.VOCABULARY_REPLAY.get()
+    previous = due_state.acknowledged(SCOPE, vault_root=root, session=session) if replay is None else replay[0]
+    read_door.vocabulary_mark(previous)
     held_digest, _, through = (previous or "").partition("@")
     if held_digest == digest:
         return None
     rows = _additions(root, admitted, after=through, plane=plane or _plane(root))
     claim = f"{digest}@{rows[0][0] if rows else through}"
     block = _fit(rows, min(limit, MAX_CHARS)) if rows else None
+    if block is not None or not rows or limit >= MAX_CHARS:
+        read_door.left_to_record(
+            "claim", scope=SCOPE, previous=previous, value=claim, block=SCOPE if block is not None else None,
+            chars=size(block) if block is not None else 0,
+        )
+        read_door.left_to_record("vocabulary_proposal", block=block)
     if block is not None:
         return Pending(block, claim, previous)
     if not rows or limit >= MAX_CHARS:
         # Nothing to say, or an entry no block could ever hold: record the digest so the next call is a compare.
         request_budget.checkpoint()
-        due_state.claim(SCOPE, claim, previous=previous, vault_root=root, session=session)
+        _claim(claim, previous, root, session)
     return None
 
 
 def deliver(owed: Pending, vault_root: Path, *, session: str | None = None) -> dict[str, Any] | None:
     """The block, only for the call that records its delivery."""
-    recorded = due_state.claim(SCOPE, owed.claim, previous=owed.previous, vault_root=Path(vault_root), session=session)
+    recorded = _claim(owed.claim, owed.previous, Path(vault_root), session)
     return owed.block if recorded else None
+
+
+def _claim(value: str, previous: str | None, root: Path, session: str | None) -> bool:
+    replay = read_door.VOCABULARY_REPLAY.get()
+    recorded = (due_state.claim(SCOPE, value, previous=previous, vault_root=root, session=session)
+                if replay is None else replay[1])
+    if recorded:
+        read_door.left_to_record(read_door.VOCABULARY_WON)
+    return recorded
 
 
 def _suggestions_off() -> bool:
@@ -336,7 +364,12 @@ def for_packet(
         room = int(budget.get("limit_chars") or 0) - used
         if room <= 0:
             return
-        owed = None
+        if read_door.asked_again() and read_door.VOCABULARY_REPLAY.get() is None:
+            # The first read did not say from where it told the words. What is owed now may be something else.
+            if read_door.marking() and due_state.conversation_session(session) is not None:
+                read_door.left_to_record(read_door.VOCABULARY_UNREAD)
+            return
+        owed, read_finished = None, False
         # Held back, not only a start threshold: this read runs after the compile releases its holds, so
         # nothing else keeps time for delivery.
         with request_budget.optional_read(
@@ -345,7 +378,9 @@ def for_packet(
             if run:
                 candidate = pending(vault_root, session=session, limit=room)
                 request_budget.checkpoint()
-                owed = candidate
+                owed, read_finished = candidate, True
+        if not read_finished and read_door.marking() and due_state.conversation_session(session) is not None:
+            read_door.left_to_record(read_door.VOCABULARY_UNREAD)
         waits = queue is not None or after_release is not None
         if owed is None or (not waits and deliver(owed, vault_root, session=session) is None):
             return
@@ -360,5 +395,6 @@ def for_packet(
         elif after_release is not None:
             after_release.append(finish)
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
+        read_door.left_to_record(read_door.VOCABULARY_UNREAD)
         log.debug("vocabulary delta unavailable (non-fatal)", exc_info=True)
         packet.pop("vocabulary_delta", None)

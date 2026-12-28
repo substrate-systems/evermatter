@@ -10795,10 +10795,23 @@ def borrow_query_resolver(
     by pages that reader may not see is current for it and is not a miss.
     Set `schedule_rebuild=False` for an advisory read that must not start a rebuild.
     Writers and explicit operations keep `_get_query_resolver`.
+    A miss leaves the shadow's mark of a reader without titles here, so no reader has to think of it.
     """
-    from . import lexstore
+    from . import read_door
 
     root = Path(vault_root)
+    resolver = _resident_query_resolver(root, visible)
+    if resolver is None:
+        if not read_door.has_left(read_door.COLD_LEADS):
+            read_door.left_to_record(read_door.COLD_LEADS)
+        if schedule_rebuild:
+            _schedule_query_resolver_rebuild(root)
+    return resolver
+
+
+def _resident_query_resolver(root: Path, visible: Callable[[str], bool] | None = None):
+    from . import lexstore
+
     # A store-mode resolver is keyed on the snapshot's revision (`FreshnessSnapshot._scope_key`), which no
     # file registry holds; the revision moves with every commit, so a resolver that a commit passed is a miss.
     if lexstore.store_rows_serve(root):
@@ -10819,8 +10832,6 @@ def borrow_query_resolver(
             and view_lag.consumer_lag_only_withheld(root, checkpoint, visible)
         ):
             return cached[1]
-    if schedule_rebuild:
-        _schedule_query_resolver_rebuild(root)
     return None
 
 
@@ -10856,7 +10867,8 @@ def await_query_resolver_build(vault_root: Path, seconds: float):
     return None
 
 
-#: How long a page read that only compares the two readers waits for a current table of titles. Nobody waits for its reply.
+#: How long a page read or a recall that only compares the two readers waits for a current table of titles. Nobody waits for its
+#: reply.
 COMPARED_TITLES_SECONDS = 5.0
 
 
@@ -10876,6 +10888,20 @@ def borrow_page_titles(vault_root: Path, visible: Callable[[str], bool] | None =
     if find_corpus.store_serves(root) and semantic_contract.corpus_context_cache_enabled():
         return await_store_title_resolver(root, COMPARED_TITLES_SECONDS)
     return await_query_resolver_build(root, COMPARED_TITLES_SECONDS)
+
+
+def await_compared_titles(vault_root: Path) -> None:
+    """Before a recall that only compares the two readers (`read_door.asked_again`), wait once for the table of titles.
+
+    `COMPARED_TITLES_SECONDS` bounds the wait, which comes before the recall's own time begins, so it cuts nothing. A
+    caller's own recall never waits. Each part of the recall then borrows the table as ever (`borrow_query_resolver`).
+    """
+    from . import read_door
+
+    if read_door.asked_again() and _resident_query_resolver(Path(vault_root)) is None:
+        began = time.monotonic()
+        await_query_resolver_build(vault_root, COMPARED_TITLES_SECONDS)
+        read_door.left_waited((time.monotonic() - began) * 1000)
 
 
 def await_store_title_resolver(vault_root: Path, seconds: float):
