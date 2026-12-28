@@ -261,7 +261,7 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | A read of the exact old version | 2.6 |
 | G: A link whose answering page cannot be found is not checked | The page that answers for a linked Source cannot be found | 2.23 |
 | | Another Source cannot be classified | 2.23 |
-| | Two pages have the id of a replaced Source | 2.28 |
+| G: A shared id hides which Source was replaced | Two pages have the id of a replaced Source | 2.28 |
 | | Two pages have the id of a replaced Source that nothing links | 2.28 |
 | | A withheld page has the id of a replaced Source | 2.28 |
 | G: A kept Markdown file and its page share their stored links | A line links a Markdown file | 2.6 |

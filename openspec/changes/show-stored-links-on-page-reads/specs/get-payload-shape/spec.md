@@ -233,13 +233,7 @@ An earlier version is a Source that a correction replaced, so that the page read
 
 ### Requirement: A link whose answering page cannot be found is not checked
 
-A link to a replaced Source belongs to the page that answers for that Source. The direction of the link SHALL count as not checked in each of these cases:
-
-- The search for the page that answers could not finish.
-- The search ended at more than one page with the same id, or at a page whose card does not match its original.
-- A Source names the one that it replaced by an id that more than one page holds. Each of those pages could be the replaced Source, so the links that end on the page that answers count as not checked. The links that start there are read as usual. When neither that page nor any of those pages has a stored link, a caller with full access gets no notice.
-
-A search that finds the page SHALL show the link, whatever other Source cannot be classified. A restricted caller SHALL get no notice in the first two cases, because the page that answers may be withheld from it. In the third case only the pages that the caller may see SHALL count.
+A link to a replaced Source belongs to the page that answers for that Source. Its direction SHALL count as not checked when the search for that page could not finish, or ended at several pages with the same id or at a page whose card does not match its original. A restricted caller SHALL then get no notice, because the page may be withheld from it. A search that finds the page SHALL show the link, whatever other Source cannot be classified.
 
 #### Scenario: The page that answers for a linked Source cannot be found
 
@@ -252,6 +246,10 @@ A search that finds the page SHALL show the link, whatever other Source cannot b
 
 - **WHEN** a line links a Source that a correction replaced, the successor was renamed later, and another Source cannot be classified
 - **THEN** a read of the line's page and a read of the successor each show the link
+
+### Requirement: A shared id hides which Source was replaced
+
+When several pages that the caller may see have the id of a replaced Source, each could be that Source. The links that end on the page that answers for it SHALL then count as not checked, and those that start there SHALL be read as usual. A caller with full access SHALL get no notice when neither that page nor any of the others has a stored link.
 
 #### Scenario: Two pages have the id of a replaced Source
 
@@ -310,14 +308,13 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 
 ### Requirement: Exceptions to the rule on withheld links
 
-The rule on withheld links SHALL have these exceptions and no other:
+The rule on withheld links SHALL have only these exceptions. Outside an exact look, a link to or from a replaced Source does not show when a withheld page is its successor or keeps the search from finding one. A direction says `unchecked`:
 
-- Outside an exact look, a link to or from a replaced Source does not show when its successor is withheld. The same holds when a withheld page keeps the search for the successor from finding one page.
-- While the memory reads all its pages again with a new parser, each direction says `unchecked` to every caller, also when only withheld pages are left to read.
-- A direction says `unchecked` when the withheld links reach the limit of "The work on withheld pages does not show in a reply".
-- A direction says `unchecked` when a line has the name of one that was moved to a page now withheld. A page read gives such a line no address.
-- A visible save can go unnamed under "The look for waiting saves has a limit".
-- The time that a reply takes can show the work on withheld pages.
+- during a parser pass
+- at the limit for the work on withheld links
+- when a line has the name of one that moved to a page now withheld
+
+A visible save can go unnamed at the limit of the look for waiting saves. The time of a reply can show the work.
 
 #### Scenario: The successor of a linked Source is withheld
 
