@@ -9197,7 +9197,7 @@ def _postfilter(
         from ..write_intake import with_unsettled_writes
 
         # A recall reply names the caller's saves that are not confirmed, as a save reply does.
-        cleaned = with_unsettled_writes(vault_root, cleaned)
+        cleaned = with_unsettled_writes(vault_root, cleaned, recall=True)
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
 
@@ -9430,6 +9430,8 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         "configure_memory",
         "memory_settings",
         "bootstrap",
+        # Reads a public video site and its own disposable captions, never a vault page.
+        "search_public_transcripts",
         "connect_memory",
         # Governance inspection returns policy ids/counts only; authoring
         # returns receipt-backed mutation metadata, never vault content.

@@ -1191,6 +1191,35 @@ class _Publisher:
                           _INTENT: _intent_digest({authority.PENDING_CREATE: self.copied_intent(pending, artifact)})})
         return head
 
+    def put_back(self):
+        """Undo the first rename of a swap that stopped before its second; returns why it could not, else None.
+
+        The former replica takes its name again, proven by content, and the intent then describes a swap that has
+        not begun, which `resolve` settles as any other. No other file is touched.
+        """
+        pending = self.pending()
+        if pending is None or pending["phase"] != "ready":
+            return "no publication stopped inside its swap"
+        self.open_workspace(pending, recovery=True)
+        if self.workspace is None:
+            return "the stopped publication's workspace is missing"
+        predecessor, _ = self.published()
+        leaf = f".exomem-collection-replica-aside-{pending['token']}"
+        aside = self.file(leaf, parent=self.workspace)
+        if aside is None:
+            return "the stopped publication's workspace holds no former replica"
+        with aside:
+            if predecessor is None or self.digest(aside) != predecessor:
+                return "the replica that the stopped publication set aside is not the one that this store published"
+            arrived = self.file(connection.STORE_FILENAME)
+            if arrived is not None:
+                arrived.close()
+                return "a replica arrived meanwhile"
+            self.rename(aside, connection.STORE_FILENAME)
+            self.record(leaf, None, parent=self.workspace)
+        self.flush_installed(predecessor)
+        return None
+
     @contextmanager
     def bound(self):
         """Hold the replica directory under this subsystem's reserved-path authority."""
@@ -1718,6 +1747,21 @@ def discard_abandoned_publication(
     except (_Diverged, _Retry, TimeoutError, held_fs.HeldFsError, OSError, ValueError, TypeError,
             AttributeError) as error:
         return f"the abandoned workspace was kept: {error}"
+
+
+def put_back_former(
+    vault_root: Path, writer: connection.WriterConnection, *, authority_check: Callable[[], bool], deadline: float,
+) -> str | None:
+    """Give the former replica its name back when this store's publication stopped between its two renames.
+
+    Same authority and custody contract as ``publish_replica``. Returns None when the replica is back, or why not.
+    """
+    publisher = _publisher(vault_root, writer, authority_check, deadline, None)
+    try:
+        with _alone(publisher.root, deadline), publisher.bound():
+            return publisher.put_back()
+    except (_Diverged, _Retry, TimeoutError, held_fs.HeldFsError, OSError) as error:
+        return f"the former replica was not put back: {error}"
 
 
 def _publisher(root, writer, authority_check, deadline, cancelled):

@@ -3,7 +3,8 @@
 Migration runs offline, as the owner. It stages the vault's exact bytes, the lexical sidecar's current
 rows and the graph, reference, inbound-link and admission rows that the owners derive from the files in
 a private database, proves that the staged rows equal what the owners derive, and only then installs
-everything in one writer transaction. A refusal or a kill leaves file mode as it was.
+everything in one writer transaction. A refusal or a kill leaves the pages in files. It undoes nothing that
+ran before it: `default_migration` moves the collections into the store first, and they stay there.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from . import (
     rederive,
     referrer_review,
     relationship_files,
+    relationships,
     sensitivity_lineage,
     unit_anchors,
     verify,
@@ -103,6 +105,8 @@ class Staged:
     relation_files: dict[str, tuple[FileFact, int]] = field(default_factory=dict)
     projected_pages: dict[str, FileFact] = field(default_factory=dict)
     skipped: list[ownership.Skipped] = field(default_factory=list)
+    #: The pages whose relationships block names the other end of a relationship as it no longer is.
+    stale_blocks: list[str] = field(default_factory=list)
     #: Each object the lexical, the graph, the references, then the inbound-link owner created: name -> type, in creation order.
     objects: dict[str, str] = field(default_factory=dict)
     lexical_tables: list[str] = field(default_factory=list)
@@ -277,8 +281,57 @@ def _derive_without_projected_blocks(
                 raise
 
 
+def _refuse_unaccounted_blocks(vault_root: Path, paths: Iterable[str]) -> list[str]:
+    """Refuse a page whose relationships block the move could not take over, before anything is staged or stored.
+
+    It returns the pages whose block is only out of date.
+    Few file-mode vaults hold a block, so the relations files are read only when a page has one. Staging asks
+    the same question of the bytes that it loads. A page that cannot be read here meets that step's own refusal.
+    """
+    blocks: dict[str, bytes] = {}
+    for rel in paths:
+        if ownership.is_markdown(rel):
+            try:
+                body = vault.read_disk_bytes_without_pinning(Path(vault_root) / rel)
+            except OSError:
+                continue
+            _, rendered = relationship_files.authored_page(rel, body)
+            if rendered:
+                blocks[rel] = rendered
+    return relationship_files.require_accounted(
+        blocks, _portable_relationships(vault_root), lambda rel: (Path(vault_root) / rel).is_file())
+
+
+def _pages_indexed_with_a_block(vault_root: Path) -> set[str]:
+    """The pages whose text in the word index shows a relationships block, found without a read of any page.
+
+    The index can be absent or behind, and it leaves out text that search does not read, so this can miss a page.
+    """
+    marker = relationship_files.BLOCK_MARKER.decode()
+    try:
+        with closing(sqlite3.connect(f"{lexstore.lexical_path(vault_root).as_uri()}?mode=ro", uri=True)) as sidecar:
+            return {rel for (rel,) in sidecar.execute(
+                "SELECT p.path FROM tri JOIN pages p ON p.rowid = tri.rowid WHERE tri MATCH ?", (f'"{marker}"',))}
+    except sqlite3.Error:
+        return set()
+
+
+def _portable_relationships(vault_root: Path) -> Iterator[relationships.BoundRelationship]:
+    for owned in ownership.iter_owned(vault_root, include_relations=True):
+        if owned.ownership is ownership.Ownership.RELATIONS:
+            decoded = relationship_files.parse(
+                vault.read_disk_bytes_without_pinning(Path(vault_root) / owned.rel).splitlines(keepends=True))
+            sources = {unit.id: unit for unit in decoded.units}
+            targets = {unit.id: unit for unit in decoded.target_units}
+            for edge in decoded.relationships:
+                yield relationships.BoundRelationship(
+                    edge, sources[edge.source_unit_id], targets.get(edge.target_unit_id or ""))
+
+
 def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revision: int) -> None:
     page_witnesses: dict[str, str] = {}
+    blocks: dict[str, bytes] = {}
+    sources: list[str] = []
     conn.execute("BEGIN IMMEDIATE")
     try:
         for owned, fact, body in snapshot(vault_root, staged.skipped.append):
@@ -288,12 +341,18 @@ def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revi
                 if ownership.relation_source(owned.rel) != decoded.source:
                     raise OpError("INVALID_RELATIONS_FILE", "a relations file names a different source")
                 relationship_files.restore(conn, decoded, revision=revision)
+                sources.append(decoded.source)
                 staged.relation_files[owned.rel] = (fact, decoded.revision)
                 if decoded.canonical_sha256 is not None:
                     page_witnesses[decoded.source] = decoded.canonical_sha256
                 continue
             if body is not None:
-                canonical = relationship_files.strip_block(body) if ownership.is_markdown(owned.rel) else body
+                canonical, rendered = (
+                    relationship_files.authored_page(owned.rel, body) if ownership.is_markdown(owned.rel)
+                    else (body, b"")
+                )
+                if rendered:
+                    blocks[owned.rel] = rendered
                 if canonical != body:
                     staged.projected_pages[owned.rel] = fact
                 sha256 = fact.sha256 if canonical == body else hashlib.sha256(canonical).hexdigest()
@@ -318,6 +377,9 @@ def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revi
                 )
                 staged.binaries += 1
         canonicity.converge(conn, origin="unknown")
+        staged.stale_blocks = relationship_files.require_accounted(blocks, (
+            bound for source in sources for bound in relationships.outgoing_on(conn, source)
+        ), lambda rel: conn.execute("SELECT 1 FROM store_pages WHERE path = ?", (rel,)).fetchone() is not None)
         relationship_files.validate_restored_types(vault_root, conn)
         if staged.relation_files:
             paths = conn.execute(
@@ -498,12 +560,16 @@ def verify_staged(
     return comparison, verify.projection_differences(conn, work / "projection")
 
 
-def preflight(vault_root: Path, *, cell_admitted: bool = False, creates_store: bool = False) -> dict:
+def preflight(
+    vault_root: Path, *, cell_admitted: bool = False, creates_store: bool = False, while_serving: bool = False,
+) -> dict:
     """Refuse a vault that cannot enter store mode; otherwise count what a migration would take. It takes no lease.
 
     Check platform support, the release capability, the lease, the store, the current
     mode, the vault marker and the sidecars before staging any changes. ``creates_store`` is for a
     caller that creates an absent collection store before it moves the pages, so its absence is no refusal.
+    ``while_serving`` is for a plan that requests wait for: it reads only the pages whose indexed text shows a
+    relationships block, and the move, which runs these checks again before it changes anything, reads each page.
     """
     admission.require_owner(vault_root, "store-mode migrate")
     if platform_refusal := capability.vault_store_migration_platform_refusal():
@@ -551,6 +617,11 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False, creates_store: b
         file.rel for file in listed
         if file.ownership in (ownership.Ownership.PAGE, ownership.Ownership.BINARY)
     )
+    indexed = _pages_indexed_with_a_block(vault_root) if while_serving else None
+    stale_blocks = _refuse_unaccounted_blocks(vault_root, (
+        file.rel for file in listed
+        if file.ownership is ownership.Ownership.PAGE and (indexed is None or file.rel in indexed)
+    ))
     report = {
         "pages": owned[ownership.Ownership.PAGE],
         "binaries": owned[ownership.Ownership.BINARY],
@@ -562,6 +633,8 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False, creates_store: b
             "apply": "derives these index rows from the files"
             + ("; unit revisions start fresh" if "lexical" in cold_sidecars else ""),
         }
+    if stale_blocks:
+        report["relations_blocks_out_of_date"] = _stale_blocks_report(stale_blocks)
     if waiting := file_collections_notice(vault_root):
         report["file_collections"] = waiting
     # The dry run derives nothing, so it cannot say how far the graph or reference sidecar trails the files.
@@ -690,6 +763,10 @@ def _or_unknown(read: Callable[[], object]) -> object:
         return "unknown"
 
 
+def _stale_blocks_report(pages: list[str]) -> dict[str, object]:
+    return {"count": len(pages), "pages": pages[:20]}
+
+
 def _skipped_report(skipped: list[ownership.Skipped]) -> dict[str, int]:
     return dict(Counter(item.reason.value for item in skipped))
 
@@ -783,7 +860,7 @@ def _sidecar_report(drift: SidecarDrift) -> dict:
 def apply_route(
     vault_root: Path, *, why: str, aliases_from: Path | None = None, cell_admitted: bool = False,
 ) -> dict:
-    """Move the vault into store mode as the offline owner, or refuse and leave file mode as it was.
+    """Move the vault's pages into the store as the offline owner, or refuse and leave them in files.
 
     ``cell_admitted`` is cell-init's admission: the cell's upgrade hold carries a migrate key.
     """
@@ -913,6 +990,7 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         **({"unit_aliases_restored": restored_aliases} if aliases_from is not None else {}),
         "graph_sidecar": _sidecar_report(staged.graph_sidecar),
         "reference_sidecar": _sidecar_report(staged.reference_sidecar),
+        **({"relations_blocks_out_of_date": _stale_blocks_report(staged.stale_blocks)} if staged.stale_blocks else {}),
         **({"graph_catch_up": caught_up} if caught_up else {}),
         "timings": {name: round(seconds, 2) for name, seconds in timings.items()},
     }

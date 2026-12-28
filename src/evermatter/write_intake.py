@@ -62,6 +62,7 @@ from . import (
     serving_vault,
     state_paths,
     write_intake_access,
+    writer_lease,
 )
 from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
@@ -108,7 +109,10 @@ UNCERTAIN_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public erro
 })
 #: A read-only refusal comes before any work, so it is certain and never fails a row: the row waits for a
 #: process without the mode. The guard serves a replay, so this covers only a refusal from below the guard.
-RETRY_REFUSALS = ACCEPTED_REFUSALS | UNCERTAIN_REFUSALS | serving_vault.READ_ONLY_CODES
+#: A lease that was lost or could not be confirmed clears without a change to the save, so the row waits for it too.
+RETRY_REFUSALS = (
+    ACCEPTED_REFUSALS | UNCERTAIN_REFUSALS | serving_vault.READ_ONLY_CODES | writer_lease.TRANSIENT_WRITER_CODES
+)
 #: An applied save whose reply names rows or files it did not apply: the save fails, with its arguments.
 INCOMPLETE_SAVE = "SAVE_INCOMPLETE"
 #: The login behind a save no longer vouches for it: the save fails, with its arguments.
@@ -143,7 +147,13 @@ _CLAIM_READ_PAUSE_SECONDS = 0.025
 _CLAIM_ANSWER_SECONDS = 0.25
 _STORE_TIMEOUT_SECONDS = 5.0
 #: One `unsettled_writes` read opens the store and runs a few bounded seeks; a miss shows unknown.
-_UNSETTLED_READ_SECONDS = 0.1
+#: It leaves room for a loaded host to open the store. The look for saves that a call touched has the
+#: same bound, and a recall reads twice, so it can wait for two of them.
+_UNSETTLED_READ_SECONDS = 0.5
+#: Reads that fail in a row log one warning per this many seconds, however many replies they reach.
+_UNSETTLED_WARNING_SECONDS = 60.0
+_unsettled_warning_lock = threading.Lock()
+_unsettled_warned_at: float | None = None
 # One receipt snapshot's allowance covers the store open and its reads. A miss refuses retryably,
 # so it must leave room for a loaded host to open the store.
 _RECEIPT_SNAPSHOT_SECONDS = 0.25
@@ -1183,7 +1193,7 @@ def prepare_refusal_retry() -> None:
 def mark_replay_reached_commit() -> None:
     """Record, before a queued save's replay writes its first canonical byte, that it reached its commit.
 
-    The commit gates call this; outside a replay it does nothing. The first call of an attempt
+    The commit gates call this; a redeem only notes it, and outside both it does nothing. The first call of an attempt
     writes `commit_reached` for the row's current replay identity. A marker that cannot be
     written refuses the attempt as `MUTATION_BUSY` with `committed: false`, so nothing commits
     and the drainer tries again: an unmarked commit could be replayed under a fresh identity
@@ -1191,6 +1201,8 @@ def mark_replay_reached_commit() -> None:
     """
     replay = _REPLAY.get()
     if replay is None:
+        if (redeem := _REDEEM.get()) is not None:
+            redeem.commit_reached = True
         return
     with replay.lock:
         # A late worker can commit only if its replay recorded the marker before closing.
@@ -2225,6 +2237,9 @@ def _apply(
 def _apply_in_context(
     vault_root: Path, claim: _Claim, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
 ) -> None:
+    from . import write_intake_kept, write_intake_redeem
+    from .mutation_terminal import whole_landing
+
     outcome = _replay(vault_root, claim, stop=stop)
     requeued = False
     if outcome[0] == APPLIED and (busy := _busy_source_files(claim, outcome[1])):
@@ -2233,13 +2248,17 @@ def _apply_in_context(
         if not requeued:
             cause = outcome[1]["files"][busy[0]].get("code") or "MUTATION_BUSY"
             _with_store_retry(lambda: _give_up_source_rest(vault_root, claim, outcome[1], busy, cause))
-    elif outcome[0] == APPLIED and (incomplete := _incomplete_save(
-        claim.arguments, outcome[1], attached_source=claim.inputs is not None,
-    )) is not None:
-        _with_store_retry(lambda: _finish_failed(vault_root, claim, INCOMPLETE_SAVE, incomplete, effect_proved=True))
     elif outcome[0] == APPLIED:
-        _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
-        _prune_applied(vault_root)
+        result = outcome[1]
+        custody, files = write_intake_kept.save_requirements(command_named(claim.command), claim.arguments)
+        if whole_landing(custody, result, committed=True, full_reply=True, files=files):
+            _with_store_retry(lambda: _finish_applied(vault_root, claim, result))
+            _prune_applied(vault_root)
+        else:
+            incomplete = write_intake_redeem.incomplete_save(
+                claim.arguments, result, attached_source=claim.inputs is not None,
+            ) or write_intake_redeem.lost_reply()
+            _with_store_retry(lambda: _finish_failed(vault_root, claim, INCOMPLETE_SAVE, incomplete, effect_proved=True))
     elif outcome[0] == QUEUED:
         proved_no_effect = len(outcome) == 3 and outcome[2] is True
         requeued = _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait,
@@ -2379,15 +2398,58 @@ def _incomplete_save(
             "unapplied": unapplied}
 
 
-def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
-    """Only a complete per-file refusal proves that this Source saved no supplied file."""
-    if claim.command != "capture_source" or not isinstance(result, Mapping):
+#: The refusal of a Source whose every file failed before any commit: nothing of it is stored.
+NO_FILE_STORED = "SOURCE_ATTACHMENTS_FAILED"
+#: Failures of a file whose earlier copy could not be checked: its original may be stored already.
+_EARLIER_COPY_UNCHECKED = ("ADOPTION_REPLAY_UNVERIFIABLE", "IMPORT_RECEIPT_UNAVAILABLE")
+
+
+def all_source_files_failed(command: str, arguments: Mapping[str, Any], result: Any) -> bool:
+    """Only a complete per-file refusal proves that this Source saved no supplied file.
+
+    A file whose earlier copy could not be checked gives no such proof.
+    """
+    if command != "capture_source" or not isinstance(result, Mapping):
         return False
-    requested, files, summary = claim.arguments.get("files"), result.get("files"), result.get("summary")
+    requested, files, summary = arguments.get("files"), result.get("files"), result.get("summary")
     return (isinstance(requested, list) and isinstance(files, list) and isinstance(summary, Mapping)
             and 0 < len(requested) == len(files) == summary.get("failed")
             and summary.get("stored") == 0 and not summary.get("already_stored")
-            and all(isinstance(file, Mapping) and file.get("outcome") == "failed" for file in files))
+            and all(isinstance(file, Mapping) and file.get("outcome") == "failed"
+                    and file.get("code") not in _EARLIER_COPY_UNCHECKED for file in files))
+
+
+def no_source_file_stored(result: Mapping[str, Any], *, commit_reached: bool) -> dict[str, Any]:
+    """The refusal of a Source whose every file failed, for the queue and for a redeem of a kept save alike."""
+    from .write_intake_inputs import compact_source_outcome
+
+    code = "MUTATION_OUTCOME_UNKNOWN" if commit_reached else NO_FILE_STORED
+    # A compact reply carries the message and not the rows, so the message says why.
+    reasons = "; ".join(dict.fromkeys(str(file.get("reason"))[:120] for file in result["files"] if file.get("reason")))
+    return {
+        "code": code,
+        "message": ("the service could not prove which attachments were stored" if commit_reached
+                    else f"no supplied attachment was stored{f': {reasons[:300]}' if reasons else ''}"),
+        "remediation": ("Check the saved Source before retrying." if commit_reached else
+                        "Check the file refusals before retrying. For an expired link, obtain a fresh one."),
+        "committed": None if commit_reached else False,
+        **compact_source_outcome(result),
+    }
+
+
+def refuse_redeem_without_a_file(files: Any, result: Mapping[str, Any]) -> None:
+    """Refuse a redeemed Source whose every file failed, from inside its call and before any commit.
+
+    A refusal leaves no recorded answer under the redeem's key, so the same redeem runs again and fetches the files.
+    A save whose files a repeat would not find again (a protected one) gets no such second run, and neither does a row
+    that an earlier redeem saved in part: a repeat could store a file twice.
+    """
+    redeem = _REDEEM.get()
+    if (redeem is None or redeem.commit_reached or redeem.after_a_part or not redeem.finds_copies
+            or not all_source_files_failed("capture_source", {"files": files}, result)):
+        return
+    refusal = no_source_file_stored(result, commit_reached=False)
+    raise OpError(refusal.pop("code"), refusal.pop("message"), refusal.pop("remediation"), details=refusal)
 
 
 def _awaits_vocabulary_decision(result: Any) -> dict[str, Any] | None:
@@ -2470,19 +2532,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         )
         if (undecided := _awaits_vocabulary_decision(result)) is not None:
             return (FAILED, undecided["code"], undecided)
-        if _all_source_files_failed(claim, result):
-            from .write_intake_inputs import compact_source_outcome
-
-            code = "MUTATION_OUTCOME_UNKNOWN" if replay.commit_reached else "SOURCE_ATTACHMENTS_FAILED"
-            return (FAILED, code, {
-                "code": code,
-                "message": ("the service could not prove which attachments were stored" if replay.commit_reached
-                            else "no supplied attachment was stored"),
-                "remediation": ("Check the saved Source before retrying." if replay.commit_reached else
-                                "Check the file refusals before retrying. For an expired link, obtain a fresh one."),
-                "committed": None if replay.commit_reached else False,
-                **compact_source_outcome(result),
-            })
+        if all_source_files_failed(claim.command, claim.arguments, result):
+            refusal = no_source_file_stored(result, commit_reached=replay.commit_reached)
+            return (FAILED, refusal["code"], refusal)
     except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
         if result_lost(error):
             # The claim recorded the commit after its result was lost; no retry can recover that result.
@@ -2795,7 +2847,7 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
         from .write_intake_inputs import compact_source_outcome
 
         return compact_source_outcome(result)
-    from .mutation_terminal import unapplied_projection
+    from .mutation_terminal import omitted_input, unapplied_projection
 
     # A large reply keeps its top-level scalars (the summary, state, title and ids) and the parts it did not apply.
     bounded = {
@@ -2805,6 +2857,8 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
     }
     if (unapplied := unapplied_projection(result.get("unapplied"))) is not None:
         bounded["unapplied"] = unapplied
+    if omitted := omitted_input(result):
+        bounded["input_omitted"] = omitted
     return bounded
 
 
@@ -2867,11 +2921,15 @@ def _finish_failed(
     # OpenSpec settle-unknown-save-outcomes, decision 5: a target match cannot settle a claim that still writes.
     unresolved = not confirmed_cleanup and (code == write_intake_access.UNKNOWN_EFFECT or unknown or (
         not (rolled_back or effect_proved) and _commit_marked(vault_root, claim)))
+    from .mutation_terminal import whole_landing
+
     if (unresolved and progress is None and claim.inputs is None
-            and write_intake_unknown.can_infer_replay_effect(vault_root, claim, seconds=_RECEIPT_SNAPSHOT_SECONDS)
-            and write_intake_unknown.target_matches(vault_root, claim.command, claim.arguments, claim.principal)):
-        _finish_applied(vault_root, claim, {"inferred": True, "committed": True})
-        return
+            and write_intake_unknown.can_infer_replay_effect(vault_root, claim, seconds=_RECEIPT_SNAPSHOT_SECONDS)):
+        custody, files = write_intake_kept.save_requirements(command_named(claim.command), claim.arguments)
+        if (whole_landing(custody, committed=True, files=files)
+                and write_intake_unknown.target_matches(vault_root, claim.command, claim.arguments, claim.principal)):
+            _finish_applied(vault_root, claim, {"inferred": True, "committed": True})
+            return
     # Read before the intake's write lock: the key may read a Records collection. A Source with attached files keeps
     # its own next step, so it takes no key. A failure that proves nothing committed keeps the key it gets, and so
     # does one whose effect is unknown, which a later save of its target makes read-first (decision 3).
@@ -3011,12 +3069,14 @@ class OpenReceipt:
     vault_root: Path
     origin: str
     origin_ttl: float
+    custody: Any
+    files: int
     generation: int = 0
 
     def settle(self, result: Any, error: BaseException | None, *, answered: bool) -> None:
         """Apply the end of the request to the receipt. `answered`: the caller has not left, and answers with it.
 
-        A commit ends the receipt as applied, also one whose reply was lost. A refusal that proves nothing committed,
+        A proven whole landing ends the receipt as applied. A refusal that proves nothing committed,
         raised as an `OpError` or as a "CODE: reason" error, ends it only when the caller answers with that refusal
         (the kept input then stands for the save); after the caller left, the drainer's replay under the same
         identity runs the save. Any other end, and a commit that left parts unapplied, leaves the row open with its
@@ -3024,7 +3084,7 @@ class OpenReceipt:
         writes twice.
         """
         from . import write_intake_kept
-        from .mutation_terminal import unapplied_projection
+        from .mutation_terminal import whole_landing
         from .writer_lease import late_reply
 
         if error is None:
@@ -3034,10 +3094,9 @@ class OpenReceipt:
                 # No reply to store: the replay settles the save through its claim and never writes it twice.
                 return self._mark_commit_unconfirmed()
         verdict = None if error is None else write_intake_kept.commit_answer(error)
-        if error is None and not (isinstance(result, Mapping)
-                                  and unapplied_projection(result.get("unapplied")) is not None):
+        if error is None and whole_landing(self.custody, result, committed=True, full_reply=True, files=self.files):
             self._settle_applied(result)
-        elif verdict is True:
+        elif verdict is True and whole_landing(self.custody, committed=True, files=self.files):
             self._settle_applied(saved_without_reply())
         elif verdict is False:
             if answered:
@@ -3504,7 +3563,10 @@ class Admission:
         intake_id = str(reply["queued_write"]["ref"]).removeprefix(REF_PREFIX)
         receipt = None
         if hold and _receipt_request_runs(intake_id):
-            receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl)
+            from .write_intake_kept import save_requirements
+
+            custody, files = save_requirements(self.command, self.arguments)
+            receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl, custody, files)
         title = _stored_title(self.arguments, self.command) or "this save"
         # This call returns an open receipt that can answer the caller's next request.
         reply = {**reply, "committed": None, "user_summary": (
@@ -4503,7 +4565,10 @@ def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
     if row["error_code"] == write_intake_access.COMMITTED_FAILURE_CODE and committed is True:
         # An older cleanup error does not prove the requested write was its batch.
         committed = None
-    return _index_answer(row["id"], FAILED, committed=committed)
+    answer = _index_answer(row["id"], FAILED, committed=committed)
+    if row["error_code"] == INCOMPLETE_SAVE:
+        answer["user_summary"] = "The earlier queued save is incomplete. Check its receipt for what is missing."
+    return answer
 
 
 def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Admission | None:
@@ -4638,6 +4703,10 @@ class ReceiptDelivery:
     unverified_cleared: bool = False
     #: The vault and caller scopes whose `unsettled_writes` block the reply carries after release.
     unsettled: tuple[Path, tuple[str, ...]] | None = None
+    #: That block rides on a committed save's reply, so its login check gets a save's allowance.
+    committed_save: bool = False
+    #: When that check must have ended. `release_receipt` checks twice, and both share it.
+    save_release_deadline: float | None = None
     #: The caller's block as the intake holds it, when it went into a reply that no login check follows.
     unsettled_read: dict[str, Any] | None = None
     #: A compact recall settled both of its save notices (`write_intake_recall`): the transport adds this block, or the
@@ -4686,7 +4755,10 @@ class ReceiptDelivery:
     def pending_unsettled(self) -> dict[str, Any] | None:
         if self.unsettled is None:
             return None
-        return self.recall_block if self.recall_settled else _pending_unsettled(*self.unsettled)
+        if self.recall_settled:
+            return self.recall_block
+        block = _pending_unsettled(*self.unsettled)
+        return block if self.committed_save or block is None else for_recall(block)
 
     def check_release(self, principal: RequestPrincipal, *, has_unsettled: bool) -> bool:
         """Check transport release after the reply and any `unsettled_writes` block have been prepared."""
@@ -4709,8 +4781,11 @@ class ReceiptDelivery:
         else:
             # A reply whose only reason to check is its save notice draws on the notice's own pool of checks.
             notice = self.notice_without_names is not None and not self.receipt and self.read_reservation is None
+            if self.committed_save and self.save_release_deadline is None:
+                self.save_release_deadline = write_intake_access.save_release_deadline()
             with write_intake_access.receipt_issuer_binding(self.read_reservation):
-                state = write_intake_access.release_state(principal, notice=notice)
+                state = write_intake_access.release_state(
+                    principal, notice=notice, save_deadline=self.save_release_deadline)
             if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
                 raise _ReceiptCountsUnavailable
             if self.lists_receipts and state is auth_sessions.OriginLogin.UNREADABLE:
@@ -4791,9 +4866,16 @@ def receipt_diagnostics_deferred() -> bool:
 
 #: A reply names at most this many unsettled saves; its totals still count every one.
 _UNSETTLED_LIMIT = 5
+#: The block's own note of what `user_summary` takes from it; `render_unsettled_writes` removes it
+#: from every reply.
+_SPOKEN = "spoken_summary"
+#: `user_summary` takes nothing from it: there, a doubt about earlier saves reads as one about the
+#: save in the reply.
 _UNKNOWN_UNSETTLED: dict[str, Any] = {
     "state": "unknown",
-    "summary": "Evermatter could not check earlier saves. Do not tell the user they are saved.",
+    "summary": ("Evermatter could not check your earlier saves just now. "
+                "This says nothing about a save in this reply."),
+    _SPOKEN: "",
 }
 
 
@@ -4833,8 +4915,6 @@ def _later_save_next_step(count: int) -> str:
             f"{_LATER_SAVE_CHECK}")
 
 
-#: The block's own note of what `user_summary` takes from it; `render_unsettled_writes` removes it from every reply.
-_SPOKEN = "spoken_summary"
 #: What a compact recall words its block from (`UnsettledFacts`), removed from every reply like `_SPOKEN`.
 _FACTS = "facts"
 
@@ -4859,17 +4939,20 @@ class UnsettledFacts:
     landed: frozenset[str]
 
 
+_KEPT_CHECK = ("A later save to the same place may already include this input. "
+               "Compare the two before you send it again.")
+
+
 def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0, past: int = 0,
-                        for_person: bool = False, redeem: str | None = "with the call in its entry",
-                        unnamed: int = 0) -> str:
+                        for_person: bool = False, unnamed: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
 
     `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
     that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
-    `for_person` leaves out how the agent redeems a kept save, and `redeem` says where its call stands, None when
-    nowhere. With no names a sentence counts its saves, and `unnamed` says how many of them the reply leaves unnamed.
+    `for_person` leaves out the instructions to the agent. With no names a sentence counts its saves, and `unnamed`
+    says how many of them the reply leaves unnamed.
     """
     sentences = []
     if own:
@@ -4898,11 +4981,14 @@ def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False
         listed = ", ".join(kept_names)
         if kept_names and kept > len(kept_names):
             listed += f" and {kept - len(kept_names)} more"
-        each = _plural(kept, "it", "each one")
-        step = "." if for_person or redeem is None else f": fix what the refusal named, then redeem {each} {redeem}."
         led = f"Not saved earlier: {listed}." if kept_names else (
             f"{kept} earlier {_plural(kept, 'save is', 'saves are')} not saved.")
-        sentences.append(f"{led} The input is kept{step}")
+        sentences.append(f"{led} The input is kept.")
+        if not for_person:
+            sentences.append(_KEPT_CHECK)
+            it = _plural(kept, "it", "them")
+            sentences.append(f"If you sent {it}, tell the person. Otherwise leave {it} out of an answer about "
+                             "something else.")
     if unnamed:
         sentences.append(f"This reply does not name {unnamed} of these.")
     if past:
@@ -4997,6 +5083,22 @@ def failed_saves(conn: sqlite3.Connection, scopes: tuple[str, ...], told_before:
     return FailedSaves(listed, older, unmatched, others, complete, tuple(kept))
 
 
+def _warn_unsettled_unread(error: Exception, elapsed: float) -> None:
+    """Say why replies call the earlier saves unknown: the error's type and the time spent.
+
+    Never the error's text, which can hold a path or a title.
+    """
+    global _unsettled_warned_at
+    with _unsettled_warning_lock:
+        now = time.monotonic()
+        if (_unsettled_warned_at is not None
+                and now - _unsettled_warned_at < _UNSETTLED_WARNING_SECONDS):
+            return
+        _unsettled_warned_at = now
+    log.warning("event=unsettled_saves outcome=unread error=%s elapsed_ms=%d", type(error).__name__,
+                round(elapsed * 1000))
+
+
 def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, Any] | None:
     """The caller's `unsettled_writes` block, read from current state before the final release check.
 
@@ -5020,8 +5122,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     cloud = cloud_cell.cloud_mode_enabled()
     queued_before = time.time() - intake_wait_seconds()
     told_before = time.time() - GRACE_SECONDS
+    started = time.monotonic()
     try:
-        deadline = time.monotonic() + _UNSETTLED_READ_SECONDS
+        deadline = started + _UNSETTLED_READ_SECONDS
         with _store(vault_root, mode="read", deadline=deadline) as conn:
             _limit_sqlite_work(conn, deadline)
             conn.execute("BEGIN")
@@ -5141,7 +5244,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     ).fetchone()[0]
     except FileNotFoundError:
         return None
-    except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
+    except Exception as error:  # noqa: BLE001 - an unreadable intake shows as unknown, never fails
+        _warn_unsettled_unread(error, time.monotonic() - started)
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
     # One split for this block and the settings (`failed_saves`); a retired failure leaves only the block's own count.
@@ -5271,8 +5375,10 @@ def _carries_unsettled(result: Any) -> bool:
             and not isinstance(result.get("error"), Mapping) and result.get("replayed") is not True)
 
 
-def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, ...] | None = None) -> Any:
-    """`result` with the caller's `unsettled_writes` block, for a recall reply or an owner's save reply.
+def with_unsettled_writes(
+    vault_root: Path, result: Any, *, scopes: tuple[str, ...] | None = None, recall: bool = False,
+) -> Any:
+    """`result` with the caller's `unsettled_writes` block, for an owner's save or a `recall` reply.
 
     A replay and a delegated session carry no block. A signed login gets its block from the
     transport after the final login check, so this only marks the reply for it.
@@ -5292,10 +5398,13 @@ def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, .
     delivery = _RECEIPT_DELIVERY.get()
     if delivery is not None and who is not None and write_intake_access.needs_authoritative_release(who):
         delivery.unsettled = (Path(vault_root), scopes)
+        delivery.committed_save = not recall
         return result
     block = _pending_unsettled(Path(vault_root), scopes)
     if block is None:
         return result
+    if recall:
+        block = for_recall(block)
     if who is not None and block["state"] != "unknown":
         try:
             _check_login(who)
@@ -5306,6 +5415,21 @@ def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, .
     if delivery is not None:
         delivery.unsettled_read = block
     return render_unsettled_writes(block, result)
+
+
+def recall_spoken(wording: Mapping[str, Any]) -> str:
+    """What a recall's `user_summary` says of earlier saves: nothing of a refused save whose input is kept.
+
+    An agent repeats that field as it stands, and any conversation of the registration recalls. Its sender was told
+    of the refusal, so the block tells the agent, and the block says who tells the person.
+    """
+    return _unsettled_sentence(**{**wording, "kept": 0, "kept_names": ()}, for_person=True)
+
+
+def for_recall(block: dict[str, Any]) -> dict[str, Any]:
+    """`block` as a recall reply carries it (`recall_spoken`); an unknown one stays as it is."""
+    facts = block.get(_FACTS)
+    return block if facts is None else {**block, _SPOKEN: recall_spoken(facts.wording)}
 
 
 def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
@@ -6350,8 +6474,7 @@ def read(
             APPLYING: "Being applied now, not confirmed yet.",
             APPLIED: "Saved: the queued save was applied.",
             FAILED: "The queued save failed. Check its outcome and the refusal below before sending it again.",
-            KEPT: "Not saved: the save was refused, and its input is kept. Fix what the refusal "
-                  "below names, then redeem it with the call below.",
+            KEPT: f"Not saved: the save was refused, and its input is kept. {_KEPT_CHECK}",
             REDEEMING: "Being redeemed now, not confirmed yet.",
         }
         summary = summaries[view["state"]]

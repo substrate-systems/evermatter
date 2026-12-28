@@ -1432,6 +1432,23 @@ The move SHALL behave the same in file mode and store mode.
 - **WHEN** an agent sets `type: insight` on a profile note
 - **THEN** the edit previews and commits as before
 
+### Requirement: Only a found holder makes a draft identity taken
+A creation draft SHALL be refused with `DRAFT_ID_IN_USE` only when a page or a review file under its identity was found, readable or not. When the check met a change, a history that was not read in time or another file of the save that appeared, the save SHALL answer the retryable `MUTATION_BUSY`. When a review folder is a link, a file or unreadable, the save SHALL end with a refusal that names that folder. Each SHALL write nothing.
+
+#### Scenario: The review history could not be read in time
+- **WHEN** a person accepts a relation and the check of the draft's identity runs out of time
+- **THEN** the save answers `MUTATION_BUSY` with nothing committed
+- **AND** the same save succeeds when it is sent again
+
+#### Scenario: A damaged review file holds the identity
+- **WHEN** the review file under the draft's identity is not valid JSON, or the service may not read it
+- **THEN** the save is refused with `DRAFT_ID_IN_USE`
+
+#### Scenario: A review folder is unsafe
+- **WHEN** `relation-reviews/lifecycle` is a link, a file or a folder that the service may not read, and a person accepts a relation
+- **THEN** the save is refused with `RELATION_REVIEW_DIRECTORY_UNSAFE`, which names that folder and says what to repair
+- **AND** the refusal is not retryable, so it holds up no other save
+
 ### Requirement: A First Page Records The Reviewed-None Decision It Carries
 A creation that would receive the automatic bootstrap disposition and carries a reviewed-none decision SHALL record that decision and its reason in place of the bootstrap record. A decision that lacks a valid reason or, on a named draft, the draft's hash SHALL be reported as ignored and SHALL NOT refuse the creation. Validation and commit SHALL agree. A creation without a decision SHALL keep the bootstrap disposition.
 
