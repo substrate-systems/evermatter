@@ -347,26 +347,32 @@ def test_every_row_of_a_collection_is_read_when_one_answer_does_not_hold_them(mo
                      ("query_records", {"collection": "Rows", "limit": 100, "more": "next"})]
 
 
-def test_a_moved_cell_is_asked_for_a_new_collection_of_each_type(monkeypatch) -> None:
-    asked, held = [], {}
+@pytest.mark.parametrize(("mode", "refusal", "used"), [
+    ("store", None, "sqlite"), ("file", None, "markdown-items"), ("file", "SQLITE_STORAGE_REQUIRED", "sqlite")])
+def test_a_cell_is_asked_for_a_new_collection_of_each_type(monkeypatch, mode, refusal, used) -> None:
+    asked, held, plans = [], {}, []
 
     async def settled(_tenant, _session, tool, arguments):
-        asked.append((tool, arguments.get("operation")))
+        asked.append(tool)
         if "item" in arguments:
             held[arguments["collection"]] = {"rows": [arguments["item"]]}
         if tool == "manage_memory":
-            given = arguments["arguments"]
-            assert store_move.PLAN_ID not in given["manifest_text"]
-            assert "title: Store move new C after the move plan\n" in given["manifest_text"]
+            plans.append(arguments["arguments"]["manifest_text"])
         return held.get(arguments.get("collection"), {})
+
+    async def call(_tool, arguments):
+        plans.append(arguments["arguments"]["manifest_text"])
+        return SimpleNamespace(error_code=refusal, is_error=refusal is not None)
 
     moves, record = subject(), SimpleNamespace(evidence={})
     monkeypatch.setattr(moves, "settled", settled)
-    monkeypatch.setattr(moves, "session", lambda _tenant: contextlib.nullcontext())
-    asyncio.run(moves.new_collections(record, SimpleNamespace(label="C"), "after the move"))
-    assert asked == [("add_record", None), ("manage_memory", "plans.create"), ("add_plan_item", None),
-                     ("query_records", None), ("query_plan_items", None)]
-    assert record.evidence == {"C_new_collections": ["records", "planning"]}
+    monkeypatch.setattr(moves, "session", lambda _tenant: contextlib.nullcontext(SimpleNamespace(call=call)))
+    asyncio.run(moves.new_collections(record, SimpleNamespace(label="C"), "now", mode=mode))
+    assert len(plans) == (2 if refusal else 1) and f"strategy: {used}\n" in plans[-1]
+    assert store_move.PLAN_ID not in plans[-1] and "title: Store move new C now plan\n" in plans[-1]
+    assert [tool for tool in asked if tool != "manage_memory"] == [
+        "add_record", "add_plan_item", "query_records", "query_plan_items"]
+    assert record.evidence == {"C_new_collections": {"stage": "now", "mode": mode, "plan_storage": used}}
 
 
 # --- step 26: a moved cell loses its pod while the controller is away -------------------------

@@ -115,6 +115,8 @@ INTERRUPTED_ROWS, CREATE_HEAD_START_SECONDS = "Store move interrupted rows", 0.1
 # How long a queued row may take to show in a query, and a call may be refused as busy after a start.
 SETTLE_SECONDS = 90
 PLAN_ID = "3f0c9a52-6f0b-4a57-9a0e-5d3b0c1f7a21"
+# A vault with a store creates its new collections there, and refuses one that keeps a file per item.
+STORE_PLAN_STORAGE = ("strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n")
 PLAN_PATH = "Knowledge Base/Planning/Store move/_collection.md"
 PLAN_MANIFEST = f"""---
 type: collection
@@ -746,7 +748,7 @@ class StoreMove:
             self.interrupted.append(result.error_code or "tool error")
         return not (result.is_error or result.error_code)
 
-    async def new_collections(self, record: StepRecord, tenant: Tenant, stage: str) -> None:
+    async def new_collections(self, record: StepRecord, tenant: Tenant, stage: str, *, mode: str) -> None:
         """The cell takes a Records and a Planning collection that it never held. A store registers the shipped
         collection types at its first create, and a later release that ships others is refused every new collection."""
 
@@ -756,10 +758,21 @@ class StoreMove:
             await self.settled(tenant, session, "add_record", {
                 "collection": f"{name} rows", "item": {"marker": marker}, "new_collection": {"natural_key": ["marker"]},
                 "why": "A new rehearsal collection."})
-            await self.settled(tenant, session, "manage_memory", {"operation": "plans.create", "arguments": {
-                "manifest_path": f"Knowledge Base/Planning/{name}/_collection.md",
-                "manifest_text": PLAN_MANIFEST.replace(PLAN_ID, str(uuid.uuid4())).replace(f"title: {PLAN}", f"title: {name} plan"),
-                "why": "A new rehearsal plan.", "scaffold": True}})
+            in_files = PLAN_MANIFEST.replace(PLAN_ID, str(uuid.uuid4())).replace(f"title: {PLAN}", f"title: {name} plan")
+            storages = {"sqlite": in_files.replace(*STORE_PLAN_STORAGE), "markdown-items": in_files}
+            storage = "sqlite" if mode == "store" else "markdown-items"
+
+            def plan() -> dict[str, Any]:
+                return {"operation": "plans.create", "arguments": {
+                    "manifest_path": f"Knowledge Base/Planning/{name}/_collection.md", "manifest_text": storages[storage],
+                    "why": "A new rehearsal plan.", "scaffold": True}}
+
+            # A client does what the refusal says: it declares the storage that this vault creates. The evidence names it.
+            first = await session.call("manage_memory", plan())
+            if first.error_code in ("SQLITE_STORAGE_REQUIRED", "COLLECTION_STORE_ENROLLMENT_REQUIRED"):
+                storage = "markdown-items" if storage == "sqlite" else "sqlite"
+            if first.is_error or first.error_code:
+                await self.settled(tenant, session, "manage_memory", plan())
             await self.settled(tenant, session, "add_plan_item", {
                 "collection": f"{name} plan", "item": {"title": marker}, "why": "A new rehearsal plan item."})
             for tool, collection, column in (("query_records", f"{name} rows", "marker"), ("query_plan_items", f"{name} plan", "title")):
@@ -775,7 +788,7 @@ class StoreMove:
                     if time.monotonic() > deadline:
                         raise StepFailure(f"cell {tenant.label} does not show the row of a new collection ({stage}): {answer}")
                     await asyncio.sleep(3)
-        record.evidence[f"{tenant.label}_new_collections"] = ["records", "planning"]
+        record.evidence[f"{tenant.label}_new_collections"] = {"stage": stage, "mode": mode, "plan_storage": storage}
 
     async def interrupted_rows(self, tenant: Tenant) -> list[str]:
         """The rows of that collection; none when the cell has no such collection. A row can appear after the cell is ready."""
@@ -1132,7 +1145,7 @@ class StoreMove:
         await ctx.deploy_release(ctx.images.cell_v2, RELEASE_V2)
         await self.one_hold(record, ctx.a, 0, image=ctx.images.cell_v2, keeps_image=False, action="migrate", behind=place)
         await self.expect(record, ctx.a, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
-        await self.new_collections(record, ctx.a, "after the move")
+        await self.new_collections(record, ctx.a, "after the move", mode="store")
         await self.rollout_runs()
 
     # 16
@@ -1146,7 +1159,7 @@ class StoreMove:
         await self.open_window(c, record)
         await self.one_hold(record, c, 0, image=ctx.images.cell_v2, keeps_image=False, action="migrate", behind=place)
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
-        await self.new_collections(record, c, "after the move")
+        await self.new_collections(record, c, "after the move", mode="store")
         await self.close_windows()
         await self.rollout_runs()
 
@@ -1160,7 +1173,7 @@ class StoreMove:
         await self.open_window(b, record)
         await self.one_hold(record, b, 1, image=ctx.images.cell_v2, keeps_image=False, action=None)
         state = await self.expect(record, b, mode="file", outcome="CELL_STORE_NOT_RELEASED", stage="after the update")
-        await self.new_collections(record, b, "after the update")
+        await self.new_collections(record, b, "after the update", mode="file")
         self.retry_after = state.get("retry_after") or ""
         if not self.retry_after:
             raise StepFailure("the failed attempt gives the operator no reference for another one")
@@ -1274,7 +1287,7 @@ class StoreMove:
         await self.one_hold(record, c, 1, image=ctx.images.cell_v2, keeps_image=True, action="rollback")
         await self.compacted(record, c)
         await self.expect(record, c, mode="file", outcome="CELL_STORE_ROLLED_BACK", stage="after the way back")
-        await self.new_collections(record, c, "after the way back")
+        await self.new_collections(record, c, "after the way back", mode="file")
         await self.close_windows()
 
     # 23
@@ -1284,7 +1297,7 @@ class StoreMove:
         await self.open_window(c, record)
         await self.one_hold(record, c, 2, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the second move")
-        await self.new_collections(record, c, "after the second move")
+        await self.new_collections(record, c, "after the second move", mode="store")
 
     # 24
     async def the_rows_say_moved_and_nothing_else_ran(self, record: StepRecord) -> None:
