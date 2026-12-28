@@ -985,6 +985,13 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
     assert sorted(path for path in paths if not path.startswith(prefixes)) == [], "add these to NATIVE_PATHS"
 
 
+def test_a_change_to_either_reader_of_the_shared_link_cases_builds_the_engine() -> None:
+    """Catches a change to the worker's reader of links that no build of the engine's reader is compared with."""
+    prefixes = _load_change_scope().NATIVE_PATHS
+    for path in ("src/evermatter/preview_links.py", "tests/fixtures/preview_links.json"):
+        assert (ROOT / path).is_file() and path.startswith(prefixes), path
+
+
 def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_path: Path) -> None:
     """Catches a change to source breaking a repository-wide invariant that no changed test covers."""
     decision = _guard_scope_decision(tmp_path, "src/runtime.py")
