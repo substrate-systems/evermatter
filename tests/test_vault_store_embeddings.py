@@ -1326,12 +1326,14 @@ def scoped_vault(root, selector, *, video_block):
     clip = b"---\ntitle: Clip\ntype: source\n---\n\nA clip.\n"
     (video / "clip.mp4.frames").mkdir(parents=True, exist_ok=True)
     (video / "clip.mp4").write_bytes(b"\0video")
-    (video / "clip.mp4.md").write_bytes(relationship_files.splice_block(clip, ["A line."]) if video_block else clip)
+    # A block that counts no relationship: a relations file would make the migration derive its pages when it ends.
+    lines = ["### Stored relationships"]
+    (video / "clip.mp4.md").write_bytes(relationship_files.splice_block(clip, lines) if video_block else clip)
     (video / "clip.mp4.frames/scene-001.jpg.md").write_text(
         "---\ntitle: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n---\n\nA frame.\n"
     )
     plain = b"---\ntitle: Linked\ntype: note\n---\n# Linked\n\nA harbour walk.\n"
-    (notes / "Linked.md").write_bytes(relationship_files.splice_block(plain, ["A line."]))
+    (notes / "Linked.md").write_bytes(relationship_files.splice_block(plain, lines))
     restrict_external(root, selector)
     migration.build_indexes(root)
     assert migration.migrate_apply(root) == 0
