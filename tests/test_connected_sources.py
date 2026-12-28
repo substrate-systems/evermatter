@@ -788,6 +788,44 @@ def test_a_different_account_is_refused_and_nothing_is_fetched(service, origin, 
     assert error.code == "CONNECTED_SOURCE_ACCOUNT_CHANGED" and len(origin.requests) == asked
 
 
+def test_the_same_account_in_another_letter_case_refreshes_and_keeps_its_rows(service, origin, silent):
+    origin.listens = [listen(T0, "m0")]
+    created = refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    origin.listens.append(listen(T0 + 60, "m1"))
+
+    reply = refresh(service.root, provider="listenbrainz", account="River-Listener")
+
+    assert reply["outcome"] == "refreshed" and reply["account"] == ACCOUNT, reply  # the saved spelling stays
+    assert reply["collection"] == created["collection"]
+    assert [play[1] for play in plays(service.root, created["collection"])] == ["m0", "m1"]
+
+
+def test_a_source_that_does_not_ignore_case_compares_account_names_exactly(service, origin, silent, monkeypatch):
+    refresh(service.root, provider="listenbrainz", account=ACCOUNT)
+    exact = tuple(dataclasses.replace(row, ignores_account_case=False) for row in connected_sources.rows())
+    monkeypatch.setattr(connected_sources, "rows", lambda: exact)
+    asked = len(origin.requests)
+
+    error = refused(refresh, service.root, provider="listenbrainz", account="River-Listener")
+
+    assert error.code == "CONNECTED_SOURCE_ACCOUNT_CHANGED" and len(origin.requests) == asked
+
+
+def test_only_a_row_that_says_so_ignores_letter_case_in_account_names():
+    (entry,) = [entry for entry in registry.pack_entries(connected_sources.PACK) if entry.key == "listenbrainz"]
+    attributes = dict(entry.attributes)
+    (ignoring,) = connected_sources.parse([entry])
+    del attributes["account_case"]
+    (exact,) = connected_sources.parse([dataclasses.replace(entry, attributes=attributes)])
+
+    assert ignoring.same_account("River-Listener", ACCOUNT) and not exact.same_account("River-Listener", ACCOUNT)
+    assert exact.same_account(ACCOUNT, ACCOUNT)
+    assert not ignoring.same_account("lake-listener", ACCOUNT) and not ignoring.same_account(None, ACCOUNT)
+    for value in ("exact", True, None):
+        with pytest.raises(registry.RegistryError, match="account_case"):
+            connected_sources.parse([dataclasses.replace(entry, attributes={**attributes, "account_case": value})])
+
+
 def test_an_unknown_account_creates_no_collection(service, origin, silent):
     error = refused(refresh, service.root, provider="listenbrainz", account="no-such-person")
 
@@ -859,8 +897,11 @@ def test_a_redirect_is_not_followed(service, origin, silent):
     assert error.code == "CONNECTED_SOURCE_UNREADABLE" and len(origin.requests) == 1
 
 
-def test_a_provider_that_is_off_here_is_refused_before_any_request(service, origin, silent, monkeypatch):
-    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "hosted"}))
+@pytest.mark.parametrize("column", ["hosted", "business"])
+def test_a_provider_that_is_off_here_is_refused_before_any_request(service, origin, silent, monkeypatch, column):
+    # The hosted column is on, but this cell has no broker; the business column is off whatever the cell has.
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": column}))
+    monkeypatch.setenv("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "" if column == "hosted" else "http://10.0.0.7:8767")
 
     error = refused(refresh, service.root, provider="listenbrainz", account=ACCOUNT)
 
@@ -989,11 +1030,32 @@ def test_a_collection_with_no_room_left_gains_what_fits_and_still_refreshes(serv
 # --- The pack and the time basis ------------------------------------------------------------------------------------
 
 
-def test_a_source_with_no_credential_cannot_be_on_for_cloud():
+@pytest.mark.parametrize("ownership", [{}, {"ownership": "a promise"}])
+def test_a_source_that_is_on_for_cloud_names_an_ownership_that_the_service_implements(ownership):
     (entry,) = [entry for entry in registry.pack_entries(connected_sources.PACK) if entry.key == "listenbrainz"]
     attributes = {**entry.attributes, "deployments": {"personal": "on", "hosted": "on", "business": "off"}}
+    connected_sources.parse([dataclasses.replace(entry, attributes=attributes)])  # the shipped ownership loads
+    del attributes["ownership"]
 
-    with pytest.raises(registry.RegistryError, match="personal servers"):
+    with pytest.raises(registry.RegistryError, match="ownership"):
+        connected_sources.parse([dataclasses.replace(entry, attributes={**attributes, **ownership})])
+
+
+@pytest.mark.parametrize("cadence", [
+    None, 3600, {"default": 3600}, {"default": 1800, "least": 3600}, {"default": 3600, "least": 60},
+    {"default": 3600.0, "least": 3600}, {"default": 3600, "least": 3600, "most": 7200},
+])
+def test_a_source_that_is_on_for_cloud_names_its_cadences_there(cadence):
+    (entry,) = [entry for entry in registry.pack_entries(connected_sources.PACK) if entry.key == "listenbrainz"]
+    attributes = dict(entry.attributes)
+    shipped = connected_sources.parse([entry])[0].cloud_cadence
+    assert (shipped.default, shipped.least) == (6 * 3600, 3600)
+    if cadence is None:
+        del attributes["cloud_cadence_seconds"]
+    else:
+        attributes["cloud_cadence_seconds"] = cadence
+
+    with pytest.raises(registry.RegistryError, match="cloud_cadence_seconds|default|least"):
         connected_sources.parse([dataclasses.replace(entry, attributes=attributes)])
 
 

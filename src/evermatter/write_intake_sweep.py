@@ -148,7 +148,9 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
         # Classified while the call is in memory (OpenSpec settle-unknown-save-outcomes, decision 3).
         attempt = replace(attempt, read_first=write_intake_kept.read_first_of(captured.command, captured.leaf()))
     # A crash row records how its save ended even past a cap, without its input (`Attempt.ending`).
-    return write_intake_kept.keep(vault_root, replace(attempt, ending=True)).intake_id is not None
+    return write_intake_kept.keep_with_files(
+        vault_root, replace(attempt, ending=True), borrow_holds=False,
+    ).intake_id is not None
 
 
 def _target_verdict(vault_root: Path, captured: Any, *, within_window: Callable[[], bool]) -> write_intake_target.Verdict:

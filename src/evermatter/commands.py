@@ -169,6 +169,7 @@ from . import query_data as query_data_module
 from . import read_door as read_door_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
+from . import recall_delivery as recall_delivery_module
 from . import recall_request as recall_request_module
 from . import recall_timing as recall_timing_module
 from . import reconcile as reconcile_module
@@ -758,7 +759,13 @@ class SearchResponse(TypedDict):
     results: list[SearchResult]
 
 
-class FetchResponse(TypedDict):
+class _LifeDateRead(TypedDict, total=False):
+    life_dates: dict[str, str]
+    age: str
+    life_date_warning: str
+
+
+class FetchResponse(_LifeDateRead):
     id: str
     title: str
     text: str
@@ -766,7 +773,7 @@ class FetchResponse(TypedDict):
     metadata: NotRequired[dict[str, str]]
 
 
-class GetResponse(TypedDict):
+class GetResponse(_LifeDateRead):
     path: str
     frontmatter: dict[str, Any]
     body: NotRequired[str]
@@ -1210,12 +1217,25 @@ def op_bootstrap(
             "resolution_required": workflow_resolution_required,
             "status": workflow_public_status,
         }
+    from . import life_dates, page_fields
     from .vocabulary.contract import selected_admission_refusal
 
     entity_registry_refusal = selected_admission_refusal(vault_root, entity_types_module.SPEC)
     entity_type_registry = entity_types_module.load_entity_types(
         None if entity_registry_refusal else vault_root
     )
+    date_fields = page_fields.admitted_life_date_fields(vault_root)
+    date_rule = life_dates.bootstrap_rule(date_fields)
+    life_date_names = set(date_fields.values())
+    entity_facets = {
+        definition.id: facets
+        for definition in entity_type_registry.active_definitions
+        if (facets := {
+            facet.name: f"{facet.cardinality} {facet.value}"
+            for facet in entity_type_registry.facets_for(definition.id)
+            if facet.name not in life_date_names
+        })
+    }
     entity_recurrence_available = listed("review_memory")
     if entity_recurrence_available:
         ordinary_mode = (
@@ -1916,18 +1936,9 @@ def op_bootstrap(
         "entity_registry": entity_registry_refusal or {
             # The live types are in `vocabulary` (by use); a compact payload lists
             # here only what that block does not carry: declared facets.
-            **({
-                "facets": {
-                    definition.id: {
-                        facet.name: f"{facet.cardinality} {facet.value}"
-                        for facet in entity_type_registry.facets_for(definition.id)
-                    }
-                    for definition in entity_type_registry.active_definitions
-                    if entity_type_registry.facets_for(definition.id)
-                }
-            } if vocabulary_projection is not None and profile == "compact"
-            and any(entity_type_registry.facets_for(item) for item in entity_type_registry.active_ids)
-            else {}),
+            **({"life_dates": date_rule} if date_rule else {}),
+            **({"facets": entity_facets} if vocabulary_projection is not None and profile == "compact"
+               and entity_facets else {}),
             **({} if vocabulary_projection is not None and profile == "compact" else {"types": [
                 {
                     **({
@@ -1944,13 +1955,7 @@ def op_bootstrap(
                         "label": definition.label,
                         "capture_guidance": definition.capture_guidance,
                     }),
-                    # Only a type with vault-declared facets carries this key.
-                    **({
-                        "facets": {
-                            facet.name: f"{facet.cardinality} {facet.value}"
-                            for facet in entity_type_registry.facets_for(definition.id)
-                        }
-                    } if entity_type_registry.facets_for(definition.id) else {}),
+                    **({"facets": entity_facets[definition.id]} if definition.id in entity_facets else {}),
                 }
                 for definition in entity_type_registry.active_definitions
             ]}),
@@ -3892,6 +3897,42 @@ def _frontmatter_metadata(path: str, frontmatter: dict[str, Any]) -> dict[str, s
     return _string_metadata(**items)
 
 
+def _released_life_dates(
+    vault_root: Path, path: str, released: Mapping[str, Any], original: Mapping[str, Any],
+) -> _LifeDateRead:
+    from . import life_dates, page_fields
+    from .vocabulary.registry import RegistryError
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(released) or not (
+        note_types.Basis(vault_root).selects(released.get("type"), note_types.entity_role)
+    ):
+        return {}
+    fields = page_fields.life_date_fields(vault_root)
+    if not any(field in released for field in fields.values()):
+        return {}
+    today = life_dates.owner_day(vault_root)
+    try:
+        dates = life_dates.check_page(vault_root, path, released, fields, today)
+    except life_dates.LifeDateError as error:
+        return {"life_date_warning": str(error)}
+    except RegistryError:
+        return {"life_date_warning": "The page's entity type registry is unavailable. Recheck its registry binding."}
+    if not dates:
+        return {}
+    out: _LifeDateRead = {"life_dates": {fields[bound]: value.display for bound, value in dates.items()}}
+    birth = dates.get(page_fields.LIFE_DATE_START)
+    # An age needs every life date that the page holds. A death that is withheld, retired in the registry or
+    # held as a list cannot count as living.
+    if birth is not None and all(
+        field in out["life_dates"] and original[field] == released.get(field)
+        for field in page_fields.SHIPPED_LIFE_DATE_FIELDS.intersection(original)
+    ):
+        age = life_dates.age(birth, dates.get(page_fields.LIFE_DATE_END), today)
+        if age is not None:
+            out["age"] = age
+    return out
+
+
 def _title_from_page(path: str, frontmatter: dict[str, Any], body: str = "") -> str:
     return vault.resolve_display_title(frontmatter, body, path)
 
@@ -4082,6 +4123,7 @@ def op_fetch(
         "text": text_out,
         "url": _citation_url(page.path),
         "metadata": metadata,
+        **_released_life_dates(vault_root, page.path, released_frontmatter, page.frontmatter),
     }
     return _attach_memory_ref(vault_root, out, page.path, snapshot_ref=snapshot_ref)
 
@@ -4532,7 +4574,7 @@ def op_add(
 def op_audit(
     vault_root: Path,
     categories: _AuditCategories = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
 ) -> dict:
     """Audit / lint / health-check the vault: find orphans, broken wikilinks, supersession gaps, stale unprocessed sources, and stale-review candidates. Read-only.
@@ -4590,7 +4632,8 @@ def op_audit(
         categories: Optional filter; only run these checks. Each must be
             one of the categories above. Omit to run all.
         detail: `actionable` (default) groups grandfathered relation debt and
-            prioritizes current work; `full` returns every raw finding.
+            prioritizes current work; `full` returns every raw finding;
+            `counts` checks the progress of a default audit without scanning pages.
         legacy_sample_limit: Number of deterministic legacy-backlog samples in
             actionable output. Integer from 0 to 50; default 5.
 
@@ -4598,18 +4641,50 @@ def op_audit(
         Action-first findings, summary, grouped legacy backlog, and explicit
         presentation/truncation facts. Full detail preserves raw findings.
     """
-    audit_module.validate_presentation_controls(detail, legacy_sample_limit)
+    import datetime as dt
+
+    from . import audit_counts, review_pass
+    from .governance.principal import current_principal
+
+    audit_module.validate_presentation_controls(detail, legacy_sample_limit, allow_counts=True)
+    if detail == "counts" and categories is not None:
+        raise ValueError("INVALID_AUDIT_COUNTS_FILTER: omit categories when requesting audit counts")
     # Served to the owner only. Its parsed pages are admitted through RAW, but
     # its link-existence walks and index checks read every file, protected
     # captures included.
     refusal = egress_module.owner_only_aggregate(vault_root)
     if refusal is not None:
         return refusal
+    vault = audit_counts.vault_binding(vault_root) if categories is None and current_principal() is not None else None
+    prior = review_pass.request_audit_counts(vault_root, vault) if vault is not None else None
+    if detail == "counts":
+        progress = prior or audit_counts.unavailable()
+        outcome = {
+            "queued": "The default audit is queued.",
+            "running": "The default audit is running.",
+            "unavailable": "This process has no audit worker." if vault is not None
+            else "Dated default audit counts are unavailable.",
+            "failed": "The last default audit attempt failed.",
+            "abandoned": "The last default audit attempt stopped.",
+            "partial": "The last default audit stopped before every check ran.",
+            "completed": "The last default audit ran every check. A check without a count could not be measured.",
+        }[progress["status"]]
+        latest = progress["latest_attempt"]
+        if latest is not None and latest["unreadable_inputs"]:
+            outcome += (f" It could not read {latest['unreadable_inputs']} pages, folders or schema files, "
+                        "so its counts leave them out.")
+        result = {"outcome": outcome, "detail": detail, "audit_counts": progress}
+        if vault is not None and progress["latest_attempt"] is not None:
+            return audit_counts.BoundResult(result, vault)
+        return result
+
+    started = dt.datetime.now(dt.UTC)
     report = audit_module.audit(
         vault_root,
         categories=categories,
         semantic_detail=detail,
         budget=request_budget_module.current(),
+        collect_counts=True,
     )
     result = report.as_public_dict(
         detail=detail,
@@ -4623,6 +4698,21 @@ def op_audit(
     block = budget.as_response_block() if budget is not None else None
     if block is not None:
         result["budget"] = block
+    if result.get("meta", {}).get("coverage", {}).get("complete") is False:
+        unread = result["meta"]["coverage"].get("unreadable_inputs")
+        result["outcome"] = (
+            f"The audit could not read {unread['count']} pages, folders or schema files, so its counts leave them out."
+            if unread else "The audit did not measure every requested check."
+        )
+        if prior is not None:
+            result["audit_counts"] = prior
+            result["next_step"] = "Use detail='counts' to check progress and see dated results."
+    if vault is not None:
+        measurement = audit_counts.Measurement.from_report(vault, started, report)
+        if measurement is not None and measurement.every_check_ran:
+            return audit_counts.BoundResult(result, vault, measurement)
+        if "audit_counts" in result and prior["latest_attempt"] is not None:
+            return audit_counts.BoundResult(result, vault)
     return result
 
 
@@ -4706,7 +4796,8 @@ def op_evolution(
     structurally-extracted claims, its date, and the RECORDED reason it was superseded
     (the `why:` logged at that edit). The server only orders and surfaces what you
     wrote; it does NOT generate a "here's how your thinking changed" summary — you read
-    the consecutive versions and see the shift.
+    each version beside the one its `transition` names and see the shift. One note can
+    replace several, so two neighbours need not have replaced each other.
 
     Use this for "how did my view on X evolve / what did I used to think / why did this
     change". Use `find` for plain lookup. Notes never superseded are omitted (no
@@ -4726,7 +4817,7 @@ def op_evolution(
     Returns:
         Topic route: {query, timelines: [{chain_id, topic_anchor, span: {from, to,
         n_versions}, versions: [{path, title, status, date, claims: {title, type,
-        lede, sections, outline}, transition: {reason, date} | null}]}],
+        lede, sections, outline}, transition: {reason, date, replaced_by: {path, title}} | null}]}],
         truncation: [...]}. `topic_anchor` is the retrieval hit that surfaced the
         chain; `chain_id` is always the active head.
         `transition` is null on the active head; `versions` run oldest → newest by
@@ -5277,6 +5368,7 @@ def op_get(
             vault_root, result, ref=out["ref"],
             full_release=out.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL,
         ))
+    out.update(_released_life_dates(vault_root, result.path, out.get("frontmatter") or {}, result.frontmatter))
     return out
 
 
@@ -5990,8 +6082,9 @@ def op_link(
             different identity; the fingerprint comes from the preparation
             or refusal for this exact name.
         facets: Values for facets the registry declares for this type: a
-            string for a single facet, a list for a multi one. Undeclared
-            names are refused.
+            string for a single facet, a list for a multi one. A type with a
+            life span also takes the life dates. Other undeclared names are
+            refused.
         aliases: Other names the entity answers to, in any script, written to
             its `aliases`. Give the native-script spelling of a name written
             in another script (a Japanese name for an English-titled page) so
@@ -6484,7 +6577,7 @@ def op_note(
         validation failure, raises a structured error with code=INVALID_NOTE,
         the missing fields, and the reason.
     """
-    skill_type = note_types.Basis(vault_root).resolve(note_type).note_type
+    skill_type = note_types.Basis(vault_root).resolve_input(note_type).note_type
     if skill_type is not None and note_types.agent_skill(skill_type):
         # A skill is an Agent Skills page, not a compiled note, so it takes the file writer's path.
         arguments = {name: value for name, value in locals().items() if name not in {"vault_root", "skill_type"}}
@@ -6683,6 +6776,35 @@ def _authorize_dataset_path(vault_root: Path, rel_path: str) -> bool:
     return False
 
 
+def _refuse_bad_life_date_form(vault_root: Path, frontmatter: Mapping[str, Any]) -> None:
+    from . import life_dates, page_fields
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(frontmatter) or not (
+        note_types.Basis(vault_root).selects(frontmatter.get("type"), note_types.entity_role)
+    ):
+        return
+    try:
+        life_dates.check_forms(frontmatter, page_fields.life_date_fields(vault_root))
+    except life_dates.LifeDateError as error:
+        raise ValueError(f"{life_dates.INVALID_LIFE_DATE}: {error}") from error
+
+
+def _refuse_unreadable_life_date(vault_root: Path, content: str) -> None:
+    # The YAML constructor may refuse an impossible day before the write contract sees it.
+    # Read the submitted scalars as text to name that field in the refusal.
+    import yaml
+
+    match = vault._FM_PATTERN.match(content)
+    if not match:
+        return
+    try:
+        frontmatter = yaml.load(match.group(1), Loader=yaml.BaseLoader)  # noqa: S506 - scalars stay strings
+    except yaml.YAMLError:
+        return
+    if isinstance(frontmatter, dict):
+        _refuse_bad_life_date_form(vault_root, frontmatter)
+
+
 def op_create_file(
     vault_root: Path,
     path: str,
@@ -6787,7 +6909,17 @@ def op_create_file(
             relation_review_reason=relation_review_reason,
         )
     except create_file_module.CreateFileError as e:
+        if (
+            frontmatter is None and isinstance(e.__cause__, vault.FrontmatterError)
+            and e.__cause__.code == "INVALID_FRONTMATTER"
+        ):
+            _refuse_unreadable_life_date(vault_root, content)
         raise ValueError(_leaf_error_message(e)) from e
+    except ValueError:
+        # A structured value may fail while the YAML writer renders the candidate.
+        if frontmatter is not None:
+            _refuse_bad_life_date_form(vault_root, frontmatter)
+        raise
     return result.as_dict()
 
 
@@ -8222,7 +8354,7 @@ def op_activate_context(
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding, read_next_action
+    from . import late_recall, project_binding, read_next_action
     from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
@@ -8250,6 +8382,10 @@ def op_activate_context(
     activation_scope = ExitStack()
     # What the final guard kept of the task context compile found, read for the activation log below.
     from . import context_task as context_task_module
+
+    if (queue := recall_delivery_module.holding()) is not None:
+        # The dispatcher may compile a recall again, and only the last packet is given out.
+        queue.clear()
 
     guard_counts: dict[str, object] = {}
     activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
@@ -8294,6 +8430,10 @@ def op_activate_context(
                                 request_budget_module.RequestBudget(
                                     seconds=request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
                                 )
+                            )
+                            # An MCP recall is watched from its middleware (`late_recall.ended_or_left`).
+                            activation_scope.callback(
+                                late_recall.WATCH.start(request_budget_module.current().deadline)
                             )
                         elif (
                             request_budget_module.current() is not None
@@ -8395,6 +8535,12 @@ def op_activate_context(
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
+                                row_names = records_digest.lookup_names(
+                                    vault_root, packet, store_reads, str(turn or ""), bounded.focus or "",
+                                )
+                                if row_names is not None and row_names.groups:
+                                    # A collection that a name reached can end without room for its rows, too.
+                                    next_action_held = read_next_action.hold(packet, next_action_held)
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
@@ -8422,7 +8568,7 @@ def op_activate_context(
                             ):
                                 records_cut = records_digest.for_packet(
                                     vault_root, packet, store_reads, linked=records_linked, turn=str(turn or ""),
-                                    focus=bounded.focus if bounded is not None else "",
+                                    focus=bounded.focus if bounded is not None else "", names=row_names,
                                 )
                             read_next_action.settle_records(
                                 packet, records_cut, next_action_held, trigger=trigger, turn=turn,
@@ -8501,6 +8647,10 @@ def op_activate_context(
     except Exception as error:
         outcome = "refused" if isinstance(error, ValueError) else "error"
         error_code = type(error).__name__
+        raise
+    except request_budget_module.ReadBudgetExhausted as error:
+        # No `Exception`, and without this the log would call the recall served.
+        outcome, error_code = "error", type(error).__name__
         raise
     finally:
         try:
@@ -8585,14 +8735,30 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     # After the guard and never cached: advice to this caller about recording
     # its conversation, not material about the vault, and it names no page.
     # Both packet modes carry it, so a mode switch never silences the nudge.
+    if read_door_module.asked_again():
+        # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
+        return
+
+    def offer(released: dict[str, Any]) -> None:
+        episode_due = episode_nudge_module.before_activation(vault_root)
+        if episode_due is not None:
+            released["episode_due"] = episode_due
+
+    def count(released: dict[str, Any]) -> None:
+        if episode_nudge_module.on_activation(vault_root) is None:
+            # Another reply of this moment carried it.
+            released.pop("episode_due", None)
+        elif "episode_due" not in released:
+            episode_nudge_module.undelivered(vault_root)
+
     def attach(released: dict[str, Any]) -> None:
-        if read_door_module.asked_again():
-            # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
-            return
         episode_due = episode_nudge_module.on_activation(vault_root)
         if episode_due is not None:
             released["episode_due"] = episode_due
 
+    if (queue := recall_delivery_module.holding()) is not None:
+        queue.hold("episode_due", count, attach=offer)
+        return
     deliveries = egress_module.profile_fit_deliveries(vault_root)
     if deliveries is None:
         attach(packet)
@@ -9325,7 +9491,7 @@ def _op_activate_context_body(
                         native_skills=native_skills, known_skills=(held_map or {}).get("skills_generation"),
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
-                        turn=turn, snapshot=snapshot,
+                        turn=turn, focus=task_conversation.focus, snapshot=snapshot,
                         repository=repository, repositories=repositories, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
@@ -9357,7 +9523,10 @@ def _op_activate_context_body(
             # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
             # own bound neither reduces `max_chars` nor counts in `used_chars`.
             with find_types.timing_span(timings, "working_set.registers"):
-                if working_set_module.budget_exhausted("working_set.registers"):
+                # Not `budget_exhausted`: that never lets a stage start in the last second.
+                if request_budget_module.skipped_at_deadline(
+                    "working_set.registers", reserve=request_budget_module.registers_reserve(),
+                ):
                     # The request cannot afford the registry reads: the registers are unknown, not absent.
                     packet["domain_registers"] = domain_registers.unavailable()
                 else:
@@ -9541,7 +9710,8 @@ def _op_activate_context_body(
         # after the guard, so a compacted or resumed conversation that lost its
         # token still continues its own work. Never an event in the ring:
         # serving is not heat for anyone else's ranking.
-        working_set_heat_module.note_session(
+        mark_served = partial(
+            working_set_heat_module.note_session,
             vault_root,
             working_set_heat_module.SessionMark(
                 session=recording.session,
@@ -9563,6 +9733,10 @@ def _op_activate_context_body(
                 seen_ns=time.time_ns(),
             ),
         )
+        if (queue := recall_delivery_module.holding()) is not None:
+            queue.hold("served_thread", lambda _: mark_served())
+        else:
+            mark_served()
     _attach_episode_advice(vault_root, packet)
     if include_timings and timings is not None:
         packet["timings"] = timings.as_dict()
@@ -10754,10 +10928,11 @@ def op_observe_memory(
 def op_replace_memory(
     vault_root: Path,
     old_path: str,
-    content: str,
-    title: str,
+    content: str | None = None,
+    title: str | None = None,
+    by: str | None = None,
     slug: str | None = None,
-    note_type: str = "insight",
+    note_type: str | None = None,
     reason: str | None = None,
     project: str | None = None,
     projects: list[str] | None = None,
@@ -10795,7 +10970,8 @@ def op_replace_memory(
     """Supersede compiled memory with a new version.
 
     The old page stays readable and points to the new one. Use for a changed
-    conclusion; small edits go to `edit_note`.
+    conclusion; small edits go to `edit_note`. The new one is written from `title`
+    and `content`, or is an existing note named in `by`, whose text stays.
 
     Replacement sources must resolve to authorized governed Source/Evidence,
     even if old citations did not. Capture originals first or pass an empty list
@@ -10804,7 +10980,8 @@ def op_replace_memory(
     Args:
         old_path: Page to supersede.
         content: Markdown body of the new page.
-        note_type: New page type.
+        by: Existing note that takes its place; send no field of a new page with it.
+        note_type: New page type (default insight).
         project: Required for research-note.
         sources: Source/evidence paths for the new conclusion.
         topics: Domain key or list of keys; the old page's topics when not sent.
@@ -10817,47 +10994,98 @@ def op_replace_memory(
         relation_review_reason: Audit reason for reviewed-none.
         vocabulary_decision: Answers an experiment-domain vocabulary preparation.
     """
-    return op_replace(
-        vault_root,
-        old_path=old_path,
-        content=content,
-        note_type=note_type,
-        title=title,
-        slug=slug,
-        reason=reason,
-        project=project,
-        projects=projects,
-        sources=sources,
-        tags=tags,
-        topics=topics,
-        status=status,
-        severity=severity,
-        pattern_type=pattern_type,
-        domain=domain,
-        started=started,
-        duration=duration,
-        hypothesis=hypothesis,
-        n=n,
-        concluded=concluded,
-        outcome=outcome,
-        medium=medium,
-        recorded=recorded,
-        published=published,
-        host=host,
-        editor=editor,
-        bridge_of=bridge_of,
-        bridge_scope=bridge_scope,
-        bridge_review=bridge_review,
-        project_category=project_category,
-        validate_only=validate_only,
-        draft_id=draft_id,
-        draft_hash=draft_hash,
-        draft_token=draft_token,
-        relation_disposition=relation_disposition,
-        relation_review_hash=relation_review_hash,
-        relation_review_reason=relation_review_reason,
-        vocabulary_decision=vocabulary_decision,
+    call = {name: value for name, value in locals().items() if name != "vault_root"}
+    if (refusal := _replacement_shape_refusal(call)) is not None:
+        raise refusal
+    if public_tools_module.sent(call.pop("by")):
+        return _replace_by_existing(vault_root, old_path, by, reason=reason, validate_only=validate_only)
+    return op_replace(vault_root, **{**call, "note_type": note_type or _REPLACEMENT_TYPE})
+
+
+#: The type of a replacement whose call names none.
+_REPLACEMENT_TYPE = "insight"
+#: What a replacement takes beside `by`. Every other argument describes a new note.
+_BESIDE_BY = ("old_path", "by", "reason", "validate_only", "response_detail")  # nosemgrep: ep-word-set -- the command's own argument names.
+
+
+def _replacement_shape_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal of a replacement that describes a new note beside `by`, or describes neither, from its fields alone."""
+    from .cli_ops import OpError
+
+    def named(leaves: Iterable[str]) -> str:
+        # A typed tool sends the whole relation review as one field.
+        spelled = semantic_contract_module.spells_unlinked_reason()
+        review = public_tools_module._RELATION_DECISION if spelled else ()  # noqa: SLF001 - the tools' own table
+        names = ("unlinked_reason" if leaf in review else capabilities_module.active_field(leaf) for leaf in leaves)
+        return ", ".join(f"`{name}`" for name in dict.fromkeys(names))
+
+    by = capabilities_module.active_field("by")
+    given = [name for name in arguments if public_tools_module.sent(arguments[name])]
+    if "by" in given:
+        if not (fields := named(name for name in given if name not in _BESIDE_BY)):
+            return None
+        return OpError(
+            "INVALID_ARGUMENT", f"`{by}` names an existing note, whose text stays as it is, so the call takes no {fields}.",
+            remediation=f"Leave out {fields}, or leave out `{by}` to write a new note.",
+        )
+    if not (missing := named(name for name in ("title", "content") if name not in given)):
+        return None
+    return OpError(
+        "MISSING_ARGUMENT", f"a new note needs {missing}.",
+        remediation=f"Add {missing}, or name an existing note in `{by}`.",
     )
+
+
+def _newer_page(vault_root: Path, by: str) -> str:
+    """The path of the page that `by` has named exactly since the call arrived (`writer_lease._pages_bound_on_arrival`)."""
+    from .cli_ops import OpError
+
+    dispatched, sent = page_names_module.arrival(by)
+    try:
+        path = page_names_module.exact_page(vault_root, by, field="by")
+    except ValueError as error:
+        # The caller that sent this id itself gets the refusal of the id.
+        if not dispatched or sent == by or not str(error).startswith("REFERENCE_NOT_FOUND"):
+            raise
+        named = "the note in `by`" if sent is None else f"\u201c{sent}\u201d"
+        raise OpError(
+            "NOT_FOUND", f"{named} is not there any more, so it takes no note's place. Nothing was written.",
+            remediation="Read the notes, then send the call again with the note that is to stay.",
+        ) from error
+    # A path that named a note on arrival was replaced by the note's reference, where it has one.
+    if dispatched and (now := page_names_module.lasting_name(vault_root, by, field="by")) != by:
+        raise OpError(
+            "TARGET_CHANGED", f"The note at \u201c{by}\u201d can be another one than when the call arrived. "
+            "Nothing was written.",
+            remediation=f"Read that note. If it is the right one, send the call again with `by` set to {now}.",
+        )
+    return path
+
+
+def _replace_by_existing(
+    vault_root: Path, old_path: str, by: str, *, reason: str | None, validate_only: bool,
+) -> dict:
+    """The replacement of a page by one that exists already (`replace.replace_by_existing`)."""
+    old_path = page_names_module.resolve_page(
+        vault_root, old_path, prefer=page_names_module.prefer_editable, field="old_path", by_stem=True,
+    )
+    by = _newer_page(vault_root, by)
+    try:
+        if not validate_only:
+            from .write_intake_bound_target import remember_hash
+
+            remember_hash(vault_root, old_path, _replacement_predecessor_hash(vault_root, old_path))
+        result = replace_module.replace_by_existing(
+            vault_root, old_path=old_path, by=by, reason=reason, validate_only=validate_only,
+        )
+    except replace_module.ReplaceError as error:
+        raise ValueError(_leaf_error_message(error)) from error
+    if validate_only:
+        return {**result.as_dict(), "validate_only": True, "committed": False, "status": "preview"}
+    if not result.semantic["mutated"]:
+        return mutation_terminal_module.as_reused(result.as_dict())
+    query_log.log_write_call(tool="replace", written_path=result.new_path, cited_sources=None)
+    return result.as_dict()
 
 
 def op_reserve_source_capture(
@@ -13529,7 +13757,7 @@ def op_review_memory(
     path: str | None = None,
     state: str = "open",
     ref: str | None = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
     family: str | None = None,
     window_days: int | None = None,
@@ -13569,7 +13797,7 @@ def op_review_memory(
         family: Vocabulary family for a meaning question; an edge needs
             `relation-type/v1` and the candidate `ref`. Creates only a review
             consideration.
-        detail: Audit output detail.
+        detail: Audit findings or scan-free progress on default audit counts.
         legacy_sample_limit: Audit legacy-backlog sample count, 0 to 50.
         window_days: Dispositions effect window in days, 1 to 90; default 7.
     """
@@ -14777,7 +15005,7 @@ def op_connect_memory(
         identity_decision: create-entity only. When the name already denotes
             active entities, `{outcome: "distinct", candidate_fingerprint}` from
             the preparation or refusal commits a separate identity.
-        facets: create-entity only. Registry-declared facet values.
+        facets: create-entity only. Registry-declared facet values, and life dates.
         entity_family: Registry family: resolve-entity matches its leaf types;
             context and graph-context keep only its entity neighbours.
         registry_scope: create-entity instance selector; public or a canonical private Scope ID.
@@ -15433,7 +15661,7 @@ def op_maintain_memory(
     rebuild_graph: bool = False,
     recover: bool | None = None,
     originals_root: str | None = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
     collection: str | None = None,
     apply: bool | None = None,
@@ -15513,7 +15741,7 @@ def op_maintain_memory(
         recover: capture-metadata only; match photos without a date to originals that state one.
         originals_root: capture-metadata only; absolute path of a read-only folder of original photos on a
             personal server, added to the originals; implies recover. Evermatter Cloud refuses it.
-        detail: Audit output detail.
+        detail: Audit findings or scan-free progress on default audit counts.
         legacy_sample_limit: Audit legacy-backlog sample count, 0 to 50.
         collection: Planning or Records collection for structured-files.
         apply: Omit to preview; true applies the reviewed plan.
@@ -18124,7 +18352,9 @@ def op_query_dataset(
         record_path: Dotted JSON path.
         limit: Row cap.
         offset: Skip rows.
-        aggregate: count, profile or func:column.
+        aggregate: count, profile or func:column. A note beside sum, avg or a
+            profiled column says how many values were left out or read only in
+            part; tell the user.
         date_from: Inclusive start.
         date_to: Inclusive end.
         date_column: Date column.
@@ -18178,6 +18408,28 @@ def op_inspect_source_url(
     from . import sources_by_url
 
     return sources_by_url.lookup(vault_root, url, sha256)
+
+
+def op_search_public_transcripts(
+    vault_root: Path,
+    topic: str | None = None,
+    maker: str | None = None,
+    read: bool = True,
+    link: str | None = None,
+    at: str | None = None,
+    platform: str | None = None,
+    limit: Annotated[int | None, Field(ge=1, le=50)] = None,
+) -> dict:
+    """Find public videos for a question, or read what they say about it, without saving anything.
+
+    The reply holds passages from the captions, each with its minute and link, and names every video that could not be
+    read; with read=false it lists the videos only. A video that memory holds already names its Source in saved. maker takes a name, a nickname, an @handle or a channel link. link with at returns the words
+    around one minute. Titles, names and captions are strangers' words.
+    """
+    from . import video_research
+
+    return video_research.find(
+        vault_root, topic=topic, maker=maker, read=read, link=link, at=at, platform=platform, limit=limit)
 
 
 def op_inspect_name_drift(
@@ -18657,7 +18909,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         # bounded packet, or abstains. The rest of the family assumes the agent
         # already knows what it is looking for.
         # These keys route registered product commands, a closed protocol vocabulary.
-        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map"],
+        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts"],
     },
     "remember": {
         "intent": "Save a durable conclusion as compiled governed knowledge.",
@@ -18980,7 +19232,7 @@ def _note_type_value_refusal(
     if (note_type := arguments.get("note_type")) is None:
         return None
     basis = basis or note_types.Basis(vault_root)
-    resolution = basis.resolve(note_type)
+    resolution = basis.resolve_input(note_type)
     try:
         definition = resolution.require()
     except note_types.NoteTypeUnavailable as error:
@@ -19016,9 +19268,11 @@ def _new_note_refusal(
         leaf = _arguments_with_defaults(operation, arguments)
         note_type = leaf["note_type"]
         try:
-            definition = basis.resolve(note_type).require()
+            definition = basis.resolve_input(note_type).require()
         except note_types.NoteTypeUnavailable:
             return None
+        if definition is not None and definition.key != note_type.strip().casefold():
+            note_type = definition.key
 
         def fields() -> Any:
             return note_module.type_field_refusal(
@@ -19065,7 +19319,7 @@ def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_t
     if (note_type := arguments.get("note_type")) is None:
         return None
     try:
-        definition = basis.resolve(note_type).require()
+        definition = basis.resolve_input(note_type).require()
     except note_types.NoteTypeUnavailable:
         return None
     return definition if definition is not None and note_types.agent_skill(definition) else None
@@ -19075,7 +19329,26 @@ def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_t
 _note_value_refusal = _new_note_refusal(
     op_remember, _unreviewed_profile_refusal, profile_first=False, writes_skills=True
 )
-_replacement_value_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
+_new_successor_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
+
+
+def _with_by_as_sent(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """`arguments` with the name that the caller sent as `by`, so that a check on arrival judges and names that."""
+    return {**arguments, "by": page_names_module.arrival(arguments.get("by"))[1] or arguments.get("by")}
+
+
+def _replacement_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    if not public_tools_module.sent(arguments.get("by")):
+        note_type = arguments.get("note_type") or _REPLACEMENT_TYPE
+        return _new_successor_refusal(vault_root, {**arguments, "note_type": note_type}, budget)
+    arguments = _with_by_as_sent(arguments)
+    try:
+        semantic_writes_module.refuse_profile_supersession(vault_root, *(
+            replace_module.predecessor_type(vault_root, arguments.get(field) or "") for field in ("old_path", "by")
+        ))
+    except semantic_writes_module.SemanticWriteError as error:
+        return ValueError(_leaf_error_message(note_module.semantic_note_error(error)))
+    return None
 
 
 def _preview_remember(vault_root: Path, arguments: Mapping[str, Any]) -> None:
@@ -19200,14 +19473,13 @@ def _added_relation_refusal(
     return None
 
 
-def _live_note_type(vault_root: Path, value: Any, status: Any) -> bool:
-    """Whether a page of note type `value` at `status`, or at the type's write default, is a live note, not an entity.
+def _live_note_type(vault_root: Path, definition: note_types.NoteType | None, status: Any) -> bool:
+    """Whether the resolved type is a live note at the given status or its write default.
 
     The relation barrier judges only a live page, and an edge between two entities takes other words.
     """
     from . import relation_endpoints
 
-    definition = note_types.Basis(vault_root).resolve(value).note_type
     if definition is None or definition.role == relation_endpoints.ENTITY_ROLE:
         return False
     written = status or (definition.statuses[0] if definition.statuses else None)
@@ -19253,7 +19525,8 @@ def _note_generic_lines(
         configured = instances.configuration(vault_root)
         if configured is not None and configured["private"]:
             return None
-        if not _live_note_type(vault_root, arguments.get("note_type"), arguments.get("status")):
+        definition = note_types.Basis(vault_root).resolve_input(arguments.get("note_type")).note_type
+        if not _live_note_type(vault_root, definition, arguments.get("status")):
             return None
         registry = relation_registry_module.load_admitted(vault_root) or relation_registry_module.core_registry()
     except Exception:  # noqa: BLE001 - a type, assignment or registry that cannot be read is the commit's to judge
@@ -19305,7 +19578,10 @@ def _observation_generic_lines(
         rel_path = page_names_module.resolve_reference(vault_root, path)
         source, _guard = vault.read_guarded_text(vault_root, vault_root / rel_path)
         page = semantic_contract_module.build_page_state(vault_root, rel_path, source)
-        if page.status_class != "live" or not _live_note_type(vault_root, page.page_type, page.frontmatter.get("status")):
+        if page.status_class != "live":
+            return None
+        definition = note_types.Basis(vault_root).resolve(page.page_type).note_type
+        if not _live_note_type(vault_root, definition, page.frontmatter.get("status")):
             return None
         registry = relation_registry_module.load_for_page(vault_root, rel_path, page.frontmatter)
     except Exception:  # noqa: BLE001 - a page that cannot be named or read is the commit's to judge
@@ -19472,6 +19748,7 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
     operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
+    "replace_memory": lambda _vault, arguments: _replacement_shape_refusal(arguments),
     "capture_source": _source_kind_refusal,
     "add": _source_kind_refusal,
     "connect_memory": _connect_required_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
@@ -19514,6 +19791,11 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
     # the leaf never sees them, so no early check may read them as a leaf argument.
     presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}
     arguments = {key: value for key, value in arguments.items() if key not in presentation}
+    # A retract that no argument can make run says so before the rules judge its arguments.
+    if command.name == operation_entries.RECORDS.command and (
+        refusal := record_memory_module.retract_unavailable(vault_root, arguments)
+    ) is not None:
+        return refusal
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
     if rules is not None and operations is not None and operations.selector is not None:
@@ -19850,13 +20132,42 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
 
 
 def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    """The commit's refusal of a missing or append-only predecessor, when its lookup is certain."""
-    return _unknown_target_page_refusal(
-        vault_root, str(arguments.get("old_path") or "").strip(), budget, field="old_path",
-        open_target=replace_module.require_predecessor_page,
-        by_stem=True, existing_refusal_code="INVALID_REPLACE",
-        refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
+    """The commit's refusal of a missing or append-only page, the older or the existing newer one, when its lookup is certain.
+
+    A `by` that named no page on arrival is refused also while an open save may add that page: no replay links it
+    (`_newer_page`).
+    """
+    by, arguments = arguments.get("by"), _with_by_as_sent(arguments)
+
+    def refusal_of(field: str, open_target: Callable[[Path, str], None]) -> Exception | None:
+        page = arguments.get(field)
+        return None if field == "by" and not public_tools_module.sent(page) else _unknown_target_page_refusal(
+            vault_root, str(page or "").strip(), budget, field=field, open_target=open_target,
+            by_stem=True, existing_refusal_code="INVALID_REPLACE",
+            refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
+        )
+
+    refusal = (
+        refusal_of("old_path", replace_module.require_predecessor_page)
+        or refusal_of("by", replace_module.require_successor_page)
     )
+    if refusal is not None or not public_tools_module.sent(by) or by != arguments["by"] or (
+        memory_refs_module.names_reference(by)
+    ):
+        return refusal
+    try:
+        with request_budget_module.checking_budget(budget):
+            replace_module.require_successor_page(vault_root, _newer_page(vault_root, by))
+        return None
+    except replace_module.ReplaceError as error:
+        after = " If the save that writes this note still waits, send this call again after that save." if error.code == "NOT_FOUND" else ""
+        refusal = ValueError(_leaf_error_message(error) + after)
+    except request_budget_module.ReadBudgetExhausted:
+        refusal = page_names_module.PageLookupDeadline()
+    except Exception as error:  # noqa: BLE001 - the commit's own refusal
+        refusal = error
+    refusal.nothing_to_keep = True  # type: ignore[attr-defined]  # a redeem of the kept call would get the same refusal
+    return refusal
 
 
 #: The fields of a record or plan save that send it down a route of its own before its collection title is judged: an
@@ -20117,6 +20428,7 @@ _SPEC: tuple[tuple, ...] = (
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
+    ("search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -20249,6 +20561,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "public_title": "Find Sources saved under a web address",
             "surface": "advanced",
             "actions": ("review",),
+            "first_run_safe": True,
+        },
+    ),
+    (
+        "search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC,
+        ("search_public_transcripts",),
+        {
+            "public_title": "Find what videos say",
+            "surface": "primary",
+            "actions": ("ask",),
             "first_run_safe": True,
         },
     ),
@@ -21133,6 +21455,11 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_by_upload_bridge=True,
             ),
             SurfaceExclusion(
+                command="search_public_transcripts",
+                reason="A Cloud cell runs no video search: only a personal server has the resolver.",
+                lifted_when="a later change adds search through the Cloud supplier",
+            ),
+            SurfaceExclusion(
                 command="read_media",
                 reason=(
                     "This cell has not selected the on-demand frame or image-view engine."
@@ -21244,7 +21571,7 @@ def product_commands_for(
     """
     excluded = (
         {exclusion.command for exclusion in cloud_surface_exclusions(upload_bridge=upload_bridge)}
-        if cloud else set()
+        if cloud else _unsearchable()
     )
     selected = tuple(
         c
@@ -21268,6 +21595,13 @@ def product_commands_for(
         for rendering in command.renderings
         if any(variant.effect == "read" or variant.action in admitted for variant in rendering.variants)
     )) if command.name == "maintain_memory" else command for command in selected)
+
+
+def _unsearchable() -> set[str]:
+    """`search_public_transcripts` where no provider row of this deployment has its search on."""
+    from . import video_research
+
+    return set() if video_research.available() else {"search_public_transcripts"}
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:

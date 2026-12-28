@@ -1359,22 +1359,35 @@ def test_a_committed_save_whose_reply_was_withheld_answers_saved_and_the_status_
     assert status["receipt"]["hash"] == hashlib.sha256(b"the withheld bytes").hexdigest(), status
 
 
+@pytest.mark.parametrize("admitted", [False, True])
 def test_a_saved_upload_is_readable_when_arrival_cannot_publish_its_reply(
-        upload_env, source_schema, monkeypatch):  # noqa: F811
-    # The save's durable terminal survives a lost status publication at the upload boundary.
-    monkeypatch.setattr(server_transfer, "_record_send_outcome", lambda *_args, **_kwargs: None)
+        upload_env, source_schema, monkeypatch, admitted):  # noqa: F811
+    # The durable result survives a lost status publication at the upload boundary.
+    if not admitted:
+        monkeypatch.setattr(upload_sessions, "MAX_ARRIVALS_PER_BINDING", 0)
     payload = b"the saved bytes"
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
-    assert _send(upload_env, _ticket(reply), payload).status_code == 201
+    name = reply["diagnostics"]["status"]
+    failed = []
+    original = upload_handoff.private_state.write_record
 
-    status = _released_status(upload_env, reply["diagnostics"]["status"])
+    def fail_publication(store, key, record, **kwargs):
+        if key == name and record.get("state") == "saved":
+            failed.append(True)
+            raise OSError("the reply could not be published")
+        return original(store, key, record, **kwargs)
+
+    monkeypatch.setattr(upload_handoff.private_state, "write_record", fail_publication)
+    assert _send(upload_env, _ticket(reply), payload).status_code == 201
+    assert failed
+    status = _released_status(upload_env, name)
     assert status["state"] == "saved", status
     assert status["receipt"]["hash"] == hashlib.sha256(payload).hexdigest(), status
 
 
 def test_an_uncertain_upload_with_no_published_reply_reads_unknown(upload_env, source_schema, monkeypatch):  # noqa: F811
-    """The replay identity shows the send arrived, even when the save leaves no definite result."""
-    monkeypatch.setattr(server_transfer, "_record_send_outcome", lambda *_args, **_kwargs: None)
+    """The session keeps the unknown result until a keyed retry can settle it."""
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 600)
     _replace_leaf(monkeypatch, "capture_source", _unsettled)
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
     sent = _send(upload_env, _ticket(reply), b"the held bytes")
@@ -1385,6 +1398,8 @@ def test_an_uncertain_upload_with_no_published_reply_reads_unknown(upload_env, s
     # The save may still publish its result, so the next step is a later read, never a second save.
     assert "file" not in status and "read this status again" in status["next"], status
     assert status["outcome"] == "Not known yet: check again shortly.", status
+    with principal.request_scope(upload_env[1]):
+        held_uploads.cancel(upload_env[0], status["status"])
 
 
 def test_a_refusal_that_reports_its_save_committed_answers_saved(upload_env, source_schema, monkeypatch):  # noqa: F811
@@ -1425,8 +1440,13 @@ def test_a_store_busy_refusal_of_an_adoption_call_stays_a_refusal_that_kept_noth
     assert _busy([object(), object()], adoption).details["committed"] is False
 
 
+@pytest.mark.parametrize("admitted", [False, True])
 def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(
-        upload_env, source_schema, monkeypatch):  # noqa: F811
+        upload_env, source_schema, monkeypatch, admitted):  # noqa: F811
+    if not admitted:
+        monkeypatch.setattr(upload_sessions, "MAX_ARRIVALS_PER_BINDING", 0)
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 600)
+
     def partly_applied(*_args, **_kwargs):
         # The commit's result named the one file of the save as unapplied, and could not be persisted.
         raise writer_lease._PartialResultLost({"count": 1, "positions": [0]})
@@ -1439,6 +1459,12 @@ def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(
     assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
     status = _status(upload_env, reply["diagnostics"]["status"])
     assert status["state"] == "unknown" and "receipt" not in status, status
+    if admitted:
+        assert status["state"] == "unknown" and "file" not in status
+        assert "cancel_uploads" in status["cancel"] and status["next"] == upload_handoff._READ_AGAIN
+        with principal.request_scope(upload_env[1]):
+            held_uploads.cancel(upload_env[0], status["status"])
+        return
     # Nothing will settle this save later, so a later read would answer the same: the step is a new save, which
     # answers "already saved" when this one kept the file.
     assert status["next"] == upload_handoff._SAVE_AGAIN, status
@@ -1447,6 +1473,9 @@ def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(
 
 def test_an_uncertain_save_that_committed_nothing_reads_held_and_its_redeem_reads_saved(
         upload_env, source_schema, monkeypatch):  # noqa: F811
+    # Outside automatic admission a proven refusal still offers manual redemption.
+    monkeypatch.setattr(upload_sessions, "MAX_ARRIVALS_PER_BINDING", 0)
+
     def unsettled(*_args, **_kwargs):
         raise OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome was not recorded",
                       details={"status": "uncertain", "committed": None})
@@ -1485,18 +1514,20 @@ def test_an_uncertain_save_that_committed_reads_saved_with_no_file_left_to_save(
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
     sent = _send(upload_env, _ticket(reply), b"the committed bytes")
 
-    assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
-    # The save's replay record proves it committed: the status reads saved, without the held file the send named.
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["outcome"] == "Saved Held recording."
     status = _status(upload_env, reply["diagnostics"]["status"])
     assert status["state"] == "saved", status
     assert not {"next", "file", "kept_as"} & status.keys(), status
 
 
-def test_a_refused_save_whose_hold_is_gone_answers_not_known_and_its_status_reads_unknown(
-        upload_env, source_schema, monkeypatch):  # noqa: F811
-    """Defect: a refusal answers "held, redeem it" only while the hold is there. A hold that went with the refusal (a
-    save that spent it, or a sweep) left nothing to redeem, so the person heard of a file no call could save, and the
-    status read held. Both fall back to not known, and the status says to save the file again."""
+@pytest.mark.parametrize("admitted", [False, True])
+def test_a_refused_save_whose_hold_is_gone_can_only_rebuild_it_from_an_admitted_part(
+        upload_env, source_schema, monkeypatch, admitted):  # noqa: F811
+    if not admitted:
+        monkeypatch.setattr(upload_sessions, "MAX_ARRIVALS_PER_BINDING", 0)
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 600)
+
     def refuse_and_lose_the_hold(*_args, **_kwargs):
         for record in held_uploads._store(upload_env[0]).iterdir():
             record.unlink()
@@ -1508,10 +1539,13 @@ def test_a_refused_save_whose_hold_is_gone_answers_not_known_and_its_status_read
         _replace_leaf(patched, "capture_source", refuse_and_lose_the_hold)
         sent = _send(upload_env, _ticket(reply), b"the lost bytes")
 
-    assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
-    # An unknown save names no redeem: the hold may still have been spent by a save that committed.
-    assert "next" not in sent.json()["diagnostics"], sent.text
+    assert sent.status_code == 202, sent.text
     status = _status(upload_env, reply["diagnostics"]["status"])
+    if admitted:
+        assert status["state"] == "held" and sent.json()["diagnostics"]["file"] == status["file"]
+        assert _save_source(upload_env, source_schema, files=[status["file"]])["files"][0]["outcome"] == "stored"
+        return
+    assert sent.json()["outcome"] == NOT_KNOWN and "next" not in sent.json()["diagnostics"], sent.text
     assert (status["state"], status["next"]) == ("unknown", upload_handoff._SAVE_AGAIN), status
 
 

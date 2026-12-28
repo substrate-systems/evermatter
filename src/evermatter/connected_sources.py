@@ -8,14 +8,18 @@ a vault overlay changes nothing.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
-from . import link_providers
+from . import cloud_address, link_providers
 from .vocabulary import registry
+
+if TYPE_CHECKING:
+    from .cli_ops import OpError
 
 PACK = "connected-sources.yaml"
 # nosemgrep: ep-word-set -- the closed roles that `record_memory` implements: refresh_source and deliver_list.
@@ -26,21 +30,29 @@ CREDENTIALS = ("none",)
 UNITS = {"seconds": 1, "milliseconds": 1000}
 # nosemgrep: ep-word-set -- the closed states of a deployment column; a provider is reachable or not.
 STATES = ("on", "off")
+# nosemgrep: ep-word-set -- the closed ownership proofs the service implements: a connection that its owner made in Home.
+OWNERSHIPS = ("home_connection",)
 #: The deployment columns that may reach a provider with no ownership proof: a personal server serves its owner only.
 _OWNER_ONLY_COLUMNS = ("personal",)
 _COMMON = {"role", "credential", "url", "deployments", "reason", "max_bytes", "wait_header"}
 #: Only a source paces its requests: it sends several in one call, and a delivery sends one.
 _SOURCE = _COMMON | {"interval_ms", "account", "cursor", "page", "overlap_seconds", "max_pages", "collection", "import",
-                     "count", "export", "duplicate_window_seconds", "duplicate_fields"}
+                     "count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership",
+                     "cloud_cadence_seconds", "account_case"}
 #: The source attributes a row may leave out.
 # nosemgrep: ep-word-set -- closed attribute names of the pack's row schema
-_SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "duplicate_fields"})
+_SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership",
+                              "cloud_cadence_seconds", "account_case"})
+#: The one value of `account_case`: the provider gives names that differ only in letter case to one account.
+CASE_IGNORED = "ignored"
 #: The importer formats whose rows are JSON objects, which the row's own import mapping reads (`export`).
 # nosemgrep: ep-word-set -- a closed subset of the importer's own formats
 _EXPORT_FORMATS = ("ndjson", "json-array")
 #: The longest duplicate window a row may name: a day.
 MAX_DUPLICATE_WINDOW_SECONDS = 86_400
-_DESTINATION = _COMMON | {"request", "item_keys", "max_items", "answer"}
+#: The shortest and the longest cadence a row may name for Cloud.
+CLOUD_CADENCE_BOUNDS = (15 * 60, 30 * 86_400)
+_DESTINATION = _COMMON | {"request", "item_keys", "max_items", "answer", "cloud_limits"}
 #: The largest answer a row may allow the service to read in memory.
 MAX_ROW_BYTES = 16 * 1024 * 1024
 
@@ -69,6 +81,23 @@ class Duplicates:
     counted: str
     #: The field that a marked row gets its counted partner's item key in.
     of: str
+
+
+@dataclass(frozen=True, slots=True)
+class CloudLimits:
+    """How many requests the platform sends: to the provider for all cells together, and for one cell."""
+
+    per_minute: int
+    cell_per_minute: int
+    cell_per_day: int
+
+
+@dataclass(frozen=True, slots=True)
+class CloudCadence:
+    """How often a source's schedule runs on Cloud, where every cell shares the provider's pace."""
+
+    default: int
+    least: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,15 +137,29 @@ class Provider:
     indexes: Mapping[str, Any] | None = None
     rollups: Mapping[str, Any] | None = None
     duplicates: Duplicates | None = None
+    #: How a caller proves on Cloud that the account is theirs (`OWNERSHIPS`); "" for a row that is off there.
+    ownership: str = ""
+    #: The cadences of a schedule on Cloud; None for a row that is off there.
+    cloud_cadence: CloudCadence | None = None
+    #: Whether the provider ignores letter case in account names (`account_case`). Compare names with `same_account`.
+    ignores_account_case: bool = False
     # A destination row's attributes.
     request: Mapping[str, str] | None = None
     item_keys: tuple[str, ...] = ()
     max_items: int = 0
     answer: Mapping[str, str] | None = None
     answer_per_second: int = 1
+    #: The limits on Cloud; None for a row that is off there.
+    cloud_limits: CloudLimits | None = None
 
     def state(self, column: str) -> str:
         return dict(self.deployments)[column]
+
+    def same_account(self, one: Any, other: Any) -> bool:
+        """Whether two account names are one account at this provider: equal, or equal but for case where it ignores it."""
+        if self.ignores_account_case and isinstance(one, str) and isinstance(other, str):
+            return one.lower() == other.lower()
+        return one == other
 
     def address(self, account: str, template_url: str | None = None) -> str:
         """The row's URL for `account`, encoded into one path segment, or ValueError when it would leave the row.
@@ -132,6 +175,11 @@ class Provider:
                 or not parts.path.startswith(prefix) or parts.query or parts.fragment:
             raise ValueError("the account does not fit the provider's address")
         return built
+
+    def page_url(self, account: str, bound: int | None) -> str:
+        """The URL of one page of `account`: the newest items, or the oldest ones after `bound`. ValueError as `address`."""
+        query = f"{self.page_param}={self.page_size}" + ("" if bound is None else f"&{self.cursor.param}={bound}")
+        return f"{self.address(account)}?{query}"
 
 
 def _invalid(key: str, detail: str) -> registry.RegistryError:
@@ -165,7 +213,7 @@ def _row(entry: registry.Entry) -> Provider:
     allowed = _SOURCE if role == "source" else _DESTINATION
     if unknown := set(attributes) - allowed:
         raise _invalid(key, f"remove the attribute {sorted(unknown)[0]}")
-    if missing := (allowed - {"reason", "wait_header"} - _SOURCE_OPTIONAL) - set(attributes):
+    if missing := (allowed - {"reason", "wait_header", "cloud_limits"} - _SOURCE_OPTIONAL) - set(attributes):
         raise _invalid(key, f"a {role} row names {sorted(missing)[0]}")
     if attributes["credential"] not in CREDENTIALS:
         raise _invalid(key, f"credential must be one of {', '.join(CREDENTIALS)}")
@@ -187,10 +235,16 @@ def _row(entry: registry.Entry) -> Provider:
         _text(key, reason, "reason")
     if reason is None and any(state == "off" for state in states.values()):
         raise _invalid(key, "a row that is off in a column gives its reason")
-    if attributes["credential"] == "none" and role == "source" and any(
-            states[column] == "on" for column in link_providers.COLUMNS if column not in _OWNER_ONLY_COLUMNS):
-        # A shared service would fetch any account a caller names: a source needs an ownership proof first.
-        raise _invalid(key, "a source with no credential is on only for personal servers")
+    if "ownership" in attributes and attributes["ownership"] not in OWNERSHIPS:
+        raise _invalid(key, f"ownership must be one of {', '.join(OWNERSHIPS)}")
+    if "account_case" in attributes and attributes["account_case"] != CASE_IGNORED:
+        raise _invalid(key, f"account_case must be {CASE_IGNORED}, or be left out")
+    if role == "source" and any(_state_on_for_cloud(state, column) for column, state in states.items()):
+        if "ownership" not in attributes:
+            # A shared service would fetch any account a caller names: a source needs an ownership proof first.
+            raise _invalid(key, "a source that is on for Cloud names its ownership")
+        if "cloud_cadence_seconds" not in attributes:
+            raise _invalid(key, "a source that is on for Cloud names its cloud_cadence_seconds")
     common = dict(
         key=key, label=entry.label or key, role=role, url=url, host=template.hostname, port=template.port or 443,
         deployments=tuple((column, states[column]) for column in link_providers.COLUMNS), reason=reason,
@@ -246,8 +300,22 @@ def _source(key: str, attributes: Mapping[str, Any], common: dict[str, Any]) -> 
         collection_title=_text(key, collection["title"], "collection.title"),
         item_schema=schema, import_spec=spec, export_spec=export,
         indexes=collection.get("indexes"), rollups=collection.get("rollups"),
-        duplicates=_duplicates(key, attributes, fields),
+        duplicates=_duplicates(key, attributes, fields), ownership=attributes.get("ownership", ""),
+        cloud_cadence=_cloud_cadence(key, attributes.get("cloud_cadence_seconds")),
+        ignores_account_case="account_case" in attributes,
     )
+
+
+def _cloud_cadence(key: str, raw: Any) -> CloudCadence | None:
+    """A source row's cadences on Cloud: the one a schedule takes when it names none, and the shortest."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping) or set(raw) != {"default", "least"}:
+        raise _invalid(key, "cloud_cadence_seconds names exactly default, least")
+    cadence = CloudCadence(*(_whole(key, raw, name, *CLOUD_CADENCE_BOUNDS) for name in ("default", "least")))
+    if cadence.default < cadence.least:
+        raise _invalid(key, "cloud_cadence_seconds.default is at least least")
+    return cadence
 
 
 def _query_shape(key: str, schema: Mapping[str, Any], indexes: Any, rollups: Any) -> None:
@@ -326,13 +394,52 @@ def _destination(key: str, attributes: Mapping[str, Any], common: dict[str, Any]
     answer = attributes["answer"]
     if not isinstance(answer, Mapping) or set(answer) != {"link", "expires_at", "unit"} or answer["unit"] not in UNITS:
         raise _invalid(key, f"answer is {{link, expires_at, unit}} with unit one of {', '.join(UNITS)}")
+    limits = _cloud_limits(key, attributes.get("cloud_limits"))
+    if any(_state_on_for_cloud(state, column) for column, state in common["deployments"]):
+        if limits is None:
+            raise _invalid(key, "a destination that is on for Cloud names its cloud_limits")
+        from .cloud_list_transport import TRACK_FIELDS
+
+        if set(keys) - set(TRACK_FIELDS):
+            # A grant binds only these, so no other key could leave Cloud.
+            raise _invalid(key, f"item_keys of a row that is on for Cloud are among {', '.join(TRACK_FIELDS)}")
     return Provider(
-        **common, interval_ms=0, request=request, item_keys=tuple(keys),
+        **common, cloud_limits=limits, interval_ms=0, request=request, item_keys=tuple(keys),
         max_items=_whole(key, attributes, "max_items", 1, 10_000),
         answer={"link": _text(key, answer["link"], "answer.link"),
                 "expires_at": _text(key, answer["expires_at"], "answer.expires_at")},
         answer_per_second=UNITS[answer["unit"]],
     )
+
+
+def _cloud_limits(key: str, raw: Any) -> CloudLimits | None:
+    """A destination row's limits on Cloud, which the platform's broker keeps."""
+    if raw is None:
+        return None
+    names = ("per_minute", "cell_per_minute", "cell_per_day")  # nosemgrep: ep-word-set -- the attribute's own keys
+    if not isinstance(raw, Mapping) or set(raw) != set(names):
+        raise _invalid(key, f"cloud_limits names exactly {', '.join(names)}")
+    limits = CloudLimits(*(_whole(key, raw, name, 1, 10_000) for name in names))
+    if limits.cell_per_minute > min(limits.per_minute, limits.cell_per_day):
+        raise _invalid(key, "cloud_limits.cell_per_minute is at most per_minute and cell_per_day")
+    return limits
+
+
+def _state_on_for_cloud(state: str, column: str) -> bool:
+    """Whether a deployment column with `state` lets a shared service reach the provider."""
+    return state == "on" and column not in _OWNER_ONLY_COLUMNS
+
+
+def on_for_cloud(row: Provider, column: str) -> bool:
+    """Whether the row is on for a Cloud cell of `column`; a column of a personal server never is."""
+    return _state_on_for_cloud(row.state(column), column)
+
+
+def through_broker() -> bool:
+    """Whether this deployment reaches a provider only through the platform's broker: every column but a personal one."""
+    from . import acquisition_policy
+
+    return acquisition_policy.load_setting().column not in _OWNER_ONLY_COLUMNS
 
 
 def parse(entries: Sequence[registry.Entry]) -> tuple[Provider, ...]:
@@ -360,17 +467,24 @@ def on_here(row: Provider) -> bool:
     from . import acquisition_policy
 
     setting = acquisition_policy.load_setting()
+    if through_broker() and not os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL"):
+        return False  # the platform has not enrolled this cell with its broker, so nothing can leave it
     return row.state(setting.column) == "on" and acquisition_policy.host_override(row.host, setting) is None
 
 
 def available(row: Provider) -> None:
     """Refuse a row that is off in this deployment's column, or whose host the deployment setting turns off."""
+    if not on_here(row):
+        raise off(row)
+
+
+def off(row: Provider) -> OpError:
+    """The refusal of a provider that is off here, whether this server or the platform turned it off."""
     from .cli_ops import OpError
 
-    if not on_here(row):
-        raise OpError("CONNECTED_SOURCE_OFF", f"{row.label} is not available on this service.",
-                      row.reason or f"{row.label} is turned off here; nothing was sent.",
-                      details={"committed": False, "provider": row.key})
+    return OpError("CONNECTED_SOURCE_OFF", f"{row.label} is not available on this service.",
+                   row.reason or f"{row.label} is turned off here; nothing was sent.",
+                   details={"committed": False, "provider": row.key})
 
 
 def require_owner(vault_root: Any, row: Provider) -> None:
@@ -391,8 +505,13 @@ def contract(role: str) -> dict[str, Any]:
         if row.role != role:
             continue
         entry: dict[str, Any] = {"provider": row.key, "name": row.label, "available_here": on_here(row)}
+        if entry["available_here"] and through_broker():
+            # The cell cannot see the platform's switch, so the agent hears of it before it offers the provider.
+            entry["condition"] = "The platform switches this provider on for each vault. A refused call sends nothing."
         if role == "source":
             entry.update({"account": row.account, "collection": row.collection_title})
+            if through_broker() and row.ownership:
+                entry["connect_at"] = cloud_address.HOME_URL
             if row.export_spec is not None:
                 entry["export_mapping"] = row.export_spec["name"]
             if row.duplicates is not None:
