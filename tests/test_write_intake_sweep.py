@@ -21,6 +21,7 @@ import pytest
 from test_write_intake import (
     _command,
     _ledger_declaring_a_status,
+    _pages_titled,
     _record_a_draft_entry,
     _remember_kwargs,
     _send,
@@ -32,6 +33,7 @@ from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
 from evermatter import write_intake, write_intake_kept, write_intake_sweep, writer_lease
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 _SAVE_THEN_DIE = dedent(
     """
@@ -155,7 +157,7 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
     sent = _status_call(collection, "update", "published", **guards)
     _save_and_die(vault, "canonical_commit_started", sent)
 
-    def interrupted(self, key, commit_evidence):
+    def interrupted(*_arguments, **_options):
         raise OSError("the pass ends before the claim lets go")
 
     with monkeypatch.context() as cut_short:
@@ -165,6 +167,52 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
 
     assert write_intake_sweep.sweep(vault) == 1
     assert len(_rows(vault)) == 1 and _claims_holding_an_input() == 0
+
+
+def test_a_retry_beside_the_sweep_saves_once_and_leaves_no_row_that_says_otherwise(vault: Path, monkeypatch) -> None:
+    """Defect: the sweep read that a dead save had written nothing, a retry then took the claim and saved, and the
+    sweep filed the save as never made, with its input. The person was asked to send again what the page held."""
+    sent = _remember_kwargs(vault, 71)
+    _save_and_die(vault, "canonical_commit_started", sent, tool="remember")
+    came, replies = threading.Event(), []
+
+    def resend() -> None:
+        with request_scope(local_owner_principal(surface="mcp")):
+            try:
+                replies.append(writer_lease.invoke_command(
+                    _command("remember"), vault, idempotency_key="the-save-that-died", **sent))
+            finally:
+                came.set()
+
+    retry = threading.Thread(target=resend, daemon=True)
+    wait = writer_lease.IdempotencyStore._wait_for_terminal  # noqa: SLF001
+
+    def waits(*arguments, **options):
+        came.set()
+        return wait(*arguments, **options)
+
+    decide = write_intake_sweep._target_verdict  # noqa: SLF001
+
+    def beside(*arguments, **options):
+        """What the sweep reads of the dead save, and the retry that comes before the sweep has filed it."""
+        found = decide(*arguments, **options)
+        retry.start()
+        assert came.wait(60), "the retry neither ended nor waits"
+        return found
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "_wait_for_terminal", waits)
+    monkeypatch.setattr(write_intake_sweep, "_target_verdict", beside)
+
+    write_intake_sweep.sweep(vault)
+    retry.join(60)
+
+    (reply,) = replies
+    assert reply["user_summary"].startswith("Saved"), reply
+    assert len(_pages_titled(vault, "Queued save 71")) == 1
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        listed = conn.execute("SELECT state FROM intake WHERE state != 'applied' AND superseded_at IS NULL").fetchall()
+    assert listed == [], "the person is asked to send it again"
+    assert _claims_holding_an_input() == 0
 
 
 @pytest.mark.parametrize("expired", [False, True])
@@ -344,7 +392,6 @@ def test_a_give_up_whose_request_committed_ends_applied_by_its_claim(
     """Defect: a queued save whose request committed after its acknowledgement was lost stayed "not confirmed", and
     its resend wrote the observation a second time (task 4.2)."""
     from evermatter import write_intake_settle, write_intake_unknown
-    from evermatter.governance.principal import local_owner_principal, request_scope
 
     _writer, holder = managers
     ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=True)

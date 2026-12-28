@@ -8,6 +8,7 @@ Python is the oracle, as in ``test_read_page_parity``.
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import datetime as dt
 import functools
@@ -413,6 +414,13 @@ def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.E
     """Ask the engine as the door will."""
     answer = read_engine_recall_day.answers(root, args.get("purpose"))
     return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
+
+
+def with_a_method(token: str, ref: str) -> str:
+    """This continuity token once a method was served beside what it names."""
+    payload = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+    payload["method_versions"] = [{"ref": ref, "source_ref": ref, "source_version": "1"}]
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
 
 
 class Unnamed(dict):

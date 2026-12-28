@@ -2402,8 +2402,8 @@ evermatter auth issue-local --client home --output ~/.config/evermatter/home.tok
 The command needs the same environment as `evermatter auth sessions`
 (`EVERMATTER_JWT_SIGNING_KEY`, `EVERMATTER_GITHUB_USER_ID` and `EVERMATTER_GITHUB_USERNAME`)
 and prints only the session id. Every `evermatter auth` command finds the local
-session store through `FASTMCP_HOME` in its environment, else in `service.env`,
-and never through a `.env` in the folder it runs in. From such a `.env`, when it
+session store through `FASTMCP_HOME` in its environment (an empty one counts as unset) or in the file that
+its `FASTMCP_ENV_FILE` names, else in `service.env`, and never through a `.env` in the folder it runs in. From such a `.env`, when it
 [may read it](#whose-env-is-read), it takes only `EVERMATTER_*` settings (or their older names), and it ignores
 `EVERMATTER_SERVICE_ENV` and `EVERMATTER_CLOUD_CELL` there. `issue-local` and `revoke` stop with exit code 2,
 before they write anything, when:
@@ -2412,8 +2412,9 @@ before they write anything, when:
 - that `.env` does not count, and it names another shared storage, or its line for
   either store needs a `${NAME}` from the environment that is not a home folder such as `${HOME}`;
 - `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` without `FASTMCP_HOME`, a `FASTMCP_HOME` that is
-  not a full path, or shared storage, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment
-  sets neither `FASTMCP_HOME` nor shared storage.
+  not a full path, or shared storage, or sets either in a line that the service reads differently (one with `export`,
+  a `${NAME}` or a note after the value), or `EVERMATTER_SERVICE_ENV` names a missing file, and
+  the environment sets neither `FASTMCP_HOME` nor shared storage.
 
 `sessions` prints a warning in these cases and goes on. Every one of the three
 stops when that `.env` picks another shared storage (`EVERMATTER_OAUTH_STORAGE_URL` and its

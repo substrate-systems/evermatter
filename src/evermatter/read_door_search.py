@@ -53,12 +53,18 @@ def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
 
 
 def hits(answer: read_engine_client.EngineReply) -> list[str]:
-    """The page or dataset of each hit, as the search's log row names them. Passes a reply that shows a hit that no
-    record names: nothing here could decide its release. A search that finds nothing has none, and leaves."""
+    """The page or dataset of each hit, as the search's log row names them. That row names no page for a semantic unit, so
+    the hit itself does. Passes a reply that shows a hit that no record names: nothing here could decide its release. A
+    search that finds nothing has none, and leaves."""
     logged = [row["path"] for intent in answer.intents if intent["kind"] == "query_log" for row in intent["top_k"]]
-    if len(logged) != len(answer.reply["hits"]) or not {record["path"] for record in answer.records}.issuperset(logged):
+    found = answer.reply["hits"]
+    if len(logged) != len(found):
         raise Pass("unrecorded")
-    return logged
+    shown = [hit["parent_path"] if hit.get("result_type") == "semantic_unit" else path
+             for path, hit in zip(logged, found, strict=True)]
+    if not {record["path"] for record in answer.records}.issuperset(shown):
+        raise Pass("unrecorded")
+    return shown
 
 
 def commits(root: Path) -> tuple[int, int] | None:
@@ -84,6 +90,9 @@ def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str],
     asked, and it leaves only when nothing was saved until it was made."""
     if not arguments.get("deep"):
         return answer.reply
+    if not answer.reply.keys().isdisjoint(("more_may_match", "total")):
+        # The worker pages no deep search: it packs the first hits and says nothing of the rest.
+        raise Pass("deep_paging")
     from . import commands
 
     if commits(root) != before:

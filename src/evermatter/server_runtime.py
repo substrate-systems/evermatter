@@ -277,6 +277,8 @@ class LocalRuntimeActivation:
         self.retrieval_warmup: threading.Thread | None = None
         self.recall_seed_follower: threading.Thread | None = None
         self.matrix_warmup: threading.Thread | None = None
+        #: The look for media that still owe work. It reads every page, so nothing in the start waits for it.
+        self.media_discovery: threading.Thread | None = None
         self.dreamer: Any | None = None
         self.graph_drain: threading.Thread | None = None
         self.original_fixity: threading.Thread | None = None
@@ -661,6 +663,11 @@ class LocalRuntimeActivation:
             from . import vault_backup
 
             vault_backup.stop(worker=self.vault_backup)
+        if self.media_discovery is not None:  # `_shutdown` ends its walks between two files
+            self.media_discovery.join(timeout=MEDIA_DISCOVERY_JOIN_SECONDS)
+            if self.media_discovery.is_alive():
+                producers_stopped = False
+                log.warning("the look for media did not stop before its deadline")
         if self.media_worker is not None:
             from . import face_scan
 
@@ -748,7 +755,9 @@ class LocalRuntimeActivation:
 
     def _start_media_worker(self, vault_root: Path) -> None:
         self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
-        self.media_worker = _start_media_worker(vault_root, stop=self._shutdown)
+        self.media_worker = _start_media_worker(
+            vault_root, stop=self._shutdown, discover_apart=self._start_media_discovery
+        )
         if self.media_worker is not None:
             from . import face_scan
 
@@ -757,6 +766,11 @@ class LocalRuntimeActivation:
                 face_scan.start_backfill(vault_root)
             except Exception:  # noqa: BLE001 - faces must never deny the core service
                 log.warning("face backfill startup failed", exc_info=True)
+
+    def _start_media_discovery(self, discover: Callable[[], None]) -> None:
+        thread = threading.Thread(target=discover, name="media-discovery", daemon=True)
+        thread.start()  # first: a stop cannot join a thread that never started
+        self.media_discovery = thread
 
     def _start_compute_runtime(self, vault_root: Path) -> None:
         _start_compute_runtime(vault_root, owner=self)
@@ -782,7 +796,7 @@ class LocalRuntimeActivation:
 
         for thread in (
             self.retrieval_warmup, self.recall_seed_follower, self.matrix_warmup, self.recall_reembed,
-            self.upload_session_sweeper, self.claim_sweeper, self.latency_judge,
+            self.upload_session_sweeper, self.claim_sweeper, self.latency_judge, self.media_discovery,
         ):
             if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
                 thread.join()
@@ -1261,6 +1275,8 @@ VOCABULARY_REDRAIN_MAX_BACKOFF_SECONDS = 60.0
 #: How long shutdown waits for the watcher. It polls its stop event every
 #: quarter second, so this bounds only a recovery pass already in flight.
 VOCABULARY_WATCHER_JOIN_SECONDS = 5.0
+#: The look for media ends between two files, and one file can be long to hash.
+MEDIA_DISCOVERY_JOIN_SECONDS = 10.0
 
 
 def drain_vocabulary_recovery(
@@ -1400,6 +1416,7 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
             for loading in loads:
                 if loading is not None:
                     loading.join()
+            held = index.passage_terms_held() or index.matrix_load_held()
         else:
             from . import embeddings
 
@@ -1411,11 +1428,17 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
                 readiness.set_matrix_warm("deferred")
                 return
             loading.join()
+            held = index.matrix_load_held()  # this warm starts no terms backfill, so an older hold of one says nothing
         # The load logs its own failure and records it on the index; joining it proves it ended, not that it worked.
         failed = index.matrix_load_failed()
     except Exception:  # noqa: BLE001 - a warm is never load-bearing
         log.info("embedding matrix warm failed", exc_info=True)
         readiness.set_matrix_warm("failed")
+        return
+    if held:
+        # The recovery owner starts the warm again when the stop is withdrawn.
+        log.info("embedding matrix warm deferred: a managed stop waits")
+        readiness.set_matrix_warm("deferred")
         return
     if failed:
         log.warning("embedding matrix warm failed")
@@ -1609,11 +1632,15 @@ def _start_compute_runtime(
     auto_quiet.start_if_enabled()
 
 
-def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None) -> Any | None:
-    """Start the optional off-request media extraction worker.
+def _start_media_worker(
+    vault_root: Path, *, stop: threading.Event | None = None,
+    discover_apart: Callable[[Callable[[], None]], None] | None = None,
+) -> Any | None:
+    """Start the optional off-request media extraction worker, then look for the media that still owe work.
 
     ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
     between two files, and nothing else: the worker, once started, is returned on every path.
+    ``discover_apart`` takes that look, which grows with the vault, for the caller to run on another thread.
     """
     from . import media_store
 
@@ -1660,6 +1687,22 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
         )
     else:
         media_processing.set_media_runtime_available(vault_root)
+
+    def discover() -> None:
+        _discover_media(vault_root, worker, unavailable_reason, unavailable_action, stop=stop)
+
+    if discover_apart is not None:
+        discover_apart(discover)
+    else:
+        discover()
+    return worker
+
+
+def _discover_media(
+    vault_root: Path, worker: Any | None, unavailable_reason: str | None, unavailable_action: str | None,
+    *, stop: threading.Event | None,
+) -> None:
+    """Find the media that still owe work: new files, work that a start without a runtime blocked, pending pages."""
     try:
         from .writer_lease import get_manager
 
@@ -1705,11 +1748,11 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
         # A shutdown ended the reconcile between two files; the next start finishes it. The worker
         # started above still belongs to the runtime, which stops it.
         log.info("media worker startup discovery stopped by shutdown")
-        return worker
+        return
     except Exception as exc:  # noqa: BLE001 - startup discovery is best-effort
         log.warning("media worker startup discovery failed: %s", exc)
     if worker is None:
-        return None
+        return
     try:
         # This start has a runtime, so the work a start without one blocked is owed again. The
         # reconcile above skips that work: each artifact already has a job. A blocked row cannot
@@ -1726,7 +1769,6 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
         log.info("media worker startup scan stopped by shutdown; the next start finishes it")
     except Exception as exc:  # noqa: BLE001 - startup scan is best-effort
         log.warning("media worker startup scan failed: %s", exc)
-    return worker
 
 
 def _create_media_worker(vault_root: Path) -> Any | None:

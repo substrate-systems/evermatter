@@ -200,10 +200,25 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
 # tools' `upload` field and `download_files` changed by a few bytes. Rebased onto main of 2026-12-22, the merged wire is
 # 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
+# `add_observation.category` lists the shipped core categories from the registry, with the pack's `contrast` line
+# where one exists, and says when to list two keys (name-near-categories-and-list-signals D8): an agent filed a
+# statement that both states something and sets a limit under one key. `edit_note.category` points to it.
+# `search_memory` names `list_categories` among its rare settings (D7). The merged wire is 43,704 bytes. Round the
+# total and the add_observation ceiling up to the next 10 bytes.
+# `search_memory` also names `widen_categories` among its rare settings (relate-signals-and-widen-search D6). The
+# merged wire is 43,722 bytes, and the total is set to it.
+# The pack's `fact` and `constraint` entries gain a `contrast` line that a stated fact with a limit drawn from it
+# lists both keys, fact first (name-near-categories-and-list-signals task 1.2): a capture run filed such a line
+# under one key. The merged wire is 43,884 bytes, and the total and the add_observation ceiling are set to it.
+# Merged with main of 2026-12-24, whose tool wording grew by 6 bytes since the last merge: the merged wire is
+# 43,890 bytes, and the total is set to it.
 # The media link description in `save_source` (ingest-media-links) adds to that: the merged wire is 43,304 bytes
 # and save_source 3,012. Round both up to the next 10 bytes.
+# Merged with main of 2026-12-26, with that link description: the merged wire is 43,934 bytes, and the total is set
+# to it.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
+# Merged with that main: the merged wire is 44,088 bytes, and the total is set to it.
 # `supersede_note.by` names an existing note that replaces the older one (replace-a-note-by-an-existing-one), 86 B on
 # 2026-12-26: without it, the only way to say that wrote a third note. Its description also carries what the schema no
 # longer says, that title and content are needed without it. The merged wire is 43,544 bytes. Round the total and the
@@ -213,12 +228,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `search_public_transcripts` finds what public videos say about a question and reads it without saving (2026-12-25,
 # research-a-question-across-videos). It is one tool with seven short fields, under 970 B in all: an operation of the read door
 # would mark that door as reaching outside, so a client could ask the person before every read of memory.
-# With all three, the merged wire is 44,541 bytes. Round the total up to the next 10 bytes.
-TOTAL_BUDGET = 44_550
+# With both, the merged wire is 44,461 bytes. Round the total up to the next 10 bytes.
+# With the search result level as well, the merged wire of 2026-12-28 is 45,091 bytes, and the total is set to it.
+# With the text of `download_files` as well it is 45,171 bytes.
+TOTAL_BUDGET = 45_171
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2140,
+    "add_observation": 2690,
     "add_plan_item": 770,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).

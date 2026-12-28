@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import kbdir, layout, obsidian_links, provenance, vault
+from ..header_links import quoted_text
 from ..held_fs import vault_name_key
 
 if TYPE_CHECKING:
@@ -172,21 +173,6 @@ def _names_collection_path(inner: str) -> bool:
 
 def _inner(text: str, start: int, end: int) -> str:
     return text[start + len(_OPEN) : end - len(_CLOSE)]
-
-
-def quoted_text(style: str, text: str) -> str | None:
-    """What `text`, written inside a YAML scalar quoted with `style`, reads back as; None when it does not read.
-
-    A plain or block scalar reads as written. A link's text in a quoted value can hold an escape, such as
-    `''` for an apostrophe, so it is read before it is resolved.
-    """
-    if style not in ("'", '"'):
-        return text
-    try:
-        value = vault.yaml.safe_load(f"{style}{text}{style}")
-    except vault.yaml.YAMLError:
-        return None
-    return value if isinstance(value, str) else None
 
 
 class LinkRewriter:

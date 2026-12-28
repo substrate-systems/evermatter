@@ -54,6 +54,14 @@ def test_status_prints_the_worker_status(capsys, tmp_path: Path) -> None:
     assert str(vault) not in json.dumps(payload)
 
 
+def test_status_outside_the_worker_cannot_tell_whether_it_stalled(capsys, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    assert cli.main(["dreamer", "status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["stalled_since"] == "unknown"
+    assert cli.main(["dreamer", "status"]) == 0
+    assert "stalled since: unknown" in capsys.readouterr().out
+
+
 def test_there_is_no_run_once_subcommand(capsys) -> None:
     with pytest.raises(SystemExit) as exited:
         cli.main(["dreamer", "run-once"])

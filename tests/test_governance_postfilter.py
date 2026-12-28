@@ -13,6 +13,7 @@ other consumer: empty -> open, blocked -> fail closed, else decide.
 
 from __future__ import annotations
 
+import base64
 import json
 import pickle
 import re
@@ -62,6 +63,9 @@ ISSUANCE_EXPIRY = "2026-08-13T12:34:56Z"
 # Structural identifiers that MUST survive untouched.
 CONTENT_HASH = "9f2c4e1a7b8d3f0e6c5a9b2d4e7f1a3c8b6d0e2f4a7c9b1d3e5f7a9c0b2d4e6f"
 MEMORY_REF = "exomem://note/kb-rrf-fusion-beats-score-normalization-a1b2c3"
+
+# The IV begins on a base64 boundary and puts a synthetic Slack-shaped value in the cursor.
+COLLIDING_IV = base64.urlsafe_b64decode("-xoxb-" + "A" * 16 + "==")
 
 
 @pytest.fixture(autouse=True)
@@ -329,13 +333,14 @@ def test_a_continuity_token_crosses_the_boundary_intact() -> None:
     assert blocked and HIGH_ENTROPY not in json.dumps(cleaned)
 
 
-def test_issued_query_cursor_survives_mcp_while_equal_user_text_is_scrubbed(
-    vault: Path, monkeypatch
+@pytest.mark.parametrize("issuer", ["mint", "seal"])
+def test_query_cursor_survives_mcp_while_user_credentials_are_scrubbed(
+    vault: Path, monkeypatch, issuer: str,
 ) -> None:
-    """Ciphertext can resemble a credential; only its issued protocol position survives."""
+    """Both MCP representations carry the same usable continuation."""
     import asyncio
-    import base64
     from dataclasses import replace
+    from types import SimpleNamespace
 
     from fastmcp import FastMCP
 
@@ -347,14 +352,21 @@ def test_issued_query_cursor_survives_mcp_while_equal_user_text_is_scrubbed(
     binding = {name: str(index) * 64 for index, name in enumerate(
         ("query", "principal", "schema", "authorization", "visible", "lineage"), 1
     )}
-    # Fix the encryption nonce to reproduce a valid token containing a provider-prefix pattern.
+    # The first valid ciphertext trips the scrubber and a fresh IV gives the codec another try.
+    ivs = iter((COLLIDING_IV, bytes(16)))
     with monkeypatch.context() as randomness:
-        randomness.setattr("cryptography.fernet.os.urandom", lambda size: base64.urlsafe_b64decode("-sk-AAAAAAAAAAAAAAAAAA=="))
-        token = codec.mint(binding, as_of="2026-02-02T00:00:00Z", boundary="item-0050")
-    assert scrubber.scrub_value({"next_cursor": str(token)})[1], "exercise an explicit credential pattern"
-    codec.verify(codec.open(token), binding)
+        randomness.setattr("cryptography.fernet.os", SimpleNamespace(urandom=lambda size: next(ivs)))
+        randomness.setattr("cryptography.fernet.time", SimpleNamespace(time=lambda: 1_780_000_000))
+        if issuer == "mint":
+            token = codec.mint(binding, as_of="2026-02-02T00:00:00Z", boundary="item-0050", pad_boundary=True)
+            decode = codec.open
+        else:
+            token = codec.seal({"listing": "sql-describe", "after": "item-0050", **binding})
+            decode = codec.unseal
+    expected = decode(token)
+    assert decode(token.replace("~", "")) == expected  # The earlier, unsegmented encoding.
     payload = {"next_cursor": token, "has_more": True,
-               "rows": [{"next_cursor": token, "note": str(token)}]}
+               "rows": [{"next_cursor": AWS_KEY, "note": f"example {AWS_KEY}"}]}
 
     def leaf(_vault: Path, *, action: str = "query") -> dict:
         return payload
@@ -366,12 +378,27 @@ def test_issued_query_cursor_survives_mcp_while_equal_user_text_is_scrubbed(
     mcp.tool(name="record_memory")(bound)
     with library_scope():
         result = asyncio.run(mcp.call_tool("record_memory", {"action": "query"}, run_middleware=False))
-    wire = json.loads(json.dumps(result.structured_content))
-    codec.verify(codec.open(wire["next_cursor"]), binding)
-    assert wire["rows"][0]["next_cursor"] != str(token)
-    assert wire["rows"][0]["note"] != str(token)
-    cleaned, blocked = scrubber.scrub_value({"next_cursor": str(token)})
-    assert blocked and cleaned["next_cursor"] != str(token)
+        assert result.structured_content["next_cursor"] == token
+        result = egress.postfilter("record_memory", result, vault)
+    for wire in (result.structured_content, json.loads(result.content[0].text)):
+        assert wire["rows"] == [{"next_cursor": scrubber.NOTICE, "note": f"example {scrubber.NOTICE}"}]
+        assert decode(wire["next_cursor"]) == expected
+        assert wire["next_cursor"] == token
+    assert next(ivs, None) is None
+    assert egress.postfilter("record_memory", {"next_cursor": AWS_KEY}, vault)["next_cursor"] == scrubber.NOTICE
+
+
+def test_query_cursor_stops_retrying_when_every_candidate_is_blocked(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from evermatter.query_engine.cursors import CursorCodec
+    from evermatter.query_engine.errors import QueryError
+
+    codec = CursorCodec(base64.urlsafe_b64encode(bytes(32)))
+    ivs = iter([COLLIDING_IV] * 8)
+    monkeypatch.setattr("cryptography.fernet.os", SimpleNamespace(urandom=lambda size: next(ivs)))
+    with pytest.raises(QueryError, match="QUERY_BUSY: could not issue a continuation"):
+        codec.seal({"listing": "sql-describe", "after": "item-0050"})
 
 
 def test_credential_named_fields_are_never_structural() -> None:
