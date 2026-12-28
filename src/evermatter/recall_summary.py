@@ -721,8 +721,7 @@ def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
     summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
     if unfinished:
-        read_next_action.attach_unfinished(packet, found_rows=bool(
-            _found_rows(packet) or _found_rows(packet, served=False) or _about_unshown(packet, _LIMIT_WORDS_UNSHOWN)))
+        read_next_action.attach_unfinished(packet)
     if PARSER_PASS_LANE in (packet.get("degraded") or ()):
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
     # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.

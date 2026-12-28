@@ -549,7 +549,7 @@ def test_no_limit_on_what_was_not_looked_up_is_dropped_without_a_word(words):
 def test_an_unfinished_move_does_not_deny_the_rows():
     packet = {"budget": {"limit_chars": 6000, "used_chars": 0}}
     with request_scope(owner_principal()):
-        read_next_action.attach_unfinished(packet, found_rows=True)
+        read_next_action.attach_unfinished(packet)
         said = packet.get("next_action", {}).get("say", "Recall did not finish searching")
     assert said.startswith("Recall did not finish searching") and "found no lead" not in said
 
