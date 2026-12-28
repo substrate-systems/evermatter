@@ -10,6 +10,7 @@ import datetime as dt
 import itertools
 from pathlib import Path
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -20,6 +21,8 @@ from evermatter import set_frontmatter_field as set_module
 from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 8, 17)
+#: A failure is saved again many times while Hypothesis looks for its smallest value.
+pytestmark = pytest.mark.timeout(300)
 #: Every character that a file can hold, and more often those that YAML or a file name gives a meaning.
 ANY_TEXT = st.text(
     st.characters(exclude_categories=["Cs"]) | st.sampled_from("ab1 -:#?&*!|>'\"%@`~,[]{}\\/.=+_\t\n\x7f\x85\x92\u2028\ufeff"),
