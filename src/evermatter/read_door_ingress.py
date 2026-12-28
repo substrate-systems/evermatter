@@ -50,13 +50,14 @@ _FIRST_REST_SECONDS_OF = {read_door.RECALL_REST: 60.0}
 RESTING = "resting"
 _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "budget", "deadline", "engine_timeout", "late", "door_silent")
-#: Ends of a read that no engine had to answer. One between two deadlines is no sign that the machine keeps up: a door
+#: Ends of a read that no engine had to answer, or that one can refuse
+#: before its work. One between two deadlines is no sign that the machine keeps up: a door
 #: does not even ask an engine again right after it ran out of time.
 _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "engine_unavailable", "engine_off", "no_lease", "gate_closed", "slots", "surface", "not_owner", "not_dispatched",
     "not_a_read", "saves_pending", "saves_unknown", "full_list",
     "graph_enrich_unported", "projects_unported", "reranker", "recall_state_behind", "door_unreachable", "level_alone",
-    "authorization_session")
+    "authorization_session", "search_more_unported", "unit_search_unported", "people_store", "people_unported")
 
 
 async def held_body(
