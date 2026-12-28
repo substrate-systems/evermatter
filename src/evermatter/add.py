@@ -2275,13 +2275,17 @@ def _derived_index_writes(
 
 
 def revision_activity_writes(
-    vault_root: Path, *, path: str, title: str, source_type: str, now: dt.datetime
+    vault_root: Path, *, path: str, title: str, source_type: str, now: dt.datetime, revised_hash: str
 ) -> list[tuple[str, PlannedWrite]]:
     """The index and log writes that a revision of the Source at `path` makes, with their roles.
 
     They are the writes `add` makes for a new Source, so a revision shows up in
     the recent-activity lists and the log as a new page did. A revision adds no
     page, so the folder counts stay the ones on disk.
+
+    `revised_hash` is the content hash of the revised page. The log entry names it, because the log
+    writer drops an entry that the log already holds word for word: that keeps a repeated write of
+    one revision out, and without the hash it also dropped the next revision of the same second.
     """
     page = Path(path)
     folder = page.parent.name
@@ -2299,7 +2303,7 @@ def revision_activity_writes(
         ),
         log_entry_body=_log_entry_body(
             title=title, source_type=source_type, url=None, tags=[], why_captured=None
-        ),
+        ) + f" Revision {revised_hash[:16]}.",
     )
     return _derived_index_writes(vault_root, update, top_index_content=update.top_index_content)
 

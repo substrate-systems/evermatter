@@ -13350,6 +13350,8 @@ def prepend_log_entry(
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         new_entry += f"\n```exomem-operation-v1\n{encoded}\n```\n"
     new_entry = with_newline(new_entry, newline)
+    # A repeated write of one event must not log it twice. Two events of one second at one path are told apart by
+    # their bodies alone, so a writer of such events puts into the body what differs: `add.revision_activity_writes`.
     if new_entry in log_text:
         return log_text
     # Reuse the same separator the indexes module emits.

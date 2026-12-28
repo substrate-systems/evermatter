@@ -44,6 +44,21 @@ def test_a_line_break_in_the_title_of_a_source_writes_no_entry_of_its_own(vault:
     assert not [entry for entry in _entries(vault, "note") if "Never written" in entry["path"]]
 
 
+def test_two_revisions_of_a_source_in_one_second_are_two_entries_and_a_repeated_write_is_none(vault: Path, source_schema) -> None:
+    saved = add_module.add(
+        vault, source_schema, content="Ash glaze.", source_type="session", title="Glaze talk", today=dt.date(2026, 12, 24),
+    )
+    second = dt.datetime(2026, 12, 24, 9, 0, tzinfo=dt.UTC)
+    # The third write repeats the second revision, as a retry after a lost reply does.
+    for revised in ("a" * 64, "b" * 64, "b" * 64):
+        writes = add_module.revision_activity_writes(
+            vault, path=saved.path, title="Glaze talk", source_type="session", now=second, revised_hash=revised)
+        vault_module.batch_atomic_write([write for _role, write in writes], vault_root=vault)
+
+    logged = [entry["date"] for entry in _entries(vault, "add") if entry.get("vault_path") == saved.path.removesuffix(".md")]
+    assert logged == ["2026-12-24T09:00:00Z", "2026-12-24T09:00:00Z", "2026-12-24"]
+
+
 def test_an_entry_gives_its_body_as_the_writer_passed_it() -> None:
     log = "# Log\n\n---\n"
     prose = "Moved 'a' to 'b'.\n\nSecond paragraph.\n  indented"

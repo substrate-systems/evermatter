@@ -432,7 +432,8 @@ def read_log(vault_root: Path, days: Days, paths: Paths | None = None) -> LogRea
         elif how in (KEPT, CHANGED) and inside:
             page = tracks.at(_page_key(entry))
             page.is_page = True
-            # A revision of a Source logs `add` once more.
+            # A revision of a Source logs `add` again, at the same path. Its body names the hash of the revised page,
+            # so two revisions of one second are two entries and a repeated write of one revision is one.
             page.count(CHANGED if page.is_source else how, stamp)
             page.is_source = page.is_source or entry["op"] == "add"
             page.is_file = page.is_file or entry["op"] == "preserve"
