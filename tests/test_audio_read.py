@@ -346,6 +346,18 @@ def test_a_time_before_the_video_starts_says_nothing_is_on_screen_yet(audio_vaul
     assert meta["outcome"].startswith("Nothing is on screen at 1 s") and "appears at 2 s" in meta["outcome"]
 
 
+@codecs
+@pytest.mark.parametrize(("video_from", "audio_from", "gap"), [(0.0, 2.0, 2.0), (2.0, 0.0, 0.0)])
+def test_a_window_read_knows_how_late_the_sound_starts(audio_vault, video_from, audio_from, gap) -> None:
+    """Defect: a transcript counts from the first sound, and nothing tells how far that lies from the pictures' clock."""
+    from evermatter import video_frames
+
+    clips = _video_probe()
+    path = _write_tracks(audio_vault, clips, clips.constant("c", 1, 4.0), video_from, audio_from, 6.0)
+
+    assert video_frames.get_frames(audio_vault, path, start_sec=2.0, end_sec=4.0).sound_starts_sec == gap
+
+
 # ---------------- the measurement ----------------
 
 

@@ -1,0 +1,141 @@
+"""The words that a windowed video read returns beside its pictures (`keep-every-slide-change`, D2).
+
+The pages are real ones, written by the real extraction, and the real page reader releases them. Every word is invented.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from test_governance_egress import (  # noqa: F401
+    EXTERNAL,
+    _clear_governance_caches,
+    write_rule,
+    write_scope,
+)
+
+from evermatter import (
+    extract,
+    extraction_parts,
+    media_processing,
+    originals,
+    preserve,
+    semantic_segments,
+    video_speech,
+)
+from evermatter.governance import egress
+from evermatter.governance.principal import RequestPrincipal, request_scope
+
+VIDEO = "Knowledge Base/Sources/talk.mp4"
+TALK = (
+    "[0:00] [Speaker A]: Welcome to the lamp course.\n[12:10] [Speaker A]: This slide shows the shade.\n"
+    "[12:20] [Speaker B]: Why is it green?\n[12:40] [Speaker A]: The dye was cheap.\n[13:30] Goodbye."
+)
+
+
+def _pending(vault: Path) -> Path:
+    video = vault / VIDEO
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"\x00invented-mp4")
+    media_processing.reconcile_media(vault, video, explicit=False)
+    return originals.sidecar_path(video)
+
+
+def _saved(vault: Path, text: str) -> Path:
+    page = _pending(vault)
+    preserve.update_sidecar_extraction(vault, page, text=text, engine="whisper:invented")
+    return page
+
+
+def _said(reply: dict) -> list[tuple[float, str]]:
+    return [(line["timestamp_sec"], line["text"]) for line in reply["spoken"]]
+
+
+def test_a_window_returns_its_lines_and_the_one_in_progress_at_its_start(vault: Path) -> None:
+    _saved(vault, TALK)
+    reply = video_speech.in_window(vault, VIDEO, 735.0, 765.0)
+    assert reply == {"spoken": [
+        {"timestamp_sec": 730.0, "before_window": True, "speaker": "Speaker A", "text": "This slide shows the shade."},
+        {"timestamp_sec": 740.0, "speaker": "Speaker B", "text": "Why is it green?"},
+        {"timestamp_sec": 760.0, "speaker": "Speaker A", "text": "The dye was cheap."}]}
+    # A line that starts where the window ends belongs to the next window.
+    assert _said(video_speech.in_window(vault, VIDEO, None, 730.0)) == [(0.0, "Welcome to the lamp course.")]
+    assert _said(video_speech.in_window(vault, VIDEO, 810.0, None)) == [(760.0, "The dye was cheap."), (810.0, "Goodbye.")]
+
+
+def test_two_lines_of_the_second_at_which_a_window_starts_are_both_in_it(vault: Path) -> None:
+    """Defect: times are whole seconds, and the first of two lines at the window's start was left out."""
+    _saved(vault, "[12:00] Is it green?\n[12:15] Yes.\n[12:15] It is.\n[12:30] Good.")
+    assert _said(video_speech.in_window(vault, VIDEO, 735.0, 745.0)) == [
+        (720.0, "Is it green?"), (735.0, "Yes."), (735.0, "It is.")]
+
+
+@pytest.mark.parametrize("words", [600, 8_000], ids=["in one read of the page", "longer than one read"])
+def test_a_long_line_before_the_window_comes_as_the_call_that_reads_it(vault: Path, words: int) -> None:
+    """Defect: the read ended inside the earlier line, or gave its end as if it were said at the window's start."""
+    page = _saved(vault, "[0:00] " + "early " * words + "\n[1:00] The words of the window.\n[2:00] " + "later " * 8_000)
+    long, inside = video_speech.in_window(vault, VIDEO, 60.0, 70.0)["spoken"]
+    assert (long["timestamp_sec"], long["before_window"]) == (0.0, True) and "text" not in long
+    assert page.name in long["read_with"] and "offset" not in long["read_with"]
+    assert inside == {"timestamp_sec": 60.0, "text": "The words of the window."}
+    # A window inside one long turn names the turn, and does not look silent.
+    (turn,) = video_speech.in_window(vault, VIDEO, 600.0, 630.0)["spoken"]
+    assert turn["timestamp_sec"] == 120.0 and "text" not in turn and "offset=" in turn["read_with"]
+
+
+def test_without_a_line_the_answer_claims_nothing(vault: Path) -> None:
+    """Defect: a recording with one time per speaker turn was reported as one in which nobody speaks."""
+    _pending(vault)
+    assert video_speech.in_window(vault, VIDEO, 0.0, 30.0) == {}
+    for text in ("[2:00] First.\n[2:10] Second.", "Words without any time.", "",
+                 f"[0:00] {extract.NO_SPEECH_DETECTED}",
+                 extract.ExtractResult(text="", media_type="video", engine="no-audio").sidecar_text):
+        _saved(vault, text)
+        assert video_speech.in_window(vault, VIDEO, 0.0, 30.0) == {}
+
+
+def test_a_long_window_is_cut_and_says_so(vault: Path) -> None:
+    _saved(vault, "\n".join(f"[0:{second:02}] " + f"w{second} " * 40 for second in range(59)))
+    reply = video_speech.in_window(vault, VIDEO, 0.0, 59.0)
+    assert reply["spoken_truncated"] is True
+    assert sum(len(line["text"]) for line in reply["spoken"]) == video_speech.MOST_CHARS
+
+
+def test_a_moment_late_in_a_transcript_with_part_pages_is_found(vault: Path) -> None:
+    """Defect: the page itself holds only the first part, so the end of a long video reads as silent."""
+    lines = [f"[{n // 3600}:{n % 3600 // 60:02}:{n % 60:02}] line {n} " + "word " * 40 for n in range(0, 14_400, 5)]
+    page = _saved(vault, "\n".join(lines))
+    assert extraction_parts.part_path(page, 2).is_file()
+    for start in (0.0, 7_000.0, 14_390.0):
+        said = _said(video_speech.in_window(vault, VIDEO, start, start + 10.0))
+        assert [at for at, _text in said] == [*([start - 5.0] if start else []), start, start + 5.0]
+        assert said[-2][1].startswith(f"line {int(start)} ")
+
+
+def test_times_that_count_from_a_late_sound_say_so(vault: Path) -> None:
+    _saved(vault, TALK)
+    assert "spoken_note" not in video_speech.in_window(vault, VIDEO, 735.0, 765.0, sound_starts=0.02)
+    note = video_speech.in_window(vault, VIDEO, 735.0, 765.0, sound_starts=4.0)["spoken_note"]
+    assert note.startswith("The sound starts 4 s into the file")
+
+
+def test_a_missing_part_leaves_no_old_line_and_marks_a_cut(vault: Path) -> None:
+    page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 80 for n in range(0, 3_000, 5)))
+    extraction_parts.part_path(page, 2).unlink()
+    assert video_speech.in_window(vault, VIDEO, 2_900.0, 2_930.0) == {}
+    assert [at for at, _text in _said(video_speech.in_window(vault, VIDEO, 10.0, 12.0))] == [5.0, 10.0]
+    lines = semantic_segments.parse_timed_lines(preserve.extracted_text(page.read_text(encoding="utf-8")))
+    across = video_speech.in_window(vault, VIDEO, lines[-1].ts, 2_930.0)
+    assert [line["timestamp_sec"] for line in across["spoken"]] == [lines[-2].ts, lines[-1].ts]
+    assert across["spoken_truncated"] is True
+
+
+@pytest.mark.parametrize("text", [TALK, ""], ids=["with a transcript", "without one"])
+@pytest.mark.parametrize("ceiling", [egress.LEVEL_NONE, egress.LEVEL_EXCERPT])
+def test_a_reader_below_full_release_cannot_tell_whether_there_are_words(vault: Path, ceiling: int, text: str) -> None:
+    _saved(vault, text)
+    write_scope(vault, paths="Knowledge Base/Sources/**", name="Sources")
+    write_rule(vault, ceiling=ceiling)
+    with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
+        assert video_speech.in_window(vault, VIDEO, 735.0, 765.0) == {}
