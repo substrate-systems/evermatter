@@ -56,7 +56,7 @@ _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "engine_unavailable", "engine_off", "no_lease", "gate_closed", "slots", "surface", "not_owner", "not_dispatched",
     "not_a_read", "saves_pending", "saves_unknown", "full_list",
     "graph_enrich_unported", "projects_unported", "reranker", "recall_state_behind", "door_unreachable", "level_alone",
-    "authorization_session")
+    "authorization_session", "search_more_unported", "unit_search_unported", "people_store", "people_unported")
 
 
 async def held_body(
