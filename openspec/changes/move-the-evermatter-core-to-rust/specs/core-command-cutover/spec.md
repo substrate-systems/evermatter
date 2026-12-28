@@ -632,6 +632,11 @@ The core SHALL keep the pages that Python would keep: those at an end of an edge
 - **WHEN** the owner asks for a relation while the store has yet to derive the rows of any page
 - **THEN** Python answers, and the reason says that the rows are behind
 
+#### Scenario: The rows of a page cannot be made
+
+- **WHEN** the owner asks for a relation after the store tried to derive the rows of a page and failed
+- **THEN** Python answers, and the reason differs from the one for rows that are only behind
+
 #### Scenario: The page at the other end is closed
 
 - **WHEN** the owner may see a hit, and not the page that it stands in the relation to

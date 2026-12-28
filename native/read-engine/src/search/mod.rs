@@ -222,6 +222,8 @@ pub struct Admitted {
     read: read::State,
     search: State,
     query: Query,
+    /// What the relations mean that the caller names; none when the caller names none.
+    relations: Option<related::Plan>,
     /// The person or the thing that the query asks for by a noun.
     cue: Option<referents::Cue>,
     /// The query's vector; none while the encoder loads.
@@ -290,6 +292,8 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
     }
+    let relations =
+        if query.relations.any() { Some(related::Plan::of(&query.relations, &search.graph)?) } else { None };
     let cue = referents::Cue::of(&query.text, &search.referents).map_err(|_| Reason::ArgsUnported)?;
     // Encoding takes most of a search's time, so it happens before the window opens.
     let encoded = |settings: Option<&Settings>, lane: Reason| match settings.map(|settings| resident.encoder(settings)) {
@@ -299,7 +303,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     let vector = encoded(search.vectors.as_ref().map(|vectors| &vectors.encoder), Reason::VectorLane)?;
     let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
     let pictured = encoded(pictures.filter(|_| resident.pictured()), Reason::ImageLane)?;
-    Ok(Admitted { read, search, query, cue, vector, pictured })
+    Ok(Admitted { read, search, query, relations, cue, vector, pictured })
 }
 
 /// `search_memory`'s arguments (`public_tools.SearchMemory`) that the port applies.
@@ -412,7 +416,7 @@ pub fn serve(
     window: &mut Window,
     resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, query, cue, vector, pictured } = admitted;
+    let Admitted { read: state, search, query, relations, cue, vector, pictured } = admitted;
     let control = window.control();
     // Whatever is missing loads beside the rest, so that one refusal warms all of it.
     let mut cold = false;
@@ -445,7 +449,7 @@ pub fn serve(
     }
     let values = Path::new(&search.values.file);
     // Python looks for the values of small datasets only when nothing filters the pages.
-    let valued = !query.filters.any() && !query.relations.any();
+    let valued = !query.filters.any() && relations.is_none();
     let kept = valued && window.granted(values);
     if kept {
         window.read(values)?;
@@ -462,8 +466,8 @@ pub fn serve(
     let pages = search.pages(&reader);
     let mut eligible = query.filters.pages(&reader, &pages, query.scope())?;
     let mut related = HashMap::new();
-    if query.relations.any() {
-        related = related::pages(&reader, &search.graph, &search.units, search.day()?, &query.relations, &pages)?;
+    if let Some(plan) = relations {
+        related = related::pages(&reader, &search.graph, &search.units, search.day()?, plan, &pages)?;
         eligible = Some(Eligible::among(&reader, related.keys(), eligible)?);
     }
     let only_visual = query.filters.only(&search.visual_kinds)?;
