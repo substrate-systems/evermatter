@@ -20,6 +20,8 @@ from test_domain_profiles import (
     BOTH_TURN,
     GAMES_TURN,
     KB,
+    PARAPHRASE_TURN,
+    PROFILES,
     TAXONOMY,
     _activate,
     _cost,
@@ -30,6 +32,8 @@ from test_domain_profiles import (
 )
 from test_domain_profiles import _roomy_replacement_deadline as _roomy_replacement_deadline
 from test_domain_profiles import profiles_vault as profiles_vault
+from test_domain_profiles import semantic_vault as semantic_vault
+from test_domain_profiles import vault as vault
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
@@ -45,6 +49,7 @@ from evermatter import (
     recall_fit,
     recall_summary,
     reporting_detail,
+    session_units,
     skills_context,
     working_set,
     write_intake,
@@ -69,18 +74,22 @@ def _goals(name: str, last: str = DECIDES, count: int = 12) -> str:
     return _rule(name) + goals + f"- [goal] {last} ^{name}-last\n"
 
 
-@pytest.fixture
-def connector(profiles_vault: Path, monkeypatch: pytest.MonkeyPatch):
-    """The connector's recall on the vault: the text that its tool returns, before the transport adds to it."""
+def _connector(root: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(disk_report, "warning", lambda root: None)
     command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
-    bound = command_surface.bind_vault(command.leaf, profiles_vault, command=command)
+    bound = command_surface.bind_vault(command.leaf, root, command=command)
 
     def recall(turn: str, *, who: Any = None, **arguments: Any) -> dict[str, Any]:
         with principal.request_scope(who or principal.owner_principal(surface="mcp")):
             return json.loads(default_serializer(bound(turn=turn, **arguments)))
 
     return recall
+
+
+@pytest.fixture
+def connector(profiles_vault: Path, monkeypatch: pytest.MonkeyPatch):
+    """The connector's recall on the vault: the text that its tool returns, before the transport adds to it."""
+    return _connector(profiles_vault, monkeypatch)
 
 
 def _long_games(vault: Path, last: str = DECIDES, **budgets: int) -> None:
@@ -339,26 +348,85 @@ def test_a_restricted_caller_sees_no_trace_of_a_withheld_goal(profiles_vault: Pa
 
     linked = connector(GAMES_TURN, who=_external())
 
-    assert _texts(plain)[-1].endswith(DECIDES)
+    assert _texts(plain) and _entry(plain)["omitted"]
     assert linked["domain_profiles"] == plain["domain_profiles"] and "hidden" not in json.dumps(linked)
-    # The owner, who may read the page, gets the line and a count of one more.
-    assert _entry(connector(GAMES_TURN))["lines_shown"] == _entry(linked)["lines_shown"] + 1
+    # The owner, who may read the page, gets the line.
+    assert _texts(connector(GAMES_TURN))[-1].startswith("Follow")
 
 
-def test_a_withheld_goal_cannot_select_a_profile(profiles_vault: Path, connector) -> None:
-    related = _page(profiles_vault, "inventory", body="A draft inventory.\n")
-    _withhold(profiles_vault, related, ceiling=0)
-    _long_games(profiles_vault, profile_lexical_floor=0)
-    turn = "Where should the periwinkle trellis go?"
-    first = connector(turn, who=_external())
-    _profile(profiles_vault, "games", ["games"], _goals("games") +
-             f"- [goal] Set the periwinkle trellis beside [[{related.removesuffix('.md')}]]. ^trellis\n")
+def _ordinary(root: Path, turn: str) -> dict[str, Any]:
+    """The profiles of a caller with limited access as REST, the CLI and the hooks compile them: no connector scope."""
+    return _activate(root, turn, who=_external(), max_chars=working_set.DEFAULT_BUDGET_CHARS)["domain_profiles"]
+
+
+def test_a_caller_with_limited_access_gets_the_ordinary_profiles(profiles_vault: Path, connector) -> None:
+    """Catches a whole form, a larger budget or an authored line in the reply of such a caller."""
+    goal = "Use cooperative games on Fridays (except during a tournament)"
+    _profile(profiles_vault, "games", ["games"], f"- [goal] {goal} ^friday\n" + _goals("games"))
+    _set_budgets(profiles_vault)
     _refresh(profiles_vault)
+    ordinary = _ordinary(profiles_vault, GAMES_TURN)
 
-    second = connector(turn, who=_external())
+    full = connector(GAMES_TURN, who=_external(), response_detail="full")
+    compact = connector(GAMES_TURN, who=_external())
 
-    assert not first.get("domain_profiles")
-    assert second.get("domain_profiles") == first.get("domain_profiles")
+    assert full["domain_profiles"] == ordinary
+    assert _entry(full)["omitted"] and _texts(full)[0] == goal.split(" (")[0] and DECIDES not in json.dumps(full)
+    # Its profiles count in the size that it asked for, and the fit cuts them like every other block.
+    assert recall_fit.text_chars(compact) <= working_set.DEFAULT_BUDGET_CHARS
+    assert [*compact][-1] != "domain_profiles" and "lines_shown" not in json.dumps(compact)
+    assert _texts(compact) == _texts(full)[:len(_texts(compact))]
+    # The owner's same recall holds the goal that decides.
+    assert DECIDES in json.dumps(connector(GAMES_TURN))
+
+
+def test_a_caller_with_limited_access_gets_every_name_of_a_profile_without_room(
+    profiles_vault: Path, connector,
+) -> None:
+    _many_shelves(profiles_vault, 20)
+    turn = "How does a porcelain vase dry"
+    ordinary = _ordinary(profiles_vault, turn)
+
+    block = connector(turn, who=_external())["domain_profiles"]
+
+    assert len(ordinary["omitted"]) == 18
+    assert block["omitted"] == ordinary["omitted"] and "omitted_more" not in block
+
+
+def test_a_caller_with_limited_access_gets_its_profiles_by_meaning(
+    semantic_vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a choice by keywords alone for such a caller: the turn shares no word with the profile it is about."""
+    ordinary = _ordinary(semantic_vault, PARAPHRASE_TURN)
+
+    reply = _connector(semantic_vault, monkeypatch)(PARAPHRASE_TURN, who=_external(), response_detail="full")
+
+    assert ordinary["selection"] == "semantic" and "games" in {entry["domain"] for entry in ordinary["profiles"]}
+    assert reply["domain_profiles"] == ordinary
+
+
+def test_a_caller_with_limited_access_has_no_profile_page_read_beyond_the_chosen_ones(
+    profiles_vault: Path, connector, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a pass over every profile page before the choice, which makes each recall of such a caller slower."""
+    read: list[str] = []
+    real = session_units.vault.read_guarded_text
+
+    def counted(root: Path, path: Path, *args: Any, **more: Any) -> Any:
+        read.append(Path(path).relative_to(root).as_posix())
+        return real(root, path, *args, **more)
+
+    monkeypatch.setattr(session_units.vault, "read_guarded_text", counted)
+    _ordinary(profiles_vault, GAMES_TURN)
+    of_the_ordinary = sorted(path for path in read if path.startswith(PROFILES))
+    read.clear()
+
+    reply = connector(GAMES_TURN, who=_external(), response_detail="full")
+
+    served = {entry["domain"] for entry in reply["domain_profiles"]["profiles"]}
+    assert "games" in served and not {"music", "cooking"} & served
+    assert sorted(path for path in read if path.startswith(PROFILES)) == of_the_ordinary
+    assert not {f"{PROFILES}/music.md", f"{PROFILES}/cooking.md"} & set(read)
 
 
 def test_a_terminal_release_proves_the_lines_it_counts(profiles_vault: Path) -> None:
@@ -420,7 +488,8 @@ def test_a_skill_in_a_closed_folder_is_neither_named_nor_counted(
            "---\nname: divorce-papers-review\ndescription: Reads the drafts.\n---\n\nThe steps.\n")
     _refresh(profiles_vault)
 
-    assert before["skills"]["names"] and "full" not in before["skills"]["note"]
+    # Only a caller with unrestricted access gets the names; the other keeps the count and the way to the list.
+    assert bool(before["skills"].get("names")) is not restricted and ("full" in before["skills"]["note"]) is restricted
     assert connector(GAMES_TURN, who=who)["skills"] == before["skills"]
 
 
