@@ -39,7 +39,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 2.22 In `tests/test_vault_store_relationships.py`, let a visible page wait behind more withheld ones than one decision takes. Assert that each reader tells a restricted caller so, as in a vault without the withheld pages. Withhold one page and delete another, and assert that nothing is said.
 - [x] 2.23 In the same file, rename the successor of a linked Source and add a Source that cannot be classified. Assert the sentence on both pages, on the line alone and on the inbound read. Assert that a restricted caller gets none. Withhold that Source instead of the successor, and assert that the link does not show and that the read of the replaced Source is refused.
 - [x] 2.24 In the same file, move a line away from a page without an id. Give a new line of the page the same name and a link. Assert the sentence on both pages, on the inbound read and on the delete of the linked page.
-- [x] 2.25 In the same file, count how often one request looks through the waiting pages. Assert one look for each caller, with a page that its tag withholds and with one that its class withholds.
+- [x] 2.25 In the same file, count how often one request looks through the waiting pages. Assert one look, with a page that its tag withholds and with one that its class withholds. Let a second caller ask in the same request, and assert that it gets its own answer.
 
 ## 3. Code for the readers
 

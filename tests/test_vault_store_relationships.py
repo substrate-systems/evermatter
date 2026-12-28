@@ -2956,14 +2956,13 @@ def test_a_waiting_save_that_the_caller_may_see_is_told_with_no_trace_of_a_withh
             assert reply_bytes(reply) == reply_bytes(other), name
 
 
-@pytest.mark.parametrize("label", ["tags: [secret]", "sensitivity: [health]"])
-def test_one_request_looks_through_the_waiting_pages_once_for_each_caller(
-    served, writer, monkeypatch, label,  # noqa: F811
-):
-    """Catches a reply that decides about every waiting page again for each of its parts, and a caller that gets the
-    answer of another one."""
+def _looks_at_a_waiting_place(served, writer, monkeypatch, label):  # noqa: F811
+    """Withhold a place by its `label` and let it wait. The list grows with each look through the waiting pages."""
+    from test_vault_store_graph_readers import run_owed_work
+
     restrict_external(served, label)
     _claim_with_stored_links(served, writer, 1)
+    run_owed_work(served, writer)
     with monkeypatch.context() as parked:
         parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
         write.commit(writer, write.StoreChange(
@@ -2979,25 +2978,34 @@ def test_one_request_looks_through_the_waiting_pages_once_for_each_caller(
         return waiting_pages(conn, after=after, limit=limit)
 
     monkeypatch.setattr(derivation, "waiting_pages", counted)
+    return looks
 
-    def told():
-        return store_read.request_registry_notice(served, restricted=True)
 
+@pytest.mark.parametrize("label", ["tags: [secret]", "sensitivity: [health]"])
+def test_one_request_looks_through_the_waiting_pages_once(served, writer, monkeypatch, label):  # noqa: F811
+    """Catches a reply that decides about every waiting page again for each of its parts."""
+    looks = _looks_at_a_waiting_place(served, writer, monkeypatch, label)
+    for request in (1, 2):
+        with request_scope(EXTERNAL), store_read.request_snapshot(served):
+            for reply in (
+                commands.op_activate_context(served, turn="When do I light the lamp?"),
+                commands.op_ask_memory(served, query="lamp", mode="keyword", graph=False),
+            ):
+                assert "recently saved" not in str(reply.get("notice"))
+            assert store_read.request_registry_notice(served, restricted=True) is None
+        assert len(looks) == request, "one look for each request"
+
+
+def test_a_kept_look_at_the_waiting_pages_answers_its_own_caller_only(served, writer, monkeypatch):  # noqa: F811
+    """Catches a caller that hears, or does not hear, of a waiting page because of another caller's answer."""
+    looks = _looks_at_a_waiting_place(served, writer, monkeypatch, "tags: [secret]")
     with request_scope(EXTERNAL), store_read.request_snapshot(served):
-        for reply in (
-            commands.op_activate_context(served, turn="When do I light the lamp?"),
-            commands.op_ask_memory(served, query="lamp", mode="keyword", graph=False),
-        ):
-            assert "recently saved" not in str(reply.get("notice"))
-        assert told() is None
-        assert len(looks) == 1
+        assert store_read.request_registry_notice(served, restricted=True) is None
         with library_scope():
-            assert "recently saved" in told()["notice"], "the owner may see the page that waits"
-        assert told() is None
-        assert len(looks) == 2
-    with request_scope(EXTERNAL), store_read.request_snapshot(served):
-        assert told() is None
-    assert len(looks) == 3, "no answer outlives its request"
+            told = store_read.request_registry_notice(served, restricted=True)
+        assert "recently saved" in told["notice"], "the owner may see the page that waits"
+        assert store_read.request_registry_notice(served, restricted=True) is None
+    assert len(looks) == 2
 
 
 def test_a_page_that_became_withheld_or_went_away_is_no_waiting_page_of_the_caller(
