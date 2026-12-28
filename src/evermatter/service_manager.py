@@ -2027,7 +2027,8 @@ class StoreMoveRefused(RuntimeError):
 
 def _unfinished_collections(held: Any) -> dict[str, Any]:
     """The record's ``in_store`` when an earlier move left the vault without its collections, else nothing."""
-    return {"in_store": held} if isinstance(held, dict) and held.get("collections_unfinished") else {}
+    left = isinstance(held, dict) and (held.get("collections_unfinished") or held.get("collections_set_aside"))
+    return {"in_store": held} if left else {}
 
 
 #: What the migrator child leaves of that wait after its own deadline, which is absolute,

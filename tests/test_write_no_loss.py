@@ -239,14 +239,16 @@ def _store_held_for(vault: Path, seconds: float):
         peer.join(10)
 
 
-def test_a_refused_save_is_kept_although_the_store_was_held_past_the_first_bound(vault: Path, monkeypatch) -> None:
-    """Defect (25 Dec 2026): on a busy machine the 0.2 s bound ran out, and the whole text of a refused note was lost."""
+@pytest.mark.parametrize("code", [None, "COLLECTION_STORE_BUSY"], ids=["a refusal", "a busy answer after the whole wait"])
+def test_a_refused_save_is_kept_although_the_store_was_held_past_the_first_bound(vault: Path, monkeypatch, code) -> None:
+    """Defect (25 and 27 Dec 2026): on a busy machine the 0.2 s bound ran out, and a refused save's whole text was lost."""
     assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
     monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 0.2)
     sent = {"title": "Trial", "content": "# Trial\n\nEvery line of it."}
 
     with _store_held_for(vault, 0.8):
-        keeping = kept.keep(vault, _owner_attempt(**sent))
+        attempt = _owner_attempt(**sent)
+        keeping = kept.keep(vault, replace(attempt, error_code=code or attempt.error_code))
 
     assert (keeping.not_kept, keeping.attempts) == (None, 1)
     view = write_intake.read(vault, ref=write_intake.ref_for(keeping.intake_id))["queued_write"]
@@ -254,10 +256,11 @@ def test_a_refused_save_is_kept_although_the_store_was_held_past_the_first_bound
 
 
 @pytest.mark.parametrize(
-    "changes", [{"error_code": "MUTATION_BUSY"}, {"told": False}], ids=["a busy answer", "an abandoned request"],
+    "changes", [{"error_code": "MUTATION_BUSY", "answer_by": 0.0}, {"told": False}],
+    ids=["a busy answer within its budget", "an abandoned request"],
 )
 def test_a_save_that_no_caller_waits_for_or_sends_again_keeps_the_short_bound(vault: Path, monkeypatch, changes) -> None:
-    """A busy answer stays quick, and the store's own request thread never waits for the intake."""
+    """A busy answer that a budget ended stays quick, and the store's own request thread never waits for the intake."""
     assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
     monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 0.2)
 
