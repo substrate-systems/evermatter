@@ -64,10 +64,39 @@ The format below is present in the public Codex CLI tags **0.144.3** and
 
 ## Decisions
 
-Use the existing root Stop. `SubagentStop` hands over the helper's last message
-and the path of its log, so it needs no search. It also needs a new
-registration in every installed copy, and today's registrations already reach
-every Stop.
+Use the existing root Stop, and find the helpers in the logs. The other route is
+`SubagentStop`, which both versions run when a spawned helper's turn ends.
+
+What `SubagentStop` would give: the helper's last message and the path of its
+log arrive in the hook's input, a struct of the client's hook schema. The check
+would need no search through the day's logs, no memory of other sessions' logs
+and no rule for a helper that died in its turn, and it would read no report from
+a log row. Those are the costliest parts of the chosen route. The search is the
+only step whose time grows with what other sessions did, and the report comes
+from a format that no schema promises.
+
+What it would not give: proof of a save. No hook input carries the receipts, so
+both routes read the root's and the helpers' logs for them: the same rows, the
+same doubt about a save inside a cell, the same care for the rows that a fork
+inherits. Most of the check's rules are of this kind, and they would stay.
+
+What it would add: a registration for one more event in both Codex installs,
+which a person who registered the hooks with `evermatter install-hook` gets only
+by running it again; a process start at the end of every helper, at every level;
+a place where helpers that end at the same moment leave their reports for the
+root's next Stop; and the way from a nested helper to its root, because the input
+names the direct parent and that path can be null. The root Stop would also not
+know that a helper still runs unless it read the logs all the same.
+
+Neither route has run on a released client.
+
+The decision stands, by a small margin. The proof needs the logs on either
+route, so `SubagentStop` would take the format risk from the reports alone, and
+it would leave everyone with an older registration without the check. The margin
+rests on two things that nobody has measured: whether the search costs Stops on
+a real sessions folder (task 1.13), and whether the report rows hold on a
+released client (task 1.5). If either fails, move the finding of helpers and
+their reports to `SubagentStop` and keep the log reading for proof.
 
 A `codex exec` run gets no held turn from this check, as `claude -p` gets none
 from the hook. The root's first row says so in
