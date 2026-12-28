@@ -253,3 +253,15 @@ def test_failure_backoff_doubles_and_caps() -> None:
     assert policy.backoff_seconds(40) == policy.BACKOFF_CAP_SECONDS
     ready = policy.decide(_ready(consecutive_failures=3, seconds_since_failure=61.0))
     assert ready.run is True
+
+
+def test_a_first_read_of_the_vault_has_a_larger_but_bounded_budget() -> None:
+    """Fails when a large vault waits weeks for its first upkeep, or when a reseed runs without a bound."""
+    spent = _ready(hour_cpu_used=policy.HOURLY_CPU_SECONDS)
+    assert policy.decide(spent).reason == "budget_exhausted"
+    assert policy.decide(dataclasses.replace(spent, reseeding=True)).run is True
+    at_the_bound = _ready(hour_cpu_used=policy.RESEED_HOURLY_CPU_SECONDS, reseeding=True)
+    assert policy.decide(at_the_bound).reason == "budget_exhausted"
+    # A live request still holds it, and it still waits its turn after the last tick.
+    assert policy.decide(_ready(idle_seconds=0.0, reseeding=True)).reason == "foreground"
+    assert policy.decide(_ready(idle_seconds=5.0, reseeding=True)).reason == "foreground"

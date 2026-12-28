@@ -91,6 +91,11 @@ DEFERRAL_REASONS = frozenset(
 VAULT_WIDE_DEFERRALS = frozenset({"graph_unavailable"})
 
 
+#: `Context.shared` key of the link resolver's maps. The worker hands the same dict to
+#: every tick while pages are pending.
+RESOLVER_MEMO = "resolver"
+
+
 @dataclass(frozen=True, slots=True)
 class _GraphTables:
     """What a dreamer statement names the graph tables by.
@@ -236,22 +241,31 @@ class Context:
         """A wikilink resolver over the graph snapshot's pages, built once, no I/O.
 
         Resolving an authored `## Relations` target without one builds a
-        whole-vault resolver: a walk that reads every page's title.
+        whole-vault resolver: a walk that reads every page's title. The worker
+        keeps the maps from page to page (`RESOLVER_MEMO`), because building
+        them costs more than all other work on a page. They follow from the
+        pages' paths and titles alone, which each page reads and compares.
         """
         if not self._resolver:
             from . import vault as vault_module
 
-            rows = (
-                self.graph()
-                .execute(f"SELECT path, title FROM {self.tables().nodes} WHERE kind = 'file'")
-                .fetchall()
-            )
-            self._resolver.append(
-                vault_module.WikilinkResolver.from_entries(
-                    self.vault_root,
-                    ((str(path), str(title) if title else None) for path, title in rows),
+            pages = frozenset(
+                (str(path), str(title) if title else None)
+                for path, title in self.graph().execute(
+                    f"SELECT path, title FROM {self.tables().nodes} WHERE kind = 'file'"
                 )
             )
+            kept = self.shared.setdefault(RESOLVER_MEMO, {})
+            if kept.get("root") != self.vault_root or kept.get("pages") != pages:
+                kept.clear()
+                kept.update(
+                    root=self.vault_root,
+                    pages=pages,
+                    resolver=vault_module.WikilinkResolver.from_entries(self.vault_root, pages),
+                )
+            else:
+                kept["resolver"].drop_kept_reads()
+            self._resolver.append(kept["resolver"])
         return self._resolver[0]
 
     def authored(self, page: Any) -> set[tuple[str, str]]:
@@ -2967,7 +2981,7 @@ def _queue_changed_rows(ctx: Context) -> None:
         return  # a write bumps the sidecar's generation, which every reader's memo follows
     with ctx.store.write(ctx.conn):
         if queue:
-            ctx.store.pending_add(ctx.conn, sorted(queue))
+            ctx.store.pending_add(ctx.conn, sorted(queue), changed=True)
         ctx.store.set_meta(ctx.conn, _DUPLICATE_TXN_META, {"instance": reached[0], "txn": reached[1]})
 
 
@@ -2985,7 +2999,7 @@ def _queue_profiles_daily(ctx: Context) -> None:
         ctx.close()
     with ctx.store.write(ctx.conn):
         if profiles:
-            ctx.store.pending_add(ctx.conn, profiles)
+            ctx.store.pending_add(ctx.conn, profiles, changed=True)
         ctx.store.set_meta(ctx.conn, _CURATION_DAY_META, today)
 
 
@@ -3023,7 +3037,7 @@ def tick_start(ctx: Context) -> None:
     )
     with ctx.store.write(ctx.conn):
         if subjects:
-            ctx.store.pending_add(ctx.conn, subjects)
+            ctx.store.pending_add(ctx.conn, subjects, changed=True)
         ctx.store.set_meta(ctx.conn, _REGISTRY_META, registry.content_hash)
 
 
@@ -3115,7 +3129,8 @@ def process_page(ctx: Context, rel_path: str, *, exists: bool, changed: bool = T
         if recorded != {live}:
             subjects.add(subject)
     if subjects:
-        ctx.store.pending_add(ctx.conn, sorted(subjects))
+        first = ctx.store.pending_is_changed(ctx.conn, rel_path)
+        ctx.store.pending_add(ctx.conn, sorted(subjects), changed=first)
 
 
 # ----------------------------------------------------------------------

@@ -425,6 +425,31 @@ def test_a_slow_deferred_queue_delays_upkeep_without_starving_it(
     assert (held["ticks"], held["waiting_reason"]) == (1, "index_backlog")
 
 
+def test_the_worker_gives_only_a_reseed_the_larger_tick(tmp_path: Path, monkeypatch, recorder) -> None:
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setattr(foreground_activity, "idle_seconds", lambda _vault: 3600.0)
+    vault = _vault(tmp_path, 40)
+    skew = [0.0]
+    clock = dreamer.Clock(monotonic=lambda: time.monotonic() + skew[0])
+    budgets: list[dreamer.Budget | None] = []
+    real = dreamer.run_once
+
+    def run_once(*args, budget=None, **kwargs):
+        budgets.append(budget)
+        # A loaded machine ends no tick early here: the page limit alone does.
+        return real(*args, budget=dreamer.Budget(cpu=600.0, wall=600.0), **kwargs)
+
+    monkeypatch.setattr(dreamer, "run_once", run_once)
+    dreamer._loop_once(vault, clock)  # the worker first sees the vault
+    for _ in range(3):
+        skew[0] += dreamer_policy.MAX_DEFER_SECONDS + 1.0
+        dreamer._loop_once(vault, clock)
+    assert len(recorder.pages) == 40
+    larger = dreamer.Budget(cpu=dreamer_policy.RESEED_TICK_CPU_SECONDS, wall=dreamer_policy.RESEED_TICK_WALL_SECONDS)
+    # The first tick finds the reseed, the second finishes it, and the third finds nothing.
+    assert budgets == [None, larger, None]
+
+
 def test_the_bound_counts_from_the_last_completed_tick(
     tmp_path: Path, monkeypatch, recorder
 ) -> None:

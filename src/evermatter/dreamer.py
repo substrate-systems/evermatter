@@ -167,6 +167,8 @@ class _State:
     achieved_at: float | None = None
     achieved_mono: float | None = None
     ledger: CpuLedger = field(default_factory=CpuLedger)
+    #: Whether the last tick on record left a reseed unfinished.
+    reseeding: bool = False
     #: The waiting reason last written to the sidecar, and when (monotonic).
     recorded_reason: str | None = None
     recorded_mono: float | None = None
@@ -187,6 +189,10 @@ _STATE = _State()
 #: precompute: delivery stops at once rather than on the next pass. Bounded.
 _DISPOSED: dict[tuple[str, str], None] = {}
 _DISPOSED_LIMIT = 512
+
+#: The link resolver's maps between ticks (`dreamer_families.RESOLVER_MEMO`). Only the tick
+#: reads and writes it, and a tick that leaves nothing to go on with empties it.
+_RESOLVER: dict[str, Any] = {}
 
 
 def setting() -> str:
@@ -239,6 +245,7 @@ def reset_for_tests() -> None:
     with _LOCK:
         _STATE = _State()
         _DISPOSED.clear()
+        _RESOLVER.clear()
 
 
 # ----------------------------------------------------------------------
@@ -471,7 +478,12 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
                 _STATE.waiting_reason = None
                 _STATE.waiting_since = None
         should_stop = stop_event.is_set if stop_event is not None else None
-        result = run_once(vault_root, clock=clock, should_stop=should_stop)
+        budget = (
+            Budget(cpu=policy.RESEED_TICK_CPU_SECONDS, wall=policy.RESEED_TICK_WALL_SECONDS)
+            if signals.reseeding
+            else None
+        )
+        result = run_once(vault_root, clock=clock, budget=budget, should_stop=should_stop)
         # A tick that moved nothing forward (nothing to do, or only pages that
         # cannot run yet) waits a full poll, not a duty cycle.
         sleep = policy.sleep_after_tick(result.wall) if result.processed else policy.POLL_SECONDS
@@ -554,6 +566,7 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
             now - (_STATE.started_mono if _STATE.last_tick_mono is None else _STATE.last_tick_mono),
         )
         hour_cpu = _STATE.ledger.used(now)
+        reseeding = _STATE.reseeding
     try:
         from . import epistemic_graph
 
@@ -574,6 +587,7 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
         consecutive_failures=failures,
         seconds_since_failure=since_failure,
         seconds_since_tick=since_tick,
+        reseeding=reseeding,
     )
     if not policy.decide(signals).run:
         return signals
@@ -633,7 +647,7 @@ def run_once(
     from . import state_paths
 
     #: One tick's memo, shared by every page it processes.
-    shared: dict[str, Any] = {}
+    shared: dict[str, Any] = {dreamer_families.RESOLVER_MEMO: _RESOLVER}
     try:
         conn = store.connect()
         # One tick is one unit of placement: resolve the state directory once.
@@ -771,6 +785,8 @@ def run_once(
             if store.is_damaged():
                 log.warning("dreamer: sidecar damaged; wiping it for a reseed")
                 store.wipe()
+    if conn is None or not processed or not store.pending_count(conn):
+        _RESOLVER.clear()
     if conn is not None:
         try:
             # Pruned rows and replaced contributions leave free pages: hand
@@ -932,6 +948,8 @@ def _record_tick(
         # with nothing pending has drained.
         reseeding = bool(store.get_meta(conn, "reseeding")) and pending > 0
         health["reseed_remaining"] = pending if reseeding else 0
+        with _LOCK:
+            _STATE.reseeding = reseeding
         # A global family's membership is incomplete while a reseed drains and
         # once the size cap stops it recording; nothing of it is delivered then.
         partial = (
