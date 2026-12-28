@@ -19,7 +19,16 @@ from dataclasses import dataclass, field
 from difflib import get_close_matches
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from . import planning_values, prominence, sensitivity_classes, serving_vault, vault_skills
@@ -181,6 +190,14 @@ class WireTool:
 
 #: The leaf fields of one reviewed-none decision. `unlinked_reason` carries it; the server binds the hash.
 _RELATION_DECISION = frozenset({"relation_disposition", "relation_review_reason", "relation_review_hash"})
+
+
+def sent(value: Any) -> bool:
+    """Whether a call sent a value: null, blank text, an empty list and an empty object are none.
+
+    A client may fill a declared parameter with one of them.
+    """
+    return bool(value.strip()) if isinstance(value, str) else value is not None and value != [] and value != {}
 
 
 def _given(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -695,9 +712,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
     # A page id names the version the agent read; the leaf compares it after the write is admitted.
     guard = {"expected_hash": wire["note"]} if _is_id(wire["note"]) else {}
     if action in {"edit_observation", "remove_observation"}:
-        if action == "remove_observation" and wire.get("preview"):
-            raise Refusal("INVALID_ARGUMENT", "remove_observation has no preview.")
-        # The leaf previews an edit of one unit as `validate` with that unit.
+        # The leaf previews an edit of one unit as `validate` with that unit, and its removal with `validate_only`.
+        previewed_removal = {"validate_only": True} if action == "remove_observation" and wire.get("preview") else {}
         operation = "remove" if action == "remove_observation" else "validate" if wire.get("preview") else "update"
         observation = wire["observation"]
         # Unit references carry a reference scheme. Other inputs keep the versioned-id guard.
@@ -711,7 +727,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
                 "kind": wire.get("kind"), "as_of": wire.get("as_of"), "verdict": wire.get("verdict"),
                 "expected_revision": wire.get("expected_revision"),
             }),
-            **_given(_unlinked(wire)), **_edit_review(wire), **guard, **detail,
+            **_given(_unlinked(wire)), **_edit_review(wire), **previewed_removal, **guard, **detail,
         }
         return "observe_memory", leaf
     if action in {"supersede_observation", "assess_observation", "link_observation"}:
@@ -889,8 +905,9 @@ def _is_id(value: object) -> bool:
 
 class SupersedeNote(Wire):
     note: Page = Field(description="The note to replace.")
-    title: str
-    content: str
+    by: str | None = Field(default=None, description="Existing note that replaces it: path, reference or short id, no title.")
+    title: str | None = Field(default=None, validate_default=True)
+    content: str | None = Field(default=None, validate_default=True)
     why: str
     type: str | None = None
     project: str | None = None
@@ -906,10 +923,30 @@ class SupersedeNote(Wire):
     preview: bool | None = _PREVIEW
     detail: Detail | None = _DETAIL
 
+    @model_validator(mode="before")
+    @classmethod
+    def _without_unsent(cls, call: Any) -> Any:
+        """Leave out a `by`, title or content that sends nothing, and beside `by` every other such value.
+
+        A client that fills every declared field can then name an existing note.
+        """
+        if not isinstance(call, Mapping):
+            return call
+        beside = sent(call.get("by"))
+        optional = {"by", "title", "content"}  # nosemgrep: ep-word-set -- this model's own field names.
+        return {key: value for key, value in call.items() if sent(value) or not (beside or key in optional)}
+
+    @field_validator("title", "content")
+    @classmethod
+    def _of_a_new_note(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None and "by" in info.data and info.data["by"] is None:
+            raise PydanticCustomError("missing", "Field required", {"instead": "by"})
+        return value
+
 
 def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
     leaf = {
-        "old_path": wire["note"], "title": wire["title"], "content": wire["content"],
+        "old_path": wire["note"], "by": wire.get("by"), "title": wire.get("title"), "content": wire.get("content"),
         "reason": wire["why"], "note_type": wire.get("type"), "project": wire.get("project"),
         "projects": wire.get("projects"), "sources": wire.get("sources"), "tags": wire.get("tags"),
         "validate_only": wire.get("preview"), "response_detail": wire.get("detail"),
@@ -1295,7 +1332,8 @@ class NewCollection(Wire):
     """The collection `add_record` creates from the row: its natural key, and the fields that link to a parent."""
 
     natural_key: list[str] = Field(min_length=1, description="The fields that tell two rows apart, such as item and date.")
-    references: dict[str, str] | None = Field(
+    #: A target is untyped because a parent with several key fields takes an object; its refusal gives that object.
+    references: dict[str, Any] | None = Field(
         default=None,
         description="Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}.")
 
@@ -1663,7 +1701,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("observe_memory", when={"operation": "assess"}, reverse=_spell_claim_edit)],
           destructive=True,
           example={"note": "Retry policy", "why": "Cap changed after the outage review", "action": "replace_text", "old_text": "cap at 30 s", "new_text": "cap at 10 s"},
-          claims=(("observe_memory", "update"), ("observe_memory", "remove"),
+          claims=(("observe_memory", "update"), ("observe_memory", "remove"), ("observe_memory", "validate-remove"),
                   ("observe_memory", "supersede"), ("observe_memory", "validate-supersede"),
                   ("observe_memory", "assess"), ("observe_memory", "validate-assess")),
           captures=True,

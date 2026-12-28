@@ -1473,6 +1473,75 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert _find(documents, "NetworkPolicy", "exomem-cloud-gateway") == _find(_helm_template(), "NetworkPolicy", "exomem-cloud-gateway")
 
 
+def _provider_switch(*args: str) -> dict | None:
+    """The provider switch that the chart gives the broker, or None when it renders none."""
+    container, = _find(_helm_template(*ARTIFACT_BROKER_ARGS, *args), "Deployment", "exomem-artifact-broker")[
+        "spec"]["template"]["spec"]["containers"]
+    values = [e["value"] for e in container["env"] if e["name"] == "EVERMATTER_ARTIFACT_BROKER_PROVIDERS"]
+    return json.loads(values[0]) if values else None
+
+
+PROVIDER_ALL_CELLS = ("--set", "artifactBroker.providers.soundiiz.allCells=true")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_provider_switch_is_off_by_default_and_an_empty_list_means_no_cell() -> None:
+    assert _provider_switch() is None
+    assert _provider_switch("--set-json", "artifactBroker.providers.soundiiz.cellIds=[]") is None
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_provider_switch_names_cells_or_serves_all() -> None:
+    listed = _provider_switch("--set-json", 'artifactBroker.providers.soundiiz.cellIds=["aaaaaaaaaaaaaaaa"]')
+    assert listed["providers"] == {"soundiiz": {"allCells": False, "cellIds": ["aaaaaaaaaaaaaaaa"]}}
+    # With no link-acquisition setting the broker reads "" as the column that every Cloud cell runs, hosted.
+    assert _provider_switch(*PROVIDER_ALL_CELLS) == {
+        "providers": {"soundiiz": {"allCells": True, "cellIds": []}}, "column": "", "cellColumns": {}}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_a_business_cell_under_all_cells_reaches_the_broker_as_business() -> None:
+    switch = _provider_switch(*PROVIDER_ALL_CELLS, "--set-json", 'cellctl.linkAcquisitionCellSettings='
+                              '{"bbbbbbbbbbbbbbbb": {"column": "business"}, "cccccccccccccccc": {"routes": {"direct-http": "off"}}}')
+    assert switch["column"] == "" and switch["cellColumns"] == {"bbbbbbbbbbbbbbbb": "business"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_a_business_default_reaches_the_broker_with_the_cells_that_differ() -> None:
+    switch = _provider_switch(
+        *PROVIDER_ALL_CELLS, "--set-json", 'cellctl.linkAcquisitionFleetDefault={"column": "business"}',
+        "--set-json", 'cellctl.linkAcquisitionCellSettings={"aaaaaaaaaaaaaaaa": {"column": "hosted"}}')
+    assert switch["column"] == "business" and switch["cellColumns"] == {"aaaaaaaaaaaaaaaa": "hosted"}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_provider_switch_changes_the_broker_deployment_alone() -> None:
+    before, after = _helm_template(*ARTIFACT_BROKER_ARGS), _helm_template(*ARTIFACT_BROKER_ARGS, *PROVIDER_ALL_CELLS)
+    changed = [new["metadata"]["name"] for old, new in zip(before, after, strict=True) if old != new]
+    assert changed == ["exomem-artifact-broker"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("setting", [
+    'artifactBroker.providers.unheard-of={"cellIds": [], "allCells": true}',
+    'artifactBroker.providers.listenbrainz={"cellIds": [], "allCells": true}',
+    'artifactBroker.providers.soundiiz.cellIds=["bad"]', 'artifactBroker.providers.soundiiz.allCells="yes"',
+    'artifactBroker.providers.soundiiz.url="https://elsewhere.example"',
+])
+def test_the_provider_switch_refuses_an_unknown_provider_and_a_malformed_cell(setting: str) -> None:
+    result = _helm_template_result(*ARTIFACT_BROKER_ARGS, "--set-json", setting)
+    assert result.returncode != 0, setting
+    assert "/artifactBroker/providers" in result.stderr, result.stderr
+
+
+def test_the_chart_switches_only_destinations_that_the_shipped_pack_has_on_for_cloud() -> None:
+    schema = json.loads((PLATFORM_CHART / "values.schema.json").read_text(encoding="utf-8"))
+    pack = yaml.safe_load((PLATFORM_CHART.parents[2] / "src/evermatter/vocabulary/packs/core/connected-sources.yaml")
+                          .read_text(encoding="utf-8"))["entries"]
+    on = {key for key, row in pack.items() if row["attributes"]["deployments"]["hosted"] == "on"}
+    assert set(schema["properties"]["artifactBroker"]["properties"]["providers"]["properties"]) == on
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_fleet_switch_is_default_off_and_renders_exactly_the_listed_canary() -> None:
     canary = _helm_template(*ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true")
@@ -2413,6 +2482,12 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(listed_value)}")
         assert result.returncode != 0 and "storeBackupChecks" in result.stderr, (value, result.stderr)
     assert _helm_render("--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}").returncode == 0
+    # Store mode refuses every erasure, so a cell whose owner enabled it is not named.
+    erasing = ("--set-json", "cellctl.sourceErasureCellIds=" + json.dumps({"identity": [canary]}),
+               "--set", "cellctl.storeBackupChecks=true")
+    result = _helm_render(*erasing, "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}")
+    assert result.returncode != 0 and "sourceErasureCellIds" in result.stderr, result.stderr
+    assert _helm_render(*erasing, "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([rollback])}").returncode == 0
     # The fleet stays off even when a cell can retry.
     for value, bad in (("storeCreationImages", ["mutable"]), ("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
                        ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):

@@ -34,7 +34,8 @@ from .governance import egress
 from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
-_HEADING = re.compile(rb"^(#{1,6})\s+(.+?)\s*(?:\r?\n|$)")
+# A title is words with spaces between them, or one space character when the line has nothing else.
+_HEADING = re.compile(rb"^(#{1,6})\s+(\S+(?:[^\S\n]+\S+)*|[^\S\n])\s*(?:\r?\n|$)")
 _FENCE_OPEN = re.compile(rb"^ {0,3}((?:`{3,}|~{3,}))[^\r\n]*(?:\r?\n|$)")
 _MAX_LOG_BYTES = 2 * 1024 * 1024
 _MAX_ITEM_FILES = 2_000
@@ -83,6 +84,11 @@ HELD_TYPE = "held-record"
 _SYSTEM_FIELDS = frozenset(
     {COLLECTION_ID_FIELD, "record_id", "item_version", "inferred", "ambiguous", "parent_record_id"}
 )
+
+
+def is_vault_link_kind(kind: str | None) -> bool:
+    """Whether a link's declared kind addresses the vault. An unset kind addresses memory."""
+    return kind is None or kind in _VAULT_RELATION_KINDS
 
 
 def _profile_system_fields(manifest: collections.CollectionManifest) -> frozenset[str]:
@@ -1402,7 +1408,7 @@ def _item_presentation_block(
             spec = manifest.schema.fields[descriptor.field]
             kind = spec.link_kind or "memory"
             label = _item_presentation_label(descriptor)
-            if kind not in _VAULT_RELATION_KINDS:
+            if not is_vault_link_kind(kind):
                 rendered_relationships.append(f"- **{label}:** {_presentation_scalar(value)}")
                 continue
             resolved = resolve_relationship(kind, str(value)) if resolve_relationship else None
@@ -1531,9 +1537,9 @@ def presentation_relationship_resolver(
         from .collection_store import preview
 
     if lookup_path is None:
-        lookup_path = lambda path: preview.presentation_label(root, path)
+        lookup_path = partial(preview.presentation_label, root)
     if wikilink_resolver is None:
-        wikilink_resolver = lambda: preview.presentation_wikilinks(root)
+        wikilink_resolver = partial(preview.presentation_wikilinks, root)
     records = snapshot.records if snapshot is not None else ()
     resolved_item_paths = (
         {
@@ -3494,13 +3500,14 @@ def query_collection(
                 {name: record.values[name] for name in child_fields if name in record.values}
                 for record in parsed.records
             ])
-        parsed = replace(
-            parsed,
-            records=tuple(
-                replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
-                for record in parsed.records
-            ),
-        )
+        if shown.child_tables:
+            parsed = replace(
+                parsed,
+                records=tuple(
+                    replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
+                    for record in parsed.records
+                ),
+            )
         offset = _continuation_offset(continuation, manifest, parsed.snapshot, cursor_query)
         rows = _query_rows(
             parsed.records,

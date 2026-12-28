@@ -606,3 +606,56 @@ def test_raw_data_files_are_never_embeddable() -> None:
     assert embeddings._is_embeddable_path(Path("Knowledge Base/Finance/x.csv")) is False
     assert embeddings._is_embeddable_path(Path("Knowledge Base/Finance/x.json")) is False
     assert embeddings._is_embeddable_path(Path("Knowledge Base/Finance/x.md")) is True
+
+
+LENGTHS = ["1:30:00", "45 min", "abc", "<5,0", "", None, 30, "15", True]
+NOTE = ("not every value in 'length' is a plain number: {} left out, {} read only in part, as 5 from '<5', "
+        "45 from '45 min' or 1.234 from '1,234'")
+
+
+@pytest.mark.parametrize("func, value", [("sum", 95.0), ("avg", 23.75)])
+def test_a_total_says_which_values_it_did_not_read_whole(func: str, value: float) -> None:
+    """A clock time must not count as its first number, and no value may go missing without a word."""
+    result = qd.evaluate_rows([{"length": length} for length in LENGTHS], path="rows", format="json",
+                              aggregate=f"{func}:length")
+    assert result.aggregate == {func: value, "n": 4, "note": NOTE.format(3, 2)}
+
+
+@pytest.mark.parametrize(("value", "number"), [
+    ("<5", 5.0), (">= 2.5", 2.5), ("~7", 7.0), ("1,234", 1.234), ("-12,500", -12.5), ("1,234,567", 1.234),
+    ("1,234.5", 1.234), ("1,234 kg", 1.234),
+])
+def test_an_operator_or_a_comma_that_may_group_thousands_is_told(value: str, number: float) -> None:
+    """Defect: a bound counted as an amount, and 1,234 as little more than 1, without a word."""
+    result = qd.evaluate_rows([{"length": value}], path="rows", format="json", aggregate="sum:length")
+    assert result.aggregate == {"sum": number, "n": 1, "note": NOTE.format(0, 1)}
+
+
+def test_a_total_over_whole_numbers_carries_no_note() -> None:
+    rows = [{"value": value} for value in ("5,0", "2,50", " 7 ", "1234,567", "0.125", "0,125", "-3", "", None, 1)]
+    result = qd.evaluate_rows(rows, path="rows", format="json", aggregate="sum:value")
+    assert result.aggregate == {"sum": pytest.approx(1247.317), "n": 8}
+
+
+def test_a_total_over_clock_times_alone_is_no_number() -> None:
+    rows = [{"length": "1:30:00"}, {"length": "0:45"}]
+    result = qd.evaluate_rows(rows, path="rows", format="json", aggregate="sum:length")
+    assert result.aggregate == {"sum": None, "n": 0, "note": "no numeric values in 'length'"}
+
+
+def test_a_filter_and_a_sort_still_read_the_first_number() -> None:
+    rows = [{"length": length} for length in ("45 min", "1:30:00", "9")]
+    result = qd.evaluate_rows(rows, path="rows", format="json", sort_by="length",
+                              filters=[{"column": "length", "op": "lt", "value": 40}])
+    assert [row["length"] for row in result.rows] == ["1:30:00", "9"]
+
+
+def test_a_profile_totals_as_the_aggregate_does() -> None:
+    """The profile and its card also show a sum and an average, so they leave out and say the same."""
+    rows = [{"length": length, "lap": "0:50"} for length in LENGTHS]
+    answer = qd.evaluate_rows(rows, path="rows", format="json", aggregate="profile").aggregate
+    length, lap = answer["profile"]["columns"]
+    assert (length["kind"], length["sum"], length["avg"]) == ("numeric", 95.0, 23.75)
+    assert (length["min"], length["max"]) == (5.0, 45.0), "the first digits of a time are no smallest or largest value"
+    assert "3 left out" in length["note"] and length["note"] in answer["dataset_card"]
+    assert not {"min", "max", "sum", "avg"} & set(lap) and lap["kind"] == "numeric" and "9 left out" in lap["note"]

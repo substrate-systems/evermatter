@@ -947,8 +947,43 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
     ("path", "native"),
     [("native/crate/src/lib.rs", "true"), ("benchmarks/read_conformance/cli.py", "true"), ("src/runtime.py", "false")],
 )
-def test_only_crate_and_scoreboard_changes_add_a_rust_build_to_pull_requests(tmp_path: Path, path: str, native: str) -> None:
+def test_a_change_that_can_alter_the_engines_replies_builds_it_on_a_pull_request(tmp_path: Path, path: str, native: str) -> None:
     assert _guard_scope_decision(tmp_path, path)["native"] == native
+
+
+def _engine_test_runner():
+    spec = importlib.util.spec_from_file_location("engine_run_tests", ROOT / "native/run_tests.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_every_engine_test_module_is_in_one_part() -> None:
+    """Catches a new module that no job runs, one that two jobs run, and one in a folder or under a name that is missed."""
+    runner = _engine_test_runner()
+    found = {path for form in ("test_*.py", "*_test.py") for path in (ROOT / "native").rglob(form)}
+    placed = [module for part in runner.PARTS for module in runner.modules(part)]
+    placed += [f"native/test_{name}.py" for name in runner.IN_NO_PART]
+    assert sorted(placed) == sorted(path.relative_to(ROOT).as_posix() for path in found), "name it native/test_NAME.py, in one part"
+
+
+def test_each_part_has_an_engine_job_and_runs_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a part without a job, and a call that leaves out a module or a test."""
+    runner = _engine_test_runner()
+    job = _workflow()["jobs"]["read-engine-tests"]
+    assert sorted(job["strategy"]["matrix"]["part"]) == sorted(runner.PARTS)
+
+    # A test of the debug build's clock runs once, on that build.
+    monkeypatch.setenv("EVERMATTER_READ_ENGINE_DEBUG_BINARY", "debug-build")
+    for part in runner.PARTS:
+        named = [word for _, call in runner.commands(part) for word in call if word.startswith("native/")]
+        clock = [node for node in runner.TIMED if node.split("::", 1)[0] in runner.modules(part)]
+        assert sorted(named) == sorted([*runner.modules(part), *clock])
+        left_out = [word for _, call in runner.commands(part) for word in call if word.startswith("--deselect=")]
+        assert left_out == [f"--deselect={node}" for node in clock]
+        assert [call for added, call in runner.commands(part) if added.get("EVERMATTER_READ_ENGINE_BINARY") == "debug-build"] == (
+            [["-p", "conftest", *clock]] if clock else [])
 
 
 def _package_modules(node: ast.ImportFrom, name: str) -> Path:
@@ -983,6 +1018,36 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
     prefixes = _load_change_scope().NATIVE_PATHS
     paths = {path.relative_to(ROOT.resolve()).as_posix() for path in needed}
     assert sorted(path for path in paths if not path.startswith(prefixes)) == [], "add these to NATIVE_PATHS"
+
+
+def _imported_modules(path: Path) -> set[str]:
+    """Each module of the package that the file at ``path`` imports anywhere, by its place in the repository."""
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.ImportFrom) or not (node.level or (node.module or "").split(".")[0] == "evermatter"):
+            continue
+        base = path.parents[node.level - 1] if node.level else ROOT / "src"
+        parent = base.joinpath(*(node.module or "").split("."))
+        for name in node.names:
+            places = (parent / f"{name.name}.py", parent / name.name / "__init__.py", parent.with_suffix(".py"))
+            found |= {place.relative_to(ROOT).as_posix() for place in places if place.is_file()}
+    return found
+
+
+def test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine() -> None:
+    """Catches a module that decides access beside those of NATIVE_PATHS, and that the engine's own tests already use."""
+    package = ROOT / "src/evermatter"
+    # These three answer whether a page may be read. A module that they and the engine's tests both use holds a part of
+    # the rule, but for the modules below: those find, name or parse a file and refuse nobody.
+    deciders = [package / "access.py", package / "governance/membership.py", package / "governance/page_admission.py"]
+    no_rule = {f"src/evermatter/{name}.py" for name in (
+        "context_refs", "extraction_parts", "kbdir", "note_types", "preserve", "scene_frames", "state_paths", "vault",
+        "vault_store/read")}
+    shared = set().union(*map(_imported_modules, deciders)) & set().union(
+        *map(_imported_modules, (ROOT / "native").rglob("*.py")))
+    prefixes = _load_change_scope().NATIVE_PATHS
+    missing = {module for module in shared if not module.startswith(prefixes)}
+    assert missing == no_rule, "add a module that decides access to NATIVE_PATHS, and another one to no_rule"
 
 
 def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_path: Path) -> None:
@@ -1269,6 +1334,10 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
     assert gate["steps"][0]["env"]["RESULTS"] == "${{ toJSON(needs) }}"
     full_ci = " ".join(str(gate["steps"][0]["env"]["FULL_CI"]).split())
     assert full_ci == "${{ needs.scope.outputs.full == 'true' }}"
+    # The same words start the engine's jobs, so a job that was asked for and skipped is red.
+    asked = "needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'"
+    assert gate["steps"][0]["env"]["ENGINE_CI"] == f"${{{{ {asked} }}}}"
+    assert [_workflow()["jobs"][job]["if"] for job in ("read-engine-build", "read-engine-tests")] == [asked, asked]
     assert "release-please" not in full_ci
 
 
@@ -1283,16 +1352,20 @@ def test_main_failing_issue_runs_only_for_pushes_to_main_and_writes_only_issues(
 
 
 @pytest.mark.parametrize(
-    "full_ci,results,failures",
+    "full_ci,engine_ci,results,failures",
     [
-        (False, {"core-tests": "success", "retrieval-quality": "skipped"}, []),
-        (True, {"core-tests": "success", "retrieval-quality": "success"}, []),
-        (True, {"core-tests": "success", "retrieval-quality": "skipped"}, ["retrieval-quality"]),
-        (False, {"build": "failure", "core-tests": "cancelled"}, ["build", "core-tests"]),
+        (False, False, {"core-tests": "success", "retrieval-quality": "skipped"}, []),
+        (True, True, {"core-tests": "success", "retrieval-quality": "success"}, []),
+        (True, True, {"core-tests": "success", "retrieval-quality": "skipped"}, ["retrieval-quality"]),
+        (False, False, {"build": "failure", "core-tests": "cancelled"}, ["build", "core-tests"]),
+        (False, False, {"read-engine-build": "skipped", "read-engine-tests": "skipped"}, []),
+        (False, True, {"read-engine-build": "success", "read-engine-tests": "success", "docker": "skipped"}, []),
+        (False, True, {"read-engine-build": "skipped", "read-engine-tests": "skipped"}, ["read-engine-build", "read-engine-tests"]),
+        (False, True, {"read-engine-build": "success", "read-engine-tests": "skipped"}, ["read-engine-tests"]),
     ],
 )
 def test_required_gate_reports_every_dependency_that_blocks_the_selected_tier(
-    full_ci: bool, results: dict[str, str], failures: list[str]
+    full_ci: bool, engine_ci: bool, results: dict[str, str], failures: list[str]
 ) -> None:
     """The stable required check must identify every failed job, preserving its verdict."""
     step = _workflow()["jobs"]["gate"]["steps"][0]
@@ -1302,6 +1375,7 @@ def test_required_gate_reports_every_dependency_that_blocks_the_selected_tier(
             **os.environ,
             "RESULTS": json.dumps({job: {"result": state} for job, state in results.items()}),
             "FULL_CI": json.dumps(full_ci),
+            "ENGINE_CI": json.dumps(engine_ci),
         },
         capture_output=True,
         text=True,
@@ -1774,3 +1848,14 @@ def test_every_checkout_step_has_its_own_limit():
         if str(step.get("uses", "")).startswith("actions/checkout@") and not step.get("timeout-minutes")
     ]
     assert unlimited == []
+
+
+def test_a_stalled_fetch_leaves_the_checkout_time_for_its_other_tries():
+    # Git waits for a silent server without end. The checkout action tries a failed fetch up to three times, with at most 20 s between.
+    workflow = _workflow()
+    assert int(workflow["env"]["GIT_HTTP_LOW_SPEED_LIMIT"]) > 0
+    limits = [
+        step["timeout-minutes"] * 60 for job in workflow["jobs"].values() for step in job.get("steps", ())
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert 3 * int(workflow["env"]["GIT_HTTP_LOW_SPEED_TIME"]) + 2 * 20 < min(limits)

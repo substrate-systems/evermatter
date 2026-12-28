@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NoReturn
 
 from .. import state_paths
 from ..kbdir import Layout, managed_root_rel
@@ -17,6 +18,32 @@ from .registry import PUBLIC_INSTANCE, RegistryError, RegistrySpec, Snapshot
 
 class AssignmentRequired(RegistryError):
     """A version-1 armed vault: no instance namespace or page binding is assigned."""
+
+
+def kept_refusal(error: ValueError | OSError) -> ValueError | OSError:
+    """The refusal to keep for an operation, without the frames that its tracebacks hold.
+
+    Those frames hold the operation's own objects, so a kept traceback puts them in a cycle that stays until
+    a collection frees it.
+    """
+    link: BaseException | None = error
+    while link is not None and link.__traceback__ is not None:
+        link.__traceback__ = link.__context__ = None
+        link = link.__cause__
+    return error
+
+
+def raise_refusal(kept: ValueError | OSError) -> NoReturn:
+    """Raise a fresh copy of a kept refusal, because raising `kept` itself would give it a traceback again."""
+    if isinstance(kept, (OSError, UnicodeError)):
+        error = copy.copy(kept)  # only their constructors set the filename, or the text that did not decode
+    else:  # a refusal's own constructor may take other arguments than the ones it kept
+        error = type(kept).__new__(type(kept), *kept.args)
+        error.__dict__.update(kept.__dict__)
+    try:
+        raise error from kept.__cause__
+    finally:
+        del error
 
 
 @dataclass(frozen=True)
@@ -106,10 +133,10 @@ class DefinitionsSelection:
                 self.applied_prospective |= after is not before
                 outcome = (spec, after)
             except RegistryError as error:
-                outcome = error
+                outcome = kept_refusal(error)
             self._selected[(subject, scope)] = outcome
         if isinstance(outcome, RegistryError):
-            raise outcome.with_traceback(None)
+            raise_refusal(outcome)
         return outcome
 
     def snapshot(self, subject: str, scope: str | None = None) -> Snapshot:
@@ -373,11 +400,18 @@ def match_overlay(root: Path, spec: RegistrySpec, relative_path: str, *,
 
 def bound_scopes(root: Path, path: str, compiled: Any) -> frozenset[str] | None:
     """Supply assigned registry membership without decoding its definitions."""
+    storage = bound_storage(root)
+    return None if storage is None else scopes_from_storage(storage, path, compiled)
+
+
+def bound_storage(root: Path) -> _ScopeStorage | None:
+    """The prepared registry binding map, for a caller that asks for many pages; None when nothing is bound."""
     from ..governance import connector_boundary
+
     requirement = connector_boundary.read_requirement(root)
     if requirement is None or requirement["version"] == 1:
         return None
-    return scopes_from_storage(_bound_storage(root, requirement["vocabulary"]), path, compiled)
+    return _bound_storage(root, requirement["vocabulary"])
 
 
 _ScopeStorage = tuple[tuple[str | None, str, tuple[str, ...], frozenset[str]], ...]

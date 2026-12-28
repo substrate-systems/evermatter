@@ -78,6 +78,13 @@ receipt that names the created collection. A title that names a collection makes
 plain append. A refusal creates nothing and returns the create call, with the manifest it
 would have made, for the agent to make after you confirm.
 
+`new_collection` can also link the row to a row of an existing collection:
+`"references": {"batch": "Batches"}` says that `batch` names a row of Batches. When several
+fields together identify that row, the link names the field of the new row that holds each one:
+`"references": {"batch": {"collection": "Batches", "key": {"fruit": "fruit", "batch": "batch"}}}`.
+A title alone is refused for such a parent, with a proposed `key` to check. `options.references`,
+for a field that `new_fields` adds, takes both forms.
+
 A collection is rarely complete at its first row. When a later fact has no field, such as a
 claim from an outside source, the agent adds the field in the same call that writes the row:
 `add_record` or `edit_record` with `options: {"new_fields": [...]}`, which names the fields of
@@ -218,7 +225,13 @@ importing it from a source, brings back the same row as its next version, with
 the same item key and the same item id. A retracted row and an absent row refuse
 alike, so a refusal never confirms that the row once existed. A collection that
 renders one view file per row, and a collection that keeps file authority,
-refuse with `RETRACT_UNAVAILABLE`, because the file would remain.
+refuse with `RETRACT_UNAVAILABLE`, because the file would remain. A
+file-canonical collection refuses before it judges any other argument, and the
+refusal says what removes a row there: delete the row's page when the collection
+keeps one page per row, or cut the row's entry out of its log. No call removes
+one row from a data file, so the refusal says to write the file again without it
+or to change it at its source. After a removal by hand, run `rebaseline` before
+the next write if `inspect` reports a gap.
 
 A collection in the store also keeps when each value took effect, apart from
 when it was written. `describe` returns the whole `timeline` contract with a
@@ -340,6 +353,12 @@ collections declare, so ordinary lifecycle work is unaffected — a collection
 keyed on a field triage CAN reach, such as `status`, would refuse the same way.
 The refusal is
 `RECORD_NATURAL_KEY_CONFLICT` and it names every existing item holding the key.
+
+An item keeps its identity when its key is corrected. A bulk save with a row
+under the former key would replace that item, so the row is refused with the
+same code. Leave the row out or update the item by its `item_key` when it is the
+same item; append it alone with a new UUID as its `item_key` when it is a new
+one. An import still follows its file.
 
 Recovery, for a collection that already holds two items under one key — a state
 older vaults could reach before the append check existed, and one in which every

@@ -29,6 +29,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeVar
 
@@ -1301,6 +1302,11 @@ _PUBLICATION_MEMO_LOCK = threading.Lock()
 _PUBLICATION_REFUSALS: dict[str, tuple[str, float]] = {}
 PUBLICATION_RETRY_BACKOFF_SECONDS = 60.0
 
+#: The failure that the last full-marker convergence of each vault ended with, until any route publishes its
+#: graph. The drain retries for as long as the marker stands: each attempt logs its error, and only a new
+#: failure logs a traceback.
+_CONVERGENCE_FAILURES: dict[str, str] = {}
+
 
 def _publication_memo_key(vault_root: Path) -> str:
     return os.path.normcase(str(Path(vault_root).resolve(strict=False)))
@@ -1404,6 +1410,14 @@ def _retire_covered_full_marker(vault_root: Path, observed: tuple[int, int] | No
         graph_drain.note_graph_progress(vault_root)
     except Exception:  # noqa: BLE001 - a missed wake costs one poll, never the repair
         pass
+    try:
+        from . import context_catalogue, context_views
+
+        if context_catalogue._managed():  # noqa: SLF001 - the runtime's own test
+            # A catalogue folded before this graph existed holds no membership edges, and no page change will bring them.
+            context_views.follow_index_build(vault_root)
+    except Exception:  # noqa: BLE001 - the catalogue is derived; the publication stands
+        log.warning("context catalogue could not follow the graph publication", exc_info=True)
 
 
 #: Every reason `recover_suspended_graph` can decline, as a stable token.
@@ -6556,6 +6570,7 @@ class EpistemicGraphIndex:
                             note_publication_refusal(self.vault_root)
                             raise
                         clear_publication_refusal(self.vault_root)
+                        _CONVERGENCE_FAILURES.pop(_publication_memo_key(self.vault_root), None)
                         if ticket is not None and ticket.read_publication is not None:
                             graph_read_publication.install_prepared(ticket.read_publication)
                         if behind_ticket is not None:
@@ -8507,8 +8522,9 @@ class EpistemicGraphIndex:
           because paying a whole-vault rebuild for it is what made every write
           after a worker replacement cost one.
         * `graph_sync_snapshot_unusable` -- there is no sidecar, or it is not
-          this build's, or its stored checkpoint is corrupt. The scope is
-          unknown and a rebuild is the repair.
+          this build's, or its stored checkpoint is corrupt, or it is a first
+          build that no save has confirmed (`graph_sync.first_build_unconfirmed`).
+          The scope is unknown and a rebuild is the repair.
         * `graph_sync_predecessor_mismatch` / `..._absent` -- the sidecar was
           read and its acknowledgement genuinely is not this checkpoint's
           predecessor. That is a real lineage gap and a rebuild is the repair.
@@ -8525,6 +8541,8 @@ class EpistemicGraphIndex:
           that may stop at queued takes the incremental path; a standalone
           caller still rebuilds, because it has to see a converged graph.
         """
+        if graph_sync.first_build_unconfirmed(self.vault_root):
+            return ADOPTION_DECLINE_SNAPSHOT_UNUSABLE
         snapshot = self._open_read_snapshot(require_current_projection=False)
         if snapshot is None:
             return self._declined_snapshot_state()
@@ -10308,7 +10326,7 @@ class EpistemicGraphIndex:
             for match in vault_module.find_body_wikilinks(raw):
                 try:
                     canonical, warning = vault_module.normalize_wikilink(
-                        _page_target(match.group(1).strip()),
+                        link_target_page(match.group(1).strip()),
                         self.vault_root,
                         resolver=resolver,
                         strict=False,
@@ -10339,6 +10357,8 @@ class EpistemicGraphIndex:
         }
         floor = graph_sync.floor_state(self.vault_root)
         committed = graph_sync.read_checkpoint(self.vault_root)
+        if committed is not None and graph_sync.first_build_unconfirmed(self.vault_root):
+            return {**report, "requires_rebuild": 1}
         required = (
             {rel for rel, _ in committed.paths}
             if committed is not None and committed.scope == "paths" else set()
@@ -11386,6 +11406,7 @@ class EpistemicGraphIndex:
             view = GraphView(
                 self.vault_root, conn, keep=keep, admitted=allowed_paths,
                 resolver=resolver, reads_placeholders=False, replaced=replaced,
+                names_unread=unread is not None,
             )
             served_ends: dict[str, bool] = {}
 
@@ -11459,6 +11480,17 @@ class EpistemicGraphIndex:
             positioned = _neighbor_rows(
                 None if keep is None else view, seed_rel_by_key, batches
             )
+            if keep is None:
+                # The rows' pages in one pass: `_path_allowed` decides each alone, at more cost.
+                undecided = {
+                    str(path) for batch in positioned.values()
+                    for _position, _seed_key, path, _stored in batch
+                }.difference(allowed_paths)
+                if undecided:
+                    admitted = replaced.without(
+                        recall_policy.admitted_among(self.vault_root, undecided)
+                    )
+                    allowed_paths.update((path, path in admitted) for path in undecided)
             derived_served: Counter[tuple[str, str]] = Counter()
             # Each edge takes its authoring page's selected meaning before its
             # behaviours are read; a candidate no page emits is no neighbour.
@@ -11485,7 +11517,7 @@ class EpistemicGraphIndex:
                                 truncated.add(seed_rel)
                             continue
                     relation_type = edge.get("relation_type")
-                    authored = view.registry_for(str(edge.get("source_path") or ""))
+                    authored = view.registry_of(edge)
                     definition = authored.definition(str(relation_type or ""))
                     rows.append(
                         (
@@ -11773,6 +11805,11 @@ class EpistemicGraphIndex:
             matched_key: str | None,
             edge: Mapping[str, Any],
         ) -> None:
+            held = matched_edges.get(page)
+            # The first admitted match owns page provenance. A current edge replaces an ended
+            # one, so a page with both is not described by the relation that has ended.
+            if held is not None and not held[6]:
+                return
             # The batch pass above admitted most of these pages; any other page is decided here.
             if (
                 (anchor_rel is not None and page == anchor_rel)
@@ -11780,15 +11817,12 @@ class EpistemicGraphIndex:
                 or not (verdict(counterpart) or _path_allowed(counterpart))
             ):
                 return
-            ended = edge_is_history(edge)
-            held = matched_edges.get(page)
-            # The first admitted match owns page provenance. A current edge replaces an ended
-            # one, so a page with both is not described by the relation that has ended.
-            if held is not None and not (held[6] and not ended):
+            facts = edge.get("metadata") or {}
+            ended = bool(facts) and edge_is_history(edge)
+            if held is not None and ended:
                 return
             matched_edges[page] = (
-                relation_type, cand_dir, counterpart, matched_via, matched_key,
-                edge.get("metadata") or {}, ended,
+                relation_type, cand_dir, counterpart, matched_via, matched_key, facts, ended,
             )
 
         for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, edge in rows:
@@ -13847,12 +13881,12 @@ def _anchor_candidates(
 
     A derived mention is not a relation (find reads only written edges), and a hub Entity's
     mention fan-in grows with the vault, so the read leaves those rows out. With `released` the
-    anchor's nodes and the edges are the ones its caller is released.
+    anchor's nodes and the edges are the ones its caller is released. A hub's edges take that cut
+    from the request's page cut when it has one.
     """
     edges = trusted_source(conn, "graph_edges")
     nodes = trusted_source(conn, "graph_nodes")
     anchor_cut = "" if released is None else f" AND {released.node('n.node_key')}"
-    edge_cut = "" if released is None else f" AND {released.edge('e')}"
     anchor_node_keys = [
         row[0]
         for row in conn.execute(
@@ -13862,18 +13896,60 @@ def _anchor_candidates(
     if not anchor_node_keys:
         return []
     marks = ",".join("?" for _ in anchor_node_keys)
+    if released is None:
+        raw_rows = _anchor_rows(conn, str(anchor_rel), anchor_node_keys, marks)
+        return _stored_candidates(raw_rows, conn=conn)
+    by_page = released.edges_by_page(conn, "e", "s", "d")
+    edge_cut = "" if by_page is not None else f" AND {released.edge('e')}"
+    columns, cut_joins = _RELATION_MATCH_COLUMNS, ""
+    if by_page is not None:
+        columns, cut_joins = f"{columns}, {by_page.columns}", by_page.joins
     select = (
-        f"SELECT s.path, d.path, e.rowid, {_RELATION_MATCH_COLUMNS} FROM {edges} e "
+        f"SELECT s.path, d.path, e.rowid, {columns} FROM {edges} e "
         f"JOIN {nodes} s ON s.node_key = e.src_key "
-        f"JOIN {nodes} d ON d.node_key = e.dst_key "
+        f"JOIN {nodes} d ON d.node_key = e.dst_key {cut_joins}"
         "WHERE (e.relation_type IS NOT NULL OR e.registry_status = ?) "
         f"AND NOT {derived_edge_sql('e')}{edge_cut} "
     )
-    raw_rows = conn.execute(
-        f"{select}AND e.src_key IN ({marks}) UNION {select}AND e.dst_key IN ({marks})",
-        (CANDIDATE_STATUS, *anchor_node_keys, CANDIDATE_STATUS, *anchor_node_keys),
-    ).fetchall()
+    # An edge between two of the anchor's nodes comes from both branches. Its row id tells that at
+    # less cost than a UNION, which sorts a hub's edges by every column.
+    raw_rows = list({
+        row[2]: row
+        for row in conn.execute(
+            f"{select}AND e.src_key IN ({marks}) UNION ALL {select}AND e.dst_key IN ({marks})",
+            (CANDIDATE_STATUS, *anchor_node_keys, CANDIDATE_STATUS, *anchor_node_keys),
+        )
+    }.values())
+    if by_page is not None:
+        raw_rows = by_page.released(raw_rows)
     return _stored_candidates(raw_rows, conn=conn, released=released)
+
+
+def _anchor_rows(
+    conn: sqlite3.Connection, anchor_rel: str, anchor_node_keys: list[str], marks: str,
+) -> list[tuple[Any, ...]]:
+    """The rows of `_anchor_candidates` for a reader from whom nothing is withheld.
+
+    One end of each edge is the anchor, whose path the caller has, so a hub's read fetches a node's
+    row only for the other end. An edge between two of the anchor's own nodes joins it to no other
+    page, so it is no row here, and every other edge is found once.
+    """
+    edges = trusted_source(conn, "graph_edges")
+    nodes = trusted_source(conn, "graph_nodes")
+    found: list[tuple[Any, ...]] = []
+    for ends, near, far in (
+        ("?, n.path", "src_key", "dst_key"),
+        ("n.path, ?", "dst_key", "src_key"),
+    ):
+        found += conn.execute(
+            f"SELECT {ends}, e.rowid, {_RELATION_MATCH_COLUMNS} FROM {edges} e "
+            f"JOIN {nodes} n ON n.node_key = e.{far} "
+            f"WHERE e.{near} IN ({marks}) AND e.{far} NOT IN ({marks}) "
+            "AND (e.relation_type IS NOT NULL OR e.registry_status = ?) "
+            f"AND NOT {derived_edge_sql('e')}",
+            (anchor_rel, *anchor_node_keys, *anchor_node_keys, CANDIDATE_STATUS),
+        )
+    return found
 
 
 # Only schema columns needed to match a core row; candidate rows still need the full edge.
@@ -13899,21 +13975,26 @@ def _stored_candidates(
                     (json.dumps(candidate_ids),),
                 )
             }
+    if conn is None:
+        return [
+            (src_path, dst_path, (edge.get("source_path") or "", rowid), edge)
+            for src_path, dst_path, rowid, *edge_row in raw_rows
+            for edge in (_edge_row_to_dict(edge_row),)
+        ]
+    # A row that is no candidate says only its relation: a hub's edges share one edge per relation.
+    shared: dict[tuple[Any, ...], dict[str, Any]] = {}
     candidates: list[_RelationCandidate] = []
-    for src_path, dst_path, rowid, *edge_row in raw_rows:
-        if conn is None:
-            edge = _edge_row_to_dict(edge_row)
-        elif rowid in full:
-            edge = full[rowid]
-        else:
-            source_path, relation_type, parent_relation, registry_status = edge_row
-            edge = {
-                "source_path": source_path, "relation_type": relation_type,
-                "parent_relation": parent_relation, "registry_status": registry_status,
-            }
-        candidates.append(
-            (str(src_path), str(dst_path), (str(edge.get("source_path") or ""), int(rowid)), edge)
-        )
+    for src_path, dst_path, rowid, source_path, relation_type, parent_relation, status in raw_rows:
+        edge = full.get(rowid) if full else None
+        if edge is None:
+            meaning = (relation_type, parent_relation, status)
+            edge = shared.get(meaning)
+            if edge is None:
+                edge = shared[meaning] = {
+                    "relation_type": relation_type, "parent_relation": parent_relation,
+                    "registry_status": status,
+                }
+        candidates.append((src_path, dst_path, (source_path, rowid), edge))
     return candidates
 
 
@@ -13935,12 +14016,10 @@ def _matched_rows(
     match slot.
     """
     matched: list[tuple[int, tuple[str, int], _MatchedRow]] = []
-    paths = {
-        str(path)
-        for src_path, dst_path, (source_path, _place), _edge in candidates
-        for path in (src_path, dst_path, source_path)
-        if path
-    }
+    paths = {row[0] for row in candidates}
+    paths.update([row[1] for row in candidates])
+    paths.update([row[2][0] for row in candidates])
+    paths.discard("")
     if slim:
         view.parents.admit(paths)
         view.prefetch(
@@ -13951,6 +14030,8 @@ def _matched_rows(
     else:
         view.prefetch(paths)
     core = relation_registry.core_registry()
+    # A core relation has one direction, whichever of a hub's thousands of edges states it.
+    core_symmetric: dict[str, bool] = {}
     for src_path, dst_path, position, stored in candidates:
         view._check()
         # Non-candidate rows carry fixed core meaning, independent of page vocabulary instances.
@@ -13959,10 +14040,13 @@ def _matched_rows(
         if edge is None or edge.get("relation_type") is None:
             continue
         relation_type = str(edge["relation_type"])
-        parent = edge.get("parent_relation")
-        authored = core if fixed else view.registry_for(str(edge.get("source_path") or ""))
-        definition = authored.definition(relation_type)
-        symmetric = definition is not None and definition.direction == "symmetric"
+        symmetric = core_symmetric.get(relation_type) if fixed else None
+        if symmetric is None:
+            authored = core if fixed else view.registry_for(str(edge.get("source_path") or ""))
+            definition = authored.definition(relation_type)
+            symmetric = definition is not None and definition.direction == "symmetric"
+            if fixed:
+                core_symmetric[relation_type] = symmetric
         if plan is None:
             matched.append((
                 0,
@@ -13973,6 +14057,7 @@ def _matched_rows(
                 ),
             ))
             continue
+        parent = edge.get("parent_relation")
         instance = str((edge.get("metadata") or {}).get("registry_instance") or "core")
         if not plan.matches(relation_type, parent, instance):
             continue
@@ -13986,7 +14071,7 @@ def _matched_rows(
         matched.append(
             (priority, position, (src_path, dst_path, relation_type, via, key, symmetric, edge))
         )
-    matched.sort(key=lambda item: (item[0], item[1]))
+    matched.sort(key=itemgetter(0, 1))
     return [row for _priority, _position, row in matched]
 
 
@@ -15105,6 +15190,7 @@ def converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
 
 def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
     root = Path(vault_root)
+    memo_key = _publication_memo_key(root)
     checkpoint: graph_sync.GraphSyncCheckpoint | None = None
     try:
         from .writer_lease import active_manager
@@ -15199,8 +15285,10 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_rebuild_in_progress")
         return GraphDispatchResult("deferred", "graph_rebuild_in_progress", checkpoint)
-    except Exception:  # noqa: BLE001 - never retire the exact durable marker on failure
-        log.warning("full graph convergence failed; marker remains", exc_info=True)
+    except Exception as error:  # noqa: BLE001 - never retire the exact durable marker on failure
+        repeated = _CONVERGENCE_FAILURES.get(memo_key) == repr(error)
+        _CONVERGENCE_FAILURES[memo_key] = repr(error)
+        log.warning("full graph convergence failed; marker remains: %r", error, exc_info=not repeated)
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_convergence_failed")
         return GraphDispatchResult("deferred", "graph_convergence_deferred", checkpoint)
@@ -15301,6 +15389,35 @@ def _standing_marker_owns_the_pass(
     return deferred_index.graph_full_rebuild_pending(
         vault_root
     ) is not None and _caller_can_carry_pending(vault_root, mutation_coordinator)
+
+
+def _first_build_is_owed_here(
+    vault_root: Path,
+    mutation_coordinator: mutation_lock.VaultMutationCoordinator,
+) -> bool:
+    """Whether this request itself must pay the marker of a first build that a stopped server left.
+
+    Only a drain raises that marker, so without one the request would have built the graph. A command, and a
+    server with neither a drain nor a watcher's periodic pass, has nobody else who pays it. The request pays it
+    as one without graph input pays any marker (`index_sync.upsert_after_write`), before its own dispatch, so
+    no second pass is registered behind a standing marker. Custody and a background caller leave it, as there.
+    """
+    from . import file_watcher, graph_drain
+    from .writer_lease import active_derived_batch_custody
+
+    try:
+        details = deferred_index.graph_full_rebuild_details(vault_root)
+    except deferred_index.GraphFullRebuildStateUnavailable:
+        return False
+    return (
+        details is not None
+        and details.first_build
+        and _caller_has_pending_boundary(vault_root, mutation_coordinator)
+        and not graph_sync.standalone_join_is_waived()
+        and not active_derived_batch_custody(vault_root)
+        and not graph_drain.running()
+        and not file_watcher.reconciling(vault_root)
+    )
 
 
 def _failure_left_to_the_queue(
@@ -15702,6 +15819,14 @@ def upsert_after_write(
             if startup_pending:
                 return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
         if required is not None and not index.available():
+            if _first_build_is_owed_here(vault_root, mutation_coordinator):
+                paid = converge_full_graph_marker(vault_root)
+                if paid.outcome != "completed" and paid.whole_vault_attempted:
+                    # As after a failed build that a save registered: the debt stays, as an ordinary marker.
+                    deferred_index.mark_graph_full_rebuild(vault_root, generation=required.generation)
+                acknowledged = graph_sync.acknowledged_checkpoint(vault_root)
+                if acknowledged and acknowledged.covers(required):
+                    return GraphDispatchResult("completed", "graph_rebuild_completed", required)
             predecessor_state = index._graph_sync_predecessor_state(required)
             unreadable = predecessor_state == "graph_sync_predecessor_unreadable"
             covered_gap = predecessor_state == "graph_sync_gap_covered_by_receipts"
@@ -16848,7 +16973,7 @@ def linked_page(
         return None
     try:
         canonical, warning = vault_module.normalize_wikilink(
-            _page_target(target), vault_root, resolver=resolver, strict=False, visible=visible,
+            link_target_page(target), vault_root, resolver=resolver, strict=False, visible=visible,
         )
     except Exception:  # noqa: BLE001 - malformed links are ignored
         return None
@@ -17113,8 +17238,8 @@ def _names_a_heading(source: str, fragment: str) -> bool:
         if re.match(r"^\s*(?:```|~~~)", line):
             in_fence = not in_fence
         elif not in_fence:
-            heading = re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
-            if heading and normal(heading.group(1)) == wanted:
+            heading = markdown_regions.heading_line(line)
+            if heading is not None and normal(heading[1]) == wanted:
                 return True
     return False
 
@@ -17135,10 +17260,10 @@ def _page_rel(path: str) -> str:
 
 def _with_md(target: str) -> str:
     """The page path a link target names, its brackets, alias and fragment dropped."""
-    return _page_rel(_page_target(target))
+    return _page_rel(link_target_page(target))
 
 
-def _page_target(raw_target: str) -> str:
+def link_target_page(raw_target: str) -> str:
     """The page part of a link target, so a resolver's answer is an exact page path.
 
     `|` and `#` are wikilink syntax, so they end the page name in a target.
@@ -17417,7 +17542,12 @@ def _node_row_to_dict(row) -> dict[str, Any]:
     }
 
 
-def _edge_row_to_dict(row) -> dict[str, Any]:
+def _edge_row_to_dict(row, *, served: bool = True) -> dict[str, Any]:
+    """One stored edge by name.
+
+    Without `served` its metadata is as stored, for a caller that shows none of it.
+    """
+    metadata = _json(row[12])
     return {
         "edge_key": row[0],
         "src_key": row[1],
@@ -17431,7 +17561,7 @@ def _edge_row_to_dict(row) -> dict[str, Any]:
         "origin": row[9],
         "source_path": row[10],
         "source_anchor": row[11],
-        "metadata": _served(row[10], _json(row[12])),
+        "metadata": _served(row[10], metadata) if served else metadata,
     }
 
 
@@ -18139,6 +18269,7 @@ class GraphView:
         governed: bool = False,
         exact: bool = False,
         replaced: source_corrections.Silence | None = None,
+        names_unread: bool = True,
     ) -> None:
         from .vault_store import read as store_read
 
@@ -18164,23 +18295,26 @@ class GraphView:
         self._unit_parents: dict[str, tuple[list[str], bool]] = {}
         self.interpretations = interpretations or semantic_index.Interpretations(vault_root)
 
+        view = weakref.proxy(self)  # `parents` never keeps its view: see `AdmittedParents`.
+
         def admitted_many(rel_paths: list[str]) -> dict[str, bool]:
             from .published_admission import deciding
             from .vault_store import read as store_read
 
-            batched = store_read.request_memo(self.vault_root) is not None
+            batched = store_read.request_memo(view.vault_root) is not None
             with deciding(rel_paths) if batched else nullcontext():
-                admitted_paths = recall_policy.admitted_among(self.vault_root, rel_paths)
-                kept = self._kept_many([path for path in rel_paths if path in admitted_paths])
-                return {
-                    path: path in admitted_paths and kept[path] and not replaced.covers(path)
-                    for path in rel_paths
-                }
+                admitted_paths = recall_policy.admitted_among(view.vault_root, rel_paths)
+                if view.keep is not None:
+                    kept = view._kept_many([path for path in rel_paths if path in admitted_paths])
+                    admitted_paths = {path for path, held in kept.items() if held}
+                if replaced:
+                    admitted_paths = replaced.without(admitted_paths)
+                return {path: path in admitted_paths for path in rel_paths}
 
         self.parents = semantic_index.AdmittedParents(
-            self._summaries,
-            allowed=lambda rel_path: _recall_path_allowed(self.vault_root, rel_path)
-            and (self.keep is None or self.keep(rel_path)) and not replaced.covers(rel_path),
+            lambda paths: view._summaries(paths),
+            allowed=lambda rel_path: _recall_path_allowed(view.vault_root, rel_path)
+            and (view.keep is None or view.keep(rel_path)) and not replaced.covers(rel_path),
             allowed_many=admitted_many,
             interpretations=self.interpretations,
             admitted=admitted,
@@ -18188,6 +18322,7 @@ class GraphView:
         )
         self._nodes: dict[str, dict[str, Any] | None] = {}
         self.reads_placeholders = reads_placeholders
+        self.names_unread = names_unread
         self.check = check
         self.checkpoint = checkpoint
         self.source_limit = source_limit
@@ -18401,6 +18536,20 @@ class GraphView:
     def registry_for(self, rel_path: str) -> relation_registry.RelationRegistry:
         parent = self.parent(rel_path)
         return parent.relations if parent is not None else relation_registry.core_registry()
+
+    def registry_of(self, edge: Mapping[str, Any]) -> relation_registry.RelationRegistry:
+        """The registry that gives a stored edge's relation its meaning.
+
+        Every instance carries the shipped core relations unchanged, so a core relation needs no
+        interpretation of its page. A view that names the pages it could not read
+        (`names_unread`) still interprets each one, since that is how it finds them.
+        """
+        if not self.names_unread:
+            core = relation_registry.core_registry()
+            if str(edge.get("relation_type") or "") in core.core:
+                self._require_current_parser()
+                return core
+        return self.registry_for(str(edge.get("source_path") or ""))
 
     def language_for(self, rel_path: str) -> semantic_language_registry.SemanticLanguageRegistry:
         """The unit-kind registry the page's instance defines; core meanings when it has none."""
@@ -18837,9 +18986,7 @@ class GraphView:
                 "resolver_source_kind": source_kind,
                 "metadata": metadata,
             }
-        definition = self.registry_for(str(row.get("source_path") or "")).definition(
-            str(row.get("relation_type") or "")
-        )
+        definition = self.registry_of(row).definition(str(row.get("relation_type") or ""))
         if definition is not None:
             row = {**row, "metadata": {**metadata, "relation_family": definition.family}}
         if metadata.get("target_fragment") and metadata.get("target_resolution") != "unresolved":
@@ -19003,7 +19150,7 @@ class GraphView:
                 (source, UnitLink(*record)) for source, *record in batch if self.allowed(source)
             ]
             addresses = [
-                (source, link, _page_target(link.raw_target) or source)
+                (source, link, link_target_page(link.raw_target) or source)
                 for source, link in visible_rows
             ]
             if not self._land_unit_addresses(
@@ -19803,7 +19950,11 @@ def _neighbor_rows(
             affected.update(view.inbound_sources(page))
     positioned: dict[str, list[tuple[Any, ...]]] = {
         direction: [
-            ((source_path, rowid), seed_key, other_path, _edge_row_to_dict(edge_row))
+            (
+                (source_path, rowid), seed_key, other_path,
+                # The reader takes a core edge's relation, origin and history and none of its text.
+                _edge_row_to_dict(edge_row, served=edge_row[6] == CANDIDATE_STATUS),
+            )
             for source_path, rowid, seed_key, other_path, *edge_row in batch
             if source_path not in affected
         ]
@@ -19956,7 +20107,7 @@ def _wikilink_candidates(vault_root: Path, body: str, rel_path: str) -> list[dic
         target = match.group(1).strip()
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
+                link_target_page(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
             )
         except Exception:  # noqa: BLE001 - malformed links are ignored
             continue
@@ -20930,7 +21081,7 @@ def _draft_wikilink_candidates(
         target = match.group(1).strip()
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
+                link_target_page(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
             )
         except Exception:  # noqa: BLE001 - malformed links are ignored
             continue

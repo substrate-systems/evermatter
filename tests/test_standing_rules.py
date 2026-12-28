@@ -67,6 +67,12 @@ def _recall_over_mcp(monkeypatch: pytest.MonkeyPatch, turn: str = TURN, caller: 
     return json.loads(result.content[0].text)
 
 
+@pytest.fixture(autouse=True)
+def _roomy_replacement_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Which rules and positions a recall serves is under test here, not how fast: see `test_domain_profiles`.
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
+
+
 @pytest.fixture
 def maps(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")

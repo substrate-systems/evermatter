@@ -3,8 +3,10 @@
 A Cloud cell writes one JSON line beside its media ledger: the bytes that its volume holds without cached copies of
 stored originals (vault storage), the bytes of its stored originals each counted once (media storage), the time of
 the reading, and the time of the owner census behind the media figure. A figure that the cell cannot read is null,
-which is unknown and never 0; the status names the reason. The media figure is the census that offload recorded, which
-can be older than the reading, so the record dates it apart: cellctl publishes the figures as of the older of the two.
+which is unknown and never 0; the status names the reason. The line adds `media_count_failed` when the media figure
+is null because a count failed, and not because the store was never counted; cellctl alerts on the former only.
+The media figure is the census that offload recorded, which can be older than the reading, so the record dates it
+apart: cellctl publishes the figures as of the older of the two.
 The nightly backup Job copies the line into its termination message and cellctl publishes the figures to Home. The Job
 mounts the volume read-only, so the reader opens one file and needs no store, lease or database.
 
@@ -38,12 +40,14 @@ class StorageRecord:
     """The two figures and when they were read; a figure is None when the cell could not read it.
 
     `media_observed_at` is the time of the owner census that `media_used_bytes` comes from: None where that figure is.
+    `media_count_failed` is true only when a count of the media was tried and gave no figure.
     """
 
     captured_at: datetime
     vault_bytes: int | None
     media_used_bytes: int | None
     media_observed_at: datetime | None
+    media_count_failed: bool = False
 
 
 def record_path(vault_root: Path) -> Path:
@@ -55,7 +59,9 @@ def format_line(record: StorageRecord) -> str:
     return json.dumps(
         {"captured_at": record.captured_at.isoformat(timespec="seconds"), "vault_bytes": record.vault_bytes,
          "media_used_bytes": record.media_used_bytes,
-         "media_observed_at": None if census is None else census.isoformat(timespec="seconds")},
+         "media_observed_at": None if census is None else census.isoformat(timespec="seconds"),
+         # Only when it says something: every other line stays as it was before this key existed.
+         **({"media_count_failed": True} if record.media_count_failed else {})},
         separators=(",", ":"))
 
 
@@ -79,7 +85,9 @@ def parse_line(line: str) -> StorageRecord:
     for figure in (vault_bytes, media_used_bytes):
         if figure is not None and (type(figure) is not int or not 0 <= figure <= MAX_FIGURE):
             raise RecordUnreadable("the storage record holds a figure that is no byte count")
-    return StorageRecord(captured_at, vault_bytes, media_used_bytes, media_observed_at)
+    # A line without the key comes from an older image, or from a cell whose count did not fail.
+    return StorageRecord(captured_at, vault_bytes, media_used_bytes, media_observed_at,
+                         fields.get("media_count_failed") is True)
 
 
 def write(vault_root: Path, record: StorageRecord) -> None:
@@ -132,12 +140,13 @@ def refresh(vault_root: Path, *, now: datetime | None = None) -> bool:
     else:
         if 0 <= (now - written.captured_at).total_seconds() < REFRESH_SECONDS:
             return False
-    figures, census_time = import_windows.storage_figures(vault, config)
+    figures, census_time, count_failed = import_windows.storage_figures(vault, config)
     media_used_bytes = figures["media_storage"].get("used_bytes")
     media_observed_at = None if media_used_bytes is None else _census_time(census_time)
     if media_observed_at is None:
         media_used_bytes = None
-    write(vault, StorageRecord(now, figures["vault_storage"].get("bytes"), media_used_bytes, media_observed_at))
+    write(vault, StorageRecord(now, figures["vault_storage"].get("bytes"), media_used_bytes, media_observed_at,
+                               count_failed))
     return True
 
 
