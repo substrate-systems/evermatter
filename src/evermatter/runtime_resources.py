@@ -508,8 +508,8 @@ def _source_line_bound(source: str) -> int:
 #: text in memory, per line, per link, and per list item or heading, which can each become a
 #: statement with its own record. Each is above the largest peak that a dense page of that kind
 #: reached. `tests/test_long_pages_get_vectors.py` measures the peaks again.
-#: A change here also raises `embedding_index.PARKED_ATTEMPTS` and the version in
-#: `semantic_drain`, or a page that was refused under the older charge is never tried again.
+#: A change here also raises `embedding_index.PARKED_ATTEMPTS`, or a page that was refused under the
+#: older charge is never tried again.
 _PAGE_SOURCE_COPIES = 13
 _PAGE_TEXT_COPIES = 8
 _PAGE_LINE_BYTES = 1024
@@ -532,6 +532,11 @@ _PAGE_RELATION_CHARACTER_BYTES = 80
 _PAGE_RELATION_BYTES = 1024
 #: What one vector's text row takes beside the vector.
 _VECTOR_ROW_BYTES = 1024
+
+
+def _window_vectors_bytes(windows: int, vector_dim: int) -> int:
+    """What the segmenter holds beside the text of its windows: up to three copies of each vector."""
+    return windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
 
 
 def text_in_memory(text: str) -> int:
@@ -650,6 +655,8 @@ class SemanticPreparation:
         #: What reading and cutting the page takes when it is only prepared for its vectors. None for
         #: every other reader, which `parser_bytes` and the general charges cover.
         self.vector_page_bytes: int | None = None
+        #: The gaps scored at once when the page's topics are scored in batches (`reserve_topics`).
+        self.topic_batch: int | None = None
 
     def reserve(self, amount: int) -> None:
         global _preparation_bytes, _preparation_peak
@@ -720,7 +727,36 @@ class SemanticPreparation:
         self.reserve_parser(self.source, yaml_text=frontmatter.group(1) if frontmatter else None, vector_page=vector_page)
 
     def check_page(self, page: Any, *, vector_dim: int) -> None:
-        """Charge the cut before the chunker allocates it.
+        """Charge the cut before the chunker allocates it."""
+        self.reserve(self._page_charge(page, vector_dim=vector_dim))
+
+    def reserve_topics(self, page: Any, *, vector_dim: int) -> int | None:
+        """Reserve for a chunker that encodes a window for each timed line.
+
+        Returns how many gaps the chunker may score at once, or None for all of them. The bulk limit alone
+        decides, whatever limit this caller has, so the calls to the encoder do not depend on who prepares
+        the page. A page that this caller cannot hold, or that finds the capacity in use, is refused as
+        `reserve` refuses it.
+        """
+        charge = self._page_charge(page, vector_dim=vector_dim)
+        if charge <= SEMANTIC_PREPARATION_BYTES - SEMANTIC_SMALL_RESERVE_BYTES:
+            self.reserve(charge)
+            return None
+        from . import semantic_segments
+
+        windows, characters = semantic_segments.topic_batch_size(page.body or "")
+        # The windows are strings of up to four bytes per character, once in the segmenter and once with
+        # the encoder's prefix. Stored vectors are read for reuse only after the cut, so the batch takes
+        # the place of their allowance and is gone when they come.
+        self.reserve(
+            self._page_charge(page, vector_dim=0) - self.reuse_allowance
+            + _window_vectors_bytes(windows, vector_dim) + 8 * characters
+        )
+        self.topic_batch = semantic_segments.TOPIC_BATCH_GAPS
+        return self.topic_batch
+
+    def _page_charge(self, page: Any, *, vector_dim: int) -> int:
+        """The bound on cutting the page.
 
         The general charge counts an upper bound of paragraphs, hard-split pieces and one possible
         unit per line, four bytes per codepoint, and eight vector copies: retained encode parts,
@@ -744,8 +780,8 @@ class SemanticPreparation:
             if vector_dim:
                 windows = _source_line_bound(body) + 8
                 vectors += 8 * max(text_in_memory(body), len(body.encode("utf-8")))
-                vectors += windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
-        self.reserve(self._lower(general, vectors) + self.reuse_allowance)
+                vectors += _window_vectors_bytes(windows, vector_dim)
+        return self._lower(general, vectors) + self.reuse_allowance
 
     def check_projections(self, chunks: list[str], units: list[Any], *, vector_dim: int) -> None:
         """Charge the bounded, actual shape before reuse, encoding or blobs.
