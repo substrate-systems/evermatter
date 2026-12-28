@@ -301,6 +301,8 @@ class StoreChange:
     #: (``folder_intent``), and the projector removes the folder once nothing queued below it is
     #: left to move and it is empty.
     vacated_folders: tuple[str, ...] = ()
+    #: The folder that a merge folds the other spellings of its name into (``case_check``); no other change has one.
+    folds_into: str | None = None
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
     supersessions: tuple[canonicity.Supersession, ...] = ()

@@ -139,14 +139,19 @@ def test_the_server_freezes_its_startup_heap_before_it_serves(
     interactive records query in the installed-wheel journey exceeded its 200 ms budget
     with 161 ms of that pass (seen in CI on 2026-11-09).
     """
-    frozen_when_serving: list[int] = []
-    monkeypatch.setattr(
-        fake_mcp, "run", lambda **_kwargs: frozen_when_serving.append(gc.get_freeze_count())
-    )
+    monkeypatch.setattr(runtime_heap, "LONG_SECONDS", 60.0)
+    frozen_when_serving: list[tuple[int, int]] = []
+
+    def serve(**_kwargs: Any) -> None:
+        heap = next(kept.__self__ for kept in gc.callbacks if isinstance(getattr(kept, "__self__", None), runtime_heap._Heap))
+        frozen_when_serving.append((gc.get_freeze_count(), heap.added))
+
+    monkeypatch.setattr(fake_mcp, "run", serve)
 
     server.run(transport="stdio")
 
-    assert frozen_when_serving and frozen_when_serving[0] > 0
+    [(frozen, added)] = frozen_when_serving
+    assert frozen and added, "what the start freezes is also added up"
 
 
 def test_the_server_watches_for_stops_while_it_serves(fake_mcp: _FakeMcp, monkeypatch: pytest.MonkeyPatch) -> None:

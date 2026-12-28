@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.265.0](https://github.com/substrate-systems/evermatter/compare/v0.264.0...v0.265.0) (2026-12-28)
+
+
+### Features
+
+* **access:** a folder rule holds when a registry gives the folder another home ([#4556](https://github.com/substrate-systems/evermatter/issues/4556)) ([6e0f867](https://github.com/substrate-systems/evermatter/commit/6e0f8672d6473bc264b539ddb3b48fa768af2b49))
+* **cloud:** fetch a person's ListenBrainz plays into their Evermatter Cloud vault ([#4569](https://github.com/substrate-systems/evermatter/issues/4569)) ([7c68e5c](https://github.com/substrate-systems/evermatter/commit/7c68e5c6982c0e53b86388a7ca00db37ea4c3c07))
+* **cloud:** let an assistant with a shell fetch a saved original itself ([#4579](https://github.com/substrate-systems/evermatter/issues/4579)) ([90b62c9](https://github.com/substrate-systems/evermatter/commit/90b62c928603c6fd83db0f3567c682229c4d5792))
+* **cloud:** name the cells whose playlists the gateway signs for Soundiiz ([#4580](https://github.com/substrate-systems/evermatter/issues/4580)) ([1f29a87](https://github.com/substrate-systems/evermatter/commit/1f29a870c92d3c397920008030719b2f9b70f7d9))
+* **recall:** find a stored row by its whole name ([#4522](https://github.com/substrate-systems/evermatter/issues/4522)) ([1fa4203](https://github.com/substrate-systems/evermatter/commit/1fa4203829e15670f89ecdc4620bafde4c9fe79b))
+* **search:** complete and paged category search, 32 categories, near categories and ties ([#4379](https://github.com/substrate-systems/evermatter/issues/4379)) ([86afd10](https://github.com/substrate-systems/evermatter/commit/86afd10358d1311cea46b016143e6751f674e749))
+* **videos:** answer what somebody said from saved transcripts and public videos ([#4478](https://github.com/substrate-systems/evermatter/issues/4478)) ([b4774ca](https://github.com/substrate-systems/evermatter/commit/b4774ca2ad1f1787702da84a62f1e5f4263c7486))
+
+
+### Bug Fixes
+
+* **provenance:** take no look-alike letter for the mark of an origin comment ([#4587](https://github.com/substrate-systems/evermatter/issues/4587)) ([8ba80bb](https://github.com/substrate-systems/evermatter/commit/8ba80bb34ae0c0b3bf3a57e516c91c4be61c7d64))
+* **read-engine:** read registers whose fields ask for an index of their own ([#4545](https://github.com/substrate-systems/evermatter/issues/4545)) ([ebfd9d0](https://github.com/substrate-systems/evermatter/commit/ebfd9d08c85a75debc0c655659b8d3c9598ebabd))
+* **reads:** keep the read engine and its door working after a passing failure ([#4584](https://github.com/substrate-systems/evermatter/issues/4584)) ([953a4ae](https://github.com/substrate-systems/evermatter/commit/953a4aedf3d9baaee061d000e141ba9e791d8432))
+* **records:** create collections again in stores of an earlier release ([#4592](https://github.com/substrate-systems/evermatter/issues/4592)) ([101df6e](https://github.com/substrate-systems/evermatter/commit/101df6edd40e1d0dffb97b48c27f17bf32937e88))
+* **records:** long lists can be read page by page to the end ([#4553](https://github.com/substrate-systems/evermatter/issues/4553)) ([c296ed1](https://github.com/substrate-systems/evermatter/commit/c296ed1fa2da64c9db1ac9f824a807fd387f21ef))
+* **saves:** close a refused save only when a later one landed whole, and keep links, folders and upkeep right ([#4529](https://github.com/substrate-systems/evermatter/issues/4529)) ([55cfde7](https://github.com/substrate-systems/evermatter/commit/55cfde74aeccdb84c378a5b8d1d2271cc9b02a47))
+* **saves:** keep a queued save through a lost lease, and let one broken page stop no other save ([#4585](https://github.com/substrate-systems/evermatter/issues/4585)) ([99a6710](https://github.com/substrate-systems/evermatter/commit/99a6710e877d29f699fbca5a8644e7339bfdffbf))
+* **server:** stop the hourly look from holding the server, and keep a busy save's text ([#4576](https://github.com/substrate-systems/evermatter/issues/4576)) ([bd18c66](https://github.com/substrate-systems/evermatter/commit/bd18c669cfdae9071ac86a9664ddd918657f25f1))
+* **store:** finish a rollback wherever it was stopped ([#4583](https://github.com/substrate-systems/evermatter/issues/4583)) ([6e9afa3](https://github.com/substrate-systems/evermatter/commit/6e9afa3653141a0b00bef7c118c14b40727be7e6))
+* **store:** keep every byte and a way on when a move or a rollback is interrupted ([#4575](https://github.com/substrate-systems/evermatter/issues/4575)) ([5e0bd60](https://github.com/substrate-systems/evermatter/commit/5e0bd60ba0575a2b7d5265c8488152f7af5ee97f))
+* **vectors:** give long pages their vectors ([#4577](https://github.com/substrate-systems/evermatter/issues/4577)) ([061a684](https://github.com/substrate-systems/evermatter/commit/061a68486b74776422bddc4621d423574e4c3fc5))
+
+
+### Performance
+
+* **recall:** release memory that nothing can use any more ([#4561](https://github.com/substrate-systems/evermatter/issues/4561)) ([94662b1](https://github.com/substrate-systems/evermatter/commit/94662b1d81b1945828726e1d68fdd75ad5ae08c4))
+
 ## [0.264.0](https://github.com/substrate-systems/evermatter/compare/v0.263.0...v0.264.0) (2026-12-28)
 
 

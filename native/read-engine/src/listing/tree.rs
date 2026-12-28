@@ -129,8 +129,12 @@ impl Tree {
         // SAFETY: the path outlives the call.
         let watch = unsafe { libc::inotify_add_watch(self.events.as_raw_fd(), place.as_ptr(), CHANGES) };
         if watch < 0 {
-            // The folder is open for reading, so no error says that it is closed. SELinux has another right for a watch.
-            self.refused = true;
+            let error = io::Error::last_os_error().raw_os_error();
+            // The folder can be closed since it was opened, and that ends this walk alone. SELinux has a right of its own
+            // for a watch. Its refusal gives the same error for a folder that can still be read.
+            // SAFETY: the path outlives the call.
+            let is_closed = error == Some(libc::EACCES) && unsafe { libc::access(place.as_ptr(), libc::R_OK) } != 0;
+            self.refused = !is_closed;
             return Err(Reason::NameUnresolved);
         }
         if before == Some(watch) {

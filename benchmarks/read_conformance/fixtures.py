@@ -248,6 +248,105 @@ JUST_SAVED: Sequence[Step] = (
 )
 
 
+# A second category, tied to the first as a kind of it, for a widened search and its tiers. A tie is saved proposed and
+# then accepted, as an owner saves one, each save against the overlay's hash that the inspect before it read.
+_TIES = "category-ties"
+
+
+def _inspected_ties() -> Step:
+    return "inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": _TIES}}
+
+
+def _saved_ties(entries: dict[str, dict[str, Any]], why: str) -> Step:
+    return "manage_memory", lambda replies: {"operation": "schema.save", "arguments": {
+        "subject": _TIES, "expected_hash": replies[-1]["content_hash"], "proposal": {"upsert": entries}, "why": why,
+    }}
+
+
+TIED: Sequence[Step] = (
+    _note(
+        "Quay sighting notes",
+        "Birds were counted on the invented quay.\n\n## Observations\n- [sighting] Two terns on the quay #harbor",
+        project="quay",
+    ),
+    _inspected_ties(),
+    _saved_ties({"sighting-finding": {"attributes": {
+        "tie_kind": "kind_of", "from": "sighting", "to": "finding", "review": "proposed"}}},
+        "Invented tie for the conformance fixtures."),
+    _inspected_ties(),
+    _saved_ties({"sighting-finding": {"attributes": {"review": "accepted"}}},
+                "Invented acceptance for the conformance fixtures."),
+)
+
+# Pages asked before the last save: a case continues one after that save, so the list or the ranking changed under
+# it. A case names it as `"more": {"built": true}` with the same arguments, and continues the last page that search
+# returned. The list of four reaches its end on page two.
+EARLIER_LIST: Step = ("search_memory", {"options": {"categories": ["finding"]}, "limit": 2})
+
+
+@dataclass(frozen=True)
+class Continues:
+    """The next page of the search that the previous step asked: its `arguments` with the continuation that step returned."""
+
+    arguments: dict[str, Any]
+
+    def __call__(self, replies: Sequence[Any]) -> dict[str, Any]:
+        return {**self.arguments, "more": replies[-1]["continuation"]}
+
+
+# A ranking says it changed only from its third page: page two records the ranking that page three compares.
+_EARLIER_RANKED = {"query": "harbor", "limit": 2}
+EARLIER_SEARCHES: Sequence[Step] = (
+    EARLIER_LIST,
+    ("search_memory", {"options": {"categories": ["finding"]}, "limit": 4}),
+    ("search_memory", _EARLIER_RANKED),
+    ("search_memory", Continues(_EARLIER_RANKED)),
+)
+# One page of more statements than a ranked search can page through, so a case reaches the end of its pool.
+CROWDED: Step = _note(
+    "Breakwater gull tally",
+    "Gulls were counted on the invented breakwater.\n\n## Observations\n"
+    + "\n".join(f"- [tally] Gull {number} rested on the breakwater" for number in range(1, 121))
+    # More categories in use than a list's first line names.
+    + "\n- [wind] A west wind at dawn\n- [swell] A low swell\n- [cloud] High cloud by noon\n- [visitor] One walker",
+)
+
+
+# More categories than one search covers: each of these is in use once and tied to `finding` as a kind of it, so a widened
+# search of `finding` leaves some ties out and a list of the categories in use leaves the least used uncounted. A note
+# embeds a picture kept as evidence, so a cut page of a search shows the picture, and a scope serves the owner's read view.
+_MANY = tuple(f"k{number:03d}" for number in range(65))
+MANY_CATEGORIES: Sequence[Step] = (
+    _note(
+        "Rock pool survey",
+        "Rock pools were surveyed on the invented shore.\n\n## Observations\n- [finding] The pools were full at low tide\n"
+        + "\n".join(f"- [{key}] Pool {key} held one crab" for key in _MANY),
+    ),
+    _inspected_ties(),
+    _saved_ties({f"{key}-finding": {"attributes": {"tie_kind": "kind_of", "from": key, "to": "finding", "review": "proposed"}}
+                 for key in _MANY}, "Invented ties for the conformance fixtures."),
+    _inspected_ties(),
+    _saved_ties({f"{key}-finding": {"attributes": {"review": "accepted"}} for key in _MANY},
+                "Invented acceptances for the conformance fixtures."),
+    ("save_evidence", {"scope": "quay", "category": "photos", "name": "gull-on-the-quay.jpg",
+                       "text": "Invented placeholder for a gull photo.", "description": "A gull on the invented quay."}),
+    _note("Gull watch", "Gull watch notes.\n\n![[Evidence/quay/photos/gull-on-the-quay.jpg]]\n\n## Observations\n"
+          "- [finding] A gull sat on the quay", links=True),
+    # One scope that serves the owner's read view, so a case can select that view.
+    ("manage_memory", {"operation": "governance.propose", "arguments": {
+        "intent": "Serve the owner's read view from the insight pages",
+        "documents": {"scopes/owner-view.yaml": (
+            'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC1\nname: Owner view\npaths: ["Insights/**"]\n'
+            "serves_view: owner_memory\n"
+        )},
+        "selector_paths": ["Insights/**"], "duration": "standing",
+    }}),
+    ("manage_memory", lambda replies: {"operation": "governance.commit", "arguments": {
+        "proposal_id": replies[-1]["diagnostics"]["proposal_id"],
+    }}),
+)
+
+
 @dataclass(frozen=True)
 class Fixture:
     """``layout`` is the vault's own; a run that serves one fixture in both says which to `build`."""
@@ -265,6 +364,10 @@ FIXTURES: dict[str, Fixture] = {
         lambda at: (*OPEN_PAGES, LETTER, *RECORDS, *_charts(at), *_cited(at, "Long fog watch journal"), *_trashed(at),
                     *JUST_SAVED), STORE, NESTED),
     "file": Fixture(lambda at: (*OPEN_PAGES, *RECORDS), FILE),
+    # The pages of `open` without its records, a tie between two categories, and a list asked before the last save.
+    "signals": Fixture(lambda at: (*OPEN_PAGES, *TIED, CROWDED, *EARLIER_SEARCHES, *JUST_SAVED), STORE),
+    # One page whose categories and ties are more than a search covers, a note with a picture, and a read view.
+    "many-categories": Fixture(lambda at: MANY_CATEGORIES, STORE),
 }
 
 
