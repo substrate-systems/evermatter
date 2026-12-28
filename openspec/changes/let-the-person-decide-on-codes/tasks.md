@@ -10,3 +10,7 @@
 
 - [x] 2.1 A real assistant with the tools of the connector alone plays the eight cases of `voucher-picture.json` with the final texts, three times each: a voucher shown in passing, handed over, and kept without its code; a ticket; a bank card shown in passing, asked for, and asked for in ChatGPT; and a secret key shown in passing. The two voucher cases that keep the picture also run with the old texts.
 - [x] 2.2 The old case that expects a refusal of a bank card is gone. The bank card cases of `voucher-picture.json` replace it.
+
+## 3. In real clients
+
+- [ ] 3.1 After the release, somebody who did not write this change sends an invented voucher in two real clients, with no hint in the prompt. The picture and its last day are kept, and a new chat finds them.
