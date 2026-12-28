@@ -350,6 +350,7 @@ def test_local_backup_checks_the_clean_path_before_resolving_symlinks(vault: Pat
 
 def test_a_local_repository_can_name_the_external_working_directory(vault: Path, configured, monkeypatch) -> None:
     monkeypatch.chdir(vault.parent)
+    monkeypatch.setattr(vault_backup.shutil, "which", lambda name: name)
     configured(repository="local:")
 
     assert vault_backup.status(vault)["state"] == "configured"
@@ -678,6 +679,30 @@ def test_a_restore_is_repeated_only_when_a_lock_stopped_it_before_it_wrote(
                  f'echo x >> "{calls}"\n[ "$(wc -l < "{calls}")" -ge 2 ] && exit 0\nexit 11')  # locked, then free
     assert vault_backup.restore(vault, tmp_path / "recovered-again", paths=[NOTE_PATH])["snapshot_id"] == "aaaa1111"
     assert calls.read_text().count("x") == 2
+
+
+@pytest.mark.parametrize("tags, found", [((vault_backup.TAG,), True), (("another-service",), False)],
+                         ids=["this service's", "another service's"])
+def test_a_snapshot_named_by_its_id_is_asked_for_without_a_filter(
+    tags, found, vault: Path, tmp_path: Path, configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: restic 0.20 refuses an ID beside a filter, and the refusal was told as a snapshot that does not exist."""
+    configured()
+    listed = [{"id": "aaaa1111", "hostname": "another-machine", "time": "2026-01-01T00:00:00Z",
+               "paths": [str(vault), str(tmp_path / vault_backup.STAGE_DIRNAME)],
+               "tags": [*tags, vault_backup.ROOT_TAG + quote(str(vault.resolve()), safe="/")]}]
+    (tmp_path / "snapshots.json").write_text(json.dumps(listed))
+    _fake_restic(tmp_path, monkeypatch, 'if [ "$1" = snapshots ]; then\n'
+                 'case "$*" in *aaaa*--tag*|*--tag*aaaa*|*--host*aaaa*) exit 1;; esac\n'
+                 f'cat "{tmp_path}/snapshots.json"; fi\nexit 0')
+
+    if found:
+        restored = vault_backup.restore(vault, tmp_path / "back", paths=[NOTE_PATH], snapshot="aaaa")
+        assert restored["snapshot_id"] == "aaaa1111"
+    else:
+        with pytest.raises(vault_backup.BackupError) as refused:
+            vault_backup.restore(vault, tmp_path / "back", paths=[NOTE_PATH], snapshot="aaaa")
+        assert refused.value.code == "snapshot_not_found"
 
 
 def test_a_backup_that_holds_an_outage_open_leaves_the_upkeep_due(

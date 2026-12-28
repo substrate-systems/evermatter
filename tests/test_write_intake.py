@@ -1424,6 +1424,36 @@ def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
         assert len(_pages_titled(vault, "Queued save 30")) == 1
 
 
+def test_a_first_row_lost_after_its_markdown_collection_was_made_stays_with_its_input(vault, managers, drainer, monkeypatch):
+    """Defect: the collection's own commit counted as the save, so a queued first row that a fault kept out of the new
+    collection ended as saved, and its input went."""
+    import importlib
+
+    records = importlib.import_module("evermatter.record_memory")
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    arguments = {"action": "append", "collection": "Fixture ledger", "item": {"title": "First record"},
+                 "why": "preserve the first record", "new_collection": {"natural_key": ["title"]}}
+    with _Hold(holder, vault):
+        ref = _send(_command("record_memory"), vault, arguments)["queued_write"]["ref"]
+    real, faulted = records.record_memory, []
+
+    def fault_the_row(root, action, *args, **kwargs):
+        if action == "append" and str(kwargs.get("collection")).endswith("_collection.md"):
+            faulted.append(True)
+            raise RuntimeError("the row was not written")
+        return real(root, action, *args, **kwargs)
+
+    monkeypatch.setattr(records, "record_memory", fault_the_row)
+    write_intake._apply(vault, claim_head(vault))
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
+
+    row = _wait_for_state(vault, ref, "failed")
+    assert faulted and list(vault.glob("Knowledge Base/Records/**/_collection.md"))
+    assert row["arguments"]["item"] == {"title": "First record"}, row
+
+
 def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, drainer, monkeypatch):
     from evermatter import automatic_collection
 
@@ -2489,7 +2519,7 @@ def test_an_identical_save_from_a_new_sign_in_after_an_unknown_outcome_runs_and_
     }
     with _Hold(holder, vault):
         ref = _send(_command("observe_memory"), vault, observation, principal=sender)["queued_write"]["ref"]
-    assert _wait_for_state(vault, ref, "failed")["error"]["committed"] is None
+    assert _failed_and_drained(vault, ref)["error"]["committed"] is None
     page = vault / observation["path"]
     assert observation["content"] not in page.read_text(encoding="utf-8")
 

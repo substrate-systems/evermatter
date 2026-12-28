@@ -2136,6 +2136,8 @@ def _dreamer_main(argv: list[str]) -> int:
             print(json.dumps(status))
         else:
             print(f"dreamer: {status['setting']}  (state: {status['state']})")
+            stalled = status["stalled_since"]
+            print(f"  stalled since: {stalled if stalled is not None else 'null'}")
             if status.get("waiting_reason"):
                 print(f"  waiting: {status['waiting_reason']}")
             if status.get("sidecar") is not None:
