@@ -43,11 +43,6 @@ declare the same version, and
 `tests/test_uv_lock_policy.py::test_uv_writer_version_is_pinned_across_repository_surfaces`
 fails if any of the four drifts. Bumping uv means bumping all four together.
 
-Every Monday `.github/workflows/python-locks.yml` runs `scripts/refresh_python_locks.py` and opens one pull request with
-the new versions, and Dependabot opens one for the other locks. The script names the packages that it leaves alone:
-a new version of those can change the vectors that a vault stores. It also leaves the lock of the speaker sidecar alone,
-whose versions are proven together on a graphics card.
-
 ## The privacy gate runs anywhere — run it before you push
 
 `public_artifact_privacy` refuses a drive-absolute path literal in any
