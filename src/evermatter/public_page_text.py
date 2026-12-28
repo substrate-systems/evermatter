@@ -9,7 +9,6 @@ everything that one item holds. Each view derives its handles from the same kept
 
 from __future__ import annotations
 
-import hashlib
 import json
 import mimetypes
 import re
@@ -85,13 +84,13 @@ class NoSuchPart(ValueError):
 
 
 def render(
-    read: Read, reply: Mapping[str, Any], options: Mapping[str, Any], *, read_at: datetime,
+    read: Read, reply: Mapping[str, Any], options: Mapping[str, Any], *, read_at: datetime, mark: str,
     part: int = 1, item: int | None = None, words: str | None = None,
 ) -> Page:
-    """One part of the list, of an item, or of the passages with words."""
+    """One part of the list, of an item, or of the passages with words. No author of the page may be able to guess `mark`."""
     if why := refused(read, reply):
         return Page(why, 1, (), {})
-    return _Reply(read, reply, options, read_at).page(part, item, words)
+    return _Reply(read, reply, options, read_at, mark).page(part, item, words)
 
 
 def refused(read: Read, reply: Mapping[str, Any]) -> str | None:
@@ -118,14 +117,11 @@ def without_page(read: Read, status: int | None, *, no_page: bool, options: Iter
                      *(f"`{name}`: {facts['text'].rstrip('.') or 'check the value'}." for name, facts in named)])
 
 
-def mark_of(reply: Mapping[str, Any]) -> str:
-    """Numbering changed with the value order, so handles from earlier releases expire safely."""
-    return hashlib.sha256(json.dumps([2, reply], sort_keys=True).encode()).hexdigest()[:6]
-
-
-def handles(read: Read, reply: Mapping[str, Any], options: Mapping[str, Any], read_at: datetime) -> Mapping[str, str]:
+def handles(
+    read: Read, reply: Mapping[str, Any], options: Mapping[str, Any], read_at: datetime, mark: str,
+) -> Mapping[str, str]:
     """Resolve follow-up values without rendering every part of the kept reply."""
-    return _Reply(read, reply, options, read_at).handles
+    return _Reply(read, reply, options, read_at, mark).handles
 
 
 def page_of(value: Any, *, top: bool = True) -> Any:
@@ -244,12 +240,14 @@ class _Part:
 
 
 class _Reply:
-    def __init__(self, read: Read, reply: Mapping[str, Any], options: Mapping[str, Any], read_at: datetime) -> None:
+    def __init__(
+        self, read: Read, reply: Mapping[str, Any], options: Mapping[str, Any], read_at: datetime, mark: str,
+    ) -> None:
         self.read = read
         self.reply = page_of(reply)
         self.options = {key: value for key, value in options.items() if key not in read.always}
         self.when = f"{read_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
-        self.mark = mark_of(reply)
+        self.mark = mark
         self.items = tuple(_items(self.reply, tuple(tuple(path.split(".")) for path in read.items)))
         self.continuation = {path: option for option, path in read.next.get("take", {}).items()}
         self.fills = {**self.continuation, **{path: give["option"] for path, give in read.gives.items()}}
@@ -707,10 +705,14 @@ def _is_link(text: str) -> bool:
 def _is_file(link: str) -> bool:
     """Whether a link names a picture, sound or video file, or is signed for a short time.
 
-    A long value alone is no signature: the number of a playlist looks the same.
+    A long value alone is no signature: the number of a playlist looks the same. A text that only starts like a link
+    is a stranger's words, and no reason to refuse the page.
     """
-    parts = urlsplit(link)
-    kind = mimetypes.guess_type(parts.path)[0] or ""
+    try:
+        parts = urlsplit(link)
+        kind = mimetypes.guess_type(parts.path)[0] or ""
+    except ValueError:
+        return False
     values = [value for _, value in parse_qsl(parts.query)]
     return (kind.startswith(("image/", "video/", "audio/")) or parts.path.endswith((".m3u8", ".mpd"))
             or _SIGNED_PATH.search(parts.path) is not None

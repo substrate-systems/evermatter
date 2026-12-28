@@ -72,7 +72,8 @@ jobs:
           {
             echo 'The published description of the page reads changed. Review each line, and open a read by hand in the file. Do not merge while a read or an option that was open stands closed here without a reason: people would lose it.'
             echo
-            cat "$RUNNER_TEMP/summary.md"
+            # The names come from the published description, and an "@name" would notify that person.
+            sed 's/@/(at)/g' "$RUNNER_TEMP/summary.md"
             echo
             echo 'User note: none'
           } > "$RUNNER_TEMP/body.md"

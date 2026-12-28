@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from collections.abc import Iterator, Mapping
@@ -138,7 +139,7 @@ def read_public_page(
         if kept is None:
             return {"outcome": "not_read", "user_summary": refused}
     try:
-        page = public_page_text.render(chosen, kept.reply, given, read_at=kept.read_at, part=part or 1, item=item, words=words)
+        page = public_page_text.render(chosen, kept.reply, given, read_at=kept.read_at, mark=kept.mark, part=part or 1, item=item, words=words)
     except public_page_text.NoSuchPart as error:
         raise ValueError(f"PART_NOT_FOUND: {error}") from None
     summary = f"{chosen.label}, from the reply of {kept.read_at:%H:%M} UTC."
@@ -251,6 +252,9 @@ class _Kept:
     options: Mapping[str, str]
     reply: Mapping[str, Any]
     read_at: datetime
+    #: Stands at both ends of the page's text and in its handles. It is drawn after the page was written, so no author can
+    #: write an end of their own.
+    mark: str
 
 
 _Outcome = tuple[_Kept | None, int, str]
@@ -294,15 +298,16 @@ def _stem(read: Read, options: Mapping[str, str]) -> str:
 
 def _keep(vault_root: Path, read: Read, options: Mapping[str, str], reply: Mapping[str, Any]) -> _Kept:
     """Keep a reply before anything else is done with it, because it is paid for. Its name ends in the mark of its handles."""
+    mark = secrets.token_hex(3)
     try:
         private_state.write_record(
-            private_state.store(vault_root, REPLIES), f"{_stem(read, options)}-{public_page_text.mark_of(reply)}",
+            private_state.store(vault_root, REPLIES), f"{_stem(read, options)}-{mark}",
             {"read": read.name, "options": options, "reply": reply}, temp_suffix=".partial")
         sweep(vault_root)
     except OSError as error:
         # The page is paid for, so it is shown. Its other parts then need a new read.
         _log.warning("the reply of a public page read could not be kept (%s)", type(error).__name__)
-    return _Kept(read, options, reply, datetime.now(UTC))
+    return _Kept(read, options, reply, datetime.now(UTC), mark)
 
 
 def _kept_files(vault_root: Path, pattern: str) -> Iterator[_Kept]:
@@ -314,7 +319,7 @@ def _kept_files(vault_root: Path, pattern: str) -> Iterator[_Kept]:
             continue
         read = public_page_reads.reads().get(record["read"])
         if read is not None and time.time() - at < KEPT_SECONDS:
-            yield _Kept(read, record["options"], record["reply"], datetime.fromtimestamp(at, UTC))
+            yield _Kept(read, record["options"], record["reply"], datetime.fromtimestamp(at, UTC), path.stem.rsplit("-", 1)[-1])
 
 
 def _kept(vault_root: Path, read: Read, options: Mapping[str, str]) -> _Kept | None:
@@ -323,12 +328,12 @@ def _kept(vault_root: Path, read: Read, options: Mapping[str, str]) -> _Kept | N
 
 def _value_of(vault_root: Path, handle: re.Match[str]) -> str:
     for kept in _kept_files(vault_root, f"*-{handle[1]}.json"):
-        if value := public_page_text.handles(kept.read, kept.reply, kept.options, kept.read_at).get(handle[0]):
+        if value := public_page_text.handles(kept.read, kept.reply, kept.options, kept.read_at, kept.mark).get(handle[0]):
             return value
     raise ValueError(f"HANDLE_GONE: the reply that gave {handle[0]} is no longer kept, so nothing was read or counted. "
                      "Read that page again for a new one. That counts as one read.")
 
 
 def sweep(vault_root: Path) -> None:
-    """Drop the replies past their time, then the oldest above the size bound."""
-    private_state.trim(private_state.store(vault_root, REPLIES), seconds=KEPT_SECONDS, most_bytes=KEPT_BYTES)
+    """Drop the replies past their time, then the oldest above the size bound, but never the newest: it was just paid for."""
+    private_state.trim(private_state.store(vault_root, REPLIES), seconds=KEPT_SECONDS, most_bytes=KEPT_BYTES, spare=1)
