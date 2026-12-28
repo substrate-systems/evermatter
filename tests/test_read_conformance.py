@@ -10,11 +10,13 @@ import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from read_conformance import (
     cases,
+    child,
     cli,
     engine,
     environment,
@@ -25,7 +27,7 @@ from read_conformance import (
     serve,
     volatile,
 )
-from read_conformance.child import _carried_out, _from_its_own_start
+from read_conformance.child import _carried_out, _continued, _from_its_own_start
 
 from evermatter import read_door_serve, state_paths
 from evermatter.read_engine_client import PROTOCOL_VERSION, EngineReply
@@ -74,6 +76,49 @@ def test_the_public_cases_load_and_every_case_names_a_fixture_and_an_operation()
     loaded = cases.load(cli.PUBLIC_CASES)
     assert {case.op for case in loaded} == set(cases.OPS)
     assert {case.fixture for case in loaded} <= set(fixtures.FIXTURES)
+
+
+def test_a_case_sends_its_request_metadata_to_python_and_its_read_view_to_the_engine(tmp_path: Path) -> None:
+    """Catches a read view case that only Python answers under its view, so the engine is compared on another read."""
+    from evermatter.collection_store import schema
+
+    meta = {"io.exomem/read_view": "owner_memory"}
+    store = tmp_path / "store.sqlite3"
+    with closing(sqlite3.connect(store)) as link:
+        link.execute("CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT)")
+        link.execute("INSERT INTO store_meta VALUES (?, ?)", (schema.META_COMMIT_SEQ, "7"))
+        link.commit()
+    sent: list[tuple[str, Any, Any]] = []
+    asked: list[tuple[str, Any]] = []
+
+    class Door:
+        async def call(self, tool: str, arguments: dict[str, Any], meta: Any = None) -> serve.Outcome:
+            sent.append((tool, arguments, meta))
+            return serve.Outcome(False, {"user_summary": "Read the page."})
+
+    class Engine:
+        async def ask(self, op: str, leaf: dict[str, Any], call: Any, *, view: str | None = None) -> Any:
+            asked.append((op, view))
+            return SimpleNamespace(wire=lambda: {"status": "fallback", "records": [], "intents": []})
+
+    class Recorder:
+        def delta(self) -> dict[str, list[Any]]:
+            return {}
+
+    def served(**row: Any) -> dict[str, Any]:
+        case = cases.parse(json.dumps({"id": "v", "op": "read", "args": {"page": "Harbor tide log"}, "fixture": "open",
+                                       **row}), 1)
+        return asyncio.run(child._serve_case(Door(), Engine(), Recorder(), tmp_path, store, case))  # noqa: SLF001
+
+    assert "read" in engine.SERVED
+    assert served(meta=meta)["engine"]["status"] == "fallback"
+    assert sent == [("read_page", {"page": "Harbor tide log"}, meta)] and asked == [("read", "owner_memory")]
+    served()
+    assert sent[-1][2] is None and asked[-1] == ("read", None)
+    assert cases.parse(json.dumps({"id": "v", "op": "read", "args": {}, "fixture": "open", "meta": meta}), 1).row()[
+        "meta"] == meta
+    with pytest.raises(cases.CaseError, match="meta must be an object"):
+        cases.parse(json.dumps({"id": "x", "op": "search", "args": {}, "fixture": "open", "meta": "owner_memory"}), 1)
 
 
 def test_a_case_of_the_root_vault_is_asked_of_the_nested_one_by_the_paths_that_it_has_there() -> None:
@@ -405,6 +450,33 @@ def test_a_fixture_write_is_resent_only_when_the_store_could_not_take_it_yet() -
     with pytest.raises(RuntimeError, match="MUTATION_ACKNOWLEDGEMENT_PENDING"):
         asyncio.run(fixtures.build(call, "file"))
     assert len(sent) == 1
+
+
+def test_a_search_case_continues_the_page_that_the_search_returns_at_run_time() -> None:
+    """A continuation carries the memory's revision: a frozen one in the case file would continue nothing."""
+    asked, sent = {"options": {"categories": ["finding"]}, "limit": 2}, []
+
+    class Pages:
+        async def call(self, tool: str, arguments: dict[str, Any]) -> serve.Outcome:
+            sent.append(arguments.get("more"))
+            return serve.Outcome(False, {"continuation": f"ul1.after-{len(sent)}"})
+
+    def case(more: Any, **args: Any) -> cases.Case:
+        return cases.Case("c", "search", "owner", {**(args or asked), "more": more}, "signals", "search_memory")
+
+    third = asyncio.run(_continued(Pages(), case({"page": 3}), []))
+    assert third.args == {**asked, "more": "ul1.after-2"} and sent == [None, "ul1.after-1"]
+    other = asyncio.run(_continued(Pages(), case({"page": 2, "of": asked}, options={"categories": ["sighting"]}), []))
+    assert other.args["more"] == "ul1.after-3" and other.args["options"] == {"categories": ["sighting"]}
+    built = [("search_memory", asked, {"continuation": "ul1.before-the-last-save"})]
+    assert asyncio.run(_continued(Pages(), case({"built": True}), built)).args["more"] == "ul1.before-the-last-save"
+    assert fixtures.EARLIER_LIST in fixtures.steps("signals")
+    # A build step that continues the search is its later page, so the case continues the last one.
+    paged = [*built, ("search_memory", fixtures.Continues(asked), {"continuation": "ul1.page-two-before-the-save"})]
+    assert fixtures.Continues(asked)([{"continuation": "ul1.x"}]) == {**asked, "more": "ul1.x"}
+    assert asyncio.run(_continued(Pages(), case({"built": True}), paged)).args["more"] == "ul1.page-two-before-the-save"
+    with pytest.raises(RuntimeError, match="returned no continuation"):
+        asyncio.run(_continued(Pages(), case({"built": True}), []))
 
 
 # An engine that takes every connection and every grant, and refuses each read, as one does whose frame has drifted.
