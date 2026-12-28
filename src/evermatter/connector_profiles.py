@@ -5,15 +5,22 @@ them at the start of its session. So a connector recall of the default size or m
 profiles with a budget of its own. In a compact one they stand beside the caller's `max_chars`, and last in the text that
 is sent: a client that cuts a long reply then loses the names of the profiles without room, then the end of the profiles,
 and nothing else.
+
+All of this is for a caller with unrestricted access (`unrestricted`). A caller from whom a page or a line may be
+withheld gets the ordinary recall: the same choice of profiles, budgets and fit as on every other surface.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 #: The vault setting that takes the place of each smaller budget of the profiles while one is served whole.
 SETTING = "connector_profiles_max_chars"
@@ -34,9 +41,29 @@ def asked(arguments: Mapping[str, Any]) -> bool:
     return working_set.clamp_budget(arguments.get("max_chars")) >= working_set.DEFAULT_BUDGET_CHARS
 
 
+def unrestricted(root: Path | None) -> bool:
+    """Whether nothing can be withheld from the bound caller (`egress.caller_restricted`).
+
+    Asked once, where the connector's seam opens `scope`, so the compile and the fit of one recall hold one answer.
+    An answer that cannot be read counts as restricted: that caller gets the ordinary recall, which every caller had.
+    """
+    from .governance import egress
+
+    if root is None:
+        return False
+    try:
+        return not egress.caller_restricted(root)
+    except Exception:  # noqa: BLE001 - the recall itself words an access state that cannot be read
+        log.debug("connector profiles: access not read", exc_info=True)
+        return False
+
+
 @contextmanager
 def scope(*, compact: bool, whole: bool) -> Iterator[None]:
-    """Whether this call is a compact connector recall, and whether it is one of any detail that serves whole profiles."""
+    """Whether this call is a compact connector recall, and whether it is one of any detail that serves whole profiles.
+
+    Both are False for a caller with restricted access, whatever it asked for.
+    """
     tokens = _COMPACT.set(compact), _WHOLE.set(whole)
     try:
         yield

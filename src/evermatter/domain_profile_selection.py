@@ -6,7 +6,7 @@ selected by the lexical reading. The semantic reading searches the recall embedd
 activation pass already holds; it encodes nothing. The lexical reading is one BM25 query over the same pages, read
 from the lexical catalogue at the checkpoint the activation request already holds, so it walks no vault, and it runs
 only when some page has no semantic score. The floors and the number of domains kept belong to the vault's
-activation conventions, never to this module. A restricted profile reading scores only admitted text.
+activation conventions, never to this module.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import bm25, lexstore, request_budget, working_set_runtime
+from . import lexstore, request_budget, working_set_runtime
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +76,6 @@ class Selection:
 def select(
     root: Path, paths: Collection[str], turn: str, turn_vector: Any, *,
     semantic_floor: float, lexical_floor: float, restricted: bool, lexical: LexicalBasis | None = None,
-    released: Mapping[str, list[str]] | None = None,
 ) -> Selection:
     """The pages among `paths` that clear their floor for `turn`: those selected by meaning first, each group ranked by
     score against its floor.
@@ -86,13 +85,13 @@ def select(
     `lexical_floor` on a large vault, where a cosine means the same on every vault. A page the vector reading did not
     score is selected when its keyword score reaches `lexical_floor`.
 
-    `paths` are the caller's own profile pages, so neither reading can name a page the caller cannot see. When
-    `released` supplies admitted prose, only that prose supplies terms or changes their statistics.
+    `paths` are the caller's own profile pages, so neither reading can name a page the caller cannot see. A
+    restricted caller's lexical statistics are taken over those pages alone, so a hidden page moves no score.
     """
     pages = set(paths)
     if not pages or not turn.strip():
         return Selection((), NONE)
-    semantic = _semantic_scores(root, pages, turn_vector) if released is None else None
+    semantic = _semantic_scores(root, pages, turn_vector)
     by_meaning = semantic or {}
     keywords = None
     # The keyword reading is a catalogue query, the one read here that can wait on a lock or a cold disk. A vault that
@@ -103,12 +102,8 @@ def select(
         budget = request_budget.current()
         if budget is not None and not budget.can_afford(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
             budget.note_truncated(BUDGET_STAGE)
-        elif released is None:
-            keywords = _lexical_scores(root, pages, turn, restricted=restricted, basis=lexical)
         else:
-            words = bm25.tokenize(working_set_runtime.content_words(turn), query=True)
-            corpus = {path: bm25.tokenize(" ".join(released[path])) for path in pages}
-            keywords = dict(bm25.score_token_corpus(corpus, words, len(corpus))) if words else {}
+            keywords = _lexical_scores(root, pages, turn, restricted=restricted, basis=lexical)
     if semantic is None and keywords is None:
         return Selection((), NONE)
     by_words = keywords or {}

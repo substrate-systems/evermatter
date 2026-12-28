@@ -1193,9 +1193,15 @@ def bind_vault(
         # Only a compact recall leaves out what does not fit, so only it holds back the record of a delivery.
         recall = command is not None and command.name == "activate_context"
         fits = recall and str(kwargs.get("response_detail") or "compact") == "compact"
+
+        def profiles_scope():
+            # Asked under the request's principal. A caller with restricted access gets the ordinary recall.
+            plain = not (recall and connector_profiles.unrestricted(injected[0] if injected else None))
+            return connector_profiles.scope(
+                compact=fits and not plain, whole=not plain and connector_profiles.asked(kwargs))
+
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
-              vocabulary_delta.held(fits) as owed,
-              connector_profiles.scope(compact=fits, whole=recall and connector_profiles.asked(kwargs))):
+              vocabulary_delta.held(fits) as owed, profiles_scope()):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
