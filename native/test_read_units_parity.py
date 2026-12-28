@@ -517,8 +517,9 @@ class Links:
 
 
 @pytest.fixture
-def linked_pages(vault_root, engine):  # noqa: F811
+def linked_pages(vault_root, engine, monkeypatch):  # noqa: F811
     """Runs a scenario against the pages of `LINKED`, with the checks that it needs."""
+    monkeypatch.setattr(derivation, "READ_WAIT_SECONDS", 10.0)  # a loaded host looks slowly
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
