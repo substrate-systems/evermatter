@@ -258,7 +258,7 @@ A save with `upload` SHALL resolve `belongs_to` before it issues the ticket. Its
 
 ### Requirement: A file that is stored already gains no link
 
-When the vault already holds the same bytes or text, the save SHALL write no link. When the call names a page that the stored file's page does not link, `fields_not_applied` SHALL list `belongs_to`. Its `kept` value SHALL name only pages that the caller may read in full. A stored link that the caller may not see SHALL NOT change the reply. When the call names a value that links nothing, the reply SHALL hold its sentence in `not_linked`, as the reply of a first save does. When `kept` can name no page, it SHALL NOT say that the stored page has none.
+When the vault already holds the same bytes or text, the save SHALL write no link. When the call names a page that the stored file's page does not link, `fields_not_applied` SHALL list `belongs_to`. Its `kept` value SHALL name only pages that the caller may read in full. A stored link that the caller may not see SHALL NOT change the reply. A value that links nothing SHALL get its sentence in `not_linked`. `kept` SHALL NOT say that the page has none.
 
 #### Scenario: The same file for another person
 
