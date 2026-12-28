@@ -6766,3 +6766,74 @@ def test_a_save_that_outlasts_its_caller_settles_its_receipt_with_the_save_outco
     assert outcome["path"] == page
     assert outcome["after_hash"] and outcome["unit_ref"].startswith("evermatter://")
     assert "_WorkerTerminal" not in json.dumps(outcome)
+
+
+def census_pages(root):
+    return store_rows(root, "SELECT path FROM store_pages WHERE path LIKE ?", f"%{QUOKKA['title']}%")
+
+
+def test_a_new_page_with_an_unknown_commit_is_not_saved_again(stored, monkeypatch):
+    """Defect: the review of a new page turned the unknown outcome of its commit into an ordinary refusal. That freed
+    the save's claim, so the same call sent again made a second page."""
+    worker_writes(monkeypatch)
+    commit, commits = write.commit, []
+
+    def unknown(writer, change, **options):
+        # The rows are there, which is what the next start can find after such a commit.
+        commits.append(change)
+        commit(writer, change, **{**options, "committed": None})
+        raise writer_lease.CommitUnconfirmed()
+
+    def save():
+        with pytest.raises(OpError) as refused:
+            call(stored, "remember", **QUOKKA, idempotency_key="one-census")
+        return refused.value.code, refused.value.details["committed"]
+
+    with store_thread(stored):
+        with monkeypatch.context() as patched:
+            patched.setattr(write, "commit", unknown)
+            first = save()
+            made = len(commits)
+        again = save()
+    assert (first, again, made) == (("MUTATION_OUTCOME_UNKNOWN", None), ("MUTATION_OUTCOME_UNKNOWN", None), 1)
+    assert len(census_pages(stored)) == 1
+
+
+def test_a_queued_new_page_with_an_unknown_commit_is_never_called_unsaved(stored, monkeypatch):
+    """Defect: the queue stored the same outcome as a refusal that wrote nothing, for a page that can be there."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import request_budget, write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "300")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
+    release, commit = threading.Event(), write.commit
+
+    def unknown(writer, change, **options):
+        assert release.wait(30)
+        commit(writer, change, **{**options, "committed": None})
+        raise writer_lease.CommitUnconfirmed()
+
+    with store_thread(stored):
+        monkeypatch.setattr(write, "commit", unknown)
+        write_intake.start(stored)
+        try:
+            token = request_budget.set_current(
+                request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
+            try:
+                receipt = call(stored, "remember", **QUOKKA, idempotency_key="queued-census")
+            finally:
+                request_budget.reset_current(token)
+            release.set()
+            ref = receipt["queued_write"]["ref"]
+            settled = lambda: write_intake.read(stored, ref=ref)["queued_write"]  # noqa: E731
+            _until(lambda: settled()["state"] in ("applied", "failed"), seconds=60)
+            queued = settled()
+        finally:
+            release.set()
+            write_intake.stop(stored)
+    assert len(census_pages(stored)) == 1
+    assert '"committed": false' not in json.dumps(queued), queued
+    assert queued["state"] == "applied" or "UNKNOWN" in json.dumps(queued), queued
