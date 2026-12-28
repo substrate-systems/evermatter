@@ -1954,6 +1954,7 @@ def _publish(
     allocation_root: Path | None = None,
     sha256: str | None = None,
     rename_new: bool = False,
+    permissions: int | None = None,
     after_install: Callable[[held_fs.StableIdentity], None] | None = None,
 ) -> OnDisk:
     """Write ``body`` to a new file, or replace ``existing`` only while it is still that exact file.
@@ -1962,6 +1963,7 @@ def _publish(
     rename and makes the temporary durable before it. A create-only install uses a hard link or,
     with ``rename_new``, a no-replace rename. This flushes the file's folder
     after the install, and the folder above each folder that it made, before it returns.
+    A new file takes ``permissions``, or the held filesystem's default mode.
 
     ``check`` runs after the bytes are staged, at the publication's last hook before it installs
     them: ``validate_existing`` before a replacement, ``before_install`` before a create-only install.
@@ -1991,7 +1993,7 @@ def _publish(
                         expected_sha256=None if existing is None else existing.sha256,
                         rename_new=rename_new,
                         validate_existing=None if existing is None else (lambda _held: check()),
-                        prepare=None if existing is None else _keep_permissions(existing.permissions),
+                        prepare=_keep_permissions(permissions if existing is None else existing.permissions),
                         before_install=check if existing is None else None,
                     )
             except OpError as refused:
@@ -2109,15 +2111,20 @@ def move_into_custody(vault_root: Path, rel: str, custody: str) -> None:
     Nothing is copied and then removed, so no write is lost: a write through a descriptor that was
     open before the move lands in the moved file.
     """
+    with held_fs.acquire(anchor(Path(vault_root))).require() as filesystem:
+        take_into_custody(filesystem, rel, custody)
+
+
+def take_into_custody(filesystem: held_fs.HeldFilesystem, rel: str, custody: str) -> None:
+    """``move_into_custody`` for a caller that moves many files and holds the vault's filesystem."""
     old_folder, old_leaf = _split(rel)
     new_folder, new_leaf = _split(custody)
-    with held_fs.acquire(anchor(Path(vault_root))).require() as filesystem:
-        with _parent(filesystem, old_folder, access="mutate").require() as old_parent:
-            with filesystem.file(old_parent, old_leaf, access="mutate").require() as file:
-                opened, created = _open_creating(filesystem, new_folder)
-                with opened.require() as new_parent:
-                    _retrying(lambda: filesystem.rename(file, new_parent, new_leaf, replace=False))
-                    _flush_above(filesystem, created)
+    with _parent(filesystem, old_folder, access="mutate").require() as old_parent:
+        with filesystem.file(old_parent, old_leaf, access="mutate").require() as file:
+            opened, created = _open_creating(filesystem, new_folder)
+            with opened.require() as new_parent:
+                _retrying(lambda: filesystem.rename(file, new_parent, new_leaf, replace=False))
+                _flush_above(filesystem, created)
 
 
 def _move_parts(

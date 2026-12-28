@@ -45,8 +45,8 @@ KEPT_STATES = (KEPT, REDEEMING)
 GRACE_SECONDS = 600.0
 #: The kept write's own wait, inside the write budget; a miss answers `kept: unavailable`.
 WRITE_BOUND_SECONDS = 0.2
-#: The same wait for a refusal, whose input is lost on a miss. A busy answer keeps the short one: its sender sends the
-#: same save again.
+#: The same wait for a refusal, whose input is lost on a miss. A busy answer that the answer budget ended keeps the short
+#: one: it is quick by contract, and its sender sends the same save again.
 REFUSED_BOUND_SECONDS = 5.0
 #: The target key's read takes at most this share of the kept write's bound, so a slow collection
 #: read leaves the row without its key and never delays the busy answer.
@@ -630,13 +630,14 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
 
 
 def _refusal_awaited(attempt: Attempt) -> bool:
-    """Whether a caller waits for this refusal on its own thread, and the refusal is no busy answer.
+    """Whether a caller waits for this refusal on its own thread, and the refusal is no quick busy answer.
 
-    An abandoned request (`told` is False) can be kept on the store's request thread, which must not wait here.
+    Without an answer budget (`answer_by` is None) a busy answer comes after the whole wait for the store, and its sender may
+    be gone before it sends again. An abandoned request (`told` is False) can be kept on the store's request thread, which must not wait here.
     """
     from . import save_answer
 
-    return attempt.told and not save_answer.is_busy_code(attempt.error_code)
+    return attempt.told and (attempt.answer_by is None or not save_answer.is_busy_code(attempt.error_code))
 
 
 def keep_with_files(vault_root: Path, attempt: Attempt, *,

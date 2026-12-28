@@ -27,6 +27,8 @@ pub enum Reason {
     SavesPending,
     /// The engine does not serve this operation yet.
     NotPorted,
+    /// A title search reads the index of row names, which the engine does not search for titles yet.
+    TitleNames,
     BadFrame,
     HandshakeRequired,
     VersionMismatch,
@@ -173,6 +175,7 @@ impl Reason {
             Reason::Deadline => "deadline",
             Reason::SavesPending => "saves_pending",
             Reason::NotPorted => "not_ported",
+            Reason::TitleNames => "title_names",
             Reason::BadFrame => "bad_frame",
             Reason::HandshakeRequired => "handshake_required",
             Reason::VersionMismatch => "version_mismatch",
