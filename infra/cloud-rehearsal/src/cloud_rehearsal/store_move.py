@@ -43,10 +43,12 @@ from typing import TYPE_CHECKING, Any
 
 from cellctl.decide import ReconcileConfig
 from cellctl.manifests import (
+    BACKUP_JOB_NAME,
     HOLD_ANNOTATION,
     PREVIOUS_IMAGE_ANNOTATION,
     STORE_MIGRATION_ANNOTATION,
     STORE_RESTORE_POINT_ANNOTATION,
+    STORE_SERVED_ANNOTATION,
     TARGET_APPLIED_ANNOTATION,
     UPGRADE_TARGET_ANNOTATION,
     namespace_name,
@@ -516,11 +518,48 @@ class Hold:
     previous: str | None = None
     store_action: str | None = None
     restore_point: bool = False
+    # Until the controller marks the cell as served, or ends the hold, it may still restore a cell that loses its pod.
+    ready_at: dt.datetime | None = None
+    marked_at: dt.datetime | None = None
+    ended_at: dt.datetime | None = None
+    # Whether the Job of a backup hold had the store check switched on. A check that fails refuses the snapshot.
+    store_check: bool | None = None
+
+    def saw(self, statefulset: dict[str, Any], now: dt.datetime) -> None:
+        """Keep the start of the latest unbroken run of Ready: at first the pod from before the hold is still there."""
+
+        if not (statefulset.get("status") or {}).get("readyReplicas"):
+            self.ready_at = None
+        elif self.ready_at is None:
+            self.ready_at = now
+        if self.marked_at is None and STORE_SERVED_ANNOTATION in (statefulset["metadata"].get("annotations") or {}):
+            self.marked_at = now
+
+    def seconds_from_ready_to_safe(self) -> float | None:
+        """None when a sample saw no Ready pod inside the hold, or when neither sign has come."""
+
+        signs = [at for at in (self.marked_at, self.ended_at) if at is not None]
+        return round((min(signs) - self.ready_at).total_seconds(), 1) if signs and self.ready_at else None
 
     def summary(self) -> dict[str, Any]:
-        return {"cell": self.cell, "kind": self.kind, "started_at": self.started_at,
+        said = {"cell": self.cell, "kind": self.kind, "started_at": self.started_at,
                 "keeps_image": None if self.target is None else self.target == self.previous,
                 "store_action": self.store_action, "restore_point": self.restore_point}
+        if "backup" in self.kind:
+            return {**said, "store_check": self.store_check}
+        return {**said, "marked_as_served": self.marked_at is not None,
+                "seconds_from_ready_to_safe": self.seconds_from_ready_to_safe()}
+
+
+def store_check_of(jobs: dict[str, Any]) -> bool | None:
+    """Whether the backup Jobs in this list check the store, or None without a backup Job."""
+
+    pods = [job["spec"]["template"]["spec"] for job in jobs.get("items", [])
+            if job["metadata"]["name"].startswith(BACKUP_JOB_NAME)]
+    if not pods:
+        return None
+    return all(any(entry["name"].endswith("_CLOUD_STORE_BACKUP_CHECKS") and entry.get("value") == "1"
+                   for container in pod["containers"] for entry in container.get("env") or ()) for pod in pods)
 
 
 @dataclass
@@ -565,13 +604,29 @@ class HoldWatch:
         hold.store_action = hold.store_action or annotations.get(STORE_MIGRATION_ANNOTATION)
         hold.restore_point = hold.restore_point or STORE_RESTORE_POINT_ANNOTATION in annotations
 
+    def end_others(self, label: str, current: Hold | None, now: dt.datetime) -> None:
+        """Every earlier hold of this cell has ended when its row shows another hold or none."""
+
+        for hold in self.holds:
+            if hold.cell == label and hold is not current and hold.ended_at is None:
+                hold.ended_at = now
+
+    async def sample(self, hold: Hold, namespace: str) -> None:
+        statefulset = await asyncio.to_thread(self.ctx.kube_json, "get", "statefulset", "cell", "--namespace", namespace)
+        self.read(hold, statefulset["metadata"].get("annotations") or {})
+        hold.saw(statefulset, dt.datetime.now(dt.UTC))
+        if "backup" in hold.kind and hold.store_check is None:
+            jobs = await asyncio.to_thread(self.ctx.kube_json, "get", "jobs", "--namespace", namespace)
+            hold.store_check = store_check_of(jobs)
+
     async def _run(self) -> None:
         while not self._stop.is_set():
             for tenant in self.ctx.tenants:
                 try:
                     hold = self.note(tenant.label, await self.ctx.cell(tenant.cell_id))
+                    self.end_others(tenant.label, hold, dt.datetime.now(dt.UTC))
                     if hold is not None:
-                        self.read(hold, await annotations_of(self.ctx, tenant.cell_id))
+                        await self.sample(hold, namespace_name(tenant.cell_id))
                 except Exception as error:  # noqa: BLE001 - one missed sample is recorded, and the next one follows
                     self.errors.append(f"{type(error).__name__}: {error}"[:200])
             with contextlib.suppress(TimeoutError):

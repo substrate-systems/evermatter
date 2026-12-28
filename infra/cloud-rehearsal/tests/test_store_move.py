@@ -18,10 +18,10 @@ from cellctl.manifests import (
     HOLD_ANNOTATION,
     STORE_MIGRATION_ANNOTATION,
     STORE_RESTORE_POINT_ANNOTATION,
+    STORE_SERVED_ANNOTATION,
     TARGET_APPLIED_ANNOTATION,
     UPGRADE_TARGET_ANNOTATION,
 )
-
 from cloud_rehearsal import build, images, store_move
 from cloud_rehearsal.__main__ import _parser, main
 from cloud_rehearsal.report import StepFailure, StepRecord
@@ -76,6 +76,45 @@ def test_the_watch_counts_a_hold_once_and_keeps_what_an_ending_hold_clears() -> 
     assert watch.note("B", row(None, 1)) is None
     assert watch.note("B", row("upgrade", 2)) is not first
     assert len(watch.of(SimpleNamespace(label="B"))) == 2
+
+
+def test_a_hold_says_how_long_a_ready_cell_could_still_be_restored() -> None:
+    def at(second: int) -> dt.datetime:
+        return dt.datetime(2026, 1, 1, tzinfo=dt.UTC) + dt.timedelta(seconds=second)
+
+    def cell(ready: int, **annotations: str) -> dict:
+        return {"metadata": {"annotations": annotations}, "status": {"readyReplicas": ready}}
+
+    watch = store_move.HoldWatch(SimpleNamespace())
+    hold = watch.note("B", row("upgrade", 1))
+    # The pod from before the hold is Ready first, and its time must not count.
+    for second, ready in ((0, 1), (5, 0), (60, 1), (61, 1)):
+        hold.saw(cell(ready), at(second))
+    assert hold.seconds_from_ready_to_safe() is None and hold.summary()["marked_as_served"] is False
+    hold.saw(cell(1, **{STORE_SERVED_ANNOTATION: "true"}), at(64))
+    watch.end_others("B", watch.note("B", row(None, 1)), at(90))
+    assert hold.summary()["seconds_from_ready_to_safe"] == 4.0 and hold.summary()["marked_as_served"] is True
+
+    # A hold that ends without the mark is safe from its end on.
+    later = watch.note("B", row("upgrade", 2))
+    later.saw(cell(0), at(100))
+    later.saw(cell(1), at(110))
+    watch.end_others("B", later, at(111))
+    assert later.ended_at is None
+    watch.end_others("B", None, at(112))
+    assert later.seconds_from_ready_to_safe() == 2.0
+
+
+@pytest.mark.parametrize(("env", "checked"), [
+    ([{"name": "EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "value": "1"}], True), ([], False),
+    ([{"name": "EXOMEM_CLOUD_STORE_BACKUP_CHECKS", "value": "0"}], False),
+])
+def test_a_backup_hold_says_whether_its_job_checks_the_store(env, checked) -> None:
+    def job(name: str, env: list) -> dict:
+        return {"metadata": {"name": name}, "spec": {"template": {"spec": {"containers": [{"name": "cell", "env": env}]}}}}
+
+    assert store_move.store_check_of({"items": [job("cell-restore-1", []), job("cell-backup-1", env)]}) is checked
+    assert store_move.store_check_of({"items": [job("cell-restore-1", env)]}) is None
 
 
 def test_a_hold_that_moves_the_cell_on_its_own_image_passes() -> None:
