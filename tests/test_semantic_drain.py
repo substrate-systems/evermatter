@@ -397,6 +397,41 @@ def test_retry_written_behind_the_sweep_cursor_wakes_the_loop_when_due(vault: Pa
     assert wait < semantic_drain.IDLE_POLL_SECONDS / 2
 
 
+def test_a_build_that_admits_more_reopens_refused_pages_once_and_no_other_page(vault: Path, monkeypatch) -> None:
+    """A refused page waits for its bytes or the policy to change. An update that makes room for it
+    changes neither unless its parked count is part of the policy; and it must not prepare the other pages."""
+    from evermatter import embedding_index, semantic_drain
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    _queue_refused(vault, 1, policy=semantic_drain.preparation_policy(vault))
+    refused = "Knowledge Base/refused-000.md"
+    waiting = "Knowledge Base/waiting.md"
+    (vault / waiting).write_text("# Input\n\nA fact.\n", encoding="utf-8")
+    [receipt] = deferred_index.add_receipts(vault, [waiting])
+    deferred_index.retry_semantic(vault, receipt, failure_code="embedding_failed", now=semantic_drain.time.time() + 600)
+    tried = []
+
+    def execute(_root, paths, **_kwargs):
+        tried.extend(path.relative_to(vault).as_posix() for path in paths)
+        return SimpleNamespace(status="degraded", code="embedding_preparation_budget_exceeded", publication=None)
+
+    monkeypatch.setattr(embeddings, "upsert_after_write_status", execute)
+
+    def turns() -> list[str]:
+        tried.clear()
+        for _ in range(3):
+            owner = semantic_drain.SemanticDrain(vault)
+            owner._turn()
+            if owner._bulk_thread is not None:
+                owner._bulk_thread.join(timeout=5)
+        return list(tried)
+
+    assert turns() == []
+    monkeypatch.setattr(embedding_index, "PARKED_ATTEMPTS", embedding_index.PARKED_ATTEMPTS + 1)
+    assert turns() == [refused]
+
+
 def test_time_gated_retry_wakes_the_loop_when_it_falls_due(vault: Path, monkeypatch) -> None:
     """Dropping the cadence must not park a due retry behind a full idle poll."""
     import time
