@@ -22,6 +22,7 @@ from test_context_catalogue import _built, _page
 
 from evermatter import (
     agenda,
+    capabilities,
     capture_carrier,
     command_surface,
     commands,
@@ -1141,6 +1142,45 @@ def test_a_larger_reply_keeps_the_first_lead_of_a_smaller_one(vault: Path, besid
 
     assert best == 1
     assert crossed, "no size has room for the only lead beside one form and for the rule beside another"
+
+
+def test_the_longer_words_of_the_status_never_cost_a_row_found_by_its_name(
+    vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the status kept its whole words wherever a lead and a rule fitted beside them, also where only the call that
+    reads the named row was left of it. So a reply with more room lost the row that a smaller one had held, and that a
+    shorter status still had room for."""
+    lines = ("Prefers one recommendation over a list", "Never quote a price before the glaze test", "Write in British English",
+             "Keep invoices out of chat summaries", "Ship only on weekdays", "Ask before booking anything")
+    packet = _packet(stance={"state": "ready", "generation": "stance-g2", "omitted": 0, "items": [
+        {"title": "Working style", "text": text, "ref": f"evermatter://memory/stance-{place // 3}#u{place}"}
+        for place, text in enumerate(lines)]})
+    row = {"id": "row-1", "key": "3", "changed": "2026-03-02T10:00:00Z", "values": {"label": "Quill's Clinic", "city": "Silver Lake City"}}
+    call = capabilities.active_call_text(
+        "record_memory", {"action": "find_title", "collection": "evermatter://memory/shelf", "title": "quills clinic"})
+    packet["records"]["entries"].insert(0, {
+        "summary": f"Shelf has 1 row matching quills clinic. Read the matches with {call}.",
+        "collection": {"title": "Shelf", "ref": "evermatter://memory/shelf"}, "reached_by": "row_name", "state": "ready",
+        "order": None, "read_at": "2026-03-02T10:00:01Z", "total": None, "truncated": True, "rows": [row],
+        "matched": {"rows": 1, "words": ["quills clinic"], "title": "quills clinic"}})
+    recall_summary.attach(packet)
+
+    def shown(size: int) -> bool:
+        reply = json.loads(reply_text(packet, max_chars=size))
+        return "error" not in reply and row in [
+            found for entry in (reply.get("records") or {}).get("entries", ()) for found in entry.get("rows", ())]
+
+    cost = 0
+    for size in range(2000, 4001, 100):
+        held, each = shown(size), []
+        for form in recall_fit._FORMS:
+            with monkeypatch.context() as patch:
+                patch.setattr(recall_fit, "_FORMS", (form,))
+                each.append(shown(size))
+        assert held == any(each), (size, each)
+        cost += held and not each[0]
+
+    assert cost, "no size where the whole status has no room for the row and a shorter one has"
 
 
 def _profile_on_a_full_day() -> dict[str, Any]:

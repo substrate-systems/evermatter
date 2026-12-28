@@ -270,7 +270,7 @@ def fit(
     work = _Cutting(bare, reply, dict(appended), limit, turn=turn, own_chars=own_chars, stance_half=stance_half,
                     opens=opens(), grows=grows, policy_in_full=policy_in_full)
     best: Fitted | None = None
-    held, kept = (0 if work.reached else -1, False), {}
+    held, kept = (0 if work.reached else -1, False, False), {}
     for form in _FORMS:
         found = work.fitted(form)
         if found is None:
@@ -330,6 +330,9 @@ class _Cutting:
         if "records" in self.forms:
             self.steps = [*self.steps, ("records", _GONE)]
             self.last = [*self.last, ("records", _GONE)]
+        #: Whether a row was found by its name: a form of the rows above their first, which is the call that reads them,
+        #: shows it.
+        self.by_name = "records" in self.forms and bool(_found_by_name(packet["records"])[0].get("rows"))
         self.wants = self._held(self.full)
 
     def _fullest(self, part: str) -> int:
@@ -377,16 +380,19 @@ class _Cutting:
         partial = block.get("state") not in ("ready", "empty") or block.get("overflow_refs") or block.get("omitted")
         return level < self.rules or bool(partial)
 
-    def _held(self, levels: Mapping[str, int]) -> tuple[int, bool]:
+    def _held(self, levels: Mapping[str, int]) -> tuple[int, bool, bool]:
         """How much a reply holds of what it should, the most wanted first, to compare the forms of the status by.
 
-        That is how many of three it holds: something that the turn reached, the first lead, a rule in force. Then the
-        lead before the rule. A standing line is none of them: it answers no question.
+        That is how many of four it holds: something that the turn reached, the first lead, a rule in force, a row found
+        by its name. Then the lead before the row, and the row before the rule. A standing line is none of them: it answers
+        no question.
         """
         reached = [name for name in self.reached if levels[name]]
         # The first lead is the block's first item, so any level holds it.
         lead = self.leads and _LEADS in reached
-        return bool(reached) + lead + (_RULES in reached), lead
+        # The call that reads the row is not the row: the turn named it, so the longer words of the status do not take its room.
+        named = self.by_name and levels["records"] > 1
+        return bool(reached) + lead + (_RULES in reached) + named, lead, named
 
     def _floor(self, part: str, how: str | int) -> int:
         """The level to which a step cuts its part."""
@@ -448,7 +454,7 @@ class _Cutting:
         lacks = tuple(there - here for there, here in zip(whole, held, strict=True))
         return lacks if any(lacks) else ()
 
-    def fitted(self, form: int, short: bool = False) -> tuple[Fitted, tuple[int, bool], dict[str, int]] | None:
+    def fitted(self, form: int, short: bool = False) -> tuple[Fitted, tuple[int, bool, bool], dict[str, int]] | None:
         """The fullest reply with this form of the status, how much of what is wanted it holds, and its levels. Only a
         `short` one may give up the dates of the items for the day."""
         levels, taken = dict(self.full), []
