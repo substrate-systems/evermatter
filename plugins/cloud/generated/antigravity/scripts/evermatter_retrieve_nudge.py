@@ -3642,6 +3642,7 @@ _AGENDA_ENDED = "ended_open"
 _AGENDA_AGREED = "agreed_undated"
 #: What each line of the rendered agenda is, so the cut counts row lines only and names follow-ups apart.
 _AGENDA_HEAD, _AGENDA_PART, _AGENDA_MOVE, _AGENDA_FOLLOW, _AGENDA_DATED = "head", "part", "move", "follow-up", "dated"
+_AGENDA_RAISE = "raise"
 
 
 def _agenda_row_text(row: dict) -> str:
@@ -3657,6 +3658,8 @@ def _agenda_row_text(row: dict) -> str:
         if row.get(key)]
     if row.get("deferral_note"):
         facts.append(f"their words {json.dumps(str(row['deferral_note']), ensure_ascii=False)}")
+    if row.get("raise"):
+        facts.append("raise")
     return (f"{title}{place}" + (f" ({'; '.join(facts)})" if facts else "")
             + (f" [{row['id']}]" if row.get("id") else ""))
 
@@ -3747,18 +3750,22 @@ def _agenda_follow_up_header(block: dict, part: dict, *, compact: bool = False) 
 def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
     """The agenda's lines, what each line is, and the number of dated items the server did not include.
 
-    The heading leads, then the dated lines, then the follow-ups' header, `move`, the first follow-up, the owner ask
-    and the other follow-ups. The dated lines come first because the session context cuts this text again from the
-    end. `_format_agenda_block` cuts the dated lines and the follow-ups' lines apart.
+    The heading leads, then the lines marked `raise` and their rule, then the other dated lines, then the follow-ups'
+    header, `move`, the first follow-up, the owner ask and the other follow-ups. The session context cuts this text
+    again from the end, so what comes first stays longest. `_format_agenda_block` cuts the dated lines and the
+    follow-ups' lines apart.
     """
     lines, kinds = [_agenda_heading(block)], [_AGENDA_HEAD]
     if block.get("available") is False:
         return lines, kinds, 0
-    for name in _AGENDA_PARTS:
-        for row in block.get(name) or ():
-            if isinstance(row, dict):
-                lines.append(_packet_line(f"agenda {name.replace('_', ' ')}", _agenda_row_text(row), ""))
-                kinds.append(_AGENDA_DATED)
+    dated = [(name, row) for name in _AGENDA_PARTS for row in block.get(name) or () if isinstance(row, dict)]
+    marked = [named for named in dated if named[1].get("raise")]
+    for name, row in marked + [named for named in dated if not named[1].get("raise")]:
+        lines.append(_packet_line(f"agenda {name.replace('_', ' ')}", _agenda_row_text(row), ""))
+        kinds.append(_AGENDA_DATED)
+    if marked and block.get("raise_rule"):
+        lines.insert(1 + len(marked), _packet_line("agenda raise rule", str(block["raise_rule"]), ""))
+        kinds.insert(1 + len(marked), _AGENDA_RAISE)
     ended = [str(title) for title in block.get(_AGENDA_ENDED) or ()]
     if ended:
         lines.append(_packet_line("agenda ended but open", "; ".join(json.dumps(title, ensure_ascii=False) for title in ended), ""))
@@ -3801,8 +3808,8 @@ def _agenda_in_room(packet: dict, max_chars: int, room: int) -> str:
 def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0) -> str:
     """`_agenda_lines` cut to whole lines under ``max_chars``, with a last line counting the row lines none shows.
 
-    The heading and the dated lines fit first, as if no follow-up existed. The follow-ups' lines then take the room
-    they leave, and at least ``follow_up_chars`` even past ``max_chars``, as the server's block does.
+    The heading and the dated lines fit first, as if no follow-up existed. The raise rule and the follow-ups' lines
+    then take the room they leave, and at least ``follow_up_chars`` even past ``max_chars``, as the server's block does.
 
     The server has already cut the block to its reserve; this is the hook's own render ceiling. `move` goes with the
     first follow-up, since a rule for rows the reader cannot see is noise. When no whole line fits, one short line
@@ -3829,7 +3836,13 @@ def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0
             return []
         own = [number for number, kind in enumerate(kinds) if kind not in (_AGENDA_HEAD, _AGENDA_DATED)]
         left = max(max_chars - sum(len(lines[number]) + 1 for number in dated), follow_up_chars)
-        own = own[:_whole_lines_kept([lines[number] for number in own], left, marker(worst))]
+        if len(dated) == 1:  # the heading alone: no marked line shows, so its rule has nothing to rule
+            own = [number for number in own if kinds[number] != _AGENDA_RAISE]
+        room = _whole_lines_kept([lines[number] for number in own], left, marker(worst))
+        if own and not room and kinds[own[0]] == _AGENDA_RAISE:
+            del own[0]  # a rule that does not fit must not take the follow-ups with it
+            room = _whole_lines_kept([lines[number] for number in own], left, marker(worst))
+        own = own[:room]
         return [(lines[number], kinds[number]) for number in sorted([*dated, *own])]
 
     kept: list[tuple[str, str]] = []

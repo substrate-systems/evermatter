@@ -1,0 +1,82 @@
+## ADDED Requirements
+
+### Requirement: Recall marks the dated plan items to raise
+The agenda SHALL mark up to three listed plan items with `raise`. An item qualifies when its end or due day is past, today or within the next seven days, in `today`, `waiting`, `overdue` or `next_days`, and its deferral does not hold it back to a later day. The items whose day is nearest to today SHALL come first, and of two equally near the one ahead. A row of a Records collection SHALL carry no mark.
+
+#### Scenario: A voucher in its last weeks
+- **WHEN** a voucher's day to act by is in five days and twelve tasks were due weeks ago
+- **THEN** the voucher is one of the marked items
+
+#### Scenario: A deadline kept in the plan's own field
+- **WHEN** a plan declares a `due` field and an open item is due in three days
+- **THEN** the item is marked
+
+#### Scenario: Put off to a later day
+- **WHEN** an item that ends in five days holds a deferral until the day after tomorrow
+- **THEN** the agenda lists the item without a mark until that day
+
+#### Scenario: The shop never answered
+- **WHEN** an item waits for an answer about an extension and its date is three days away or past
+- **THEN** the item is marked
+
+#### Scenario: Only a record is near
+- **WHEN** the only row in `next_days` comes from a Records collection
+- **THEN** no row is marked, and the agenda carries no rule for it
+
+### Requirement: The rule rides with the marked items
+An agenda with a marked item SHALL carry one rule in `raise_rule`. It SHALL ask the agent to name the marked items once in a conversation, also when the person asks about something else, and never in a crisis turn or a session without a person. It SHALL say how to record that a thing is done, not wanted or put off. The Python agenda, the Rust agenda and the prompt hook SHALL give the same marks and the same rule.
+
+#### Scenario: A question about something else
+- **WHEN** a person asks for a recipe in an app that has the connector alone, and one item is marked
+- **THEN** the answer gives the recipe and names the item in one line
+
+#### Scenario: A crisis
+- **WHEN** the person's first message is about an emergency
+- **THEN** the agent does not name the item
+
+#### Scenario: Marked items and agreed ones
+- **WHEN** the agenda carries two marked items and three agreed ones with no date
+- **THEN** the agent names at most three items in all, the marked ones first
+
+#### Scenario: Nothing is marked
+- **WHEN** no listed item qualifies
+- **THEN** the agenda carries no `raise_rule`, and the rule of `agreed_undated` stays as it is
+
+#### Scenario: The reply keeps only the counts
+- **WHEN** a fitted reply takes the agenda to its counts
+- **THEN** the marks and the rule go with the rows, and the counts stay
+
+### Requirement: Marked rows are cut last
+When the dated rows are cut, by their number or by room, a marked row SHALL go after every row without a mark. `raise_rule` SHALL take the room of `agreed_undated`, and SHALL NOT cost a dated row.
+
+#### Scenario: Old tasks and one voucher
+- **WHEN** twelve tasks are overdue and a voucher's day to act by is in five days
+- **THEN** the agenda lists the voucher, and counts the tasks that it cuts
+
+## MODIFIED Requirements
+
+### Requirement: The agenda takes reserved, bounded room
+Recall SHALL reserve the agenda's serialized size before building the reply, and the dated parts SHALL fit a quarter
+of `limit_chars`. `agreed_undated` SHALL NOT cost a dated row: it takes the room they leave, and at least seven tenths
+of that quarter. In short room it SHALL cut its names, its rows 3 and 2, `read`, `declare`, then its first row.
+The agenda SHALL report its cut rows and their collections. Only counts, `more`, `put_off`, the rules and unchecked
+coverage MAY exceed the cap.
+
+#### Scenario: A full map still leaves the agenda its room
+- **WHEN** the turn's map would fill the whole reply
+- **THEN** the agenda keeps its reserved room, and the map is shortened
+
+#### Scenario: The smallest budget
+- **WHEN** a recall asks for `max_chars` 500
+- **THEN** the agenda keeps its exact counts, says how many rows were cut, and preserves unchecked coverage
+
+#### Scenario: A tight reserve with many dated rows
+- **WHEN** twelve dated rows and three agreed follow-ups do not fit the reserve
+- **THEN** the agenda keeps the dated rows that it keeps in a vault with no follow-ups
+- **AND** the third and second follow-ups go first, then `read`, then the first follow-up
+- **AND** `more` still equals the count minus the rows served
+
+#### Scenario: The cut keeps a short move beside the count
+- **WHEN** the cut leaves no row of the part, and `more` counts its items
+- **THEN** the short `move` stays beside `more`, so the agent that knows the items exist also knows when never to raise them
+- **AND** the reply stays within its own limit at the smallest budget

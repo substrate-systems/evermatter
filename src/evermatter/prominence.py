@@ -352,14 +352,17 @@ _STRUCTURED_WORK_CAPTURE = (
 #: Where a stated commitment goes, per-turn only like the cue above. An MCP-only client never loads
 #: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
-#: matches.
+#: matches. A thing that ends is dated on the day to act by, because the agenda warns only from the week before the
+#: item's date, and its title keeps the true last day, because a recall finds an item by its title.
 _PLANNING_CAPTURE = (
     "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
-    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
-    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
-    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
-    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
-    "from others in waiting. When the person reports one done, dropped or moved, update its item."
+    "collection when one fits. If saving is allowed and no plan exists, first use the planning example "
+    "from records.describe in plans.create. A stated day or period goes in window_start and window_end, "
+    "a deadline in the plan's due field, if declared, else window_end alone. "
+    "A voucher or other thing that ends: item before picture, true last day and giver in the title, "
+    "deadline = the day to book or act by (unstated: two weeks ahead, and say so). "
+    "Invent no other date or parent. Put items awaited from others in waiting. "
+    "When one is used, done, dropped or moved, update it at once; extended: title and date, same days."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
