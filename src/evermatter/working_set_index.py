@@ -452,42 +452,79 @@ _PATH_ROOT = r"(?:~|[A-Za-z]:|\$\{\w+\}|\$\w+|%\w+%)?[\\/]"
 #: The start of a reference that names its own place: a URL without a scheme
 #: (`host.tld/...`), an scp-style remote (`user@host:...`), or a path from a
 #: root (`_PATH_ROOT`).
+_SCP_USER = r"[\w.+-]"
 _ROOTED = (
     r"(?:www\.(?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(?::\d+)?"
     r"|(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+:\d+"
     r"|(?:[A-Za-z0-9-]+\.)+(?:" + _HOST_TLDS + r"))/"
-    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)*:"
+    r"|" + _SCP_USER + r"+@[\w-]+(?:\.[\w-]+)*:"
     r"|" + _PATH_ROOT
 )
 #: A path relative to the current place, which keeps its final segment.
 _DOT_RELATIVE = r"\.\.?[\\/]"
 _REFERENCE_START = r"(?:(?P<rooted>" + _ROOTED + r")|(?P<relative>" + _DOT_RELATIVE + r"))"
-_REFERENCE = re.compile(_STARTS_A_REFERENCE + _REFERENCE_START + _REFERENCE_CHAR + "*")
+# After a failed scp user, only the start after its last underscore can
+# still start another kind of reference. Earlier suffixes still contain "_".
+_REFERENCE = re.compile(
+    _STARTS_A_REFERENCE + r"(?:" + _REFERENCE_START + _REFERENCE_CHAR + r"*|" + _SCP_USER + r"*_)"
+)
 _QUOTED_REFERENCE = re.compile(_REFERENCE_START)
 _SEPARATORS = re.compile(r"[\\/]")
-#: One path segment with no space, separator, quote, bracket or comma in it.
-_SEGMENT = r"""[^\s"'`<>()\[\]{},\\/\u2018\u2019\u201c\u201d]+"""
-#: A slash run with no root: segments up to a final one, which may be empty.
-_SLASH_RUN = re.compile(_STARTS_A_REFERENCE + r"(?:" + _SEGMENT + r"[\\/])+" + _REFERENCE_CHAR + "*")
-#: What may come before the indexed folder in a path into it: `./`, `../`, or a
-#: root and the folders after it, none with a space (`/srv/vault/`, `C:\example\`).
-_VAULT_PATH_PREFIX = r"(?:" + _DOT_RELATIVE + r"|" + _PATH_ROOT + r"(?:" + _SEGMENT + r"[\\/])*)"
+_SEGMENT_CHAR = r"""[^\s"'`<>()\[\]{},\\/\u2018\u2019\u201c\u201d]"""
+# Without a slash after the segment, no suffix of it can start a slash run.
+_SLASH_RUN = re.compile(
+    _STARTS_A_REFERENCE + _SEGMENT_CHAR + r"++(?:(?P<slash>[\\/])" + _REFERENCE_CHAR + r"*)?"
+)
+_VAULT_PATH_START = re.compile(
+    _STARTS_A_REFERENCE + r"(?:(?P<relative>" + _DOT_RELATIVE + r")|(?P<rooted>" + _PATH_ROOT + r"))?"
+)
+_VAULT_SEGMENT_CHAR = re.compile(_SEGMENT_CHAR)
+_VAULT_TAIL_STOP = re.compile(r"""[\n"'`<>()\[\]{}\u2018\u2019\u201c\u201d]""")
+_VAULT_FILE_END = re.compile(r"[^.\s\\/]\.[A-Za-z0-9]{1,8}+(?=[" + re.escape(_CLOSERS) + r"]*+(?:\s|$))")
 _FILE_EXTENSION = re.compile(r"[^.]\.[A-Za-z0-9]{1,8}$")
 
 
-@functools.lru_cache(maxsize=4)
-def _vault_path(kb: str) -> re.Pattern[str]:
-    """A path into the indexed folder (`kb_dirname`), up to a file name with
-    an extension, read as one reference even with spaces in its segments. A
-    root before the folder (`/srv/vault/<managed root>/...`) is part of it."""
-    return re.compile(
-        _STARTS_A_REFERENCE
-        + _VAULT_PATH_PREFIX
-        + "?"
-        + re.escape(kb)
-        + r"""[\\/][^\n"'`<>()\[\]{}\u2018\u2019\u201c\u201d]*?[^.\s\\/]\.[A-Za-z0-9]{1,8}"""
-        + r"(?=[" + re.escape(_CLOSERS) + r"]*(?:\s|$))"
-    )
+def _vault_path(kb: str, text: str) -> str:
+    """Keep the final segment of paths into the indexed folder, even with spaces."""
+    if kb not in text:
+        return text
+
+    bare_ends: dict[int, int] = {}
+    rooted_ends = [0] * (len(text) + 1)
+    tail_end = segment_end = 0
+    for index in range(len(text) - 1, -1, -1):
+        # The filename's last stem character may itself stop the path tail.
+        if match := _VAULT_FILE_END.match(text, index):
+            tail_end = match.end()
+        elif _VAULT_TAIL_STOP.match(text, index):
+            tail_end = 0
+        if tail_end and index > len(kb) and text[index - 1] in "\\/" and text.endswith(kb, 0, index - 1):
+            bare_ends[index - 1 - len(kb)] = tail_end
+
+        # A rooted prefix tries its last complete segment first, then backs up
+        # to an earlier folder if that suffix has no filename.
+        if _VAULT_SEGMENT_CHAR.match(text, index):
+            rooted_ends[index] = segment_end
+        else:
+            segment_end = rooted_ends[index + 1] if text[index] in "\\/" else 0
+        rooted_ends[index] = rooted_ends[index] or bare_ends.get(index, 0)
+
+    parts: list[str] = []
+    cursor = position = 0
+    while position < len(text) and (match := _VAULT_PATH_START.search(text, position)):
+        start = match.start()
+        end = 0
+        if match["relative"]:
+            end = bare_ends.get(match.end(), 0)
+        elif match["rooted"]:
+            end = rooted_ends[match.end()]
+        end = end or bare_ends.get(start, 0)
+        if end:
+            parts.extend((text[cursor:start], _final_segment(text[start:end])))
+            cursor = position = end
+        else:
+            position = start + 1
+    return "".join((*parts, text[cursor:]))
 
 
 def _final_segment(reference: str) -> str:
@@ -571,6 +608,8 @@ def subject_text(turn: str) -> str:
 
     def reference(match: re.Match[str]) -> str:
         whole = match.group(0)
+        if match.lastgroup is None:
+            return whole
         tail = trailing(whole)
         core = whole[: len(whole) - len(tail)]
         kept = _kept_words(core, relative=match.group("relative") is not None)
@@ -578,6 +617,8 @@ def subject_text(turn: str) -> str:
 
     def slash_run(match: re.Match[str]) -> str:
         whole = match.group(0)
+        if match.lastgroup is None:
+            return whole
         tail = trailing(whole)
         core = whole[: len(whole) - len(tail)]
         return f"{_final_segment(core)}{tail}" if _names_a_file(core) else whole
@@ -591,7 +632,7 @@ def subject_text(turn: str) -> str:
     text = "".join(parts)
     # A `root` vault has no wrapper folder for a path in prose to start with.
     for wrapper in managed_root_parts():
-        text = _vault_path(wrapper).sub(lambda match: _final_segment(match.group(0)), text)
+        text = _vault_path(wrapper, text)
     return _SLASH_RUN.sub(slash_run, _REFERENCE.sub(reference, text))
 
 

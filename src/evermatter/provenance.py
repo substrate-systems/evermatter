@@ -80,7 +80,6 @@ MAX_ORIGIN_BINDINGS = 32
 #: The word that opens a carrier. Text without it holds none.
 ORIGIN_MARK = "exomem-origin"
 _ORIGIN_HASH_RE = re.compile(r"[0-9a-f]{64}")
-_ORIGIN_COMMENT_RE = re.compile(r"<!--(?P<body>.*?)(?P<end>-->|\Z)", re.DOTALL)
 # A reserved opener is found directly, never through another comment's span:
 # a stray `<!--` earlier on the page must not swallow the carrier after it.
 _ORIGIN_OPENER_RE = re.compile(r"<!--(?=\s*exomem-origin(?:[:\s]|-->|\Z))", re.IGNORECASE)
@@ -556,26 +555,35 @@ def parse_origin(
         return OriginDocument("absent")
     if "<!--" not in content or ORIGIN_MARK not in content.lower():
         return OriginDocument("absent")
-    from .markdown_regions import code_spans, outside
+    from .markdown_regions import _escaped, code_spans
 
     blocks = []
-    code = code_spans(content)
+    closer = 0
+    code = iter(code_spans(content))
+    eof = (len(content), len(content))
+    code_start, code_end = next(code, eof)
     for opener in _ORIGIN_OPENER_RE.finditer(content):
-        if outside(content, opener.start(), code):
-            # Every opener outside code or an escape is a carrier, even one
-            # inside an earlier comment; each runs to its own first `-->`.
-            blocks.append(_ORIGIN_COMMENT_RE.match(content, opener.start()))
-    spans = _merged(match.span() for match in blocks)
+        start = opener.start()
+        while code_end <= start:
+            code_start, code_end = next(code, eof)
+        if start >= code_start or _escaped(content, start):
+            continue
+        # Nested openers can share a closer. Search again only once it
+        # falls before the next body, and remember a search that reached EOF.
+        if 0 <= closer < opener.end():
+            closer = content.find("-->", opener.end())
+        blocks.append((start, len(content) if closer < 0 else closer + 3))
+    spans = _merged(blocks)
     if not blocks:
         return OriginDocument("absent")
     try:
         if len(blocks) != 1:
             raise _origin_invalid("multiple designated origin blocks")
-        block = blocks[0]
-        match = _ORIGIN_PAYLOAD_RE.fullmatch(block.group("body"))
-        if not block.group("end") or match is None:
+        start, end = blocks[0]
+        match = None if closer < 0 else _ORIGIN_PAYLOAD_RE.fullmatch(content[start + 4:closer])
+        if match is None:
             raise _origin_invalid("origin block is malformed or unsupported")
-        if len(block.group().encode("utf-8")) > MAX_ORIGIN_BYTES:
+        if len(content[start:end].encode("utf-8")) > MAX_ORIGIN_BYTES:
             raise OriginError("ORIGIN_METADATA_TOO_LARGE", "origin metadata exceeds its byte cap")
         payload = json.loads(match.group(1), object_pairs_hook=_origin_object)
         payload = _origin_payload(payload, authoring=authoring)
@@ -754,11 +762,13 @@ def _scan_body(
 
     regions = scan_markdown(body)
     comments_by_line: dict[int, list[str]] = {}
+    lineno, previous_end = 1, 0
     for start, end in regions.comment_spans:
         comment = body[start:end]
         if "\n" in comment or "\r" in comment or not comment.endswith("-->"):
             continue
-        lineno = body.count("\n", 0, start) + 1
+        lineno += body.count("\n", previous_end, start)
+        previous_end = end
         comments_by_line.setdefault(lineno, []).append(comment)
     findings: list[ProvenanceFinding] = []
     for lineno, line in enumerate(body.split("\n"), start=1):

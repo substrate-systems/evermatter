@@ -19,10 +19,22 @@ from evermatter import provenance, source_closure, state_move, vault, working_se
 
 _SPACES = tuple(chr(code) for code in range(sys.maxunicode + 1) if chr(code).isspace())
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://" + working_set._REFERENCE_CHAR + "*")
+_REFERENCE = re.compile(working_set._STARTS_A_REFERENCE + working_set._REFERENCE_START + working_set._REFERENCE_CHAR + "*")
+_SEGMENT = r"""[^\s"'`<>()\[\]{},\\/\u2018\u2019\u201c\u201d]+"""
+_SLASH_RUN = re.compile(working_set._STARTS_A_REFERENCE + r"(?:" + _SEGMENT + r"[\\/])+" + working_set._REFERENCE_CHAR + "*")
+_FOLDER = "Zorvel Fen"
+_VAULT_PATH = re.compile(
+    working_set._STARTS_A_REFERENCE
+    + r"(?:" + working_set._DOT_RELATIVE + r"|" + working_set._PATH_ROOT + r"(?:" + _SEGMENT + r"[\\/])*)?"
+    + re.escape(_FOLDER)
+    + r"""[\\/][^\n"'`<>()\[\]{}\u2018\u2019\u201c\u201d]*?[^.\s\\/]\.[A-Za-z0-9]{1,8}"""
+    + r"(?=[" + re.escape(working_set._CLOSERS) + r"]*(?:\s|$))"
+)
 _PAREN = re.compile(r"^(?P<name>.+?)\s*\([^()]*\)\s*$")
 _DASH = re.compile(r"^(?P<name>.+?)\s+[-–—]\s+\S.*$")
 _SOURCE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
 _PAYLOAD = re.compile(r"^\s*exomem-origin:v1\s+(.+?)\s*$", re.DOTALL)
+_ORIGIN_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _TAG = re.compile(r"([A-Za-z][\w-]*)\s*:\s*([^\s]+)")
 _CODE = re.compile(r"(`+)([^\n`]+?)\1")
 _ENV = re.compile(r"(.*?)\s*\(ignore_errors=(yes|no)\)")
@@ -59,6 +71,65 @@ def test_url_substitution():
         assert _URL.sub(replace, text) == working_set._URL.sub(
             lambda m: replace(m) if m["url"] else m[0], text
         ), repr(text)
+
+
+def _old_vault_path(text):
+    return _VAULT_PATH.sub(lambda match: working_set._final_segment(match[0]), text)
+
+
+def _old_subject_text(text):
+    def reference(match, relative=False, slash_run=False):
+        whole = match[0]
+        core = whole.rstrip(working_set._CLOSERS)
+        if slash_run and not working_set._names_a_file(core):
+            return whole
+        kept = working_set._final_segment(core) if relative or slash_run else ""
+        return (kept if slash_run else kept or " ") + whole[len(core):]
+
+    text = _URL.sub(reference, text)
+    parts, cursor = [], 0
+    for start, end in working_set._quoted_spans(text):
+        span = text[start:end]
+        content = span[1:-1].strip()
+        match = working_set._QUOTED_REFERENCE.match(content)
+        if match:
+            kept = working_set._final_segment(content) if match["relative"] else ""
+            span = f" {kept} "
+        elif working_set._SEPARATORS.search(content) and working_set._names_a_file(content):
+            span = f" {working_set._final_segment(content)} "
+        parts.extend((text[cursor:start], span))
+        cursor = end
+    parts.append(text[cursor:])
+    text = _old_vault_path("".join(parts))
+    text = _REFERENCE.sub(lambda match: reference(match, relative=bool(match["relative"])), text)
+    return _SLASH_RUN.sub(lambda match: reference(match, slash_run=True), text)
+
+
+@pytest.mark.parametrize("drawn", [False, True], ids=["exhaustive", "drawn"])
+def test_subject_references_and_vault_paths(monkeypatch, drawn):
+    monkeypatch.setattr(working_set, "managed_root_parts", lambda: (_FOLDER,))
+    atoms = ("_", "/", f"{_FOLDER}/", "r.md sz://z z.io/r n@é:r ../r x/r.md x/r `x/r.md` ")
+    parts = (
+        *atoms, *_SPACES, *"a_*=.+-:/\\$%{}@,!?[]", *working_set._OPENERS, *working_set._CLOSERS,
+        "www.z/", "z.z:٠/", "$z/", "${z}/", "%z%/", "~/", "z:" + "\\", "./", "..\\",
+        "é", "漢", "\udc00", "@z.z:", "@z", "z.com/", "z/x", "z.md", "].md", ".md!",
+        "r.abcdefgh", "r.abcdefghi", f"/_/{_FOLDER}/", f"{_FOLDER}/ ",
+    )
+    if drawn:
+        seed = 193_479
+        print(f"Subject and vault path comparison seed {seed}")
+        rng = random.Random(seed)
+        texts = ("".join(rng.choices(parts, k=rng.randrange(16))) for _ in range(300_000))
+    else:
+        texts = ("".join(tokens) for size in range(9) for tokens in itertools.product(atoms, repeat=size))
+    cases = (
+        f"{_FOLDER}/].md", f"{_FOLDER}/a.md! {_FOLDER}/b.md", f"../{_FOLDER}/ a.md",
+        f"/z/{_FOLDER}/ a.md", f"${{z}}/{_FOLDER}/ a.md", f"{_FOLDER}/ a\u2028b.md",
+        "x&_a@z:r _z.io/r __./r.md __z:/r _a@z.z: _a@z.z",
+    )
+    for text in itertools.chain(cases, texts):
+        assert working_set._vault_path(_FOLDER, text) == _old_vault_path(text), repr(text)
+        assert working_set.subject_text(text) == _old_subject_text(text), repr(text)
 
 
 def test_short_name_candidates(monkeypatch):
@@ -162,11 +233,68 @@ def test_origin_payloads():
         assert _match(provenance._ORIGIN_PAYLOAD_RE.fullmatch(text)) == _match(_PAYLOAD.fullmatch(text)), repr(text)
 
 
+def test_origin_comment_spans():
+    from evermatter.markdown_regions import MarkdownPositionError, code_spans, outside
+
+    for text in _texts(
+        ("<!-- exomem-origin ", "-->", "<!--", "`", "\\", "\r\n"),
+        "<!-- EXOMEM-ORIGIN", "<!-- exomem-originx", "<!-- exomem-origin:v1 ",
+        "{", "}", "~~~~\n", "    ", "é",
+    ):
+        if "<!--" not in text or provenance.ORIGIN_MARK not in text.lower():
+            assert provenance.parse_origin(text, managed=True).status == "absent", repr(text)
+            continue
+        try:
+            code = code_spans(text)
+        except MarkdownPositionError as error:
+            with pytest.raises(MarkdownPositionError) as caught:
+                provenance.parse_origin(text, managed=True)
+            assert str(caught.value) == str(error), repr(text)
+            continue
+        spans = provenance._merged(
+            _ORIGIN_COMMENT.match(text, opener.start()).span()
+            for opener in provenance._ORIGIN_OPENER_RE.finditer(text)
+            if outside(text, opener.start(), code)
+        )
+        assert provenance.parse_origin(text, managed=True).spans == spans, repr(text)
+
+
 def test_provenance_tags():
     for text in _texts("a1:- ", "_", "Zorvel", "é", "値", "x:y", "00-abc:", "k:v:k"):
         before = [_match(m) for m in _TAG.finditer(text)]
         after = [_match(m) for m in provenance._TAG_RE.finditer(text) if m[2] is not None]
         assert after == before, repr(text)
+
+
+def test_provenance_comment_lines():
+    from evermatter.markdown_regions import MarkdownPositionError, scan_markdown
+
+    for text in _texts(
+        ("<!-- a:x -->", "<!-- a:y -->", "<!--", "-->", "\n", "`"),
+        "<!-- A:X bare -->", "<!-- exomem-origin -->", "\r", "\r\n", "\\", "~~~\n", "é",
+    ):
+        body = provenance.without_carriers(text)
+        if "<!--" not in body:
+            assert provenance._scan_body("Zorvel.md", text, None, None) == [], repr(text)
+            continue
+        try:
+            comments = scan_markdown(body).comment_spans
+        except MarkdownPositionError as error:
+            with pytest.raises(MarkdownPositionError) as caught:
+                provenance._scan_body("Zorvel.md", text, None, None)
+            assert str(caught.value) == str(error), repr(text)
+            continue
+        tags = {}
+        for start, end in comments:
+            comment = body[start:end]
+            if "\n" not in comment and "\r" not in comment and comment.endswith("-->"):
+                line = body.count("\n", 0, start) + 1
+                tags.setdefault(line, {}).update(_TAG.findall(comment[4:-3]))
+        expected = [
+            provenance.ProvenanceFinding("Zorvel.md", line, row, tags[line])
+            for line, row in enumerate(body.split("\n"), start=1) if tags.get(line)
+        ]
+        assert provenance._scan_body("Zorvel.md", text, None, None) == expected, repr(text)
 
 
 def test_code_spans_mask_the_same_positions():
@@ -222,14 +350,24 @@ def test_projector_heading_sections():
 @pytest.mark.timeout(5, method="signal" if hasattr(signal, "SIGALRM") else "thread", func_only=True)
 @pytest.mark.parametrize(
     "reader",
-    ["url", "paren", "dash", "source", "field", "copula", "object", "payload", "tags", "code", "env", "backref", "projector"],
+    [
+        "url", "scp", "stars", "equals", "vault path", "vault root", "paren", "dash", "source",
+        "field", "copula", "object", "payload", "origin_comments", "tags", "comment_lines", "code", "env",
+        "backref", "projector",
+    ],
 )
-def test_reading_time_grows_with_text(reader, grammar):
+def test_reading_time_grows_with_text(reader, grammar, monkeypatch):
+    monkeypatch.setattr(working_set, "managed_root_parts", lambda: (_FOLDER,))
     relation = next(iter(recurrence._RELATIONS))
     field = next(iter(recurrence._BODY_FIELDS))
 
     readers = {
         "url": lambda n: working_set.subject_text("z" * n + " :// " + "z" * n),
+        "scp": lambda n: working_set.subject_text("+" + "_a" * n + "/Zorvel"),
+        "stars": lambda n: working_set.subject_text("Zorvel " + "*" * n + " Fen"),
+        "equals": lambda n: working_set.subject_text("x=" + "=*_" * n + "."),
+        "vault path": lambda n: working_set.subject_text(f"{_FOLDER}/ " * n + "Zorvel"),
+        "vault root": lambda n: working_set.subject_text("_/" * n + f" {_FOLDER}/"),
         "paren": lambda n: working_set.derived_short_name("Zorvel" + " " * n + "(X"),
         "dash": lambda n: working_set.derived_short_name("Zorvel" + " " * n + "X"),
         "source": lambda n: recurrence._source_refs(_source_page("[[" * n + "]")),
@@ -237,7 +375,9 @@ def test_reading_time_grows_with_text(reader, grammar):
         "copula": lambda n: recurrence._scan_body("Zorvel" + " " * n + "is X", grammar.cues, path="Zorvel.md"),
         "object": lambda n: recurrence.anchor_frames(["Zorvel" + " " * n + relation + " X"], grammar, path="Zorvel.md"),
         "payload": lambda n: provenance.parse_origin("<!-- exomem-origin:v1 X" + " " * n + "Y -->", managed=True),
+        "origin_comments": lambda n: provenance.parse_origin("<!-- exomem-origin " * n, managed=True),
         "tags": lambda n: provenance._scan_body("Zorvel.md", "<!-- " + "z" * n + " -->", None, None),
+        "comment_lines": lambda n: provenance._scan_body("Zorvel.md", "z" * (256 * n) + "\n" + "<!-- a:b -->\n" * n, None, None),
         "code": lambda n: vault.find_body_wikilinks("Z " + "`" * n + "X` [[Zorvel]]"),
         "env": lambda n: state_move._env_file_entries({"EnvironmentFiles": ["Zorvel" + " " * n]}, ""),
         "backref": lambda n: source_closure._remove_backref(" \n" * n + "Zorvel", "[[Zorvel]]"),
