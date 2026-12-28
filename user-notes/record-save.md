@@ -1,4 +1,4 @@
 ---
-title: Faster saves in Records
+title: Less waiting while a record is saved
 ---
-Saving a record leaves other people waiting less when access to notes depends on what they cite.
+When access to your notes depends on what they cite, saving a record now holds up everyone else for a shorter time.
