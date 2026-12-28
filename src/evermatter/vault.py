@@ -12686,18 +12686,12 @@ def _stage_candidates(
     )
 
 
-def wikilink_candidate_paths(
-    target: str, vault_root: Path, resolver: WikilinkResolver, *, suffixed_titles: bool,
-) -> frozenset[str]:
+def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkResolver) -> frozenset[str]:
     """Every page that the wikilink `target` names for some reader.
 
     A reader's resolution (`normalize_wikilink` with its `visible` filter) names one of these pages
     or none: the matches of every resolution step, with no page hidden, and each live page that left
     the link's path or file name. A link counts as linking each of them, whoever reads it.
-
-    `suffixed_titles` adds the last step, which reads a target in `.md` as a page's title. A check of what a caller
-    may see leaves it out: such a text spells a path, and a page that has the path as its title says nothing of the
-    page at that path.
     """
     cleaned = wikilink_page_key(split_wikilink_target(target)[0])
     if not cleaned:
@@ -12707,11 +12701,6 @@ def wikilink_candidate_paths(
         candidate.path for axis, key in wikilink_lookup_stages(target)
         for candidate in _stage_candidates(resolver, contains, axis, key, visible=None)
     }
-    if suffixed_titles and (typed := split_wikilink_target(target)[0]).endswith(".md"):
-        found.update(
-            candidate.path
-            for candidate in _stage_candidates(resolver, contains, "title", title_key(typed), visible=None)
-        )
 
     def claimed(claims: Any) -> list[str]:
         held = [*claims.claimants(cleaned), *claims.claimants(managed_join(cleaned))]
@@ -12739,8 +12728,8 @@ def _normalize_wikilink(
     """Normalize a link and retain the physical owner for internal consumers."""
 
     visible = _counted_view(vault_root, visible)
-    typed, anchor = split_wikilink_target(target)
-    cleaned = wikilink_page_key(typed)
+    cleaned, anchor = split_wikilink_target(target)
+    cleaned = wikilink_page_key(cleaned)
     if not cleaned:
         if strict:
             raise UnresolvedWikilinkError(f"empty wikilink target: {target!r}")
@@ -12862,15 +12851,6 @@ def _normalize_wikilink(
         found_candidate = resolver.obsidian_match(cleaned, visible=visible)
         if found_candidate is not None:
             return _selected([found_candidate], "obsidian rule")
-
-    if typed.endswith(".md"):
-        # A shown title may itself end in .md. Every existing resolution wins first. Only a targeted caller comes here
-        # without a resolver: one that gave no factory either asked for its path alone, so no index is built for it.
-        titles = resolver_factory() if resolver is None and resolver_factory is not None else resolver
-        if titles is not None:
-            titled = _stage_candidates(titles, contains, "title", title_key(typed), visible=visible)
-            if titled:
-                return _selected(titled, "title")
 
     # Unresolvable — forward reference or genuinely missing target. Return
     # a sensible fallback canonical form so callers can use the result

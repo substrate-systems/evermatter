@@ -347,20 +347,6 @@ def test_targeted_paths_keep_parser_and_precedence_without_building_a_resolver(t
         assert canonical == raw
 
 
-def test_a_targeted_miss_that_ends_in_md_builds_no_index(tmp_path, monkeypatch):
-    titled = WikilinkResolver.from_entries(tmp_path, [("Knowledge Base/Notes/shoal-map.md", "Notes/tides.md")])
-
-    def unnecessary_resolver(*_args, **_kwargs):
-        pytest.fail("a targeted lookup built a title index")
-
-    monkeypatch.setattr("evermatter.vault.WikilinkResolver", unnecessary_resolver)
-    missing, warning = normalize_wikilink("Notes/tides.md", tmp_path, targeted_namespace_contains=lambda _key: False)
-    assert missing == "Notes/tides" and warning
-    assert normalize_wikilink(
-        "Notes/tides.md", tmp_path, targeted_namespace_contains=lambda _key: False, resolver_factory=lambda: titled,
-    ) == ("Knowledge Base/Notes/shoal-map", None)
-
-
 def test_targeted_normalization_keeps_bare_name_ambiguity_and_title_lookup(tmp_path):
     resolver = WikilinkResolver.from_entries(tmp_path, [
         ("Knowledge Base/Notes/one.md", "Canonical title"),
@@ -653,39 +639,3 @@ def test_unresolved_body_links_pass_through_with_warning(vault: Path) -> None:
     assert "[[Knowledge Base/Notes/Insights/does-not-exist-yet]]" in new_body
     assert len(warnings) == 1
     assert "does-not-exist-yet" in warnings[0]
-
-
-def test_a_title_ending_in_md_is_a_last_lookup(vault: Path):
-    from evermatter import commands
-
-    folder = vault / "Knowledge Base/Notes/Insights"
-    target = folder / "shoal-map.md"
-    target.write_text(
-        "---\ntitle: Harbour notes.md\ntype: insight\nstatus: active\n---\n\n# Shoal map\n\n"
-        "## Observations\n\n- [finding] The evening tide covers the shoal.\n",
-        encoding="utf-8",
-    )
-    canonical = target.relative_to(vault).as_posix().removesuffix(".md")
-    text = "The chart is in [[Harbour notes.md]]."
-    assert normalize_body_wikilinks(text, vault) == (f"The chart is in [[{canonical}]].", [])
-    assert normalize_wikilink("[[Harbour notes.md]]", vault, strict=True) == (canonical, None)
-    saved = commands.op_note(
-        vault, title="Chart index",
-        content=f"{text}\n\n## Observations\n\n- [finding] The chart is current.", note_type="insight",
-    )
-    note = vault / saved["path"]
-    assert f"[[{canonical}]]" in note.read_text(encoding="utf-8")
-    answer = commands.op_observe_memory(
-        vault, path=saved["path"], operation="add", category="finding", content="Compare [[Harbour notes.md]] at dusk.",
-    )
-    assert not answer.get("warnings")
-    assert note.read_text(encoding="utf-8").count(f"[[{canonical}]]") == 2
-
-
-def test_an_existing_stem_wins_over_a_title_ending_in_md(vault: Path):
-    folder = vault / "Knowledge Base/Notes/Insights"
-    first = folder / "Harbour notes.md"
-    first.write_text("# Harbour log\n", encoding="utf-8")
-    (folder / "shoal-map.md").write_text("---\ntitle: Harbour notes.md\n---\n\n# Shoal map\n", encoding="utf-8")
-    canonical = first.relative_to(vault).as_posix().removesuffix(".md")
-    assert normalize_wikilink("[[Harbour notes.md]]", vault, strict=True) == (canonical, None)

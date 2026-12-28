@@ -69,9 +69,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 
 ## 4. A link by a title that ends in `.md`
 
-- [x] 4.1 In `tests/test_normalize_wikilink.py`, add a failing test. A page has the title `Harbour notes.md`. A note body and an observation each name it with `[[Harbour notes.md]]`. Both saves store the path form without a warning.
-- [x] 4.2 In the same file, assert that a link that resolves today keeps its target. Include a second page that has the same name with `.md` as its title.
-- [x] 4.3 Add the last lookup of design D10 in `vault.py`. Change the engine's three copies of the name rule in the same pull request, and cover the name in the parity tests.
+- [x] 4.1 Leave this link to a change of its own (design D10). Hold with a test in `tests/test_references_by_view.py` that a visible page with a withheld path as its title does not answer for that path.
 
 ## 5. Observations in store mode
 

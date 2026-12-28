@@ -170,11 +170,9 @@ The reasons that every engine read has stay as they are. The engine leaves each 
 
 "Compact observations refuse other relations whole" names no mode today. `observe_memory` refuses only outside store mode, and a test holds the store behaviour for a mixed call. The delta limits that requirement to file mode. "Rich-Kind Refusals Name The Governed Kinds" repeats the refusal in two scenarios, so they get the same limit. "Store mode keeps the relations of a compact observation on its unit" writes down what the store does. No code changes.
 
-### D10. A title that ends in `.md` needs no new requirement
+### D10. A link by a title that ends in `.md` is no part of this change
 
-`wikilink_page_key` removes `.md` from every link before any lookup, so the title lookup asks for another title. Two requirements already promise that the title is found: "A shown link title is accepted in an edit and in an observation" and "One Display-Title Resolution Contract". The repair is restorative.
-
-The present lookups run first, in their present order. When they find nothing and the typed name ends in `.md`, the title lookup runs once more with the name as typed. No link that resolves today can change its target. A link that was saved unresolved stays so until the next save of its page. The engine holds three copies of the name rule, and they change in the same pull request.
+`wikilink_page_key` removes `.md` from every link before any lookup, so a link does not find a page by such a title. A repair needs more than one more lookup. Each reader that goes from a page to the links that it can change must know the same step, and so must the check of what a caller may see. Otherwise a reply can differ between a withheld page and an absent one. A change of its own makes that repair, with a test for each of those readers.
 
 ### D11. A page counts the links of its earlier versions, and a Markdown file those of its page
 
