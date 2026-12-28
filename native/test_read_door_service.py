@@ -446,6 +446,9 @@ def test_a_records_query_gets_the_workers_reply(service, query):
     first = result_of(query(sort_by="slug", limit=2)())["structuredContent"]
     listed = lambda: service.post_mcp("query_records", {}, service.owner)  # noqa: E731
     titled = lambda title: lambda: service.post_mcp("query_records", {"title": title}, service.owner)  # noqa: E731
+    # A worker that has just started builds the index of row names, and says "try again shortly" until it holds each name.
+    named = lambda: result_of(titled("quarterly-note")())["structuredContent"]["coverage"] == "complete"  # noqa: E731
+    service.until(named, 120)
     receipts = receipt_count(service)
     replies = same_from_both(service, {
         "columns": ("served", query(columns=["slug"])),
@@ -461,7 +464,7 @@ def test_a_records_query_gets_the_workers_reply(service, query):
         "REST": ("", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
         "a page beside a collection": ("served", lambda: service.post_mcp(
             "read_page", {"page": service.page["path"]}, service.owner)),
-    })
+    }, ready=named)
     assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
     assert "Publications ledger" in replies["list"][2]
     assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
@@ -846,8 +849,17 @@ def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_
     # The engine names the pages that link the page. The door decides each of them too.
     ask, linking = {"page": beside_a_collection["asked for"], "options": {"links": True}}, beside_a_collection["linked"]
     links = lambda: service.mcp("read_page", ask, service.owner)["links"]["inbound"]  # noqa: E731
-    found, way = in_time(service, links)
-    assert way == "served" and linking in [link["path"] for link in found], (way, found)
+
+    def links_released() -> bool:
+        # The rules are back, but the generated history page can stay unpublished until the store's next look at
+        # its pending views (`runtime.IMPORT_RETRY_SECONDS`). Until then the door hands the read to the worker.
+        found, way = in_time(service, links)
+        if way in ("withheld", "derivation_behind"):
+            return False
+        assert way == "served" and linking in [link["path"] for link in found], (way, found)
+        return True
+
+    service.until(links_released, 120)
     compared(service, "read_memory", links, "same", "python_cold_titles")
     assert meanwhile(links, rule("linking", linking.removeprefix("Knowledge Base/"), "owner"))[1] == "withheld"
 

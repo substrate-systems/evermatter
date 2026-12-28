@@ -31,8 +31,11 @@ from .cloud_artifact_transport import (
 )
 from .cloud_list_transport import PROVIDER_PATH
 from .cloud_origin import load_public_key
+from .cloud_source_transport import SOURCE_PATH
 from .provider_broker import SLOTS as PROVIDER_SLOTS
 from .provider_broker import ProviderBroker
+from .source_broker import BACKLOG as SOURCE_BACKLOG
+from .source_broker import SourceBroker
 
 PUBLIC_KEY_ENV = "EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY"
 NEXT_PUBLIC_KEY_ENV = "EVERMATTER_ARTIFACT_BROKER_NEXT_PUBLIC_KEY"
@@ -70,6 +73,7 @@ class ArtifactBroker:
         self.max_records = _MAX_RECORDS
         self.acquisition = AcquisitionBroker(self)
         self.providers = ProviderBroker(self)
+        self.sources = SourceBroker(self, self.providers.switch)
 
     def _verify_grant(self, grant: str, required: set[str] = _CLAIMS) -> dict:
         for key in self.public_keys:
@@ -337,6 +341,8 @@ class ArtifactBroker:
             await self.acquisition.serve(scope, receive, send)
         elif scope["path"] == PROVIDER_PATH and scope["method"] == "POST":
             await self.providers.serve(scope, receive, send)
+        elif scope["path"] == SOURCE_PATH and scope["method"] == "POST":
+            await self.sources.serve(scope, receive, send)
         else:
             await self._error(send, status=404)
 
@@ -351,7 +357,7 @@ class MetricsApp:
         if scope["type"] != "http":
             return
         if scope["path"] == "/metrics" and scope["method"] == "GET":
-            payload = self.broker.acquisition.metrics() + self.broker.providers.metrics()
+            payload = self.broker.acquisition.metrics() + self.broker.providers.metrics() + self.broker.sources.metrics()
             status, body = 200, payload
             headers = [(b"content-type", b"text/plain; version=0.0.4"), (b"content-length", str(len(payload)).encode())]
         else:
@@ -370,8 +376,8 @@ def main() -> None:
         port=BROKER_PORT,
         workers=1,
         # Room for the file fetches and for every acquisition that may wait for a slot (`DEFAULT_BACKLOG` for each pool),
-        # and for the provider requests.
-        limit_concurrency=16 + 2 * DEFAULT_BACKLOG + 12 + PROVIDER_SLOTS,
+        # for the provider requests, and for every source request that may wait for its turn.
+        limit_concurrency=16 + 2 * DEFAULT_BACKLOG + 12 + PROVIDER_SLOTS + SOURCE_BACKLOG,
         timeout_keep_alive=5,
         access_log=False,
     )
