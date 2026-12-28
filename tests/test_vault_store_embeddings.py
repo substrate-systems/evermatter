@@ -686,21 +686,79 @@ def test_a_long_timed_transcript_is_found_by_meaning_inside_the_preparation_budg
 
 
 @pytest.mark.parametrize("lines", [LONG_TRANSCRIPT, 100], ids=["batched", "whole"])
-def test_a_stop_during_a_transcript_keeps_the_pages_that_the_turn_finished(
+def test_a_save_is_found_by_meaning_before_the_topics_of_a_transcript_are_scored(
     stored, writer, encoder, monkeypatch, lines
 ):
-    """A restart during the last recording that throws away the minutes spent on the ones before it."""
+    """A note prepared first and published with the pages after it stays out of the search by meaning
+    for the minutes that the recording behind it takes."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    commit(writer, timed_transcript(lines), "Knowledge Base/Notes/Watch 1.md")
+    commit(writer, HARBOUR)
+    current = []
+
+    def at_topics(texts, *, is_query=False):
+        if any("reads mark" in text and "[" not in text for text in texts):  # only the chunks carry timestamps
+            current.append(index_of(stored).store_stamps([ALPHA])[ALPHA].sha256 == stored_sha(stored, ALPHA))
+        return encoder(texts, is_query=is_query)
+
+    monkeypatch.setattr(embeddings, "embed_texts", at_topics)
+
+    assert vectors.drain(stored).embedded == 2
+    assert current and all(current)
+
+
+def test_a_page_whose_publication_fails_before_a_transcript_is_not_passed_over(stored, writer, encoder, monkeypatch):
+    """A sidecar that is busy for a moment fails the rows and their debt; if the turn then moved its cursor on,
+    nothing would embed the note again until its next save."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    commit(writer, timed_transcript(100), "Knowledge Base/Notes/Watch 1.md")
+    commit(writer, HARBOUR)
+    failed = []
+
+    def busy_once(name):
+        real = getattr(EmbeddingIndex, name)
+
+        def call(self, *arguments, **keywords):
+            if name not in failed:
+                failed.append(name)
+                raise sqlite3.OperationalError("database is locked")
+            return real(self, *arguments, **keywords)
+
+        monkeypatch.setattr(EmbeddingIndex, name, call)
+
+    busy_once("upsert_batch")
+    busy_once("record_store_stamps")
+    catch_up(stored)
+
+    assert failed == ["upsert_batch", "record_store_stamps"]
+    stamp = index_of(stored).store_stamps([ALPHA])[ALPHA]
+    assert (stamp.owed, stamp.sha256) == (False, stored_sha(stored, ALPHA))
+
+
+@pytest.mark.parametrize("lines", [LONG_TRANSCRIPT, 100], ids=["batched", "whole"])
+def test_a_stop_after_a_transcript_keeps_the_pages_that_the_turn_finished(
+    stored, writer, encoder, monkeypatch, lines
+):
+    """A restart during a page that throws away the minutes spent on the recordings before it."""
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     catch_up(stored)
     speakers = {
         f"Knowledge Base/Notes/Watch {number}.md": who for number, who in enumerate(("bosun", "cook", "mate", "nurse"))
     }
-    for rel, who in speakers.items():
-        park_as_an_older_build(stored, writer, timed_transcript(lines).replace(b"pilot", who.encode()), rel)
+    *finished, stopped = speakers
+    for rel in finished:
+        body = timed_transcript(lines).replace(b"pilot", speakers[rel].encode())
+        park_as_an_older_build(stored, writer, body, rel)
+    log_book = "\n\n".join(f"the nurse reads mark {number} " + "aloud " * 300 for number in range(100))
+    park_as_an_older_build(stored, writer, note("Watch", log_book), stopped)
     stop = threading.Event()
+    before_the_stop = []
 
     def stop_halfway(texts):
-        if any(f"nurse reads mark {lines // 2} " in text for text in texts):
+        if not stop.is_set() and any("nurse" in text for text in texts):
+            before_the_stop.extend(published)
             stop.set()
 
     encode_in_turns(monkeypatch, encoder, stop_halfway)
@@ -719,12 +777,12 @@ def test_a_stop_during_a_transcript_keeps_the_pages_that_the_turn_finished(
     with pytest.raises(foreground_priority.BulkCancelled):
         vectors.drain(stored, stop=stop)
 
-    *finished, stopped = speakers
     stamps = index_of(stored).store_stamps(speakers)
     assert [rel for rel in speakers if stamps[rel].owed] == [stopped]
     assert all(chunk_texts(stored, rel) for rel in finished)
+    assert published == [[rel] for rel in finished]
     # A batched page is published at once: nothing can publish it after a kill.
-    assert published == ([[rel] for rel in finished] if lines == LONG_TRANSCRIPT else [finished])
+    assert before_the_stop == (published if lines == LONG_TRANSCRIPT else published[:-1])
     encoder.texts.clear()
     assert catch_up(stored).embedded == 1
     assert encoder.texts and not any(speakers[rel] in text for text in encoder.texts for rel in finished)

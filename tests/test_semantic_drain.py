@@ -259,6 +259,79 @@ def test_continuous_small_hints_cannot_starve_older_durable_bulk(vault: Path, mo
         owner.stop(timeout=5)
 
 
+def _bulk_order(vault: Path, monkeypatch, older: int, during) -> list[str]:
+    """The order in which `older` queued bulk pages and the saves that arrive meanwhile are embedded.
+
+    `during(rel, save)` runs while `rel` holds the bulk slot; `save(name)` writes a page of over 1 KiB as a
+    service does: its row, its hint, and the turn that the hint wakes, which finds the slot taken.
+    """
+    from evermatter import semantic_drain
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    owner = semantic_drain.SemanticDrain(vault)
+    order: list[str] = []
+
+    def write(name: str) -> str:
+        rel = f"Knowledge Base/{name}.md"
+        (vault / rel).write_text(f"# Page after {len(order)}\n\n" + "bulk text\n" * 200, encoding="utf-8")
+        deferred_index.add_receipts(vault, [rel])
+        return rel
+
+    def save(name: str) -> None:
+        owner.signal([write(name)])
+        owner._turn()
+
+    def execute(_root, paths, **_kwargs):
+        order.append(paths[0].stem)
+        during(paths[0].stem, save)
+        return SimpleNamespace(
+            status="completed", code="embedding_upsert_completed", publication=SimpleNamespace(current=lambda _root: True)
+        )
+
+    monkeypatch.setattr(embeddings, "upsert_after_write_status", execute)
+    for number in range(older):
+        write(f"recording-{number}")
+    try:
+        while owner._turn()[0]:
+            if owner._bulk_thread is not None:
+                owner._bulk_thread.join(timeout=5)
+            assert len(order) < 100
+    finally:
+        owner.stop(timeout=5)
+    return order
+
+
+@pytest.mark.parametrize("times", [1, 2], ids=["once", "again while it is embedded"])
+def test_a_save_that_met_a_taken_bulk_slot_has_it_next(vault: Path, monkeypatch, times) -> None:
+    """Recordings that an update makes eligible again hold the slot for minutes each: a page saved
+    during the first would be found by meaning only after the last."""
+    saves = iter(range(times))
+
+    def during(running, save):
+        if running in ("recording-0", "save") and next(saves, None) is not None:
+            save("save")
+
+    expected = ["recording-0", *["save"] * times, "recording-1", "recording-2"]
+    assert _bulk_order(vault, monkeypatch, 3, during) == expected
+
+
+def test_a_stream_of_saves_does_not_keep_the_bulk_slot_from_older_pages(vault: Path, monkeypatch) -> None:
+    """Saves that always go first would leave an older recording without vectors for as long as they come."""
+    from evermatter import semantic_drain
+
+    limit = semantic_drain.SAVES_AHEAD_LIMIT
+    saves = iter(range(2 * limit))
+
+    def during(_running, save):
+        if (number := next(saves, None)) is not None:
+            save(f"save-{number:02d}")
+
+    order = _bulk_order(vault, monkeypatch, 2, during)
+    assert order.index("recording-1") == limit + 1
+    assert len(order) == len(set(order)) == 2 * limit + 2
+
+
 def test_scan_revisits_skipped_bulk_despite_refusals_and_continuous_arrivals(vault: Path, monkeypatch) -> None:
     """Hint overflow and a tied clock must not strand bulk behind a moving tail."""
     from evermatter import semantic_drain

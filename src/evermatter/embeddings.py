@@ -1334,17 +1334,22 @@ def _chunks_for_page(
     return out
 
 
-def _chunks_within_reservation(vault_root: Path, page, preparation: Any, *, vector_dim: int) -> list[str] | None:
+def _chunks_within_reservation(
+    vault_root: Path, page, preparation: Any, *, vector_dim: int, before_topics: Callable[[], None] | None = None
+) -> list[str] | None:
     """The page's chunks, cut inside what `preparation` may hold.
 
     Timed segmentation encodes while it cuts, so its vectors are reserved first, and a transcript with
     more lines than any turn can hold vectors for is scored in batches. One admission covers the whole
     cut: the segmenter answers a refused encode with a cut that knows no topics, whose rows would count
     as current, so a busy model refuses the page here instead, and it is prepared again.
+    `before_topics` runs before that encode, which can take minutes.
     """
     chunks = _chunks_for_page(vault_root, page, allow_encode=False)
     if chunks is not None:
         return chunks
+    if before_topics is not None:
+        before_topics()
     batch = preparation.reserve_topics(page, vector_dim=vector_dim)
     with runtime_resources.model_admission():
         return _chunks_for_page(vault_root, page, topic_batch=batch)
@@ -2707,6 +2712,7 @@ def parent_rows_from_source(
     preparation: Any,
     reuse_from: Sequence[str] = (),
     statements_only: bool = False,
+    before_topics: Callable[[], None] | None = None,
 ) -> ParentRows:
     """The chunk and unit vectors of a parent whose exact bytes the caller already holds.
 
@@ -2716,6 +2722,7 @@ def parent_rows_from_source(
     whose stored vectors may be reused by text, such as the old path of a moved page. A page that
     cannot be parsed, chunked or encoded raises, and the caller decides what that page is owed.
     `statements_only` is for a page whose stored chunk rows are current: it is not chunked.
+    `before_topics` runs before a timed transcript's topics are encoded.
     """
     from . import find_corpus, semantic_index
 
@@ -2728,7 +2735,9 @@ def parent_rows_from_source(
     width = identity.dim if identity else recall_space.current_dim()
     preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
     chunks = (
-        [] if statements_only else _chunks_within_reservation(vault_root, page, preparation, vector_dim=width)
+        [] if statements_only else _chunks_within_reservation(
+            vault_root, page, preparation, vector_dim=width, before_topics=before_topics
+        )
     )
     state = semantic_index.current_parent_index_state(
         vault_root, rel_path, source=preparation.source

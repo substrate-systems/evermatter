@@ -42,7 +42,7 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -597,9 +597,10 @@ def _carry_out(
             index.record_store_stamps(failed)
             owed += len(failed)
             renewal_failed = renewal_failed or len(failed) < len(batch)
-        finally:
-            batch.clear()
-            waiting.release()
+        # Not reached when the debt cannot be recorded either: the pages stay in the batch for the next flush,
+        # and the last one raises, so the cursor never passes a page that has neither rows nor a debt.
+        batch.clear()
+        waiting.release()
 
     gone: list[str] = []
     try:
@@ -613,7 +614,10 @@ def _carry_out(
                 reached = rel
             handled += 1
             long_page = False
-            result = _prepare(vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel), waiting=waiting)
+            # The pages prepared before a transcript, a save among them, do not wait for its topics.
+            result = _prepare(
+                vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel), waiting=waiting, before_topics=flush
+            )
             if result is None:
                 gone.append(rel)
                 continue
@@ -701,6 +705,7 @@ def _prepare(
     stamped: str | None = None,
     *,
     waiting: runtime_resources.SemanticPreparation,
+    before_topics: Callable[[], None],
 ) -> tuple[StoreStamp, ParentRows | None] | None:
     """One page's rows from its stored bytes, and the stamp that goes with them.
 
@@ -709,6 +714,7 @@ def _prepare(
     plain stamp, that recall policy does not admit them. `stamped` is the basis that a renewed page's
     stored rows were cut from: while the page still has it, only its statement rows are prepared.
     `waiting` takes over the reservation for the rows, which stay in memory until they are published.
+    `before_topics` runs before a timed transcript's topics are encoded, which can take minutes.
     """
     from .. import embeddings
 
@@ -741,6 +747,7 @@ def _prepare(
                 preparation=preparation,
                 reuse_from=reuse_from,
                 statements_only=stamp.sha256 == stamped,
+                before_topics=before_topics,
             )
             preparation.hand_over(waiting, _rows_bytes(rows))
     except runtime_resources.PreparationBudgetExceeded:
