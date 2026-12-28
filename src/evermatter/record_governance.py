@@ -4011,9 +4011,11 @@ def _valid_aggregate(
         )
     function, column = (piece.strip() for piece in specification.split(":", 1))
     if function in {"min", "max", "sum", "avg"}:
-        allowed = {function, "n"} if aggregate.get("n") else {function, "n", "note"}
+        names = {function, "n", "note"}
+        # No number needs its note. A sum or an average may carry one that counts the values it did not read whole.
+        noted = "note" in aggregate and function in ("sum", "avg")
         return (
-            set(aggregate) == allowed
+            set(aggregate) == (names if noted or not aggregate.get("n") else names - {"note"})
             and type(aggregate.get("n")) is int
             and 0 <= aggregate["n"] <= total_matched
             and (aggregate[function] is None or type(aggregate[function]) in {int, float})

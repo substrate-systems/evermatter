@@ -18375,7 +18375,9 @@ def op_query_dataset(
         record_path: Dotted JSON path.
         limit: Row cap.
         offset: Skip rows.
-        aggregate: count, profile or func:column.
+        aggregate: count, profile or func:column. A note beside sum, avg or a
+            profiled column says how many values were left out or read only in
+            part; tell the user.
         date_from: Inclusive start.
         date_to: Inclusive end.
         date_column: Date column.

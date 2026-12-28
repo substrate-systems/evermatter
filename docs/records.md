@@ -356,6 +356,12 @@ keyed on a field triage CAN reach, such as `status`, would refuse the same way.
 The refusal is
 `RECORD_NATURAL_KEY_CONFLICT` and it names every existing item holding the key.
 
+An item keeps its identity when its key is corrected. A bulk save with a row
+under the former key would replace that item, so the row is refused with the
+same code. Leave the row out or update the item by its `item_key` when it is the
+same item; append it alone with a new UUID as its `item_key` when it is a new
+one. An import still follows its file.
+
 Recovery, for a collection that already holds two items under one key — a state
 older vaults could reach before the append check existed, and one in which every
 further append for that key refuses: update one of the named items to a distinct

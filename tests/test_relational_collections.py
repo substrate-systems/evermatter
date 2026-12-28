@@ -329,6 +329,18 @@ def test_a_flat_total_keeps_the_unit_and_a_count_has_none(served):
     assert "units" not in asked(served, cid, aggregate="count")
 
 
+def test_a_total_that_did_not_read_every_value_whole_reaches_the_caller_with_its_note(served):
+    # Defect: the check of the reply's shape refused a note beside a number, so the whole query was withheld.
+    cid = create_child(served, {"run": "r1", "kind": "45 min"})["collection_id"]
+
+    for function in ("sum", "avg"):
+        found = once_published(served, action="query", collection=cid, aggregate=f"{function}:kind")["aggregate"]
+        assert (found[function], found["n"]) == (45.0, 1)
+        assert "0 left out, 1 read only in part" in found["note"]
+    assert asked(served, cid, aggregate="max:kind")["aggregate"] == {"max": 45.0, "n": 1}
+    assert "1 read only in part" in asked(served, cid, aggregate="profile")["aggregate"]["dataset_card"]
+
+
 def test_a_typed_query_names_the_unit_of_its_rows_and_its_totals_and_not_its_counts(served):
     # Defect: the typed grammar's rows and groups never said what unit their numbers were in.
     cid = weighed(served)
