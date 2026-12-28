@@ -1195,11 +1195,13 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
         assert ref in notice[-1]
 
 
-def _unconfirmed(number: int, label: str | None, *, read_first: bool = True) -> write_intake_notice.Named:
+def _unconfirmed(
+    number: int, label: str | None, *, read_first: bool = True, queued: bool = False,
+) -> write_intake_notice.Named:
     return write_intake_notice.Named(
         ref=f"evermatter://queued-write/{number}", seq=number, outcome=write_intake_notice.NOT_CONFIRMED,
         command="preserve", label=label, code="MUTATION_OUTCOME_UNKNOWN", message="the outcome is not known",
-        remediation=None, held=None, told_at=None, read_first=read_first,
+        remediation=None, held=None, told_at=None, read_first=read_first, queued=queued,
     )
 
 
@@ -1234,6 +1236,17 @@ def test_unconfirmed_saves_with_different_steps_keep_a_line_each() -> None:
 
     assert [line.split(".")[0] for line in said if line.startswith("Not confirmed")] == [
         'Not confirmed: "Garden"', 'Not confirmed: "Tool list"']
+
+
+def test_queued_and_kept_unconfirmed_saves_keep_a_line_each() -> None:
+    """Only a kept save can have a later save to its place, so only its line asks to compare the two."""
+    saves = tuple(_unconfirmed(number, f"Garden {number}", queued=number > 2) for number in range(1, 5))
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(unconfirmed=4, named=saves))
+
+    kept, queued = [line for line in said if line.startswith("Not confirmed")]
+    assert kept.startswith('Not confirmed: "Garden 1", "Garden 2".') and write_intake._KEPT_CHECK in kept
+    assert queued.startswith('Not confirmed: "Garden 3", "Garden 4".') and write_intake._KEPT_CHECK not in queued
 
 
 def test_a_long_remediation_is_named_whole() -> None:
