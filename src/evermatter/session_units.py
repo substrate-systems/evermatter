@@ -92,7 +92,7 @@ def admit(
     root: Path, caller: Any, paths: Iterable[str], accepts: Callable[[Any], bool],
     units: Callable[[Any], bool] | None = None,
     *, release_groups: Mapping[str, str] | None = None, keep_unproven: bool = False, with_pairs: bool = False,
-    text_of: Callable[[semantic_units.SemanticUnit], str] = lambda unit: unit.content,
+    text_of: Callable[[semantic_units.SemanticUnit], str] | None = None,
 ) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis] | Admitted:
     """The units that pass unit admission, from the pages `accepts` takes and, when given, the units `units` takes.
 
@@ -106,7 +106,10 @@ def admit(
     only what is returned in `items`. A unit it leaves out therefore still takes part in currency when it replaced a
     unit that `units` takes and, for `with_pairs`, when such a unit replaced it; its pair then carries it.
 
-    `text_of` is the text an item carries. Release is decided on that text, so what a caller adds is decided too.
+    An item's text is the unit as its author wrote it (`authored_text`), so that a rule keeps the exception in its
+    brackets. A context that is only the unit's date stays out: the item carries that date as `updated`. `text_of`
+    replaces that text. Release is decided on the text an item carries, so what a caller adds is decided too. An
+    item's `sentence` is the unit's content alone, for a caller that compares the unit's own words.
     """
     candidates: dict[str, list[working_set.LaneItem]] = {}
     guards = {}
@@ -165,13 +168,16 @@ def admit(
                 node_keys[path, unit.unit_ref] = epistemic_graph.unit_node_key(path, occurrence, unit.form)
                 source_hashes[path] = page.source_hash
             group = release_groups[path] if release_groups is not None else ""
+            # The unit's own authored date, read as the working set's unit lane reads it.
+            updated = unit.as_of or working_set_currency.own_time(unit.context)
+            text = text_of(unit) if text_of is not None else authored_text(unit, dated=updated)
             candidates.setdefault(group, []).append(working_set.LaneItem(
                 role="", level="unit", ref=unit.unit_ref, path=path, title=page.title,
-                text=working_set.bounded_text(text_of(unit)), lifecycle=page.status or "",
-                # The unit's own authored date, read as the working set's unit lane reads it.
-                updated=unit.as_of or working_set_currency.own_time(unit.context), anchor=path,
+                text=working_set.bounded_text(text), lifecycle=page.status or "",
+                updated=updated, anchor=path,
                 provenance=provenance,
                 categories=served_categories(unit),
+                sentence=working_set.bounded_text(unit.content),
             ))
     admitted = []
     for group_items in candidates.values():
@@ -217,17 +223,19 @@ def admit(
     ), REPLACEMENTS_CHECKED)
 
 
-def authored_text(unit: semantic_units.SemanticUnit) -> str:
+def authored_text(unit: semantic_units.SemanticUnit, *, dated: str = "") -> str:
     """A unit's sentence with the tags and the `(context)` that the parser takes off its end.
 
     A rule's exception often stands there: without it, `Never ship on a Friday (except a security fix)` reads as a
-    rule without an exception. A rich unit's tags stand in its metadata and not in its sentence.
+    rule without an exception. A rich unit's tags stand in its metadata and not in its sentence. `dated` is the date
+    that the caller holds beside the text: a context that says only that date is not said again.
     """
     text = unit.content
     if not text:
         return text  # a unit without a sentence is counted as unreadable, whatever its suffixes say
     tags = unit.tags if unit.form == "compact" else ()
-    return " ".join((text, *(f"#{tag}" for tag in tags), *((f"({unit.context})",) if unit.context else ())))
+    context = unit.context if unit.context != dated else None
+    return " ".join((text, *(f"#{tag}" for tag in tags), *((f"({context})",) if context else ())))
 
 
 def served_categories(unit: semantic_units.SemanticUnit) -> tuple[str, ...]:

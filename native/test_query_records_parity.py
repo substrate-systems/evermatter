@@ -51,6 +51,7 @@ from evermatter import (
     record_currency,
     record_page,
     records,
+    row_name_index,
     server_transfer,
     structured_collections,
 )
@@ -847,6 +848,7 @@ def test_a_number_shows_with_its_unit_and_a_unit_the_vocabulary_lost_is_not_show
 def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask, monkeypatch):
     """A miss that does not say so reads as "you do not have it", and a namesake without its details as the wrong row."""
     async def scenario(client, asker):
+        monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
         assert (await asker.compare({"title": "Quay"}, "no collection"))["coverage"] == "complete"
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
         assert (await asker.compare({"title": "Quay"}, "none is set up"))["coverage"] == "unavailable"
@@ -900,10 +902,37 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
     ask(scenario)
 
 
+def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask, vault_root, monkeypatch):  # noqa: F811
+    """The engine must hand over also when no collection declares a title, and an index that is absent or behind must
+    not turn into "no such row"."""
+    monkeypatch.setattr(row_name_index, "start", lambda _root: None)
+
+    async def scenario(client, asker):
+        async def python_answer(title: str) -> dict:
+            oracle, served = await asker.both({"title": title})
+            assert (served.status, served.reason) == ("not_served", "title_names"), title
+            return oracle
+
+        await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
+        row_name_index.reset(vault_root)
+        absent = await python_answer("Quay")
+        assert absent["matches"] == [] and absent["coverage"] != "complete", absent
+        assert row_name_index.run_pass(vault_root)
+        found = await python_answer("QUAY")
+        assert [row["title"] for row in found["matches"]] == ["Quay"] and found["coverage"] == "complete", found
+        await call(client, "record_memory", {
+            "action": "append", "collection": PILOTS, "why": "A second pilot", "item": {"pilot": "Fulmar"}})
+        behind = await python_answer("Fulmar")
+        assert behind["matches"] or behind["coverage"] != "complete", behind
+
+    ask(scenario)
+
+
 def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_root, monkeypatch):  # noqa: F811
     """YAML ends a line, and with it a comment, at more characters than a line feed, takes a tab beside a key, and lets
     every key be indented. A quoted text can go on at the first column. A key that the engine misses or invents there
     says "not set up" of a register that a title finds, or shows the long text that a browse leaves out."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # else every title search is Python's
     charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
     lookup = "title_lookup:\n  field: name\n"
     indented = SIGNALS.replace("\n", "\n  ").removesuffix("  ---\n  ") + "---\n"
@@ -945,8 +974,9 @@ def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_
     ask(scenario)
 
 
-def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask):
+def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask, monkeypatch):
     """A table can declare that a text in a child row is a link. An engine that misses the table shows the link as text."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # else every title search is Python's
     calls = HARBOR.replace("    note: {type: string}\n", """    note: {type: string}
     calls:
       type: array
@@ -1094,6 +1124,21 @@ def test_every_filter_and_sort_picks_the_rows_that_python_picks(ask):
         await agree(filters=[{"column": "tons", "op": "gt", "value": 1}, {"column": "crew", "op": "lt", "value": 3}])
         assert set(refused.values()) <= {"args_unported"}, refused
         assert len(refused) < asked / 10, refused
+
+    ask(scenario)
+
+
+def test_a_register_whose_fields_ask_for_an_index_is_read_as_any_other(ask):
+    """`filterable` and `sortable` ask the store for an index. Neither changes what a row shows."""
+    marked = CHARTS.replace("indexes:\n  by_name:\n    keys: [{field: name}]\n", "").replace(
+        "    sheet: {type: integer}", "    sheet: {type: integer, sortable: true}").replace(
+        "    name: {type: string, required: true}", "    name: {type: string, required: true, filterable: true}")
+
+    async def scenario(client, asker):
+        await collection(client, "Knowledge Base/Records/Charts/_collection.md", marked, [
+            {"edition": "First", "name": "Quay", "sheet": 4}, {"edition": "Second", "name": "Mole", "sheet": 2}])
+        for args in ({}, {"sort_by": "sheet"}, {"filters": [{"column": "name", "value": "Quay"}]}):
+            await asker.compare({"collection": CHARTED, **args}, json.dumps(args))
 
     ask(scenario)
 

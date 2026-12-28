@@ -122,7 +122,7 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
     junit_step = next(
         step for step in job["steps"] if step.get("name") == "Upload test timing evidence"
     )
-    assert junit_step["uses"] == "actions/upload-artifact@v4"
+    assert junit_step["uses"].startswith("actions/upload-artifact@")
     assert junit_step["if"] == "always()"
     assert junit_step["with"]["name"] == (
         f"{tier}-py${{{{ matrix.python-version }}}}-shard-${{{{ matrix.shard }}}}-junit"
@@ -175,7 +175,9 @@ def test_pr_tier_lanes_use_isolated_shards(
     # The tier suites share the environment the lean lane always had: full
     # history for the benchmark contract receipts, the pinned Bun runtime,
     # the bounded bubblewrap install, and a current lockfile.
-    checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v4")
+    checkout = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+    )
     assert checkout["with"]["fetch-depth"] == 0
     assert any(step.get("name") == "Install pinned Bun runtime" for step in job["steps"])
     assert any(
@@ -215,7 +217,7 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
     durations_step = next(
         step for step in job["steps"] if step.get("name") == "Upload refreshed test durations"
     )
-    assert durations_step["uses"] == "actions/upload-artifact@v4"
+    assert durations_step["uses"].startswith("actions/upload-artifact@")
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
@@ -1001,6 +1003,11 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
             needed.add((source.parent / embedded).resolve())
     embedded_pack = ROOT / "src/evermatter/vocabulary/packs/core/note-types.yaml"
     assert embedded_pack in needed, "the engine embeds the note types; the search above no longer finds it"
+    # The frame of a recall carries the words that this module takes from a pack.
+    words = (ROOT / "src/evermatter/working_set_anaphora.py").read_text(encoding="utf-8")
+    sent_packs = re.findall(r'\bpack_text\("([^"]+)"\)', words)
+    assert sent_packs, "the words of a recall come from a pack; the search above no longer finds it"
+    needed |= {embedded_pack.with_name(name) for name in sent_packs}
 
     # The function that sends the frame, and each module of the package that it takes a part of the frame from.
     door = ast.parse((ROOT / "src/evermatter/read_door_serve.py").read_text(encoding="utf-8"))
@@ -1246,7 +1253,9 @@ def test_change_scope_runs_everything_for_unknown_history_and_non_pr_events(
 def test_change_scope_compares_the_merge_commit_with_its_base(job_id: str) -> None:
     """A checkout of the PR head would compare only its last commit."""
     job = _workflow()["jobs"][job_id]
-    checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v4")
+    checkout = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+    )
     assert "ref" not in checkout["with"]
     assert checkout["with"]["fetch-depth"] in (0, 2)
     scope = next(
@@ -1598,7 +1607,7 @@ def test_the_job_with_the_engine_s_pypi_identity_runs_only_code_named_by_its_has
     handed = next(step for step in keep["steps"] if "upload-artifact" in step.get("uses", ""))
     assert publish["steps"][0]["with"]["name"] == handed["with"]["name"]
     [install] = [step["run"] for step in keep["steps"] if "pip install" in step.get("run", "")]
-    assert "--require-hashes" in install and re.search(r"packaging==[\d.]+ --hash=sha256:[0-9a-f]{64}", install)
+    assert install.split()[-2:] == ["-r", ".release-tools/infra/scripts/release-packaging.txt"]
 
 
 def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -> None:
@@ -1613,6 +1622,59 @@ def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -
         env={"PATH": os.environ["PATH"], "DIFFERS": "a.whl b.whl", "TAG": "v1.2.3"}, capture_output=True, text=True,
     )
     assert result.returncode == 1 and result.stdout.startswith("::error::") and "a.whl b.whl" in result.stdout
+
+
+def test_each_action_is_pinned_to_a_commit() -> None:
+    """A tag can move to other code, and the job would run it."""
+    # The project's own action. One of its jobs may write to pull requests, but none to code, commit statuses or releases.
+    own = {("ci.yml", job, "Artexis10/engineering-practices@v1") for job in ("quality", "quality-report")}
+    github, found, moving = ROOT / ".github", 0, set()
+    for path in sorted({*github.glob("workflows/*.y*ml"), *github.rglob("action.y*ml")}):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, group in (document.get("jobs") or {"runs": document["runs"]}).items():
+            for entry in (group, *group.get("steps", ())):
+                found += "uses" in entry
+                # A local action outside `.github` is one that this test does not read.
+                if "uses" in entry and not re.search(r"^\./\.github/|@[0-9a-f]{40}$|@sha256:[0-9a-f]{64}$", entry["uses"]):
+                    moving.add((path.name, name, entry["uses"]))
+    assert found
+    assert moving <= own
+
+
+def test_the_release_scripts_install_only_the_wheel_that_the_lock_pins() -> None:
+    """Catches a requirement that pip would also fill with other bytes, or with a build from source."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    [packaging] = [package for package in lock["package"] if package["name"] == "packaging"]
+    [wheel] = packaging["wheels"]
+    lines = (ROOT / "infra/scripts/release-packaging.txt").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if not line.startswith("#")] == [
+        "--require-hashes", "--only-binary :all:", f"packaging=={packaging['version']} --hash={wheel['hash']}"]
+
+
+def test_the_registry_job_unpacks_no_publisher_with_another_checksum(tmp_path: Path) -> None:
+    """The job can publish in the project's name, so the tool that it downloads has a fixed checksum."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8"))["jobs"]
+    [fetch] = [step for step in jobs["publish-mcp-registry"]["steps"] if step.get("name") == "Install mcp-publisher"]
+
+    # The step itself, with a download that brings a tool other than the one that its checksum names.
+    tools, work = tmp_path / "bin", tmp_path / "work"
+    tools.mkdir()
+    work.mkdir()
+    (work / "mcp-publisher").write_text("another tool", encoding="utf-8")
+    subprocess.run(["tar", "-czf", tmp_path / "other.tar.gz", "-C", work, "mcp-publisher"], check=True)
+    (work / "mcp-publisher").unlink()
+    curl = tools / "curl"
+    curl.write_text(f"""#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cp '{tmp_path / "other.tar.gz"}' "$2"
+""", encoding="utf-8")
+    curl.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-e", "-c", fetch["run"]], cwd=work, capture_output=True, text=True,
+        env={**fetch["env"], "PATH": f"{tools}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)},
+    )
+    assert result.returncode != 0
+    assert not list(work.iterdir())
 
 
 def test_the_two_pypi_jobs_never_share_an_environment() -> None:

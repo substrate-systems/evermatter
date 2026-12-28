@@ -444,7 +444,7 @@ def _load_session_settings(*, writes: bool = False) -> None:
     A command that `writes` stops when it cannot tell which store the operator means; a listing says so and goes on.
     """
     from . import cloud_cell, folder_settings
-    from .agenda_session import store_home, take_service_store
+    from .agenda_session import chosen_home, take_service_store
     from .fastmcp_env import ignore_working_folder
     from .session_settings import storage_identity
 
@@ -453,7 +453,7 @@ def _load_session_settings(*, writes: bool = False) -> None:
         ignore_working_folder()
         env_compat.promote_legacy()
         return
-    named = bool(storage_identity(os.environ)[0] or (store_home(os.environ) or "").strip())
+    named = bool(storage_identity(os.environ)[0] or chosen_home(os.environ))
     problem, shared = take_service_store()
     folder = _load_cwd_dotenv(refuse_conflicts=True)
     if not folder and (unused := folder_settings.unused_file()) is not None:
@@ -483,14 +483,14 @@ def _load_session_settings(*, writes: bool = False) -> None:
 
 def _ignored_store(folder: dict[str, str]) -> str | None:
     """What to say when the working folder's `.env` names another session store than the one in force, or None."""
-    from .agenda_session import store_home
+    from .agenda_session import chosen_home
     from .session_settings import session_store_name, storage_identity
 
     storage = storage_identity(folder)
     if storage[0] and storage != storage_identity(os.environ):
         return ("the EVERMATTER_OAUTH_STORAGE_URL line in the working-directory .env is ignored; the session store in "
                 f"force is {session_store_name()}")
-    home = store_home(folder)
+    home = chosen_home(folder)
     if home is None:
         return None
     if storage_identity(os.environ)[0]:
@@ -2136,6 +2136,8 @@ def _dreamer_main(argv: list[str]) -> int:
             print(json.dumps(status))
         else:
             print(f"dreamer: {status['setting']}  (state: {status['state']})")
+            stalled = status["stalled_since"]
+            print(f"  stalled since: {stalled if stalled is not None else 'null'}")
             if status.get("waiting_reason"):
                 print(f"  waiting: {status['waiting_reason']}")
             if status.get("sidecar") is not None:
@@ -3393,6 +3395,7 @@ def _store_mode_main(argv: list[str]) -> int:
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import library_scope
     from .held_fs import HeldFsError
+    from .vault_store import default_migration
     from .vault_store import migrate as store_migrate
     from .vault_store import mode as store_mode
     from .vault_store import release as store_release
@@ -3405,7 +3408,7 @@ def _store_mode_main(argv: list[str]) -> int:
                 result = store_mode.status(root)
             elif args.command == "migrate":
                 result = (
-                    store_migrate.apply_route(root, why=args.why, aliases_from=args.aliases_from)
+                    default_migration.migrate_for_owner(root, why=args.why, aliases_from=args.aliases_from)
                     if applying else store_migrate.dry_run(root)
                 )
             elif args.command == "release":
@@ -4295,6 +4298,10 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
+    if (reason := report.get("store_mode_reason")) is not None:
+        print("  This vault is in "
+              + ("store mode and ready to use. The move reported: " if report["store_mode"]
+                 else "file mode and ready to use. It is not in store mode because: ") + reason)
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
@@ -5696,10 +5703,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
+                # The upgrade shows this text and nothing else, so it carries the remedy, as the plan's refusal does.
+                refusal = " ".join(filter(None, (
+                    str(error) or type(error).__name__, getattr(error, "remediation", None))))
                 if args.json:
-                    print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                    print(json.dumps({"success": False, "error": {"message": refusal}}))
                 else:
-                    print(f"Error: {error}", file=sys.stderr)
+                    print(f"Error: {refusal}", file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:

@@ -91,10 +91,12 @@ claim from an outside source, the agent adds the field in the same call that wri
 the row that the collection does not declare, including a field that a held candidate carries
 when the call resumes it with `held`. Under `silent` the server adds each one, typed
 from its value (a whole number and a decimal are both a number), leaves the earlier rows
-without a value for it, and reports `added_fields` in the reply. Under `advisory` or `off`, or
-when an automatic collection would pass 12 fields, the call is refused with a proposal and the
-confirmed `revise` that makes the change: under `advisory` the agent proposes it first, and
-under `off` it makes it only if you asked. Renaming, retyping or removing a field is never
+without a value for it, and reports `added_fields` in the reply. In a collection store the
+fields and the row commit together, so a refused save adds no field. A collection kept in files
+adds the fields first, so a save that only the write of its row refuses can leave them. Under
+`advisory` or `off`, or when an automatic collection would pass 12 fields, the call is refused
+with a proposal and the confirmed `revise` that makes the change: under `advisory` the agent
+proposes it first, and under `off` it makes it only if you asked. Renaming, retyping or removing a field is never
 automatic.
 
 An automatic creation, whether through `new_collection` or `records.create` with
@@ -153,18 +155,31 @@ A fragment release applies the same field and link rules as a page, and a change
 fragments refuses the continuation. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
 `query` requests keep their own contracts.
 
-### Find a work by its exact title
+### Find a row by its title
 
-Pass `title` to `query_records` to find matching rows across native Records collections that declare a title field.
-For example, `{"title":"The Glass Harbor"}` matches that exact spelling and case. Add `collection` to check one collection.
-Each match carries the title, the released details, and references to the record and its collection.
+Pass `title` to `query_records` to find matching rows across the native Records collections. Add `collection` to check
+one collection. Each match carries the title as it is stored, the released details, and references to the record and its
+collection.
+
+For the owner, an index of row names answers. It covers every plain text field of up to 300 characters that is no link,
+so a collection needs no declaration. For example, `{"title":"the glass harbour"}` finds a row titled "The Glass
+Harbour". Letter case, spacing, accents and apostrophes do not count. A leading stopword such as "the" does not count
+either when at least two other words follow it. Rows with the exact spelling come first. When a field holds a title both with and without its leading "the", a search that types the
+"the" finds only the title that has it. When more than five rows share the value, and the field is neither the key nor the declared
+title, `shared` gives the collection, the count and the filter that lists the rows. The index follows each save within
+moments. `EVERMATTER_RECALL_ROW_NAMES=off` switches it off.
+
+A declared title index answers for every other caller, and wherever the index of row names cannot. It matches the exact
+spelling and case. It is also the only way to find a title that is longer than 300 characters or made only of signs.
 
 `coverage` reports whether the lookup checked all visible Records collections, checked some, or could not check any.
-A collection with no title declaration, one stored as files, or one whose rules vary by row leaves coverage partial, and the summary counts them. If the reply includes `next_cursor`, pass it as `more`
-with the same title, collection and limit to read the next page.
+Coverage is partial when a collection is stored as files, its rules vary by row, or the index of row names has not read
+its last save yet. For a caller without that index, a collection with no title declaration makes it partial too. The
+summary counts these collections. If the reply includes `next_cursor`, pass it as `more` with the same title, collection
+and limit to read the next page.
 
-To include a native Records collection, declare its title field and a single-field index on it in the manifest.
-The title must be a string field. Choose optional scalar details that help a reader distinguish rows with the same title.
+To declare a title, name its field and a single-field index on it in the manifest. The title must be a string field.
+Choose optional scalar details that help a reader distinguish rows with the same title.
 
 ```yaml
 title_lookup:
@@ -175,7 +190,7 @@ indexes:
     keys: [{field: work_name}]
 ```
 
-The index must be ready before the lookup can check the collection. Use the ordinary manifest revision to set up an existing collection.
+The index must be ready before the lookup can use it. Use the ordinary manifest revision to set up an existing collection.
 
 ## Collections in the store
 
@@ -225,7 +240,13 @@ importing it from a source, brings back the same row as its next version, with
 the same item key and the same item id. A retracted row and an absent row refuse
 alike, so a refusal never confirms that the row once existed. A collection that
 renders one view file per row, and a collection that keeps file authority,
-refuse with `RETRACT_UNAVAILABLE`, because the file would remain.
+refuse with `RETRACT_UNAVAILABLE`, because the file would remain. A
+file-canonical collection refuses before it judges any other argument, and the
+refusal says what removes a row there: delete the row's page when the collection
+keeps one page per row, or cut the row's entry out of its log. No call removes
+one row from a data file, so the refusal says to write the file again without it
+or to change it at its source. After a removal by hand, run `rebaseline` before
+the next write if `inspect` reports a gap.
 
 A collection in the store also keeps when each value took effect, apart from
 when it was written. `describe` returns the whole `timeline` contract with a
