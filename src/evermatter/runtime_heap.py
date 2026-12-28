@@ -60,7 +60,7 @@ def collect_and_freeze() -> None:
         gc.collect()
     finally:
         _freezing = False
-    gc.freeze()  # nothing is left for it when the heap is tended
+    gc.freeze()  # for a heap that nobody tends, and when another thread was just collecting, so that nothing ran here
 
 
 def collect_all() -> int:
@@ -119,8 +119,9 @@ class _Heap:
             self.settled, self.added = self.added, 0
             return False
         frozen = gc.get_freeze_count()
-        # Some of what was frozen has gone since. The sum goes on from what is left of it.
-        self.added = max(0, frozen - self.settled)
+        # Some of what was frozen has gone since. The size and the sum go on from what is left.
+        self.settled = min(self.settled, frozen)
+        self.added = frozen - self.settled
         return self.added >= max(self.settled, WORTH_A_THAW)
 
     def thaw(self) -> None:
