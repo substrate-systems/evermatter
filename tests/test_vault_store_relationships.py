@@ -2699,6 +2699,9 @@ def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(
     (served / card).parent.mkdir(parents=True, exist_ok=True)
     (served / card).write_bytes(outdated)  # The look for a card starts at its file.
     says_unchecked()
+    (served / card).unlink()
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Drop the card.", deletes=(write.PageDelete(card),)))
+    derivation.drain(served, writer)
 
     twin = "Knowledge Base/Sources/Slipway copy.md"
     with store_read.snapshot(served) as view:
@@ -2712,7 +2715,9 @@ def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(
     for withheld in (renamed, twin):
         scope.write_text(scope.read_text().replace(renamed, withheld))
         with request_scope(EXTERNAL):
-            assert not {"stored_links", "stored_links_unchecked"} & commands.op_read_memory(served, path=SIGNAL).keys()
+            for reply in (commands.op_read_memory(served, path=SIGNAL),
+                          commands.op_list_inbound_links(served, target=old.path)):
+                assert not {"stored_links", "stored_links_unchecked"} & reply.keys()
             with pytest.raises(ValueError, match="NOT_FOUND"):
                 commands.op_read_memory(served, path=old.path)
 

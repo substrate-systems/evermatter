@@ -310,11 +310,11 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 
 The rule on withheld links SHALL have only these exceptions. Outside an exact look, a link to or from a replaced Source does not show when a withheld page is its successor or keeps the search from finding one. A direction says `unchecked`:
 
-- during a parser pass
+- during a parser pass or while the store is busy
 - at the limit for the work on withheld links
-- when a line has the name of one that moved to a page now withheld
+- when a line has the name of one now on a withheld page
 
-A visible save can go unnamed at the limit of the look for waiting saves. The time of a reply can show the work.
+The limit of the look for waiting saves can leave out a visible one. The time of a reply can show the work.
 
 #### Scenario: The successor of a linked Source is withheld
 

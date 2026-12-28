@@ -661,7 +661,10 @@ def test_a_stored_link_to_a_replaced_source_shows_the_one_that_speaks_now(linked
     async def scenario(client, links, shown, refused):
         chain = await asyncio.to_thread(correction_fixture, vault_root, 1, length=3)
         broken = [await asyncio.to_thread(correction_fixture, vault_root, serial, fault=fault)
-                  for serial, fault in enumerate(("moved", "unreadable", "predecessor"), 2)]
+                  for serial, fault in enumerate(("moved", "moved", "unreadable", "predecessor"), 2)]
+        shared, twin = broken[1][-1][0], "Knowledge Base/Sources/Fenmere copy.md"
+        save(vault_root, twin, (vault_root / shared).read_text(encoding="utf-8"))
+        await derived(vault_root, twin)
         for path, _ in (*chain, *(page for pages in broken for page in pages)):
             await derived(vault_root, path)
         await shown(chain[-1][0], only=({},))
@@ -680,8 +683,10 @@ def test_a_stored_link_to_a_replaced_source_shows_the_one_that_speaks_now(linked
             links.clear()
             links.add("to-replaced", (PIER, "closes"), "supports", pages[0][0])
             reply = await refused("link_correction", PIER)
-            # Only a successor that moved is looked for, and the page of another file (STRAY_PAGE) ends that search.
-            assert ("stored_links_unchecked" in reply) is (pages is broken[0])
+            # A successor that moved is looked for by its id. Two pages with that id end the search without an answer.
+            shows = reply.get("stored_links", {"outgoing": {"items": []}})["outgoing"]["items"]
+            assert [item["target_path"] for item in shows] == ([pages[-1][0]] if pages is broken[0] else [])
+            assert ("stored_links_unchecked" in reply) is (pages is broken[1])
 
     linked_pages(scenario)
 
