@@ -790,6 +790,27 @@ def test_a_successor_finishes_a_pending_create_with_its_first_row_once(service, 
         started.stop()
 
 
+def test_the_first_tenure_of_an_adopted_vault_creates_a_collection_in_one_call(service, monkeypatch, tmp_path):
+    """Defect: the tenure's grant names the head of the instance that it adopted. The create refused that head after
+    its own commit and asked for no copy, so the collection stayed unreadable until another save came."""
+    service.stop()
+    use_adopter_state(monkeypatch, tmp_path)
+    runtime._SERVERS.pop(service.root, None)
+    runtime._SERVED.pop(service.root, None)
+    started = Service(service.root, writer_lease.start_server_lifecycle())
+    try:
+        _until(lambda: started.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=60)
+        granted = started.manager._collection_store._acquisition.collection_store_head
+        assert granted.instance_id != started.manager._collection_store.sample_head().instance_id
+
+        assert served_ledger(started)["item_key"]
+
+        _until(lambda: ledger_id(started) in routed(service.root), seconds=30)
+        assert ledger_rows(started) == ["first"]
+    finally:
+        started.stop()
+
+
 def test_an_adopter_flushes_the_visible_marker_before_retiring_the_intent(service, monkeypatch, tmp_path):
     root = service.root
     replace = admission._replace_marker
@@ -843,6 +864,8 @@ def test_a_failure_after_the_create_commit_answers_for_its_row(service, monkeypa
         return real(*args, **kwargs)
 
     monkeypatch.setattr(admission, step, failing_once)
+    copies, due_now = [], runtime._Publisher.due_now
+    monkeypatch.setattr(runtime._Publisher, "due_now", lambda self: copies.append(failing) or due_now(self))
 
     if failing == "recovery check":
         answer = served_ledger(service)
@@ -851,6 +874,7 @@ def test_a_failure_after_the_create_commit_answers_for_its_row(service, monkeypa
         with pytest.raises(OpError) as committed:
             served_ledger(service)
         assert committed.value.details["committed"] is True and "unapplied" not in committed.value.details
+    assert copies  # no checkout notes a create's commit, so nothing else would ever copy it
     collection_id = ledger_id(service)
     late[0] = False
     _until(lambda: collection_id in routed(service.root), seconds=60)

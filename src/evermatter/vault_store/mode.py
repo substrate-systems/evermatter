@@ -174,6 +174,37 @@ def _stored_mode(vault_root: Path) -> str | None:
     return None if row is None else row[0]
 
 
+def file_store_records(vault_root: Path, key: str) -> bool:
+    """Whether a store that a rollback set back to ``file`` has ``key`` in its ``store_meta``."""
+    return _stored_row(
+        vault_root,
+        "SELECT 1 FROM store_mode, store_meta WHERE store_mode.id = 1 AND store_mode.mode = 'file' AND key = ?",
+        (key,),
+    ) is not None
+
+
+def rolled_back(vault_root: Path) -> bool:
+    """Whether the vault's last mode change was a rollback, so no default step moves it again.
+
+    Only a rollback writes ``file`` into the store's mode row, and the next activation overwrites it. A later
+    `collections export` renames the store beside itself, so the newest such store that has a row still answers.
+    """
+    from ..collection_store.export import EXPORTED
+
+    recorded = _stored_mode(vault_root)
+    if recorded is None:
+        live = connection.store_path(vault_root)
+        for aside in sorted(live.parent.glob(f"{live.name}{EXPORTED}*"), reverse=True):
+            reader, found = connection._open_read_only(aside, connection.BUSY_TIMEOUT_MS)
+            with closing(reader):
+                row = (reader.execute("SELECT mode FROM store_mode WHERE id = 1").fetchone()
+                       if found >= schema.VAULT_STORE_SCHEMA_VERSION else None)
+            if row is not None:
+                recorded = row[0]
+                break
+    return recorded == FILE_MODE
+
+
 def projections_queued(vault_root: Path) -> bool:
     """Whether the vault is in store mode, as ``state`` reads it, and its queue holds an intent.
 
@@ -190,7 +221,7 @@ def projections_queued(vault_root: Path) -> bool:
     return row is not None and row[0] == STORE_MODE
 
 
-def _stored_row(vault_root: Path, statement: str) -> tuple | None:
+def _stored_row(vault_root: Path, statement: str, values: tuple = ()) -> tuple | None:
     """The statement's first row, or None when the store, its schema 15 or the row is absent."""
     path = connection.store_path(vault_root)
     if not path.is_file():
@@ -199,7 +230,7 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
         # A cold mode read must use the same deadline as the store read it guards.
         try:
             with connection.store_reader(path, oldest=schema.VAULT_STORE_SCHEMA_VERSION) as reader:
-                return reader.execute(statement).fetchone()
+                return reader.execute(statement, values).fetchone()
         except connection.CollectionStoreError as error:
             if error.code == "COLLECTION_STORE_SCHEMA_PENDING":
                 return None
@@ -215,7 +246,7 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
     with closing(reader):
         if found < schema.VAULT_STORE_SCHEMA_VERSION:
             return None
-        return reader.execute(statement).fetchone()
+        return reader.execute(statement, values).fetchone()
 
 
 #: The projector acts on a queued intent only while no hold sits on its path or on a move's old

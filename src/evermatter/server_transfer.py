@@ -2924,7 +2924,8 @@ async def _serve_session_create(
         session, secret = await run_in_threadpool(
             upload_sessions.create,
             vault_root,
-            binding=ticket["binding"] if ticket is not None else credential_binding(request),
+            binding=ticket["binding"] if ticket is not None else await cf_access.in_thread(
+                request.headers, credential_binding, request),
             length=declared,
             sha256=sha256,
             target=target,
@@ -3208,7 +3209,7 @@ def register_transfer_routes(
                         return lane
         return "evidence"
 
-    def _authorized(request: Request, *, scope: str = "upload", recheck: bool = False) -> bool:
+    async def _authorized(request: Request, *, scope: str = "upload", recheck: bool = False) -> bool:
         # A `recheck` repeats a check this request already passed, so it notes the owner's credential only once.
         if scope == "upload" and local_ingress.current_grant() is not None:
             # Local ingress: the gate in front of this route verified this
@@ -3236,9 +3237,14 @@ def register_transfer_routes(
                 ):
                     return True
         # A download changes nothing and is also opened from a link on another page.
-        if config.cf_jwks is not None and (scope == "download" or not cf_access.from_another_site(request.headers)):
-            if cf_access.verify(
-                request.headers.get("cf-access-jwt-assertion"),
+        assertion = request.headers.get(cf_access.ASSERTION_HEADER)
+        if config.cf_jwks is not None and assertion and (
+            scope == "download" or not cf_access.from_another_site(request.headers)
+        ):
+            if await cf_access.in_thread(
+                request.headers,
+                cf_access.verify,
+                assertion,
                 jwks_client=config.cf_jwks,
                 team_domain=config.cf_team,
                 audience=config.cf_aud,
@@ -3271,7 +3277,7 @@ def register_transfer_routes(
                 },
                 status_code=503,
             )
-        if not _authorized(request):
+        if not await _authorized(request):
             return JSONResponse(
                 {"code": "UNAUTHORIZED", "reason": "missing or invalid upload credential"},
                 status_code=401,
@@ -3529,7 +3535,7 @@ def register_transfer_routes(
         if not delegated:
             if not config.enabled and local_ingress.current_grant() is None:
                 return _tus_refusal("UPLOAD_DISABLED", "uploads are off", 503)
-            if not _authorized(request):
+            if not await _authorized(request):
                 return _tus_refusal("UNAUTHORIZED", "missing or invalid upload credential", 401)
         # A ticket is refused before its claim, so a read-only window leaves it usable.
         if (read_only := _read_only_answer(vault_root, verified=not delegated)) is not None:
@@ -3626,12 +3632,12 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                 },
                 status_code=503,
             )
-        if not _authorized(request, scope="download"):
+        if not await _authorized(request, scope="download"):
             return JSONResponse(
                 {"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                 status_code=401,
             )
-        who = download_principal(request, config)
+        who = await cf_access.in_thread(request.headers, download_principal, request, config)
         if not await auth_sessions.origin_session_active(who):
             return JSONResponse(
                 {"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
@@ -3692,7 +3698,7 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     notice = await run_in_threadpool(
                         artifact_recovery.restore_notice, vault_root, held, who, expected=error.snapshot,
                     ) if active and held is not None else None
-                    if not active or not _authorized(request, scope="download", recheck=True):
+                    if not active or not await _authorized(request, scope="download", recheck=True):
                         return JSONResponse({"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                                             status_code=401)
                     if notice is None:
@@ -3703,7 +3709,7 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     status_code=503,
                 )
             # The credential is checked again after the awaits, as the restore branch does: it can expire mid-request.
-            if not await auth_sessions.origin_session_active(who) or not _authorized(
+            if not await auth_sessions.origin_session_active(who) or not await _authorized(
                 request, scope="download", recheck=True,
             ):
                 return JSONResponse(

@@ -2628,19 +2628,40 @@ def apply_write_delta(
     )
 
 
-def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite]) -> None:
+def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite], *, count_write: bool = True) -> None:
     """Apply the projection delta of writes that have committed, best effort.
 
     A fault here costs the projection a refresh that the next reconcile performs,
-    never the write that already committed.
+    never the write that already committed. `count_write` is as in `apply_write_deltas`.
     """
     writes = list(writes)
     if not writes:
         return
     try:
-        apply_write_deltas(vault_root, writes)
+        apply_write_deltas(vault_root, writes, count_write=count_write)
     except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
+
+
+def refresh_rewritten_pages(vault_root: Path, paths: Iterable[Path]) -> None:
+    """Refresh what is due for pages that a machine-owned write changed after their save, best effort.
+
+    The save's delta described the text before, so without this the page's due item and its
+    artifact-role row name a text that is gone, and a dismissal of the page as it now reads
+    matches no item. No person made the write, so it counts no save.
+
+    Only where a projection queue serves the vault: there the item applies in commit order and
+    shares the queue's next save. Elsewhere a refresh would save the whole projection for each
+    page, so the rows wait for the next reconcile.
+    """
+    from . import due_state_queue
+
+    if not due_state_queue.serves(vault_root):
+        return
+    base = Path(vault_root).absolute()
+    written = (path.absolute() for path in paths if path.suffix.lower() == ".md")
+    pages = [path.relative_to(base).as_posix() for path in written if path.is_relative_to(base)]
+    refresh_after_writes(vault_root, [PageWrite(page) for page in pages], count_write=False)
 
 
 class _ResolverUnavailable(Exception):
@@ -2844,6 +2865,7 @@ def apply_write_deltas(
     writes: Iterable[PageWrite],
     *,
     today: dt.date | None = None,
+    count_write: bool = True,
 ) -> dict[str, Any] | None:
     """Recompute the entries of a batch of written pages with one load and one save.
 
@@ -2851,6 +2873,11 @@ def apply_write_deltas(
     reason: a missing projection is recovered by a read surface. One batch shares one
     wikilink snapshot, one review-ref lookup and one save of the projection, so a
     bulk import pays for the projection once per batch rather than once per page.
+
+    `count_write` is False for a machine-owned rewrite of pages that a save already
+    counted (`refresh_rewritten_pages`): it refreshes the same entries and artifact roles and
+    leaves the ledger alone. A hidden part page of a long extraction gets no entries: the
+    full pass reads none either.
 
     The page-local half always runs here and the returned projection carries it. The
     Source half, which resolves the pages' `sources:` claims, needs the wikilink
@@ -2876,10 +2903,15 @@ def apply_write_deltas(
         )
         for write in writes
     ]
+    counted = len(writes) if count_write else 0
     page_of: dict[str, Any] = {}
     for write in writes:
+        page = find_module._CACHE.get(vault_root / write.path, vault_root)
+        if page is not None and page.part_of is not None:
+            continue
         _track_batch_path(vault_root, write.path)
-        page_of[write.path] = find_module._CACHE.get(vault_root / write.path, vault_root)
+        page_of[write.path] = page
+    writes = [write for write in writes if write.path in page_of]
     pages = [page for page in page_of.values() if page is not None]
 
     # The suite asks for background work inline, so there the walk may happen here.
@@ -2978,7 +3010,11 @@ def apply_write_deltas(
             # "more automatic" claim is measured against, and it has to be
             # persisted because the emission governor above it is per-process
             # memory no projector can read.
-            "emission": _bump_ledger(vault_root, current, writes=len(writes)),
+            "emission": (
+                _bump_ledger(vault_root, current, writes=counted)
+                if counted
+                else _ledger_section(vault_root, current)
+            ),
             # Carried, not rebuilt. A page write learns nothing about bindings
             # and must not drop the index the structured deltas depend on --
             # losing it here would silently send every later plan write back to
@@ -5649,11 +5685,95 @@ def stored_identity(vault_root: Path, review_id: str) -> tuple[str, str, str] | 
     """``(fingerprint, category, path)`` of one stored entry, or None. No audit.
 
     Read from the per-projection-file index the carrier already keeps, so a
-    review of one delivered ref costs a dictionary lookup once it is warm.
+    review of one delivered ref costs a dictionary lookup once it is warm. An entry can be older than
+    its page: the caller checks it on that page.
     """
-    return _fingerprints_for(vault_root).get(
-        context_refs.stored(review_state_module.review_ref(review_id))
-    )
+    ref = context_refs.stored(review_state_module.review_ref(review_id))
+    stored = _fingerprints_for(vault_root).get(ref)
+    checked = _CHECKED.get(str(vault_root), {})
+    if stored is not None and stored[2] not in checked:
+        return stored
+    return next((page.entries[ref] for page in checked.values() if ref in page.entries), stored)
+
+
+@dataclass(frozen=True)
+class _CheckedPage:
+    """What the checks of one page yielded at one version of it, in the shape of `_fingerprints_by_ref`."""
+
+    version: tuple[str | None, dt.date]
+    entries: dict[str, tuple[str, str, str]]
+
+
+#: How many pages committed after the index's covered point one look-up checks itself. An allowance:
+#: each costs its page-level checks.
+_NEWER_PAGES_CAP = 32
+#: The checked pages of the last look-up per vault. Each result names an entry to check again on its
+#: page, and proves none.
+_CHECKED: dict[str, dict[str, _CheckedPage]] = {}
+
+
+def check_newer_pages(vault_root: Path) -> bool:
+    """Check the pages committed after the point that the index covers, for `stored_by_head`.
+
+    Where a projection queue serves the vault, a page's entries reach the index some time after its
+    commit. The check of a page can take a tenth of a second, so this runs on the request thread, and
+    only a page with another version is checked again. False where the entries can still miss a page:
+    the index covers no point, or too many pages changed since.
+    """
+    from . import due_state_queue, request_budget
+    from .vault_store import mode as store_mode
+    from .vault_store import read
+
+    root = Path(vault_root)
+    held = due_state_queue.published_points(root)
+    if held is None or not store_mode.store_mode_active(root):
+        return True
+    covered, queued = held
+    if covered is None:
+        due_state_queue.request_rebuild(root)
+        return False
+    with read.snapshot(root) as view:
+        now = due_state_queue.points_of(view.connection)
+        changed = view.pages_changed_since(covered.audit) if now.store == covered.store else None
+        if changed is None or len(changed[1]) > _NEWER_PAGES_CAP:
+            if not queued:
+                # No queued update will move the point, so only a rebuild lets a later call succeed.
+                due_state_queue.refresh(root)
+            return False
+        versions = view.page_hashes(changed[1])
+    moment = dt.datetime.now(dt.UTC)
+    known = _CHECKED.get(str(root), {})
+    checked = {page: known[page] for page in changed[1] if page in known}
+    try:
+        for page in sorted(changed[1]):
+            version = (versions.get(page), moment.date())
+            hit = known.get(page)
+            if hit is None or hit.version != version:
+                request_budget.checkpoint()
+                hit = _CheckedPage(version, _entries_of_page(root, page, today=moment.date(), now=moment))
+            checked[page] = hit
+    finally:
+        # A budget that ends here keeps what is done, so a retry gets further.
+        with _FINGERPRINTS_LOCK:
+            _CHECKED.pop(str(root), None)
+            while len(_CHECKED) >= _FINGERPRINTS_CAP:
+                _CHECKED.pop(next(iter(_CHECKED)))
+            _CHECKED[str(root)] = checked
+    return True
+
+
+@_owner_local
+def _entries_of_page(
+    vault_root: Path, page: str, *, today: dt.date, now: dt.datetime
+) -> dict[str, tuple[str, str, str]]:
+    """What the page's own checks yield now."""
+    found: dict[str, dict[str, dict[str, list[dict[str, Any]]]]] = {}
+    for category in _page_rechecks():
+        for finding in recheck_page(vault_root, category, page, today=today, now=now) or ():
+            entry = entry_for(vault_root, finding)
+            if entry is not None:
+                found.setdefault(category, {}).setdefault(page, {"open": []})["open"].append(entry)
+    return _fingerprints_by_ref({"categories": found})
 
 
 #: `short-id head -> refs` per vault, valid for the one `_fingerprints_for` index it was built from.
@@ -5665,7 +5785,8 @@ def stored_by_head(vault_root: Path, head: str) -> list[tuple[str, str]]:
 
     A short id cannot be decoded, so a decision that names one needs this index to find the entry
     without rebuilding a review queue. Two refs share a head only by hash collision; the caller
-    picks the one whose whole id matches.
+    picks the one whose whole id matches. The entries of the pages that `check_newer_pages` checked
+    come first. An entry can be older than its page, so the caller checks it there.
     """
     fingerprints = _fingerprints_for(vault_root)
     key = str(vault_root)
@@ -5681,7 +5802,11 @@ def stored_by_head(vault_root: Path, head: str) -> list[tuple[str, str]]:
             _HEADS[key] = (fingerprints, heads)
     else:
         heads = hit[1]
-    return [(ref, fingerprints[ref][0]) for ref in heads.get(head, ())]
+    newer = [
+        (ref, entry[0]) for page in _CHECKED.get(key, {}).values() for ref, entry in page.entries.items()
+        if page_ids.part_head(ref) == head
+    ]
+    return list(dict.fromkeys([*newer, *((ref, fingerprints[ref][0]) for ref in heads.get(head, ()))]))
 
 
 def _page_local_supersession(vault_root: Path, pages: list[Any], **_dates: Any) -> list[Any]:
