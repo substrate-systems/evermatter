@@ -26,6 +26,7 @@ from evermatter import (
     readiness,
     runtime_resources,
     semantic_index,
+    semantic_segments,
 )
 from evermatter import find as find_module
 
@@ -443,7 +444,9 @@ def test_service_reports_a_timed_transcript_over_the_budget_as_such(live, monkey
     monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     source = _source([]).replace("status: active", "status: active\nmedia_type: audio")
-    target.write_text(source + "\n## Extracted text\n\n" + "[00:04] Hello.\n" * 6000, encoding="utf-8")
+    # Lines this long do not fit even when their topics are scored in batches.
+    lines = ("[00:04] " + "Hello. " * 2_900 + "\n") * 100
+    target.write_text(f"{source}\n## Extracted text\n\n{lines}", encoding="utf-8")
 
     status = embeddings.upsert_after_write_status(vault, [target])
 
@@ -939,6 +942,127 @@ def test_small_multiline_parent_uses_actual_projection_reservation(live, monkeyp
     assert result.status == "completed"
     assert result.publication is not None and result.publication.current(vault)
     assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+
+
+#: Lines on each of two topics that are too many together to be scored at once.
+_LONG_HALF = 2_200
+
+
+def _timed_source(topics: list[str]) -> str:
+    """The page of an audio recording with one time-stamped line every ten seconds."""
+    lines = "\n".join(
+        f"[{semantic_segments.format_ts(number * 10)}] {topic} talk at mark {number}"
+        for number, topic in enumerate(topics)
+    )
+    return f"---\ntitle: Reuse\nmedia_type: audio\nexomem_id: {PAGE_ID}\n---\n\n## Extracted text\n\n{lines}\n"
+
+
+def _topic_encoder(calls: list[list[str]]):
+    """One axis for each of the two topics, so a change of topic is a deep valley."""
+
+    def encode(texts: list[str], *, is_query: bool = False) -> np.ndarray:
+        calls.append(list(texts))
+        out = np.zeros((len(texts), embeddings.VECTOR_DIM), dtype=np.float32)
+        for row, text in enumerate(texts):
+            out[row, :2] = text.count("alpha") + 1e-6, text.count("beta") + 1e-6
+            out[row] /= np.linalg.norm(out[row])
+        return out
+
+    return encode
+
+
+def test_a_long_timed_transcript_gets_its_vectors_inside_the_service_budget(live, monkeypatch) -> None:
+    """A charge for the vectors of every line refused a transcript whose own chunks fit, on every retry."""
+    vault, target, _encoder = live
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(embeddings, "embed_texts", _topic_encoder(calls))
+    monkeypatch.setattr(runtime_resources, "_preparation_peak", 0)
+    target.write_text(_timed_source(["alpha"] * _LONG_HALF + ["beta"] * _LONG_HALF), encoding="utf-8")
+
+    result = embeddings.upsert_after_write_status(vault, [target])
+
+    assert (result.status, result.code) == ("completed", "embedding_upsert_completed")
+    chunks = [text for _index, text, _stamp in _chunk_rows(vault)]
+    assert sum(text.count(" talk at mark ") for text in chunks) == 2 * _LONG_HALF
+    assert all(
+        semantic_segments.TIMED_LINE_RE.match(text.removeprefix("Reuse\n\n").splitlines()[0]) for text in chunks
+    )
+    turned = f"Reuse\n\n[{semantic_segments.format_ts(10 * _LONG_HALF)}] beta"
+    assert sum(text.startswith(turned) for text in chunks) == 1, "a cut where the topic changes"
+    assert not any("alpha" in text and "beta" in text for text in chunks)
+    windows = [len(texts) for texts in calls if not texts[0].startswith("Reuse")]
+    assert sum(windows) >= 2 * _LONG_HALF and max(windows) <= semantic_segments.TOPIC_BATCH_GAPS + semantic_segments.WINDOW_LINES
+    status = runtime_resources.semantic_preparation_status()
+    assert 0 < status["peak_reserved_bytes"] <= status["budget_bytes"] - status["small_reserve_bytes"]
+    assert status["reserved_bytes"] == 0
+
+
+def test_a_short_timed_transcript_is_still_cut_where_its_topic_changes(live, monkeypatch) -> None:
+    """A transcript whose topic vectors fit must not lose them: its rows would differ from today's."""
+    vault, target, _encoder = live
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(embeddings, "embed_texts", _topic_encoder(calls))
+    target.write_text(_timed_source(["alpha"] * 12 + ["beta"] * 12), encoding="utf-8")
+
+    assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
+
+    first, second = (text for _index, text, _stamp in _chunk_rows(vault))
+    assert first.startswith("Reuse\n\n[0:00] alpha") and "beta" not in first
+    assert second.startswith("Reuse\n\n[2:00] beta") and "alpha" not in second
+
+
+@pytest.mark.parametrize("half", [12, _LONG_HALF], ids=["whole", "batched"])
+def test_a_transcript_waits_for_a_busy_model_and_is_not_cut_without_its_topics(live, monkeypatch, half) -> None:
+    """The segmenter answers a refused encode with a cut that knows no topics, and its rows would count
+    as current: nothing would ever repair them. One refusal must not do that to a recording."""
+    vault, target, _encoder = live
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    encode, admission, refusals = _topic_encoder([]), runtime_resources.model_admission, [1]
+
+    def busy_once():
+        if refusals:
+            refusals.pop()
+            raise runtime_resources.ModelBusyError("model compute is busy; retry shortly")
+        return admission()
+
+    def admitted(texts, *, is_query=False):
+        with runtime_resources.model_admission():
+            return encode(texts, is_query=is_query)
+
+    monkeypatch.setattr(runtime_resources, "model_admission", busy_once)
+    monkeypatch.setattr(embeddings, "embed_texts", admitted)
+    target.write_text(_timed_source(["alpha"] * half + ["beta"] * half), encoding="utf-8")
+
+    assert embeddings.upsert_after_write_status(vault, [target]).status == "degraded"
+    assert not refusals
+
+    assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
+    assert not any("alpha" in text and "beta" in text for _index, text, _stamp in _chunk_rows(vault))
+
+
+def test_a_moment_without_free_capacity_does_not_score_a_page_in_batches() -> None:
+    """An encoder that pads its batches can move a vector with its neighbours. A page scored in batches
+    only because another page holds the capacity for now could get another cut than on a quiet day."""
+    body = _timed_source(["alpha"] * 40).split("---\n\n", 1)[1]
+    page = SimpleNamespace(title="Reuse", body=body)
+    with runtime_resources.model_work("bulk"), runtime_resources.parser_preparation(len(body)) as preparation:
+        preparation.hold(body.encode())
+        held = runtime_resources._preparation_bytes
+        try:
+            runtime_resources._preparation_bytes = runtime_resources.SEMANTIC_PREPARATION_BYTES
+            with pytest.raises(runtime_resources.PreparationCapacityBusy):
+                preparation.reserve_topics(page, vector_dim=embeddings.VECTOR_DIM)
+        finally:
+            runtime_resources._preparation_bytes = held
+        assert preparation.reserve_topics(page, vector_dim=embeddings.VECTOR_DIM) is None, "all at once"
 
 
 def test_derived_batch_larger_than_proof_cache_finishes_without_reencoding(live, monkeypatch) -> None:
