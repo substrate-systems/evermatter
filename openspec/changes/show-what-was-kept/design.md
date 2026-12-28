@@ -47,7 +47,7 @@ The reply leads with a count of the things it can establish. A page changed five
 
 A writer that logs a bare date writes the owner's day, or the day in UTC while no time zone is set: the entries of rows do, and so does an import. The day of the machine would put a save from the hours around midnight under a day that the owner did not live it on.
 
-The log writer drops an entry that the log already holds word for word, so a repeated write of one event logs it once. A revision of a Source writes the heading and words of the revision before it. Its entry therefore names the content hash of the revised page: two revisions of one second are two entries, and a repeated write of one revision stays one.
+The log writer drops an entry that the log already holds word for word, so a repeated write of one event logs it once. A revision of a Source writes the heading and words of the revision before it. Its entry therefore names the content hashes of the page before and after the revision: two revisions of one second are two entries, and a repeated write of one revision stays one.
 
 More than ten rows in the same state in one collection share one summary. The reader joins transaction effects and fetches row admission and labels in batches by collection. For imports, new entries hold destination paths. The summary counts currently readable pages once and takes its time from their entries. An older import can contribute only where its entry identifies a page the caller may still read. The summary names no folder.
 

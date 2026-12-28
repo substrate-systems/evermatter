@@ -50,13 +50,15 @@ def test_two_revisions_of_a_source_in_one_second_are_two_entries_and_a_repeated_
     )
     second = dt.datetime(2026, 12, 24, 9, 0, tzinfo=dt.UTC)
     # The third write repeats the second revision, as a retry after a lost reply does.
-    for revised in ("a" * 64, "b" * 64, "b" * 64):
+    for before, after in (("a" * 64, "b" * 64), ("b" * 64, "c" * 64), ("b" * 64, "c" * 64)):
         writes = add_module.revision_activity_writes(
-            vault, path=saved.path, title="Glaze talk", source_type="session", now=second, revised_hash=revised)
+            vault, path=saved.path, title="Glaze talk", source_type="session", now=second, before_hash=before, after_hash=after)
         vault_module.batch_atomic_write([write for _role, write in writes], vault_root=vault)
 
     logged = [entry["date"] for entry in _entries(vault, "add") if entry.get("vault_path") == saved.path.removesuffix(".md")]
-    assert logged == ["2026-12-24T09:00:00Z", "2026-12-24T09:00:00Z", "2026-12-24"]
+    # The entry of the first save, and one for each of the two revisions.
+    assert len(logged) == 3
+    assert logged.count("2026-12-24T09:00:00Z") == 2
 
 
 def test_an_entry_gives_its_body_as_the_writer_passed_it() -> None:

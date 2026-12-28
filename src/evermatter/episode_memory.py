@@ -344,7 +344,7 @@ def revise_page(
     history = compiled_history.plan_episode_entry(root, path=path, before_source=before, after_source=after)
     activity = add_module.revision_activity_writes(
         root, path=path, title=recap.subject, source_type=source_taxonomy.EPISODE_KIND, now=when,
-        revised_hash=content_hash(after),
+        before_hash=actual, after_hash=content_hash(after),
     )
     manifest = vocabulary_auxiliaries.seal(
         root, primary=primary, derived=(("compiled-history", history), *activity)
