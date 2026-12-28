@@ -39,6 +39,11 @@ pub struct Eligible {
 }
 
 impl Eligible {
+    pub(super) fn keyed(paths: HashSet<String>, rows: Vec<i64>) -> Result<Self, Reason> {
+        let rows = serde_json::to_string(&rows).map_err(|_| Reason::StoreError)?;
+        Ok(Self { paths, rows })
+    }
+
     pub fn holds(&self, path: &str) -> bool {
         self.paths.contains(path)
     }
@@ -104,19 +109,44 @@ impl Filters {
         J::obj([("types", written(0)), ("projects", written(1)), ("tags", written(2))])
     }
 
-    /// The pages that pass, or None without a filter (`find._metadata_eligible_filter_paths`).
-    pub fn pages(&self, reader: &Reader, pages: &Pages, scope: &str) -> Result<Option<Eligible>, Reason> {
-        let tests = self.tests()?;
-        if tests.is_empty() {
-            return Ok(None);
+    /// Unit shortcuts test a unit's own parent, even when a page lane would rank it for a Source.
+    pub fn parent(&self, reader: &Reader, path: &str, unfiled: bool) -> Result<bool, Reason> {
+        let mut sql = String::from("SELECT 1 FROM pages p WHERE p.path = ?");
+        let mut values = vec![Sql::Text(path.to_owned())];
+        if unfiled {
+            sql += " AND p.projects_json IS NULL";
         }
+        for (name, column, held) in self.tests()? {
+            if unfiled && name == "projects" {
+                continue;
+            }
+            let marks = vec!["?"; held.len()].join(",");
+            let drops = if name == "exclude_file_types" { "NOT " } else { "" };
+            sql += &format!(" AND {drops}EXISTS(SELECT 1 FROM json_each(p.{column}) j WHERE j.value IN ({marks}))");
+            values.extend(held.into_iter().map(Sql::Text));
+        }
+        let mut stmt = reader.conn.prepare_cached(&sql).map_err(reader.fail(Reason::StoreError))?;
+        stmt.exists(params_from_iter(values)).map_err(reader.fail(Reason::StoreError))
+    }
+
+    /// What a row `p` of `pages` must hold to pass, as conditions that each start with AND, and their values.
+    pub fn wanted(&self) -> Result<(String, Vec<Sql>), Reason> {
         let mut wanted = String::new();
         let mut values = Vec::new();
-        for (name, column, held) in tests {
+        for (name, column, held) in self.tests()? {
             let marks = vec!["?"; held.len()].join(",");
             let drops = if name == "exclude_file_types" { "NOT " } else { "" };
             wanted += &format!(" AND {drops}EXISTS(SELECT 1 FROM json_each(p.{column}) j WHERE j.value IN ({marks}))");
             values.extend(held.into_iter().map(Sql::Text));
+        }
+        Ok((wanted, values))
+    }
+
+    /// The pages that pass, or None without a filter (`find._metadata_eligible_filter_paths`).
+    pub fn pages(&self, reader: &Reader, pages: &Pages, scope: &str) -> Result<Option<Eligible>, Reason> {
+        let (wanted, values) = self.wanted()?;
+        if wanted.is_empty() {
+            return Ok(None);
         }
         // A page that ranks as its Source is judged by that Source, so the pages of each Source that passes join.
         let sql = format!(

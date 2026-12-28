@@ -471,10 +471,12 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
             odd |= {f"{FOLDER}/Twin day {name}.md": "---\nexomem_id: 00000000-0000-4000-8000-000000000095\n"
                     f"updated: {updated}\n---\n\n# Twin day {name}\n\n- [twin day] same ^one\n- [twin day] other ^two\n"
                     for name, updated in (("A", "2025-07-01"), ("B", "2025-06-01"))}
+            # The list names one of two pages with one id, and the door could not tell which.
+            odd[f"{FOLDER}/Twin day A.md"] += "".join(f"- [lone day] line {line}\n" for line in range(4))
             for path, text in odd.items():
                 await asyncio.to_thread(save, service.root, path, text)
             await settled(service.root, list(odd))
-            for categories in (["public0"], ["twin day"]):
+            for categories in (["public0"], ["twin day"], ["lone day"]):
                 await refused(service, {"limit": 50, "options": {"categories": categories}}, "page_unported")
                 assert "error" not in await python_search(client, {"limit": 50, "options": {"categories": categories}})
             await same_page(client, service, {"limit": 50, "options": {"categories": ["public1"]}})
