@@ -201,6 +201,18 @@ def test_the_frozen_objects_are_counted_only_when_a_thaw_could_be_due(
     assert (heap.due(), (heap.settled, heap.added)) == (due, left)
 
 
+def test_a_heap_that_stays_just_below_its_double_is_not_counted_at_every_look(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches the hourly pause of a server whose rebuilds only replace what they froze."""
+    counts: list[int] = []
+    monkeypatch.setattr(runtime_heap.gc, "get_freeze_count", lambda: counts.append(1) or 1_950_000)
+    heap = runtime_heap._Heap()
+    heap.settled, heap.added = 1_000_000, 950_000
+    for _look in range(48):
+        heap.added += 100_000
+        assert not heap.due()
+    assert 1 <= len(counts) <= 48 * 100_000 // runtime_heap.WORTH_A_THAW + 1
+
+
 def test_a_small_heap_is_left_alone_and_the_first_look_counts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a long pause for a small heap, and an hour after the start one that only counts what was added up already."""
     monkeypatch.setattr(runtime_heap.gc, "get_freeze_count", lambda: pytest.fail("the look walked the frozen heap"))

@@ -12,6 +12,7 @@ import json
 import os
 import socket
 import struct
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -192,6 +193,69 @@ def test_an_engine_whose_probe_failed_here_is_still_supervised(tmp_path, monkeyp
 
     asyncio.run(scenario())
     assert refusals == [], "the probe met the refusal"
+
+
+def supervised(folder: Path, binary, until) -> read_engine_supervisor.ReadEngineSupervisor:
+    """A supervisor that ran until ``until`` said so of it, and was stopped."""
+    engine = read_engine_supervisor.ReadEngineSupervisor(
+        folder / "engine.sock", binary=binary, memory_bytes=1 << 30, ready_seconds=30, backoff_first=0.01)
+
+    async def scenario():
+        engine.start()
+        try:
+            async with asyncio.timeout(60):
+                while not until(engine) and not engine._task.done():
+                    await asyncio.sleep(0.01)
+            assert not engine._task.done(), engine.status()["summary"]
+        finally:
+            await engine.stop()
+
+    asyncio.run(scenario())
+    return engine
+
+
+@pytest.fixture
+def program(tmp_path) -> Path:
+    found = tmp_path / "engine"
+    found.write_text("#!/bin/sh\nread line\n")
+    found.chmod(0o755)
+    return found
+
+
+def test_an_engine_that_nobody_could_watch_is_ended(tmp_path, monkeypatch, program):
+    """Catches one more engine, or one more Python server, that is left running after each start without a free thread."""
+    started, refusals = [], 3
+
+    class Thread(threading.Thread):
+        def start(self):
+            nonlocal refusals
+            if self.name.endswith("-reaper") and refusals:
+                refusals -= 1
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    def popen(*how, **more):
+        started.append(subprocess.Popen(*how, **more))
+        return started[-1]
+
+    monkeypatch.setattr(read_engine_supervisor, "threading", SimpleNamespace(**{**vars(threading), "Thread": Thread}))
+    monkeypatch.setattr(read_engine_supervisor, "subprocess", SimpleNamespace(**{**vars(subprocess), "Popen": popen}))
+    engine = supervised(tmp_path, lambda: program, lambda engine: engine.process is not None)
+    assert engine.restarts_by_reason == {"supervision_failed": 3} and len(started) == 4
+    assert all(process.returncode is not None for process in started)
+
+
+def test_a_release_that_could_not_be_looked_up_once_is_looked_up_again(tmp_path, program):
+    """Catches the same end of the supervision when the lookup of the engine's program finds no free descriptor."""
+    refusals = [OSError(errno.EMFILE, "Too many open files")]
+
+    def binary():
+        if refusals:
+            raise refusals.pop()
+        return program
+
+    engine = supervised(tmp_path, binary, lambda engine: engine.process is not None)
+    assert engine.restarts_by_reason == {"supervision_failed": 1}
 
 
 @pytest.mark.parametrize("ahead", [-3600, 3600], ids=["written before the read", "ahead of the clock"])

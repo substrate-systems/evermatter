@@ -91,6 +91,7 @@ class _Heap:
     def __init__(self) -> None:
         self.settled: int | None = None
         self.added = 0
+        self.counted = 0  # what the last count left of the sum
         self.began: float | None = None
 
     def keep(self, phase: str, info: Mapping[str, Any]) -> None:
@@ -108,12 +109,14 @@ class _Heap:
     def settle(self) -> None:
         """Freeze the whole heap that a collection has just walked, and count from there."""
         global _thawed
-        self.settled, self.added = _unfrozen(), 0
+        self.settled, self.added, self.counted = _unfrozen(), 0, 0
         gc.freeze()
         _thawed = False
 
     def due(self) -> bool:
         if self.added < max(self.settled or 0, WORTH_A_THAW):
+            return False
+        if self.added - self.counted < WORTH_A_THAW:  # a heap that stays just below its double is not counted every hour
             return False
         if self.settled is None:  # the first heap of a process is what has been added up, and nothing asks for a count
             self.settled, self.added = self.added, 0
@@ -121,7 +124,7 @@ class _Heap:
         frozen = gc.get_freeze_count()
         # Some of what was frozen has gone since. The size and the sum go on from what is left.
         self.settled = min(self.settled, frozen)
-        self.added = frozen - self.settled
+        self.added = self.counted = frozen - self.settled
         return self.added >= max(self.settled, WORTH_A_THAW)
 
     def thaw(self) -> None:
