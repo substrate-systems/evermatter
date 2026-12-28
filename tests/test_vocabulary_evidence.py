@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import base64
+import json
+
 import pytest
 
 from evermatter import entity_types, relation_registry, vocabulary_evidence
+from evermatter.governance import scrubber
 
 
 def _entity_registry() -> entity_types.EntityTypeRegistry:
@@ -178,6 +182,24 @@ def test_relation_evidence_continuations_are_bound_to_registry_and_query() -> No
         vocabulary_evidence.relation_evidence(
             changed_registry, query="supply", limit=1, continuation=token
         )
+
+
+def test_each_continuation_leaves_the_service_as_it_was_issued() -> None:
+    """Catches a page that cannot be reached because the check of outgoing replies takes its cursor for a credential."""
+    types = vocabulary_evidence.resolve_entity_type(_entity_registry(), query="place", limit=1)
+    relations = vocabulary_evidence.relation_evidence(
+        _relation_registry(), query="supply", limit=1, projection_generation="17",
+        observations=({"raw_relation": "alpha", "count": 2}, {"raw_relation": "beta", "count": 1}),
+    )
+    assert types["extensions"]["continuation"]
+    assert relations["extensions"]["continuation"] and relations["observations"]["continuation"]
+    for reply in (types, relations):
+        assert scrubber.scrub_value(reply) == (reply, False)
+        assert scrubber.scrub_json_text(json.dumps(reply))[1] is False
+    for listed in (types["extensions"], relations["extensions"], relations["observations"]):
+        # The release before counts the padding with the separators, so the cursor keeps its own.
+        token = listed["continuation"]
+        assert json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
 
 
 def test_relation_observation_continuation_binds_projection_generation() -> None:

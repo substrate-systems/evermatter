@@ -53,6 +53,14 @@ def test_a_failed_link_is_not_reported_as_evermatter_being_down() -> None:
     assert "read `if_transfer_fails` in the reply before you report it" in text and "never report it as down" in text
 
 
+def test_a_stored_file_comes_back_by_its_link_and_the_replys_fetch_values_are_never_used() -> None:
+    text = (SKILL / "references/tools.md").read_text(encoding="utf-8")
+    section = " ".join(text.split("## Recover a stored original\n")[1].split("\n## ")[0].split())
+    assert "give the person the reply's link" in section
+    assert "Never use or show the reply's `fetch` values." in section
+    assert "upload-block" not in section and "curl" not in section
+
+
 @pytest.mark.parametrize("name", [
     "SKILL.md", "references/tools.md", "references/planning-records.md", "references/write-scope.md",
     "../evermatter-capture/SKILL.md", "../evermatter-ingest/SKILL.md", "../evermatter-media/SKILL.md",
@@ -128,6 +136,7 @@ BARRED_TEXT = [
     ]),
     ("must handle no credential", [
         "Keep that bearer in memory.", "Pass `send.ticket` on.", "Put TICKET in quotes.", "Use the upload ticket.",
+        "Pass `fetch.ticket` on.", "Open `fetch.url`.",
         'Pass `{"upload": "<token>"}`.', "Set your API key.", "Send the access token.", "`Authorization: ...`",
         "The reply holds `issued_credential`.", '{"headers": {"X-Key": "a"}}',
     ]),
