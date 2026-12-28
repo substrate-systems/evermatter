@@ -156,6 +156,33 @@ def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdi
     assert set(found.classes) == set(classes)
 
 
+def linking(*items: dict, total: int | None = None, status: str = "available") -> dict:
+    """The stored links of a page as its read shows them."""
+    return {"outcome": "One stored link from another page ends here.",
+            "outgoing": {"status": "available", "total": 0, "items": []},
+            "incoming": {"status": status, "total": len(items) if total is None else total, "items": list(items)}}
+
+
+FROM_PIER, FROM_QUAY = ({"id": name, "kind": "supports", "source_path": f"Knowledge Base/Notes/{name}.md", "source_anchor": "lamp",
+                         "target_path": "Knowledge Base/Notes/Berth.md", "target_anchor": None} for name in ("Pier", "Quay"))
+
+
+@pytest.mark.parametrize("engine", [
+    {}, {"stored_links_unchecked": "Not checked."}, {"stored_links": linking(FROM_PIER)},
+    {"stored_links": linking(FROM_PIER, total=2)}, {"stored_links": linking(FROM_QUAY, FROM_PIER)},
+    {"stored_links": linking(FROM_PIER, {**FROM_QUAY, "history": True})},
+    {"stored_links": linking(FROM_PIER, {**FROM_QUAY, "target_anchor": "neap"})},
+    {"stored_links": linking(FROM_PIER, FROM_QUAY, status="unavailable")},
+    {"stored_links": {**linking(FROM_PIER, FROM_QUAY), "outcome": "2 stored links end here from other pages."}},
+], ids=["none", "unchecked", "one-less", "one-less-named", "order", "a-date", "an-anchor", "a-status", "the-sentence"])
+def test_a_difference_in_the_stored_links_of_a_page_counts_against_the_engine(engine):
+    python = {**REPLY, "stored_links": linking(FROM_PIER, FROM_QUAY)}
+    assert compare(mcp(python), mcp(python)).verdict == "same"
+    found = compare(mcp(python), mcp({**REPLY, **engine}))
+    assert found.verdict == "differs"
+    assert any(reply_judge.blocks(cls) for cls in found.classes), found.classes
+
+
 def told(failed: int, *titles: str, reason: str = "The date is missing.", full: bool = False, old: int = 0) -> str:
     """The notice of a process that counted ``failed`` saves, ``old`` of them past the time in which a notice names
     them, and had the time to name those with ``titles``."""

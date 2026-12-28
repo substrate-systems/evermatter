@@ -246,6 +246,17 @@ def test_a_page_read_through_the_door_is_the_workers_reply(service):
     assert "record was not kept" not in (service.root / "logs/exomem.log").read_text(encoding="utf-8")
 
 
+def test_the_history_of_a_page_passes_through_the_real_door(service):
+    def ask():
+        return service.post_mcp("read_page", {"page": service.page["path"], "part": "history"}, service.owner)
+
+    service.running(**ON)
+    through, way = in_time(service, lambda: answered(ask))
+    assert way == "served", way
+    service.running()
+    assert answered(ask) == through
+
+
 def test_a_whole_file_that_holds_a_secret_is_refused_as_the_worker_refuses_it(service):
     """Catches a door that hands out a masked copy as the whole file, or the secret itself."""
     service.running()
@@ -1009,3 +1020,76 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
         pages = handed_back(service, "vault_layout", lambda: page_of(service, page))
         assert service.door()["door"]["listing"] not in (None, "warmed"), "the door hands records with such text back"
         assert pages["answered"]["count"] == 0, pages
+
+
+@pytest.mark.parametrize("blocked", ["withheld original", "deleted successor"])
+def test_a_correction_checks_the_release_of_both_sources(service, blocked):
+    service.running(**ON)
+    label = "Fenwickerel marker" if blocked == "withheld original" else "Merethrel marker"
+    def save_source(args):
+        saved = service.mcp("save_source", args, service.owner)
+        assert len(saved.get("cite_as", [])) == 1, saved
+        path, = saved["cite_as"]
+        reads = []
+
+        def settled():
+            page = page_of(service, path)
+            if "content_hash" in page and "ref" in page:
+                reads.append(page)
+                return True
+            return False
+
+        service.until(settled, 60)
+        return reads[0]
+
+    old = save_source({
+        "title": f"{label} initial", "source_kind": "session", "content": "The marker stood on the bank.",
+    })
+    current = save_source({
+        "title": f"{label} corrected", "source_kind": "session", "content": "The marker stood on the quay.",
+        "options": {"correction": {
+            "supersedes": old["ref"], "expected_hash": old["content_hash"], "reason": "The survey was corrected.",
+        }},
+    })
+
+    def call():
+        return service.mcp("read_page", {"page": old["path"], "options": {"frontmatter_only": True}}, service.owner)
+    # A file that a background pass still writes goes back to Python; the engine answers once it stands still.
+    answers = []
+    service.until(lambda: answers.append(in_time(service, call)) or answers[-1][1] == "served", 60)
+    reply, way = answers[-1]
+    assert reply["source_resolution"]["selected_path"] == current["path"], (way, reply)
+
+    root = service.root / "vault"
+    governance = kbdir.managed_root(root) / "_Governance"
+    aside = service.root / label
+    path = old["path"] if blocked == "withheld original" else current["path"]
+    audience = "owner" if blocked == "withheld original" else "external"
+    scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+    for folder, text in (
+        ("scopes", f'id: {scope}\nname: Closed\npaths: ["{path}"]\n'),
+        ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\naudience: {audience}\nceiling: 0\n'),
+    ):
+        (aside / folder).mkdir(parents=True)
+        (aside / folder / "closed.yaml").write_text("governance_version: 1\n" + text, encoding="utf-8")
+    moves = {governance / folder: aside / folder for folder in ("scopes", "rules")}
+    if blocked == "deleted successor":
+        moves[governance / "deletion-tombstones"] = aside / "deletion-tombstones"
+        assert service.run(
+            "import json, os; from pathlib import Path; from evermatter.governance import lifecycle\n"
+            f"*rules, marker = moves = {[(str(place), str(away)) for place, away in moves.items()]!r}\n"
+            "for place, away in rules: os.rename(away, place)\n"
+            "begun = lifecycle.begin_deletion(Path(os.environ['EVERMATTER_VAULT_PATH']),"
+            f" source_rel={path!r}, trash_rel='Knowledge Base/_trash/marker.md')\n"
+            "for place, away in moves: os.rename(place, away)\n"
+            "print(json.dumps(begun.governed))") is True
+    for _ in range(20):
+        with service.meanwhile(moves):
+            reply, way = service.through(call)
+        if way == "resting":
+            wake(service)
+        elif way not in (*BUSY, "governance"):
+            break
+        time.sleep(0.2)
+    assert way == "withheld", (way, reply)
+    assert "source_resolution" not in reply and current["path"] not in json.dumps(reply)

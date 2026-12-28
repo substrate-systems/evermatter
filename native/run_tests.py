@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PARTS = {
     "pages and searches": ("worksteal", (
         "cited_by_parity", "folded_names_parity", "operand_proof", "page_links_parity", "page_roles_parity",
-        "query_records_parity", "read_page_parity", "read_units_parity", "recheck_L1", "review_L1", "review_R4",
-        "search_hunt", "search_parity", "title_parity", "vector_search_parity",
+        "query_records_parity", "read_page_hunt", "read_page_parity", "read_units_parity", "recheck_L1", "review_L1",
+        "review_R4", "search_hunt", "search_parity", "title_parity", "vector_search_parity",
     )),
     "recalls": ("worksteal", (
         "recall_behind", "recall_conversation_parity", "recall_day_hunt", "recall_day_parity", "recall_hunt",

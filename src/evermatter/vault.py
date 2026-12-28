@@ -12701,6 +12701,11 @@ def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkRe
         candidate.path for axis, key in wikilink_lookup_stages(target)
         for candidate in _stage_candidates(resolver, contains, axis, key, visible=None)
     }
+    if (typed := split_wikilink_target(target)[0]).endswith(".md"):
+        found.update(
+            candidate.path
+            for candidate in _stage_candidates(resolver, contains, "title", title_key(typed), visible=None)
+        )
 
     def claimed(claims: Any) -> list[str]:
         held = [*claims.claimants(cleaned), *claims.claimants(managed_join(cleaned))]
@@ -12728,8 +12733,8 @@ def _normalize_wikilink(
     """Normalize a link and retain the physical owner for internal consumers."""
 
     visible = _counted_view(vault_root, visible)
-    cleaned, anchor = split_wikilink_target(target)
-    cleaned = wikilink_page_key(cleaned)
+    typed, anchor = split_wikilink_target(target)
+    cleaned = wikilink_page_key(typed)
     if not cleaned:
         if strict:
             raise UnresolvedWikilinkError(f"empty wikilink target: {target!r}")
@@ -12851,6 +12856,15 @@ def _normalize_wikilink(
         found_candidate = resolver.obsidian_match(cleaned, visible=visible)
         if found_candidate is not None:
             return _selected([found_candidate], "obsidian rule")
+
+    if typed.endswith(".md"):
+        # A shown title may itself end in .md. Every existing resolution wins first. Only a targeted caller comes here
+        # without a resolver: one that gave no factory either asked for its path alone, so no index is built for it.
+        titles = resolver_factory() if resolver is None and resolver_factory is not None else resolver
+        if titles is not None:
+            titled = _stage_candidates(titles, contains, "title", title_key(typed), visible=visible)
+            if titled:
+                return _selected(titled, "title")
 
     # Unresolvable — forward reference or genuinely missing target. Return
     # a sensible fallback canonical form so callers can use the result

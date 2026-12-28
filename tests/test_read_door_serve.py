@@ -7,6 +7,7 @@ the test's own, then lets the change land.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -17,7 +18,9 @@ from types import SimpleNamespace
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
+from test_read_door_on import on  # noqa: F401
 from test_vault_store_availability import LEASE_ENV, _enter_store_mode
+from test_vault_store_rederive import settle_to_the_end
 
 from evermatter import (
     access,
@@ -97,13 +100,15 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, confirms=False, intents=()):
+              shadow=False, sampled=False, confirms=False, intents=(), refusal=None):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
             def request(_operation, args, **frame):
                 frames.append({"args": args, **frame})
                 meanwhile()
+                if refusal is not None:
+                    return read_engine_client.EngineReply("not_served", refusal, None)
                 return read_engine_client.EngineReply(
                     "served", None, answer, records=list(records), intents=list(intents))
 
@@ -157,6 +162,56 @@ def test_a_reply_of_the_engine_leaves_scrubbed_and_receipted(door):
     way, reply, receipts = door()
     assert way == "served" and "# Deploy" in str(reply) and "abcdef0123456789" not in str(reply)
     assert len(receipts) == 1
+
+
+def test_an_engine_refusal_for_linked_pages_goes_back_to_the_worker(on, door, vault, monkeypatch):  # noqa: F811
+    """Catches a page with stored links whose reply the caller gets without them, once the engine has refused it."""
+    from test_read_door_on import mcp
+
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import relationships, write
+
+    for name in LEASE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    _enter_store_mode(vault)
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Link the two pages.",
+            puts=(write.PagePut(PAGE, b"---\ntype: insight\ntitle: Ship\n---\n\n# Ship\n\n- [rule] Ship on Friday. ^ship\n"),),
+            relationship_change=relationships.Change(
+                actor="owner", identities=(relationships.UnitIdentity("ship", PAGE, "ship"),),
+                added=(relationships.Relationship("ship-link", "ship", "supports", target_page_path=OTHER),),
+            ),
+        ))
+        # The links are read only once the store has recorded the running parser.
+        settle_to_the_end(vault, writer)
+    way, reply, receipts = door(OTHER, refusal="link_page")
+    assert (way, reply, receipts) == ("link_page", None, [])
+
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    from_the_worker = []
+
+    def engine(attempt):
+        attempt.reason, refused, _ = door(OTHER, refusal="link_page")
+        return refused
+
+    def worker():
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            from_the_worker.append(writer_lease.invoke_command(command, vault, path=OTHER))
+        return mcp(from_the_worker[-1])
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, worker
+            worker()
+            # `read` asserts that the caller gets this reply, whole.
+            assert await on.read(gets=from_the_worker[0]) == "link_page"
+            assert on.in_door == on.in_worker == ["read_page"]
+
+    asyncio.run(scenario())
+    incoming = from_the_worker[-1]["stored_links"]["incoming"]
+    assert (incoming["total"], incoming["items"][0]["source_path"]) == (1, PAGE)
 
 
 @pytest.mark.parametrize(("stop", "reason"), [
