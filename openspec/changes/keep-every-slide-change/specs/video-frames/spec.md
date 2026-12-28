@@ -2,7 +2,7 @@
 
 ### Requirement: A Windowed Video Read Returns The Spoken Lines
 
-Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed transcript lines of the video's page that fall in the window, up to 2,000 characters, and SHALL mark a cut. It SHALL return lines only when the reader's release of that page is full, without the spans that release withholds. To such a reader it SHALL state why no line is returned: an untimed transcript, unfinished processing, a missing part, or no transcript. It SHALL write nothing to the vault.
+Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed transcript lines of the video's page that fall in the window, up to 2,000 characters, and SHALL mark a cut. It SHALL return lines only when the reader's release of that page is full, without the spans that release withholds. To such a reader it SHALL state why no line is returned: an untimed transcript, unfinished processing, a missing part that the window needs, or no transcript. It SHALL write nothing to the vault.
 
 #### Scenario: An agent sees the slide and reads what was said
 
@@ -39,6 +39,30 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 
 - **WHEN** a Cloud cell serves a windowed video read
 - **THEN** the answer holds frames and no spoken lines
+
+### Requirement: Spoken Lines Say What They Cannot Show
+
+The lines of a windowed read SHALL include the last line that starts before the window, marked as earlier. They SHALL NOT include the text that stands for a recording without speech. When no frame starts in the window, the answer SHALL still hold the lines. When the file's sound starts half a second or more after the file, the answer SHALL state the gap between the lines' times and the frames' times.
+
+#### Scenario: A line began before the window
+
+- **WHEN** the transcript holds lines at 1:00 and 12:00 and the window runs from 5:00 to 5:30
+- **THEN** the answer holds the line of 1:00 with its time and a mark that it began before the window
+
+#### Scenario: A silent recording gives no words
+
+- **WHEN** a reader with full release reads a window of a video in which nobody speaks
+- **THEN** the answer holds the frames and an empty list of lines
+
+#### Scenario: A slide is held for the whole window
+
+- **WHEN** no frame of the video starts inside the window and the transcript holds lines there
+- **THEN** the answer holds those lines and no frame, and names the read that shows the picture on screen
+
+#### Scenario: A part of the transcript is missing
+
+- **WHEN** the window reaches into a missing part of the transcript
+- **THEN** the answer holds the lines before the missing part and states that the rest is unreadable
 
 ### Requirement: A Video Hit Opens At Its Moment
 

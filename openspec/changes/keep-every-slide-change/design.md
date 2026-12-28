@@ -14,7 +14,7 @@
   - On an exact-v4 vault the commit refuses ("requires a removal successor").
 - **Backfill.** `backfill-media` skips a video with any stored frame (`_scenes_done`), and it is the only reader of that check. A store-mode vault has no `backfill-media` (`vault_store/cli_fence.py`). The `reprocess` operation re-extracts the transcript only.
 - **Search.** `find_candidates.collapse_frame_children` maps each frame candidate onto its video before fusion, in every lane. The hit carries `scene_frame` and `scene_match_at`. A speech match or a picture match attaches the nearest stored frame (`scene_frames.nearest_frame`). Its `scene_match_at` then names that frame's time, not the match's.
-- **Next action.** `read_next_action._media_view_move` gives the first viewable hit `read_media(media="video", path=…)` with no window. Its `say` tells the agent to call another hit by its `media_file`. `read_media` accepts `start_sec` and `end_sec`, and returns frames with their times. It returns no transcript text.
+- **Next action.** `read_next_action._media_view_move` gives the first viewable hit `read_media(media="video", path=…)` with no window. Its `say` tells the agent to call another hit by its `media_file`. `read_media` accepts a window (`start_sec` and `end_sec`), which returns the frames that start inside it, or `at_sec`, which returns the one frame on screen at that time. It returns no transcript text.
 - **Settings.** `mode.int_setting` reads `EVERMATTER_<NAME>`, then the install's configuration file, then the default. `EVERMATTER_VIDEO_SCENE_THRESHOLD` and `EVERMATTER_VIDEO_SCENE_MIN_SECS` are environment-only. The histogram threshold is a constant.
 - **Cloud.** A Cloud cell makes no scene frames. `cloud-video-frame-reads` keeps persistent scene-frame generation off, and the settings an operator may pass to a cell (`cellctl` `MODEL_ENV_KEYS`) hold no scene setting.
 
@@ -81,22 +81,25 @@ Three facts follow for an exact-v4 vault:
 - The move keeps the video kind of `read_media`. A Cloud cell does not serve the image kind.
 - Only the first viewable hit gets the call. Its `say` tells the agent to give another video hit the same window around that hit's matched time. The text stays within its 240-character bound with every surface's tool names.
 - A hit without a matched time keeps today's call.
-- **Unknown length.** A hit does not carry the video's length; the read probes the container when it runs (`video_frames._probe_duration`). On a video of unknown length the windowed call fails with `NO_DECODABLE_FRAMES`, and its message names the retry without `start_sec`/`end_sec`. Such a video costs one extra call; every other video saves the whole-video read.
+- **Unknown length.** A hit does not carry the video's length; the read probes the container when it runs (`video_frames._probe_duration`). On a video of unknown length the windowed call fails with `NO_DECODABLE_FRAMES`, and its message names the retry without `start_sec`/`end_sec`. Such a video costs one extra call.
+- **A held picture.** A window in which no new picture starts holds no frame: the picture on screen started before it. The read then returns the words of the window (D2) and names the `at_sec` call that shows that picture. Without words to return it fails with `NO_FRAME_IN_WINDOW`, whose message names the same call. A slide held longer than the window costs one extra call.
 - The move applies to every video hit with a matched time, with scene frames on or off.
 
 **D2. A windowed video read returns the spoken lines.**
 - A `read_media` video read with `start_sec` or `end_sec` adds `spoken` to its metadata block. `spoken` holds the timed transcript lines of the video's page in the window, each with its time and speaker.
-- **Selection.** The read takes the lines whose time falls in the window, and the line in progress at the window's start. It returns at most 2,000 characters, and `spoken_truncated` marks a cut. Selection by time is new code: `_window_extracted_text` windows by character offset. The new selection parses lines with `semantic_segments.TIMED_LINE_RE` and `ts_from_match`, and adds no second pattern. `speaker_names.timed_spans` drops the last line and unlabelled lines, so the read does not use it as is.
+- **Selection.** The read takes the lines whose time falls in the window, and the last line that starts before it, since that line can still be in progress. Only the start of a line is stored, so nobody can tell whether that line has ended; the read marks it `before_window`, and its own time says how old it is. It returns at most 2,000 characters, and `spoken_truncated` marks a cut. Selection by time is new code: `_window_extracted_text` windows by character offset. The new selection parses lines with `semantic_segments.TIMED_LINE_RE` and `ts_from_match`, and adds no second pattern. `speaker_names.timed_spans` drops the last line and unlabelled lines, so the read does not use it as is.
 - **Source.** The read takes the stored extracted text of the video's own page, with its part pages (`extraction_parts`). It uses the page reader that `read_memory` uses, so it works in file mode and in store mode. It reads no frame page.
 - **Release.** The read returns lines only when `egress.release_level_for` gives the reader full release of that page.
   - It removes the spans that `egress.carrier_spans_for_caller` withholds, and it records the release as a page read does.
   - An excerpt-level reader gets no lines. That level serves 600 characters from the page's start (`egress.page_text_bound`), and a time window would exceed it.
 - **States, for a reader with full release:**
-  - a window without speech returns `spoken: []`;
+  - a window before the first line returns `spoken: []`, and so does any window of a recording in which nobody speaks. The extraction stores such a recording as the one line `[0:00] (no speech detected)`, which the read never returns as words;
   - a transcript without timed lines returns `spoken_unavailable: "untimed"`;
-  - a page whose processing has not completed returns the processing state that the page states, such as `pending` or `failed`;
-  - a page whose processing completed without a transcript returns `"no_transcript"`;
-  - a transcript with a missing part page returns `"unreadable"`, and the pictures still come.
+  - a page whose processing has not completed returns the processing state that the page states, such as `pending` or `failed`, or `unknown` when an older page states none;
+  - a page whose processing completed without a transcript returns `"no_transcript"`. Its text is empty or `(no text detected)`, which the extraction stores for a video without sound;
+  - a window that needs a missing part page returns `"unreadable"` with the lines that were read before the gap, and the pictures still come. A window that the missing part does not reach is unaffected.
+- **Clock.** Frames count from the start of the file and a transcript counts from its first sound. The two agree unless the sound starts later than the file. When it starts half a second later or more, the answer carries `spoken_note` with the gap, and the times stay those of the stored transcript, so they match the page. Moving stored transcripts to the file's clock is a separate change; this one does not wait for it.
+- **One moment.** A read with `at_sec` returns its one frame and no words. It answers what is on screen, and a window answers what was said.
 - A reader below full release gets neither field, whatever the page holds. The answer then does not show whether a transcript exists.
 - **Why here.** The read concerns one item: the video and its page. It needs no rule about a frame page that inherits its video's release.
 - **Cost.** The read adds a page read, one read per part page it needs, and a line scan. Task 2.5 measures the call before and after. Until then the cost is unmeasured.
@@ -218,7 +221,7 @@ The gate (D7) sets the frame limit that D4 needs. D1 to D3 and D8 need no gate, 
   - Scene detection and the face scan ask for a keyframe's own time, so they check the time they got. On a miss they walk the packets from the landing, or from 1 s and 10 s earlier, to the last keyframe at or before the time, and decode onward from its packet.
   - It walks packets, not frames, because a decoder that skips the other frames can return keyframes out of order.
   - The uniform sampler and the `read_media` video read ask for times between keyframes. They take an early landing, at one seek and one decode per time, because a walk would read the rest of a long keyframe interval for each of them. Only a late landing starts them earlier.
-  - So a `read_media` time just after a keyframe of a trimmed clip with reordered frames can still show the interval before it. `serve-media-moments` replaces that read.
+  - So a `read_media` time just after a keyframe of a trimmed clip with reordered frames can still show the interval before it. An `at_sec` read decodes forward from the keyframe, so it shows the right one.
   - If no frame shows at or before the time, the read skips it, as a failed decode does today.
 - **Clock.** Every sampler counts from the start of the file, as a player does. The transcript counts from the first sound, which is the same moment unless the picture starts before the sound. Until now they used raw container time, so a recording whose timestamps start late had times outside its own length, and D1's window would have failed there. The start of the video stream is the wrong origin: a clip cut without re-encoding can carry sound for seconds before its first picture, and its pictures would then run ahead of its speech.
 - **Uniform sampler.** Each frame names its own decoded time, not the sample time. Samples that land on one keyframe yield one frame, because the picture index holds one row per video and time.

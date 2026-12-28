@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    extract,
     extraction_parts,
     originals,
     preserve,
@@ -21,12 +22,16 @@ from .vault import markdown_lf, parse_frontmatter, read_guarded_text
 
 #: The most text of one read.
 MOST_CHARS = 2_000
+#: A sound that starts this much after the file puts the words visibly out of step with the pictures.
+_CLOCK_GAP_SECONDS = 0.5
 
 
-def in_window(vault_root: Path, video: str, start: float | None, end: float | None) -> dict[str, Any]:
+def in_window(vault_root: Path, video: str, start: float | None, end: float | None, *,
+              sound_starts: float = 0.0) -> dict[str, Any]:
     """`spoken`, or `spoken_unavailable` with the reason, for a reader with full release of the video's page.
 
-    Every other reader gets neither, so the answer does not show whether there is a transcript.
+    Both come when a part of the transcript that the window needs is missing: the lines before it, and the reason.
+    A transcript counts from the first sound, so `sound_starts` seconds into the file its times get a note. Every other reader gets neither, so the answer does not show whether there is a transcript.
     """
     page = originals.sidecar_key(video)
     if egress.release_level_for(vault_root, page, record=False) != egress.LEVEL_FULL:
@@ -36,14 +41,23 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
         at, timed = _position(vault_root, page, stored, start or 0.0)
         if not timed:
             return {"spoken_unavailable": _why_not(stored)}
-        lines = semantic_segments.parse_timed_lines(_released(vault_root, page, at, end))
+        if preserve.extracted_text(stored).strip() == extract.NO_SPEECH_DETECTED:
+            return {"spoken": []}
+        text, whole = _released(vault_root, page, at, end)
+        lines = semantic_segments.parse_timed_lines(text)
     except OSError:
         return {"spoken_unavailable": "unreadable"}
     except ValueError as refused:
         # The page reader's refusal names no reason here: a page that it withholds reads as one without an answer.
         return {"spoken_unavailable": "unreadable"} if str(refused).startswith("PART_MISSING") else {}
     current = max((index for index, line in enumerate(lines) if line.ts <= (start or 0.0)), default=0)
-    return _shown([line for line in lines[current:] if end is None or line.ts < end])
+    shown = _shown([line for line in lines[current:] if end is None or line.ts < end], start or 0.0)
+    if not whole and not shown.get("spoken_truncated"):
+        shown = {**(shown if shown["spoken"] else {}), "spoken_unavailable": "unreadable"}
+    if shown.get("spoken") and sound_starts >= _CLOCK_GAP_SECONDS:
+        shown["spoken_note"] = (f"The sound starts {sound_starts:g} s into the file, and these times count from the "
+                                "sound: each line is heard that much later than its time says.")
+    return shown
 
 
 def _position(vault_root: Path, page: str, stored: str, start: float) -> tuple[int, bool]:
@@ -58,23 +72,34 @@ def _position(vault_root: Path, page: str, stored: str, start: float) -> tuple[i
         elif len(whole) <= extraction_parts.WINDOW_CHARS:  # The page reader opens this page only as a whole.
             return 0, bool(transcript_passages.timed_lines(whole))
     before, first, position = 0, None, None
-    for text in texts:
-        for low, _high, timestamp in transcript_passages.timed_lines(text):
-            first = before + low if first is None else first
-            if timestamp > start:
-                return first if position is None else position, True
-            position = before + low
-        before += len(text)
+    try:
+        for text in texts:
+            for low, _high, timestamp in transcript_passages.timed_lines(text):
+                first = before + low if first is None else first
+                if timestamp > start:
+                    return first if position is None else position, True
+                position = before + low
+            before += len(text)
+    except OSError:
+        # The line in progress can stand before the missing part, and the released read then names the gap.
+        if position is None:
+            raise
     return position or 0, position is not None
 
 
-def _released(vault_root: Path, page: str, at: int, end: float | None) -> str:
-    """The text from `at` as the page reader releases it, up to a line at `end` or past what one read shows."""
+def _released(vault_root: Path, page: str, at: int, end: float | None) -> tuple[str, bool]:
+    """The text from `at` as the page reader releases it, up to a line at `end` or past what one read shows, and
+    whether no part of it is missing."""
     from .commands import read_memory_stored
 
     text, offset = "", at
     while True:
-        read = read_memory_stored(vault_root, page, offset=offset, follow_corrections=False)
+        try:
+            read = read_memory_stored(vault_root, page, offset=offset, follow_corrections=False)
+        except ValueError as refused:
+            if text and str(refused).startswith("PART_MISSING"):
+                return text, False
+            raise
         window = read.get("window")
         body = read.get("body") or ""
         text += body if window else preserve.extracted_text(body)
@@ -82,17 +107,19 @@ def _released(vault_root: Path, page: str, at: int, end: float | None) -> str:
         # Withheld text can empty a part, so the length decides only over what is left.
         if offset is None or len(text) > 2 * MOST_CHARS or (
                 end is not None and any(time >= end for _low, _high, time in transcript_passages.timed_lines(text))):
-            return text
+            return text, True
 
 
-def _shown(lines: list[semantic_segments.TimedLine]) -> dict[str, Any]:
+def _shown(lines: list[semantic_segments.TimedLine], start: float) -> dict[str, Any]:
     spoken: list[dict[str, Any]] = []
     left = MOST_CHARS
     for line in lines:
         if line.text and left <= 0:
             return {"spoken": spoken, "spoken_truncated": True}
         if line.text:
-            spoken.append({"timestamp_sec": line.ts, **({"speaker": line.speaker} if line.speaker else {}), "text": line.text[:left]})
+            # Only the start of a line is stored, so an earlier one may have ended before the window.
+            spoken.append({"timestamp_sec": line.ts, **({"before_window": True} if line.ts < start else {}),
+                           **({"speaker": line.speaker} if line.speaker else {}), "text": line.text[:left]})
         left -= len(line.text)
     return {"spoken": spoken, **({"spoken_truncated": True} if left < 0 else {})}
 
@@ -104,4 +131,4 @@ def _why_not(stored: str) -> str:
     state = str(parse_frontmatter(stored)[0].get("processing_state") or ("completed" if words else "unknown"))
     if state != "completed":
         return state
-    return "untimed" if words else "no_transcript"
+    return "untimed" if words and words != extract.NO_TEXT_DETECTED else "no_transcript"

@@ -15,7 +15,15 @@ from test_governance_egress import (  # noqa: F401
     write_scope,
 )
 
-from evermatter import extraction_parts, media_processing, originals, preserve, video_speech
+from evermatter import (
+    extract,
+    extraction_parts,
+    media_processing,
+    originals,
+    preserve,
+    semantic_segments,
+    video_speech,
+)
 from evermatter.governance import egress
 from evermatter.governance.principal import RequestPrincipal, request_scope
 
@@ -48,7 +56,7 @@ def test_a_window_returns_its_lines_and_the_one_in_progress_at_its_start(vault: 
     _saved(vault, TALK)
     reply = video_speech.in_window(vault, VIDEO, 735.0, 765.0)
     assert reply == {"spoken": [
-        {"timestamp_sec": 730.0, "speaker": "Speaker A", "text": "This slide shows the shade."},
+        {"timestamp_sec": 730.0, "before_window": True, "speaker": "Speaker A", "text": "This slide shows the shade."},
         {"timestamp_sec": 740.0, "speaker": "Speaker B", "text": "Why is it green?"},
         {"timestamp_sec": 760.0, "speaker": "Speaker A", "text": "The dye was cheap."}]}
     # A line that starts where the window ends belongs to the next window.
@@ -79,7 +87,23 @@ def test_a_moment_late_in_a_transcript_with_part_pages_is_found(vault: Path) -> 
         assert said[0][1].startswith(f"line {int(start)} ")
 
 
-@pytest.mark.parametrize(("text", "why"), [("Words without any time.", "untimed"), ("", "no_transcript")])
+def test_a_recording_in_which_nobody_speaks_has_no_words_and_not_its_own_marker(vault: Path) -> None:
+    """Defect: the text that stands for silence is given as words that somebody said."""
+    _saved(vault, extract.NO_SPEECH_DETECTED)
+    assert video_speech.in_window(vault, VIDEO, 600.0, 630.0) == {"spoken": []}
+
+
+def test_times_that_count_from_a_late_sound_say_so(vault: Path) -> None:
+    _saved(vault, TALK)
+    assert "spoken_note" not in video_speech.in_window(vault, VIDEO, 735.0, 765.0, sound_starts=0.02)
+    note = video_speech.in_window(vault, VIDEO, 735.0, 765.0, sound_starts=4.0)["spoken_note"]
+    assert note.startswith("The sound starts 4 s into the file")
+
+
+@pytest.mark.parametrize(("text", "why"), [
+    ("Words without any time.", "untimed"), ("", "no_transcript"),
+    (extract.ExtractResult(text="", media_type="video", engine="no-audio").sidecar_text, "no_transcript"),
+])
 def test_a_finished_video_without_timed_words_says_why(vault: Path, text: str, why: str) -> None:
     _saved(vault, text)
     assert video_speech.in_window(vault, VIDEO, 0.0, 30.0) == {"spoken_unavailable": why}
@@ -94,6 +118,12 @@ def test_a_missing_part_is_named(vault: Path) -> None:
     page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 400 for n in range(0, 3_000, 5)))
     extraction_parts.part_path(page, 2).unlink()
     assert video_speech.in_window(vault, VIDEO, 2_900.0, 2_930.0) == {"spoken_unavailable": "unreadable"}
+    # A window that the missing part does not reach keeps its words, and one across the gap gives those before it.
+    assert _said(video_speech.in_window(vault, VIDEO, 10.0, 12.0)) == [(10.0, ("word " * 400).strip())]
+    last = semantic_segments.parse_timed_lines(preserve.extracted_text(page.read_text(encoding="utf-8")))[-1].ts
+    across = video_speech.in_window(vault, VIDEO, last, 2_930.0)
+    assert [line["timestamp_sec"] for line in across["spoken"]] == [last]
+    assert across["spoken_unavailable"] == "unreadable"
 
 
 @pytest.mark.parametrize("text", [TALK, ""], ids=["with a transcript", "without one"])
