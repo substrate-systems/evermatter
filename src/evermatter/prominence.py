@@ -290,8 +290,8 @@ _GLOBAL_STANCE_CAPTURE = (
 #: another session). Scoped by `proactive_capture`, so advisory offers the save and silent makes it. One
 #: sentence: `balanced`, `maximal` and the activation block share it, and the core has no spare bytes.
 _CORRECTION_CAPTURE = (
-    "Failed stored advice, a corrected claim, or an agreed decision or standing rule is durable: save under "
-    "proactive_capture."
+    "Failed stored advice, a corrected claim, or an agreed decision or standing rule is durable: save it as "
+    "capture allows."
 )
 
 #: The durable-baseline doctrine that `balanced` and `maximal` share word for word, and the

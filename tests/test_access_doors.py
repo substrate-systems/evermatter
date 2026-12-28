@@ -605,12 +605,13 @@ def _observation_wire_faults(
     actions = {
         "remove_observation": {"observation": observation},
         "edit_observation": {"observation": observation, "text": "Changed words."},
-        "supersede_observation": {"unit": "u1", "text": "Newer words."},
         "assess_observation": {"unit": "u1", "kind": "claim", "check_by": "2026-03-01"},
         "link_observation": {"unit": "u1", "kind": "claim", "links": [{"relation": "supports", "page": "#u2"}]},
     }
     schema = public_tools.EditNote.model_json_schema()["properties"]["action"]
     assert actions.keys() == {action for action in schema["enum"] if action.endswith("_observation")}
+    # Listed no more, and still accepted, so its refusals keep the same rule.
+    actions["supersede_observation"] = {"unit": "u1", "text": "Newer words."}
 
     surface = public_surface.public_surface()
     faults = []

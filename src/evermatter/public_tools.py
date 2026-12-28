@@ -26,6 +26,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationInfo,
+    WithJsonSchema,
     field_validator,
     model_validator,
 )
@@ -636,6 +637,11 @@ class AddObservation(Wire):
     note: Page
     category: str | list[str] = Field(description=_CATEGORY_HELP)
     text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
+    replaces: str | None = Field(
+        default=None,
+        description="The line this one corrects: its unit id, anchor or exact text. It stays readable. Omit if what the user means is not stored.",
+    )
+    why: str | None = Field(default=None, description="With replaces.")
     tags: list[str] | None = None
     context: str | None = None
     links: list[Link] | None = Field(
@@ -656,6 +662,24 @@ class AddObservation(Wire):
 
 def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
     links = wire.get("links")
+    replaced = wire.get("replaces")
+    if replaced is None and wire.get("why") is not None:
+        raise Refusal("INVALID_ARGUMENT", "why goes with replaces; leave it out for a new line.")
+    if replaced is not None:
+        # A unit id and an anchor hold no space, so a value with one is the line's own text.
+        target = "span" if any(character.isspace() for character in replaced.strip()) else "unit"
+        return "observe_memory", _given({
+            "operation": "supersede", "path": wire["note"], target: replaced, "content": wire["text"],
+            "category": wire["category"], "reason": wire.get("why"),
+            "tags": wire.get("tags"), "context": wire.get("context"),
+            "relations": _links(links) if links else None,
+            "kind": wire.get("kind"), "as_of": wire.get("as_of"),
+            "verdict": wire.get("verdict"), "id": wire.get("anchor"),
+            "until": wire.get("until"), "check_by": wire.get("check_by"),
+            "expected_hash": wire["note"] if _is_id(wire["note"]) else None,
+            "validate_only": True if wire.get("preview") else None,
+            "response_detail": wire.get("detail"), **_unlinked(wire), **_edit_review(wire),
+        })
     leaf = _given({
         "operation": "validate" if wire.get("preview") else "add",
         "path": wire["note"], "category": wire["category"], "content": wire["text"],
@@ -706,10 +730,18 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
 _EDIT_SHARED = frozenset({"note", "why", "action", "unlinked_reason", "review", "preview", "detail"})
 
 
+#: Accepted from a caller that learned it earlier, and listed no more: add_observation's `replaces` does the same. It only
+#: adds a line, and beside the overwrites of edit_note a client asks the person before it runs, or refuses it.
+_UNLISTED_EDIT_ACTION = "supersede_observation"
+
+
 class EditNote(Wire):
     note: Page = Field(description="Page title; the page id for replace_body.")
     why: str
-    action: Literal[*_EDIT_ACTION_FIELDS]
+    action: Annotated[
+        Literal[*_EDIT_ACTION_FIELDS],
+        WithJsonSchema({"type": "string", "enum": [a for a in _EDIT_ACTION_FIELDS if a != _UNLISTED_EDIT_ACTION]}),
+    ]
     old_text: str | None = None
     new_text: str | None = None
     replace_all: bool | None = None
@@ -925,11 +957,11 @@ _CLAIM_INVERSE = {
 def _spell_claim_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     """The edit_note call of an observe_memory supersede or assess, or None for a call edit_note cannot send.
 
-    An assess that sets a verdict or a check_by is assess_observation; one that only adds links is
+    A supersede that add_observation can spell goes there first. An assess that sets a verdict or a check_by is assess_observation; one that only adds links is
     link_observation. The page id that edit_note takes in `note` stands for `expected_hash`.
     """
     if arguments.get("operation") == "supersede":
-        action = "supersede_observation"
+        action = _UNLISTED_EDIT_ACTION
     elif arguments.get("verdict") is not None or arguments.get("check_by") is not None:
         action = "assess_observation"
     else:
@@ -951,6 +983,16 @@ def _spell_claim_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
             # A call that this tool would send without the field is another operation's call.
             return None
     return wire
+
+
+def _spell_replacement(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The add_observation call of an observe_memory supersede, or None for one that names its line by a raw reference."""
+    wire = _spell_claim_edit(arguments)
+    if wire is None or arguments.get("category") is None:
+        return None
+    wire.pop("action")
+    replaced = [wire.pop(key) for key in ("unit", "span") if key in wire]
+    return {**wire, "replaces": replaced[0]} if len(replaced) == 1 else None
 
 
 def _is_id(value: object) -> bool:
@@ -1800,18 +1842,20 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           writes_pages=True,
           new_content=True),
     _tool("add_observation", "Add observation",
-          "Add one line (an observation) to an existing note.",
+          "Add one line (an observation) to an existing note. To correct a line, name the old one in replaces.",
           AddObservation, "write", _add_observation,
           [Route("observe_memory", when={"operation": "add"},
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
            Route("observe_memory", when={"operation": "validate"}, add={"preview": True},
-                 inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE})],
+                 inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
+           Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_replacement)],
           example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "links": [{"relation": "refines", "page": "Event schema v3"}]},
-          claims=(("observe_memory", "observation"), ("observe_memory", "add")),
+          claims=(("observe_memory", "observation"), ("observe_memory", "add"),
+                  ("observe_memory", "supersede"), ("observe_memory", "validate-supersede")),
           captures=True,
           writes_pages=True),
     _tool("edit_note", "Edit note",
-          "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span.",
+          "Change a note with one action. For a changed conclusion use add_observation with replaces, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; assess_observation and link_observation take unit or span.",
           EditNote, "write", _edit_note,
           [Route("edit_memory", reverse=_spell_edit, spelled=_EDIT_SPELLING),
            Route("observe_memory", when={"operation": "update"}, add={"action": "edit_observation"},
@@ -1821,21 +1865,21 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  add={"action": "edit_observation", "preview": True},
                  inverse=_OBSERVATION_EDIT_INVERSE,
                  derived=frozenset({"expected_hash"})),
+           # A supersede that names no category: add_observation requires one, so this older spelling carries it.
+           Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_claim_edit),
            Route("observe_memory", when={"operation": "remove"}, add={"action": "remove_observation"},
                  inverse={"path": "note", "unit": "observation", "unit_ref": "observation", "reason": "why", **_NOTE_INVERSE},
                  derived=frozenset({"expected_hash"})),
-           Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_claim_edit),
            Route("observe_memory", when={"operation": "assess"}, reverse=_spell_claim_edit)],
           reads=_read_edit,
           destructive=True,
           example={"note": "Retry policy", "why": "Cap changed after the outage review", "action": "replace_text", "old_text": "cap at 30 s", "new_text": "cap at 10 s"},
           claims=(("observe_memory", "update"), ("observe_memory", "remove"), ("observe_memory", "validate-remove"),
-                  ("observe_memory", "supersede"), ("observe_memory", "validate-supersede"),
                   ("observe_memory", "assess"), ("observe_memory", "validate-assess")),
           captures=True,
           writes_pages=True),
     _tool("supersede_note", "Supersede note",
-          "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note.",
+          "Replace a changed conclusion, keeping the old note linked and readable. For one line, use add_observation.",
           SupersedeNote, "write", _supersede_note,
           [Route("replace_memory", inverse={"old_path": "note", "reason": "why", "note_type": "type", **_NOTE_INVERSE},
                  bag="fields", derived=frozenset({"draft_id", "draft_hash", "draft_token"}))],

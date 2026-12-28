@@ -360,6 +360,30 @@ def test_supersede_observation_replaces_one_compact_claim_on_an_entity_page(
     assert any(ref.rsplit("#", 1)[-1] == "claim-1" for ref in affected)
 
 
+@pytest.mark.parametrize("replaces", ["claim-1", "Juniper takes preorders in November."])
+def test_a_new_line_replaces_an_old_one_and_leaves_its_text(tmp_path: Path, replaces: str) -> None:
+    """Defect: a client that refuses tools marked as destructive stopped the correction, an action of edit_note."""
+    page = _compact_entity_page(tmp_path)
+
+    with request_scope(owner_principal(surface="cli")):
+        result = _call("add_observation", tmp_path, {
+            "note": ENTITY_PAGE, "category": "vendors", "text": "Cedar Two replaces the Juniper preorder.",
+            "replaces": replaces, "why": "the shop changed",
+        })
+        history = commands.op_read_memory(tmp_path, path=ENTITY_PAGE, include_history=True)["revision_history"]["revisions"]
+
+    assert "- [vendors] Juniper takes preorders in November. ^claim-1" in page.read_bytes().decode("utf-8")
+    supersedes = [r["target"] for r in result["unit"]["relations"] if r["kind"] == "supersedes"]
+    assert len(supersedes) == 1 and "#claim-1" in supersedes[0]
+    assert history[0]["reason"] == "the shop changed"
+    assert not public_tools.TOOLS["add_observation"].destructive
+
+
+def test_a_reason_without_an_old_line_is_refused() -> None:
+    with pytest.raises(public_tools.Refusal, match="replaces"):
+        _translate("add_observation", {"note": PAGE, "category": "vendors", "text": "Opens at ten.", "why": "new sign"})
+
+
 def test_a_line_type_sent_as_the_kind_labels_the_new_line(tmp_path: Path) -> None:
     """Defect: a changed fact was refused, because the caller put the line's own label `fact` in `kind`."""
     page = _compact_entity_page(tmp_path)
@@ -806,6 +830,19 @@ def test_a_claim_write_refused_busy_is_retried_through_edit_note(called: dict, a
 
     assert reply["error"]["retry"] == {"tool": "edit_note", "after_s": 5}
     assert spelled["action"] == action
+    assert operation_entries.unspell_call(tool, spelled, "public") == ("observe_memory", called)
+
+
+def test_a_replacement_with_a_category_is_retried_through_the_tool_that_only_adds() -> None:
+    called = {"operation": "supersede", "path": PAGE, "unit": "claim-1", "content": "Opens at ten.",
+              "category": "fact", "reason": "hours changed"}
+    public = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public"
+    )
+    with capabilities.active_surface(public):
+        tool, spelled = capabilities.active_spell_call("observe_memory", called)
+
+    assert (tool, spelled["replaces"]) == ("add_observation", "claim-1")
     assert operation_entries.unspell_call(tool, spelled, "public") == ("observe_memory", called)
 
 
