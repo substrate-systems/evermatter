@@ -2911,6 +2911,16 @@ def test_a_waiting_save_of_a_withheld_page_leaves_no_notice_in_any_reader(
             assert reply_bytes(reply) == reply_bytes(other), name
 
 
+def _save_and_let_wait(writer, monkeypatch, pages):  # noqa: F811
+    """Commit `pages` in one save, and leave their rows for a drain that does not come."""
+    with monkeypatch.context() as parked:
+        parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record places.",
+            puts=tuple(write.PagePut(path, body) for path, body in pages.items()),
+        ))
+
+
 @pytest.mark.parametrize("state", ["pending", "failed"])
 def test_a_waiting_save_that_the_caller_may_see_is_told_with_no_trace_of_a_withheld_one(
     served, writer, tmp_path, monkeypatch, state,  # noqa: F811
@@ -2923,18 +2933,14 @@ def test_a_waiting_save_that_the_caller_may_see_is_told_with_no_trace_of_a_withh
     restrict_external(served, 'tags: ["secret"]')
     _claim_with_stored_links(served, writer, 1)
     control = store_without_extra_pages(served, tmp_path / "without-withheld-pages")
-    # More withheld pages wait than one release decision takes, and each path stands before the visible page's.
-    monkeypatch.setattr(store_read, "_WAITING_PAGES", 2)
+    # More withheld pages wait than one release decision takes, and each is a newer save than the visible page's.
+    monkeypatch.setattr(store_read, "_DECIDED_TOGETHER", 2)
     withheld = {f"Knowledge Base/Charts/Pier {n}.md": b"---\ntags: [secret]\n---\n\n# Pier\n" for n in range(5)}
     visible = {"Knowledge Base/Notes/Observations/Quay.md": b"# Quay\n\nThe quay lamp is green.\n"}
-    for root, pages in ((served, withheld | visible), (control, visible)):
+    for root, saves in ((served, (visible, withheld)), (control, (visible,))):
         with (nullcontext(writer) if root == served else store_writer(root)) as bound:
-            with monkeypatch.context() as parked:
-                parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
-                write.commit(bound, write.StoreChange(
-                    write.Origin.GOVERNED, "Record places.",
-                    puts=tuple(write.PagePut(path, body) for path, body in pages.items()),
-                ))
+            for pages in saves:
+                _save_and_let_wait(bound, monkeypatch, pages)
             if state == "failed":
                 with bound.handle.transaction() as tx:
                     tx.execute("UPDATE store_derivation_queue SET attempts = ?", (derivation.ATTEMPTS,))
@@ -2965,22 +2971,16 @@ def _looks_at_a_waiting_place(served, writer, monkeypatch, label):  # noqa: F811
     restrict_external(served, label)
     _claim_with_stored_links(served, writer, 1)
     run_owed_work(served, writer)
-    with monkeypatch.context() as parked:
-        parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
-        write.commit(writer, write.StoreChange(
-            write.Origin.GOVERNED, "Record a place.",
-            puts=(write.PagePut(
-                "Knowledge Base/Notes/Observations/Quay.md",
-                f"---\n{label}\n---\n\n# Quay\n\nIt lies beside [[Pier 00]].\n".encode(),
-            ),),
-        ))
+    _save_and_let_wait(writer, monkeypatch, {
+        "Knowledge Base/Notes/Observations/Quay.md":
+            f"---\n{label}\n---\n\n# Quay\n\nIt lies beside [[Pier 00]].\n".encode(),
+    })
     looks = []
     waiting_pages = derivation.waiting_pages
 
-    def counted(conn, *, after, limit):
-        if not after:
-            looks.append(limit)
-        return waiting_pages(conn, after=after, limit=limit)
+    def counted(conn, *, limit):
+        looks.append(limit)
+        return waiting_pages(conn, limit=limit)
 
     monkeypatch.setattr(derivation, "waiting_pages", counted)
     # A service reads beside the store's thread, so with no writer bound. The end of `served` takes this back too.
@@ -3013,6 +3013,95 @@ def test_a_kept_look_at_the_waiting_pages_answers_its_own_caller_only(served, wr
         assert "recently saved" in told["notice"], "the owner may see the page that waits"
         assert store_read.request_registry_notice(served, restricted=True) is None
     assert len(looks) == 2
+
+
+def _five_withheld_saves_and_a_visible_one(served, writer, monkeypatch, *, visible_first):  # noqa: F811
+    """Let the saves of five withheld pages and of one visible page wait. The list names each page that is decided."""
+    from test_vault_store_graph_readers import run_owed_work
+
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 1)
+    run_owed_work(served, writer)
+    saves = [{f"Knowledge Base/Charts/Pier {n}.md": b"---\ntags: [secret]\n---\n\n# Pier\n"} for n in range(5)]
+    saves.insert(0 if visible_first else 5, {"Knowledge Base/Notes/Observations/Quay.md": b"# Quay\n"})
+    for pages in saves:
+        _save_and_let_wait(writer, monkeypatch, pages)
+    monkeypatch.setattr(store_read, "_DECIDED_TOGETHER", 1)
+    decided = []
+    release_among = egress.release_among
+
+    def counted(root, paths, **options):
+        decided.extend(paths)
+        return release_among(root, paths, **options)
+
+    monkeypatch.setattr(egress, "release_among", counted)
+    return decided
+
+
+def test_the_newest_waiting_save_is_told_of_beside_more_withheld_ones_than_one_look_takes(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    """Catches a look that takes the waiting saves in another order, and misses the page that the caller just saved."""
+    decided = _five_withheld_saves_and_a_visible_one(served, writer, monkeypatch, visible_first=False)
+    monkeypatch.setattr(store_read, "_WAITING_PAGES", 3)
+    with request_scope(EXTERNAL):
+        told = store_read.request_registry_notice(served, restricted=True)
+    assert "recently saved" in told["notice"]
+    assert decided == ["Knowledge Base/Notes/Observations/Quay.md"], "the newest save answers alone"
+
+
+def test_a_look_at_the_waiting_saves_ends_after_the_newest_ones_and_says_nothing(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    """Catches a restricted read whose work grows with the withheld saves that wait."""
+    decided = _five_withheld_saves_and_a_visible_one(served, writer, monkeypatch, visible_first=True)
+    with request_scope(EXTERNAL):
+        assert store_read.request_registry_notice(served, restricted=True) is not None, "control: a longer look finds it"
+        decided.clear()
+        monkeypatch.setattr(store_read, "_WAITING_PAGES", 3)
+        assert store_read.request_registry_notice(served, restricted=True) is None
+    assert decided == [f"Knowledge Base/Charts/Pier {n}.md" for n in (4, 3, 2)], "the three newest saves, once each"
+    with request_scope(EXTERNAL):
+        assert "notice" not in commands.op_graph_context(served, path=SIGNAL)
+        assert "notice" not in commands.op_ask_memory(served, query="lamp", mode="keyword", graph=False)
+    decided.clear()
+    with library_scope():
+        whole = store_read.request_registry_notice(served)
+    waiting = rows(served, "SELECT COUNT(*) FROM store_derivation_queue")[0][0]
+    assert "recently saved" in whole["notice"] and whole["lag"]["derived_pending"] == waiting >= 6
+    assert not decided, "a caller with full access is told from the count, with no look"
+
+
+def test_a_look_at_the_waiting_saves_ends_with_the_time_of_the_request(served, writer, monkeypatch):  # noqa: F811
+    """Catches a look that goes on after the request's deadline, or that shows in the reply that it was cut."""
+    decided = _five_withheld_saves_and_a_visible_one(served, writer, monkeypatch, visible_first=True)
+    budget = request_budget.RequestBudget(seconds=600.0)
+    token = request_budget.set_current(budget)
+    try:
+        with request_scope(EXTERNAL):
+            assert store_read.request_registry_notice(served, restricted=True) is not None, "control: in time"
+            decided.clear()
+            counted = egress.release_among
+
+            def last(root, paths, **options):
+                released = counted(root, paths, **options)
+                budget.deadline = time.monotonic()
+                return released
+
+            monkeypatch.setattr(egress, "release_among", last)
+            assert store_read.request_registry_notice(served, restricted=True) is None
+    finally:
+        request_budget.reset_current(token)
+    assert decided == ["Knowledge Base/Charts/Pier 4.md"], "no page is decided after the deadline"
+    assert budget.as_response_block() is None, "the cut would tell of the withheld saves"
+
+
+def test_the_newest_waiting_saves_come_from_an_index_without_a_sort(served, writer):  # noqa: F811
+    """Catches a look that reads or sorts the whole queue to find its newest saves."""
+    plan = [row[-1] for row in rows(served, f"EXPLAIN QUERY PLAN {derivation._NEWEST_INTENTS}", 256)]
+    assert any("q USING INDEX store_derivation_queue_by_revision" in step for step in plan), plan
+    assert any("SEARCH p USING" in step for step in plan), plan
+    assert not any("TEMP B-TREE" in step for step in plan), plan
 
 
 def test_a_page_that_became_withheld_or_went_away_is_no_waiting_page_of_the_caller(

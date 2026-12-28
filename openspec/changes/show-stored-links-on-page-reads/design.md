@@ -132,7 +132,7 @@ The source page alone is not enough. An edit of the target page can remove the l
 
 **The release.** `GraphView.keep` admits a page of which the caller gets an excerpt only. The page read lists a link of a line only when the page that has the line is released in full. `_interpreted` applies that rule to stored edges, through the same `full_release_among`. A page that is itself the end of a link needs no more than the view's own check, as in the page read.
 
-**The notice.** A reply can say that recent saves still wait. That count covers the whole memory, so a withheld page alone could cause the sentence. A restricted caller therefore gets it only when a stored page that it may see is among the waiting ones (`_a_visible_page_waits` in `vault_store/read.py`). The release decision that every reader uses decides about each waiting page, as the page stands now. A page that was deleted has no label left to judge, so it does not count, and such a caller is not told that the deletion still waits. The caller gets the sentence and no figure. The inbound read, graph context, search, the brief, the map, recall and the settings all use that rule. It costs a decision about the waiting pages, in groups, until one visible page is found. Several parts of one reply can ask for it. The answer therefore stays with the store snapshot of the request, for the same caller under the same rules, and the pages are decided once.
+**The notice.** A reply can say that recent saves still wait. That count covers the whole memory, so a withheld page alone could cause the sentence. A restricted caller therefore gets it only when a stored page that it may see is among the waiting ones (`_a_visible_page_waits` in `vault_store/read.py`). The release decision that every reader uses decides about each waiting page, as the page stands now. A page that was deleted has no label left to judge, so it does not count, and such a caller is not told that the deletion still waits. The caller gets the sentence and no figure. The inbound read, graph context, search, the brief, the map, recall and the settings all use that rule. A page that waits has no derived rows, so each waiting page is decided alone. The look therefore takes one batch: the 256 newest saves, in groups of 16, until one visible page is found or the time of the request is up. The index on the revision of a queued save gives the newest ones without a sort (`_NEWEST_INTENTS` in `vault_store/derivation.py`). The newest come first, because a caller that has just saved a page is the one that misses it. The batch counts deletions too, so a queue full of them costs no more. A visible save that is older than the batch goes unnamed. The reply says nothing of that, and the cut is not recorded on the budget, because both would tell of withheld saves. A caller with full access is told from the count and pays for no look. Several parts of one reply can ask for it. The answer therefore stays with the store snapshot of the request, for the same caller under the same rules, and the pages are decided once.
 
 **The second derivation.** When a withheld page could change where a written link leads, `GraphView._derive` resolves the linking page's written links again. It also brings back the linking page's indexed name mentions. Each graph reader keeps stored links in the indexed rows it already reads and replaces the written links that the view resolved again. This lets the reader use its existing endpoint checks and limits. A withheld link spends no place in a limit, and the links that show still pass `GraphView.edge`.
 
@@ -266,12 +266,15 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | Links from a page that the caller reads in part | 2.19 |
 | | Every linking page is withheld | 2.5 |
 | | A withheld linking page is behind | 2.5 |
-| G: Three exceptions to the rule on withheld links | The successor of a linked Source is withheld | 2.5 |
+| G: Exceptions to the rule on withheld links | The successor of a linked Source is withheld | 2.5 |
 | | A withheld Source hides which page answers | 2.23 |
 | G: The work on withheld pages does not show in a reply | More withheld links than the read can check in its time | 2.15 |
 | G: A restricted caller hears of the waiting saves that it may see | A withheld page has a save that waits | 2.17 |
 | | A page that the caller may see waits beside withheld ones | 2.22, 2.25 |
 | | A waiting page is withheld now or gone | 2.22 |
+| G: The look for waiting saves has a limit | The caller has just saved a page beside many withheld ones | 2.26 |
+| | A visible save is older than one look goes | 2.26 |
+| | The time of the request ends during the look | 2.27 |
 | G: An unchecked reply does not tell which pages have links | The store is behind for a restricted caller | 2.8 |
 | | Only withheld pages are left in a parser pass | 2.16 |
 | G: Every route of a page read decides about stored links | The engine meets a linked page | 6.1 |

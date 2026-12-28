@@ -258,7 +258,7 @@ A Markdown file that is kept as an original has a page beside it, and a stored l
 
 ### Requirement: A withheld stored link leaves no trace
 
-A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links. "Three exceptions to the rule on withheld links" names the only exceptions.
+A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links. "Exceptions to the rule on withheld links" and "The look for waiting saves has a limit" name the exceptions.
 
 #### Scenario: One of two linking pages is withheld
 
@@ -281,13 +281,13 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 - **WHEN** a unit of a withheld page links the file, the store has not yet derived the last save of that page, and a restricted caller reads the file's page
 - **THEN** the reply equals the one from a vault without the withheld page, and it carries no `stored_links_unchecked`
 
-### Requirement: Three exceptions to the rule on withheld links
+### Requirement: Exceptions to the rule on withheld links
 
-The rule that a withheld stored link leaves no trace SHALL have three exceptions:
+The rule on withheld links SHALL have these exceptions:
 
-- Outside an exact look, a link to or from a replaced Source does not show when its successor is withheld.
-- Outside an exact look, such a link does not show when the successor was renamed and a withheld Source cannot be classified.
-- A direction says `unchecked` when the withheld links reach the limit that "The work on withheld pages does not show in a reply" names.
+- Outside an exact look, a link to or from a replaced Source does not show when its successor is withheld, or was renamed while a withheld Source cannot be classified.
+- A direction says `unchecked` when the withheld links reach the limit of "The work on withheld pages does not show in a reply".
+- A direction says `unchecked` when a line has the name of one that was moved to a page now withheld. A page read gives such a line no address.
 
 #### Scenario: The successor of a linked Source is withheld
 
@@ -312,7 +312,7 @@ The work that withheld links cause SHALL make no reply say `stored_links_uncheck
 
 ### Requirement: A restricted caller hears of the waiting saves that it may see
 
-A restricted caller SHALL be told that recent saves wait when, and only when, a stored page that it may see is among them. It SHALL get no figure, because the figures cover withheld pages too.
+A restricted caller SHALL be told that recent saves wait when, and only when, the look at the waiting saves finds a stored page that it may see. "The look for waiting saves has a limit" says how far that look goes. The caller SHALL get no figure, because the figures cover withheld pages too.
 
 #### Scenario: A withheld page has a save that waits
 
@@ -321,7 +321,7 @@ A restricted caller SHALL be told that recent saves wait when, and only when, a 
 
 #### Scenario: A page that the caller may see waits beside withheld ones
 
-- **WHEN** the store has not yet derived a page that a restricted caller may see, nor many withheld pages
+- **WHEN** the store has not yet derived a page that a restricted caller may see, nor withheld pages that were saved after it, and fewer than 256 saves wait
 - **THEN** search, recall, the map, the graph and the inbound read tell the caller that recent saves wait
 - **AND** they say it in the same words, and with the same absence of a figure, as in a vault without the withheld pages
 
@@ -329,6 +329,26 @@ A restricted caller SHALL be told that recent saves wait when, and only when, a 
 
 - **WHEN** the only waiting pages are one that the caller could see before its last save withheld it, and one that was deleted
 - **THEN** no reply to a restricted caller says that recent saves wait
+
+### Requirement: The look for waiting saves has a limit
+
+For a restricted caller, one look SHALL take at most the 256 newest waiting saves, deletions included, and SHALL end when the time of the request is up. When it ends without a page that the caller may see, the reply SHALL say nothing about waiting saves and nothing about the limit, because either would tell of withheld pages. A visible save that is older than those 256 can therefore go unnamed while many saves wait. For a caller with full access the notice SHALL have no such limit.
+
+#### Scenario: The caller has just saved a page beside many withheld ones
+
+- **WHEN** more than 256 saves of withheld pages wait, and a page that the restricted caller may see is saved after them
+- **THEN** the caller is told that recent saves wait
+
+#### Scenario: A visible save is older than one look goes
+
+- **WHEN** a page that the restricted caller may see waits, and more than 256 saves of withheld pages wait that are newer
+- **THEN** the store decides about no more than 256 pages, and no reply to that caller says that recent saves wait
+- **AND** a caller with full access is told, with the count of all waiting saves
+
+#### Scenario: The time of the request ends during the look
+
+- **WHEN** the time of the request is up before the look finds a page that the restricted caller may see
+- **THEN** the store begins no further decision, and the reply says neither that saves wait nor that a look was cut
 
 ### Requirement: An unchecked reply does not tell which pages have links
 

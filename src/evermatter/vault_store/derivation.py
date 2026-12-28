@@ -545,15 +545,19 @@ def lag(conn: Connection) -> tuple[int, int, int | str | None]:
     return pending, failed, _age(oldest)
 
 
-def waiting_pages(conn: Connection, *, after: str, limit: int) -> list[str]:
-    """The next ``limit`` stored pages after the path ``after`` whose rows still wait, pending or failed."""
-    rows = _queue_rows(
-        conn,
-        "SELECT q.path FROM store_derivation_queue AS q WHERE q.path > ? "
-        "AND EXISTS (SELECT 1 FROM store_pages AS p WHERE p.path = q.path) ORDER BY q.path LIMIT ?",
-        (after, limit),
-    )
-    return [path for path, in rows or ()]
+#: The newest intents, and whether a stored page stands at each. The revision index gives this order without a sort.
+_NEWEST_INTENTS = (
+    "SELECT q.path, EXISTS (SELECT 1 FROM store_pages AS p WHERE p.path = q.path) "
+    "FROM store_derivation_queue AS q ORDER BY q.revision DESC, q.rowid DESC LIMIT ?"
+)
+
+
+def waiting_pages(conn: Connection, *, limit: int) -> list[str]:
+    """The stored pages among the ``limit`` newest intents, pending or failed, the newest save first.
+
+    The limit counts the intents that are read, so a queue full of deletions costs no more than one of pages.
+    """
+    return [path for path, stored in _queue_rows(conn, _NEWEST_INTENTS, (limit,)) or () if stored]
 
 
 def _age(oldest: int | None) -> int | str | None:
