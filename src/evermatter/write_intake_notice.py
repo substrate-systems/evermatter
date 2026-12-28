@@ -44,7 +44,6 @@ import re
 import sqlite3
 import threading
 import time
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -296,9 +295,9 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     `below` says that the refusal's words stand in the notice's last line, not in this one.
     """
     from .write_intake import _KEPT_CHECK, INCOMPLETE_SAVE
-    from .write_intake_settle import DISMISSAL_OFFER, named, unknown_step
+    from .write_intake_settle import DISMISSAL_OFFER, unknown_step
 
-    what = named(save.label) if save.label else "a save with no title"
+    what = f'"{save.label}"' if save.label else "a save with no title"
     dismissal = DISMISSAL_OFFER if offer else ""
     compare = _KEPT_CHECK if step and not save.queued else ""
     if save.outcome == NOT_CONFIRMED:
@@ -331,37 +330,6 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     # A registration's every conversation reads this line, so its first sentence tells the person a fact
     # about an earlier save, which may not be this conversation's.
     return _joined(f"Earlier, {what} was not saved.", reason if refusal else "", fix if step else "", dismissal)
-
-
-def _named_lines(named: Sequence[Named]) -> list[str]:
-    """The lines of the named saves. Unconfirmed saves with the same step share one line, so a reply gives it once."""
-    shared: dict[tuple[bool, bool], list[Named]] = {}
-    for save in named:
-        if save.outcome == NOT_CONFIRMED:
-            shared.setdefault((save.read_first, save.queued), []).append(save)
-    found = []
-    for save in named:
-        group = shared[save.read_first, save.queued] if save.outcome == NOT_CONFIRMED else [save]
-        if len(group) == 1:
-            found.append(_named_line(save))
-        elif save is group[0]:
-            found.append(_unconfirmed_line(group))
-    return found
-
-
-def _unconfirmed_line(saves: Sequence[Named]) -> str:
-    """One line for several saves of the same step, by title: files of one send often share theirs."""
-    from .write_intake import _KEPT_CHECK
-    from .write_intake_settle import named, unknown_step
-
-    titles = []
-    for label, count in Counter(save.label for save in saves).items():
-        titled = named(label) if label else "with no title"
-        titles.append(f"{count} saves {'titled ' if label else ''}{titled}" if count > 1
-                      else titled if label else "a save with no title")
-    return _joined(f"Not confirmed: {', '.join(titles)}. Each may have landed.",
-                   "" if saves[0].queued else _KEPT_CHECK,
-                   f"For each one: {unknown_step(None, read_first=saves[0].read_first)}")
 
 
 #: The reason in a compact recall's line when the refusal gave none that can be quoted whole.
@@ -439,7 +407,7 @@ def lines(counts: Counts) -> list[str]:
     elif groups:
         found.append(f"{groups}; see review.")
     if counts.named:
-        found += _named_lines(counts.named)
+        found += [_named_line(save) for save in counts.named]
         if (any(save.outcome != NOT_CONFIRMED and save.can_gather for save in counts.named)
                 and not (counts.past_window and counts.gather_past)):
             found.append(DISMISSAL_GATHER)
@@ -448,7 +416,7 @@ def lines(counts: Counts) -> list[str]:
             found.append(f"And {more} more; see review.")
         found.append(_telling(_FAILED_WHY, [save.outcome for save in counts.named]))
         # Codes and references are for the agent's tools and the person's review; they are not the answer.
-        found.append("Diagnostics: " + "; ".join(_all_diagnostics(counts.named)))
+        found.append("Diagnostics: " + "; ".join(_diagnostics(save) for save in counts.named))
     return [*found, FULL_LINE] if counts.full else found
 
 
@@ -614,19 +582,11 @@ def _diagnostics(save: Named, *, titled: bool = True) -> str:
     The title ties the reference to the save's line above; `titled` is False on the save's own line.
     """
     from . import write_intake
-    from .write_intake_settle import named
 
     words = f": {_clip(save.message)}" if save.message else ""
-    title = f" {named(save.label)}" if titled and save.label else ""
+    title = f' "{save.label}"' if titled and save.label else ""
     tool = write_intake._listed_tool(save.command)  # noqa: SLF001
     return f"{save.ref} {save.code or save.outcome} {tool}{title}{words}"
-
-
-def _all_diagnostics(named: Sequence[Named]) -> list[str]:
-    """Each named save's diagnostics. A save refused in the words of the one before it says `the same` for them."""
-    before = [None, *(save.message for save in named)]
-    return [_diagnostics(replace(save, message="the same") if save.message and save.message == last else save)
-            for save, last in zip(named, before, strict=False)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1234,8 +1194,7 @@ def _named_rows(rows: list[sqlite3.Row]) -> list[Named]:
     return [Named(
         ref=write_intake.ref_for(row["id"]), seq=row["seq"], outcome=_outcome(row),
         command=row["command"],
-        # One line, so that a title never starts a line of its own in the notice.
-        label=" ".join(row["title"].split()) or None if isinstance(row["title"], str) else None,
+        label=row["title"] if isinstance(row["title"], str) and row["title"].strip() else None,
         code=row["code"], message=row["message"], remediation=row["remediation"],
         held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
         # A kept row with no recorded telling is past its grace, as the counts read it.

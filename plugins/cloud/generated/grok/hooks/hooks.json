@@ -2,7 +2,7 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "evermatter__.*|spawn_subagent",
+        "matcher": "evermatter__.*",
         "hooks": [
           {
             "type": "command",

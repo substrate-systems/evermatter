@@ -77,20 +77,6 @@ class Existing:
 
 
 @dataclass(frozen=True, slots=True)
-class _Read:
-    """What one read of the pages found. A preview asks it for the lines of some categories, and then perhaps for all."""
-
-    live: tuple[str, ...]
-    items: tuple[working_set.LaneItem, ...]
-    #: The id of a line by its stored reference, for a caller that gets one.
-    ids: Mapping[str, str]
-    #: Whether a look for the lines that another page replaced ended.
-    checked: bool
-    #: The texts whose parse errors this caller may hear of.
-    texts: tuple[semantic_units.SemanticUnitDocument, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class _Found:
     #: The pages that recall serves, of the ones that were asked for.
     live: tuple[str, ...]
@@ -164,11 +150,10 @@ def beside_change(
     grown = _by_categories(added) - _by_categories(standing - kept)
     lead = SAME_CATEGORY
     try:
-        read = _read(root, [before.path], after.document, about)
-        found = _listed(read, categories)
+        found = _listed(root, [before.path], categories, after.document, about)
         there = found.categories.union(session_units.served_categories(about) if about else ())
         if found.live and any(there.isdisjoint(names) for names in grown):
-            every = _listed(read, None)
+            every = _listed(root, [before.path], None, after.document, about)
             if every.total > found.total or every.unchecked > found.unchecked:
                 lead = MIXED_CATEGORIES if found.total else OTHER_CATEGORIES
                 found = every
@@ -228,12 +213,12 @@ def of_domain(root: Path, draft: semantic_contract.SemanticPageState) -> Existin
                 pages.append(path)
         unknown = named is None or len(moved) > MAX_UNFOLDED_PAGES
         types = note_types.Basis(root).reading()
-        found = _listed(_read(
-            root, [path for path in pages if path != draft.path],
+        found = _listed(
+            root, [path for path in pages if path != draft.path], _categories(map(_key, draft.document.units)), named=True,
             serves=lambda page: types.selects(
                 semantic_contract.normalized_compiled_type(page.frontmatter.get("type")), note_types.profile,
             ),
-        ), _categories(map(_key, draft.document.units)), named=True) if pages else None
+        ) if pages else None
     except _READ_FAILED:
         log.warning("could not look up the profile a domain already has", exc_info=True)
         return Existing(NOT_LOOKED_UP)
@@ -244,12 +229,12 @@ def of_domain(root: Path, draft: semantic_contract.SemanticPageState) -> Existin
     return Existing(" ".join([say, *found.told("It has lines of the same category")]), found.lines)
 
 
-def _read(
-    root: Path, paths: Iterable[str],
+def _listed(
+    root: Path, paths: Iterable[str], categories: frozenset[str] | None,
     after: semantic_units.SemanticUnitDocument | None = None, about: semantic_units.SemanticUnit | None = None,
-    *, serves: Callable[[semantic_contract.SemanticPageState], bool] = lambda _page: True,
-) -> _Read:
-    """The live lines, of any category, that the caller may read on the live pages among these.
+    *, named: bool = False, serves: Callable[[semantic_contract.SemanticPageState], bool] = lambda _page: True,
+) -> _Found:
+    """The live lines in these categories, or in any for None, that the caller may read on the live pages among these.
 
     `after` is the text that a change leaves on its one page, so a line that is not in it is not listed, and `about` is
     the line that the change is about. A line that the caller may not read is neither listed nor counted.
@@ -276,7 +261,7 @@ def _read(
     checked = admitted.replacements == session_units.REPLACEMENTS_CHECKED
     ids: dict[str, str] = {}
     nodes: dict[str, tuple[str, tuple[str, str]]] = {}
-    texts: list[semantic_units.SemanticUnitDocument] = []
+    errors = 0
     # As in `observe_memory.page_units`, a reader of a released view gets no unit id, only the reference. Nor does it
     # learn that a line it was not given has an error, or that a page it may not see replaced one.
     if not egress.caller_restricted(root):
@@ -292,7 +277,7 @@ def _read(
                     nodes[ref] = (
                         epistemic_graph.unit_node_key(path, occurrence, unit.form), (path, state.parent_source_hash),
                     )
-            texts.append(after or state.document)
+            errors += _with_errors(after or state.document, categories)
         # `admit` leaves this lookup out for every caller of a bound store, and gives it a recall's short time.
         if items and not checked and (replaced := unit_corrections.discover(
             root, (), replacement_nodes=dict(nodes[context_refs.stored(item.ref)] for item in items),
@@ -300,27 +285,21 @@ def _read(
         ).get("replaced")) is not None:
             items = [item for item in items if nodes[context_refs.stored(item.ref)][0] not in replaced]
             checked = True
-    return _Read(tuple(live), tuple(items), ids, checked, tuple(texts))
-
-
-def _listed(read: _Read, categories: frozenset[str] | None, *, named: bool = False) -> _Found:
-    """What the reply shows of these lines: the ones in these categories, or all for None. `named` adds each line's page."""
-    items = [item for item in read.items if categories is None or not categories.isdisjoint(item.categories)]
-    errors = sum(_with_errors(text, categories) for text in read.texts)
+    asked = [item for item in items if categories is None or not categories.isdisjoint(item.categories)]
+    others, items = len(items) - len(asked), asked
     lines: list[dict[str, Any]] = []
     used = 0
     for item in items:
         if len(lines) == MAX_LINES or used + len(item.text) > MAX_CHARS:
             continue
         used += len(item.text)
-        unit = read.ids.get(context_refs.stored(item.ref))
+        unit = ids.get(context_refs.stored(item.ref))
         lines.append({
             **({"id": unit} if unit else {"ref": context_refs.emitted(item.ref)}),
             **({"page": item.path} if named else {}), "categories": list(item.categories), "text": item.text,
         })
     return _Found(
-        read.live, tuple(lines), len(items) - len(lines), len(read.items) - len(items),
-        errors + (0 if read.checked else len(items)),
+        tuple(live), tuple(lines), len(items) - len(lines), others, errors + (0 if checked else len(items)),
         frozenset(category for item in items for category in item.categories),
     )
 
