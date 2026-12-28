@@ -11,7 +11,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from evermatter import embeddings, foreground_priority, runtime_heap
+from evermatter import embeddings, foreground_priority, runtime_heap, warmup
 
 
 class _Page:
@@ -151,6 +151,18 @@ def test_what_a_long_collection_froze_is_added_up() -> None:
     assert heap.added == pytest.approx(gc.get_freeze_count(), rel=0.01)
 
 
+def test_the_end_of_a_warm_up_is_added_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a warm-up that freezes beside the sum."""
+    monkeypatch.setattr(runtime_heap, "LONG_SECONDS", 60.0)
+    heap = runtime_heap._Heap()
+    gc.callbacks.append(heap.keep)
+    try:
+        warmup._settle_heap()
+    finally:
+        gc.callbacks.remove(heap.keep)
+    assert heap.added
+
+
 def test_a_heap_is_not_thawed_while_a_request_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a request that waits for the one long pause."""
     monkeypatch.setattr(runtime_heap._Heap, "due", lambda _heap: True)
@@ -170,13 +182,13 @@ def test_a_heap_is_not_thawed_while_a_request_runs(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(("added", "frozen", "due", "left"), [
-    (900_000, None, False, 900_000),  # too little was frozen for a thaw, whatever has gone since: nothing is counted
-    (1_000_000, 2_000_000, True, 1_000_000),
-    (1_000_000, 1_600_000, False, 600_000),  # some of it has gone, and the sum goes on from the rest
-    (1_000_000, 700_000, False, 0),
+    (900_000, None, False, (1_000_000, 900_000)),  # too little was frozen for a thaw, whatever has gone since: nothing is counted
+    (1_000_000, 2_000_000, True, (1_000_000, 1_000_000)),
+    (1_000_000, 1_600_000, False, (1_000_000, 600_000)),  # some of it has gone, and the sum goes on from the rest
+    (1_000_000, 700_000, False, (700_000, 0)),  # a size that held what a rebuild replaced would put the thaw off
 ])
 def test_the_frozen_objects_are_counted_only_when_a_thaw_could_be_due(
-    monkeypatch: pytest.MonkeyPatch, added: int, frozen: int | None, due: bool, left: int
+    monkeypatch: pytest.MonkeyPatch, added: int, frozen: int | None, due: bool, left: tuple[int, int]
 ) -> None:
     """Defect (27 Dec 2026): each hourly look counted them all, and held every thread until they were back from disk."""
     def count() -> int:
@@ -186,17 +198,37 @@ def test_the_frozen_objects_are_counted_only_when_a_thaw_could_be_due(
     monkeypatch.setattr(runtime_heap.gc, "get_freeze_count", count)
     heap = runtime_heap._Heap()
     heap.settled, heap.added = 1_000_000, added
-    assert (heap.due(), heap.added) == (due, left)
+    assert (heap.due(), (heap.settled, heap.added)) == (due, left)
 
 
-def test_a_small_heap_is_left_alone_and_the_first_count_settles_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Catches a long pause for a small heap, and one right after the start."""
-    monkeypatch.setattr(runtime_heap.gc, "get_freeze_count", lambda: 700_000)
+def test_a_small_heap_is_left_alone_and_the_first_look_counts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a long pause for a small heap, and an hour after the start one that only counts what was added up already."""
+    monkeypatch.setattr(runtime_heap.gc, "get_freeze_count", lambda: pytest.fail("the look walked the frozen heap"))
     heap = runtime_heap._Heap()
     heap.added = runtime_heap.WORTH_A_THAW - 1
     assert not heap.due() and heap.settled is None
-    heap.added = runtime_heap.WORTH_A_THAW
-    assert not heap.due() and heap.settled == 700_000
+    heap.added = 700_000
+    assert not heap.due() and (heap.settled, heap.added) == (700_000, 0)
+
+
+@pytest.mark.parametrize("tended_heap", [True, False])
+def test_what_a_start_leaves_is_frozen_and_added_up(monkeypatch: pytest.MonkeyPatch, tended_heap: bool) -> None:
+    """Catches a start that is missing in the sum: the heap then counts as doubled long before it is."""
+    monkeypatch.setattr(runtime_heap, "LONG_SECONDS", 60.0)
+    heap, page = runtime_heap._Heap(), _Page()
+    if tended_heap:
+        gc.callbacks.append(heap.keep)
+    try:
+        gc.unfreeze()
+        runtime_heap.collect_and_freeze()
+        added = heap.added
+        gc.collect()
+    finally:
+        if tended_heap:
+            gc.callbacks.remove(heap.keep)
+    assert page.me is page and gc.get_freeze_count() > 0
+    assert added == (pytest.approx(gc.get_freeze_count(), rel=0.01) if tended_heap else 0)
+    assert heap.added == added, "a short collection after it freezes nothing"
 
 
 def test_a_server_that_ended_leaves_nothing_behind() -> None:

@@ -209,7 +209,13 @@ class ReadEngineSupervisor:
                 continue
             self.state, self.reason = ("starting" if self.restarts == 0 else "restarting"), None
             started = self.clock()
-            outcome = await self._run_once(binary)
+            try:
+                outcome = await self._run_once(binary)
+            except Exception as error:  # noqa: BLE001 - whatever failed here, the next engine is still started
+                log.warning("the supervision of the read %s failed", self.NAME, exc_info=True)
+                outcome = "supervision_failed"
+                self.last_exit = {"reason": outcome, "error": type(error).__name__, "returncode": None}
+                self.engine = self.rss_bytes = None
             healthy_for = self.clock() - started
             if outcome == "release_changed":
                 continue
