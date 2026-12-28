@@ -1,0 +1,121 @@
+"""Save cases, checked on a published release in a throwaway vault. Invented text only.
+Prints one verdict per row: OK, FAULT (still there) or ? (the case could not be built)."""
+import asyncio, json, os, sys
+from pathlib import Path
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
+T = Path(os.environ["T"]); VAULT = T / "vault"
+VERBOSE = os.environ.get("VERBOSE")
+
+def data_of(result):
+    data = result.structured_content or {}
+    if not data and result.content:
+        try: data = json.loads(result.content[0].text)
+        except Exception: data = {"text": result.content[0].text}
+    return data
+
+def verdict(row, ok, text): print(f"{'?' if ok is None else 'OK' if ok else 'FAULT':5} {row:8} {text}", flush=True)
+def code(d): return (d.get("error") or {}).get("code")
+def ref_in(d):
+    import re
+    m = re.search(r"evermatter://queued-write/[0-9a-f]{32}", json.dumps(d)); return m and m.group(0)
+
+async def main():
+    transport = StdioTransport(sys.executable, [*([] if os.environ.get("PYTHONPATH") else ["-I"]), "-m", "evermatter", "--transport", "stdio"], env=dict(os.environ),
+                               cwd=str(T / "work"), log_file=open(T / "server.log", "a"))
+    async with Client(transport, timeout=60, init_timeout=90) as c:
+        async def call(tool, **a):
+            d = data_of(await c.call_tool(tool, a, raise_on_error=False))
+            for k in ("store", "save_notice", "reporting_detail"): d.pop(k, None)
+            if VERBOSE: print(f"   . {tool} {json.dumps(a)[:160]}\n     -> {json.dumps(d)[:700]}", flush=True)
+            return d
+        async def failed():
+            d = await call("inspect_memory", operation="review.queued_write"); return d.get("items") or []
+        async def case(row, fn):
+            try: await fn()
+            except Exception as e: verdict(row, None, f"{type(e).__name__}: {str(e)[:200]}")
+        async def note(title, line):
+            return await call("create_note", title=title, type="insight", content=f"{title} text.\n\n## Observations\n- [finding] {line}", unlinked_reason="test page")
+        assert not code(await note("Kettle repair", "The seam leaks after ten minutes."))
+        import evermatter; print("code", evermatter.__file__)
+        await note("Lamp repair", "The lamp flickers when it is warm.")
+
+        async def case_a():
+            d = await call("edit_note", note="Kettle repair", action="replace_text", edits=[{"old_text": "leaks after ten", "new_text": "leaks after nine"}], observation="obs-1", why="wrong field")
+            ref = ref_in(d); kept = [i for i in await failed() if "nine" in json.dumps(i)]
+            verdict("case_a", bool(code(d) and (ref or kept)), f"refused {code(d)}; reference {'given' if ref else 'none'}; listed {bool(kept)}")
+        async def case_b():
+            await call("add_record", collection="Tool loans", new_collection={"natural_key": ["tool", "lent_on"]}, item={"tool": "saw", "lent_on": "2026-12-01"}, why="first")
+            d = await call("add_record", collection="Tool loans", item={"tool": "drill", "lent_on": "not a date", "weight_kg": 2}, options={"new_fields": ["weight_kg"]}, why="bad date")
+            s = await call("inspect_memory", operation="records.inspect", arguments={"collection": "Tool loans"})
+            verdict("case_b", None if not code(d) else "weight_kg" not in json.dumps(s), f"refused {code(d)}; the new field {'stayed' if 'weight_kg' in json.dumps(s) else 'is not there'}")
+        async def case_c():
+            a = await call("add_record", collection="Seed swaps", new_collection={"natural_key": ["seed", "day"]}, item={"seed": "bean", "day": "2026-12-02"}, why="first")
+            b = await call("add_record", collection="Seed swaps", item={"seed": "pea", "day": "2026-12-03"}, why="second, at once")
+            q = {}
+            for _ in range(20):
+                q = await call("query_records", collection="Seed swaps")
+                if q.get("total_matched") == 2: break
+                await asyncio.sleep(0.5)
+            verdict("case_c", not code(a) and not code(b) and q.get("total_matched") == 2, f"codes {code(a)}, {code(b)}; rows {q.get('total_matched')}")
+        async def case_d():
+            d = await call("edit_record", collection="Seed swaps", record="zzzzzzz.zzzz", changes={"seed": "broad bean"}, why="wrong id")
+            ref = ref_in(d); q = await call("query_records", collection="Seed swaps"); rid = (q.get("rows") or [{}])[0].get("id")
+            if not ref: return verdict("case_d", None, f"refused {code(d)} without a reference")
+            r = await call("manage_memory", operation="review.redeem_save", arguments={"ref": ref, "overrides": {"record": rid}})
+            q = await call("query_records", collection="Seed swaps")
+            verdict("case_d", "broad bean" in json.dumps(q.get("rows")), f"finished with the right id: {code(r) or 'accepted'}")
+        async def case_e():
+            d = await call("add_observation", note="Kettle repair", category="finding", text="The handle is loose.", links=[{"relation": "supports", "page": "No such page anywhere"}])
+            ref = ref_in(d)
+            await call("add_observation", note="Kettle repair", category="finding", text="The lid fits well.")
+            await asyncio.sleep(1); items = json.dumps(await failed())
+            state = await call("inspect_memory", operation="review.queued_write", arguments={"ref": ref}) if ref else {}
+            verdict("case_e", None if not ref else "replaced" not in json.dumps(state).lower() and "handle is loose" in json.dumps(state), f"refused {code(d)}; state after the page changed: {str(state.get('user_summary'))[:120]}")
+        async def case_f():
+            d = await call("save_source", title="Kettle manual", content="Use soft water only.")
+            ref = ref_in(d)
+            if not ref: return verdict("case_f", None, f"{code(d) or 'saved at once'}; no refusal with a reference")
+            r = await call("manage_memory", operation="review.redeem_save", arguments={"ref": ref, "overrides": {"source_kind": "manual"}})
+            p = await call("read_page", page="Kettle manual")
+            verdict("case_f", "soft water" in json.dumps(p), f"refused {code(d)}, sent again: {code(r) or str(r.get('user_summary'))[:90]}")
+        async def case_g():
+            hits = [p for p in VAULT.rglob("*.md") if "lamp" in p.name.lower()]
+            text = hits[0].read_text(); hits[0].write_text(text.replace("---\n", "---\ntags: [one]\ntags: [two]\n", 1)); await asyncio.sleep(3)
+            d = await note("Chair repair", "The left leg is short."); e = await call("add_observation", note="Kettle repair", category="finding", text="The base is flat.")
+            p = await call("read_page", page="Chair repair")
+            verdict("case_g", not code(d) and not code(e) and "left leg" in json.dumps(p), f"beside a page with a repeated key: new note {code(d) or 'saved'}, new line {code(e) or 'saved'}")
+        async def case_h():
+            async def notice():
+                raw = data_of(await c.call_tool("query_records", {}, raise_on_error=False)); return json.dumps(raw.get("save_notice") or "")
+            a = await call("create_note", title="Ladder care", type="skill", content="Oil the hinges in spring.")
+            before = await notice()
+            b = await call("create_note", title="Ladder care", type="skill", content="Oil the hinges in spring.", fields={"summary": "Use when a ladder squeaks."})
+            await asyncio.sleep(2); after = await notice()
+            verdict("case_h", None if not code(a) or code(b) else "Ladder care" not in after, f"refused {code(a)}, then {code(b) or 'saved'}; listed before {'Ladder care' in before}, after {'Ladder care' in after}")
+        async def case_i():
+            d = await call("inspect_memory", operation="records.describe"); found = []
+            def walk(o):
+                if isinstance(o, dict): [walk(v) for v in o.values()]
+                elif isinstance(o, list): [walk(v) for v in o]
+                elif isinstance(o, str) and "semantic_profile: planning" in o: found.append(o)
+            walk(d)
+            if not found: return verdict("case_i", None, "records.describe gave no planning example")
+            path = "Planning/Chores/_collection.md"
+            m = await call("manage_memory", operation="plans.create", arguments={"manifest_path": path, "manifest_text": found[0], "why": "test plan"})
+            a = await call("add_plan_item", collection=path, item={"title": "Return the ladder"}, why="keep it")
+            if code(m) or code(a): return verdict("case_i", None, f"plan {code(m)}, item {code(a)}")
+            e = await call("edit_plan_item", collection=path, plan_item=a.get("id"), status="completed", why="it is finished")
+            q = await call("query_plan_items", collection=path)
+            verdict("case_i", not code(e) and "completed" in json.dumps(q.get("rows")), f"done in one call: {code(e) or 'accepted'}")
+        async def case_j():
+            a = await call("save_source", title="Stove manual", content="Clean the filter each month.", source_kind="manual")
+            p = await call("read_page", page="Stove manual"); h = p.get("content_hash"); ref = p.get("ref") or a.get("ref") or p.get("id")
+            if code(a) or not h: return verdict("case_j", None, f"first save {code(a)}; hash {bool(h)}; keys {sorted(p)[:14]}")
+            d = await call("save_source", title="Stove manual", content="Clean the filter each week.", source_kind="manual",
+                           options={"correction": {"supersedes": ref, "expected_hash": h, "reason": "The month was wrong."}})
+            await asyncio.sleep(1); q = await call("search_memory", query="clean the filter each week")
+            verdict("case_j", not code(d) and "each week" in json.dumps(q), f"corrected: {code(d) or 'saved'}; found {'each week' in json.dumps(q)}")
+        for row, fn in (("case_a", case_a), ("case_b", case_b), ("case_c", case_c), ("case_d", case_d), ("case_e", case_e), ("case_f", case_f), ("case_j", case_j), ("case_h", case_h), ("case_i", case_i), ("case_g", case_g)):
+            await case(row, fn)
+asyncio.run(main())
