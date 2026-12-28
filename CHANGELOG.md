@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.264.0](https://github.com/substrate-systems/evermatter/compare/v0.263.0...v0.264.0) (2026-12-28)
+
+
+### Features
+
+* **cloud:** hand a playlist to Soundiiz from Evermatter Cloud ([#4567](https://github.com/substrate-systems/evermatter/issues/4567)) ([4f34f59](https://github.com/substrate-systems/evermatter/commit/4f34f59f574673440c112a44ddee9364215fe397))
+* **entities:** keep birth and death dates and work out the age ([#4491](https://github.com/substrate-systems/evermatter/issues/4491)) ([7e98108](https://github.com/substrate-systems/evermatter/commit/7e981088e1e86fb9136b666e2a6023fac4d1844d))
+* **reads:** answer a page read that asks for its links in the engine ([#4566](https://github.com/substrate-systems/evermatter/issues/4566)) ([df87d64](https://github.com/substrate-systems/evermatter/commit/df87d6466c6ab82ace531f1e47ce2aec95d64e19))
+* **recall:** answer at the deadline, or say that memory was not checked ([#4520](https://github.com/substrate-systems/evermatter/issues/4520)) ([10091e6](https://github.com/substrate-systems/evermatter/commit/10091e6f8e4e19b3aee58dce136c2da8c7609dac))
+* **saves:** finish an uploaded file when the store is free, and keep the files of a refused save ([#4504](https://github.com/substrate-systems/evermatter/issues/4504)) ([3c483a6](https://github.com/substrate-systems/evermatter/commit/3c483a6f3f3610ba494f0ca7ae8ed971f2f1e008))
+* **saves:** let an existing note replace an older one, and ship everyday health units ([#4519](https://github.com/substrate-systems/evermatter/issues/4519)) ([5c1e37c](https://github.com/substrate-systems/evermatter/commit/5c1e37cf3b1939fc4d7456ebe7eca9ffe2e49fc6))
+* **store:** prepare the single store as the default ([#4571](https://github.com/substrate-systems/evermatter/issues/4571)) ([7408c4c](https://github.com/substrate-systems/evermatter/commit/7408c4cb532b6df18ee537c3916c280bfd3a6199))
+
+
+### Bug Fixes
+
+* **access:** judge a link with a long run of spaces in one pass ([#4551](https://github.com/substrate-systems/evermatter/issues/4551)) ([de5d9a1](https://github.com/substrate-systems/evermatter/commit/de5d9a1dfa52bc9fac71ff1a879ce8e07c1a26ac))
+* **access:** one uniform answer for a page that is not available ([#4565](https://github.com/substrate-systems/evermatter/issues/4565)) ([3f62169](https://github.com/substrate-systems/evermatter/commit/3f621699eed4509b04179dc79c8368a356d4102c))
+* **audit:** distinguish unfinished checks from clean results ([#4498](https://github.com/substrate-systems/evermatter/issues/4498)) ([1a47e31](https://github.com/substrate-systems/evermatter/commit/1a47e3163da97aa605e3175843a53c2838cebfa9))
+* **auth:** keep an app signed in when its public document cannot be read ([#4558](https://github.com/substrate-systems/evermatter/issues/4558)) ([1a7752d](https://github.com/substrate-systems/evermatter/commit/1a7752da81c31d04a11e2010311a43995a9be224))
+* **auth:** limit fetches of the signing key set ([#4555](https://github.com/substrate-systems/evermatter/issues/4555)) ([0b33947](https://github.com/substrate-systems/evermatter/commit/0b339473eac65bec12bf5be1b76b05d45487edf4))
+* **cli:** print and draw saved text as text only ([#4542](https://github.com/substrate-systems/evermatter/issues/4542)) ([e1ad43c](https://github.com/substrate-systems/evermatter/commit/e1ad43cc60e960690e965bf369a3eb716cede5c5))
+* **graph:** build the first link graph without waiting for a save ([#4472](https://github.com/substrate-systems/evermatter/issues/4472)) ([a3bfbec](https://github.com/substrate-systems/evermatter/commit/a3bfbecf8d02afcffd1cbb9f82255ebee29519f3))
+* **markdown:** read a heading with a long run of spaces in one pass ([#4544](https://github.com/substrate-systems/evermatter/issues/4544)) ([1a8808e](https://github.com/substrate-systems/evermatter/commit/1a8808e37dec489e9c266560fcf83ad201ed14c9))
+* **media:** a broken note that names no original no longer blocks the media store ([#4536](https://github.com/substrate-systems/evermatter/issues/4536)) ([15b4b06](https://github.com/substrate-systems/evermatter/commit/15b4b06265c3839ec3d2fbe16782ff86a3e1b5eb))
+* **media:** finish the follow-ups of the saved-file repairs ([#4514](https://github.com/substrate-systems/evermatter/issues/4514)) ([7bdf981](https://github.com/substrate-systems/evermatter/commit/7bdf9814922f5dcb8b121461db299ba39910c4c4))
+* **media:** refresh a kept file's due item when its text is read ([#4559](https://github.com/substrate-systems/evermatter/issues/4559)) ([2548535](https://github.com/substrate-systems/evermatter/commit/2548535cac30b74cdce6b8689f603d3ed9357259))
+* **records:** refuse totals over text, and keep a corrected item in a bulk save ([#4552](https://github.com/substrate-systems/evermatter/issues/4552)) ([1a89702](https://github.com/substrate-systems/evermatter/commit/1a89702d20b1d20f1360b30f5f666e4089ce703e))
+* **store:** answer reads after a lease renewal whose reply was lost ([#4562](https://github.com/substrate-systems/evermatter/issues/4562)) ([c4e8cd4](https://github.com/substrate-systems/evermatter/commit/c4e8cd4d7e4842984d39e02458738c2128012016))
+
+
+### Performance
+
+* **auth:** read stored sign-ins without a spinning kernel thread ([#4568](https://github.com/substrate-systems/evermatter/issues/4568)) ([072783b](https://github.com/substrate-systems/evermatter/commit/072783b72ac41aa75009bea8503258202a4bb594))
+* **recall:** let a reading of the vault end with its request ([#4539](https://github.com/substrate-systems/evermatter/issues/4539)) ([ddb3f62](https://github.com/substrate-systems/evermatter/commit/ddb3f6274422833290de64ed6354665db0777d17))
+* **store:** do less repeated work in restricted reads, record saves and the start ([#4531](https://github.com/substrate-systems/evermatter/issues/4531)) ([556715b](https://github.com/substrate-systems/evermatter/commit/556715b7a0b600334bf331be5b1bb63007f9b2ae))
+
 ## [0.263.0](https://github.com/substrate-systems/evermatter/compare/v0.262.0...v0.263.0) (2026-12-27)
 
 
