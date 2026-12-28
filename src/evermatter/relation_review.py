@@ -5126,6 +5126,10 @@ def commit_prepared_creation_draft(
     except RelationReviewError:
         raise
     except Exception as error:
+        from .writer_lease import CommitUnconfirmed
+
+        if isinstance(error, CommitUnconfirmed):
+            raise  # The page may be there, and any other error would let a retry make a second one.
         if page_write_error is not None and error is page_write_error and page_write_error.committed:
             # A prerequisite batch can commit without saving the requested page.
             raise

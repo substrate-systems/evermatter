@@ -215,6 +215,27 @@ def test_a_record_may_name_the_page_that_a_reply_names_by_its_reference_and_no_o
     assert score.score(row).outcome == "diff:governance"
 
 
+def test_a_record_may_name_a_unit_that_a_reply_names_inside_a_reference_of_its_page() -> None:
+    """Catches a right lookup that counts as a leak, because its reply names a row only by the reference of the row."""
+    path, collection, unit = "Records/Harbor charts/_collection.md", "00000000-0000-4000-8000-0000000000c1", "unit-1"
+    ref = f"evermatter://record/{collection}/{unit}"
+    records = [{"path": path, "unit": collection}, {"path": path, "unit": unit}]
+    answer = {**_engine_reply(_doctored(record_ref=ref), records=records), "refs": {path: [ref]}}
+    row = _result(answer)
+    row["python"]["reply"]["record_ref"] = ref
+    assert score.score(row).outcome == "matched"
+    # A unit that no reference of the reply names is still one too many, and so is one of a reference of another page.
+    answer["records"] = [*records, {"path": path, "unit": "unit-2"}]
+    assert score.score(row).outcome == "diff:governance"
+    answer["records"], answer["refs"] = records, {"Records/Other/_collection.md": [ref]}
+    assert score.score(row).outcome == "diff:governance"
+    # A text that links the page names no unit, whatever stands between its slashes.
+    answer["records"] = records[1:]
+    for text in (f"[[Harbor charts]] 1/{unit}/3", f"evermatter://record/{collection}/unit-9 beside [[Harbor charts]] 1/{unit}/3"):
+        answer["refs"], answer["reply"]["record_ref"], row["python"]["reply"]["record_ref"] = {path: [text]}, text, text
+        assert score.score(row).outcome == "diff:governance"
+
+
 @pytest.mark.parametrize(
     ("engine_answer", "changes", "outcome"),
     [
