@@ -71,12 +71,12 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 
 ## 6. Read engine: build the field
 
-- [ ] 6.1 Build `stored_links` in `native/read-engine/src/stored_links.rs` for text, raw, units and windows (design D8). In `native/test_read_units_parity.py`, compare a page that has each kind of link with Python's reply, in every form. Turn the refusals of task 1.3 back into comparisons.
-- [ ] 6.2 In the same file, compare a kept Markdown file with its page, and the successor of a replaced Source.
-- [ ] 6.3 In the same file, hold each remaining reason of design D8 with a page that only this reason leaves to Python.
-- [ ] 6.4 Beside the code, end the lookup after each number of looks at the clock, and assert the exact totals and the sentence of the direction that is not read. Assert from each query plan that no statement reads a whole table.
-- [ ] 6.5 In `native/test_read_units_parity.py`, read a vault as a caller with limited access, first without a withheld page and then with that page and its links. Compare the bytes of each reply and the engine's reason.
-- [ ] 6.6 In `tests/test_read_door_shadow.py`, assert that the shadow counts a difference in the field.
+- [x] 6.1 Build `stored_links` in `native/read-engine/src/stored_links.rs` for text, raw, units and windows (design D8). In `native/test_read_units_parity.py`, compare a page that has each kind of link with Python's reply, in every form. Turn the refusals of task 1.3 back into comparisons.
+- [x] 6.2 In the same file, compare a kept Markdown file with its page, and the successor of a replaced Source.
+- [x] 6.3 In the same file, hold each remaining reason of design D8 with a page that only this reason leaves to Python.
+- [x] 6.4 Beside the code, end the lookup after each number of looks at the clock, and assert the exact totals and the sentence of the direction that is not read. Assert from each query plan that no statement reads a whole table.
+- [x] 6.5 In `native/test_read_units_parity.py`, read a vault as a caller with limited access, first without a withheld page and then with that page and its links. Compare the bytes of each reply and the engine's reason.
+- [x] 6.6 In `tests/test_read_door_shadow.py`, assert that the shadow counts a difference in the field.
 
 ## 7. Review and delivery
 
