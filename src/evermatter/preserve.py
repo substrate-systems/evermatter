@@ -2050,6 +2050,12 @@ def preserved_notes(content: str) -> str:
     return notes.removeprefix("## Preserved notes\n").strip()
 
 
+def cut_between_words(text: str, most: int) -> str:
+    """The start of a text that is longer than `most` characters. A cut inside an address would show another address."""
+    kept = text[:most] if text[most].isspace() else text[: max(text.rfind(" ", 0, most), text.rfind("\n", 0, most), 0)]
+    return kept.strip() or text[:most]
+
+
 def low_confidence_block(words: str) -> str:
     """The section that holds `words`, from its sentinel to its last line."""
     return f"{SIDECAR_LOW_CONFIDENCE_SENTINEL}\n{LOW_CONFIDENCE_OCR_HEADING}\n\n{words}\n"
