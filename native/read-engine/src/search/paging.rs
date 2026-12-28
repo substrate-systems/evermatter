@@ -21,7 +21,7 @@ pub(super) const DIGEST_CHARS: usize = 16;
 /// Hex characters of one hit's digest.
 const HIT_DIGEST_CHARS: usize = 12;
 
-/// Why a `more` value is refused. A caller must hand back every value, so that Python answers, and never word it.
+/// Why a `more` value is refused. The worker words the answer (`super::Refused`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
     /// The body is past the size bound, so it was not decoded. Python words it as `NotReturned`.
@@ -77,6 +77,14 @@ pub(super) fn text<'a>(payload: &'a J, name: &str) -> Option<&'a str> {
         Some(J::Str(value)) => Some(value),
         _ => None,
     }
+}
+
+/// Whether Python may read a payload that the engine does not: half of a surrogate pair, or a number past 64 bits.
+/// No search returned such a value, so only a value that somebody made is one.
+pub(super) fn beyond(token: &str) -> bool {
+    let raw = token.get(PREFIX.len()..).and_then(base32_decode).unwrap_or_default();
+    let digits = |text: &[u8]| text.len() > 18;
+    raw.windows(3).any(|part| part == b"\\ud") || raw.split(|byte| !byte.is_ascii_digit()).any(digits)
 }
 
 /// `unit_listing._count`: a whole number that is not negative.
@@ -141,6 +149,11 @@ pub(super) struct Cursor {
     pub changed: bool,
 }
 
+/// `ranked_paging.is_token`: whether a value asks for a further page of a ranking.
+pub(super) fn is_token(token: &str) -> bool {
+    token.starts_with(PREFIX)
+}
+
 /// `ranked_paging.encode`.
 pub(super) fn encode(cursor: &Cursor, request: &str) -> String {
     let mut payload = vec![
@@ -203,6 +216,8 @@ pub(super) struct Page {
     pub size: usize,
     /// Where a continued page starts. None on page one.
     pub cursor: Option<Cursor>,
+    /// The value continues a complete list, which no ranked search makes. Python searches before it says so.
+    pub of_a_list: bool,
 }
 
 /// What a page shows of its ranking and what its reply says of the rest.
@@ -611,8 +626,22 @@ pub(super) mod tests {
         names.chars().map(|name| hit_digest(&identity(None, &name.to_string(), false))).collect()
     }
 
+    /// Catches a refusal in other words than Python's, which reads each of these as the value of another search.
+    #[test]
+    fn a_payload_that_only_python_reads_is_left_to_it() {
+        let (_, payload, token) = &vectors()[0];
+        assert!(!beyond(token));
+        for (from, to) in [("a54ceca71187fdb8", "\\ud800"), ("\"p\": 0", "\"p\": 9223372036854775808")] {
+            let edited = payload.replacen(from, to, 1);
+            assert_ne!(edited, *payload);
+            let token = token_of(PREFIX, edited.as_bytes());
+            assert_eq!(decode(&token, "another"), Err(Refusal::NotReturned), "{edited}");
+            assert!(beyond(&token), "{edited}");
+        }
+    }
+
     fn page(size: usize, cursor: Option<Cursor>) -> Page {
-        Page { request: RANKED_DIGEST.to_owned(), size, cursor }
+        Page { request: RANKED_DIGEST.to_owned(), size, cursor, of_a_list: false }
     }
 
     /// Catches a page one that says more may match when it is not full, and a value for a pool that cannot go deeper.
