@@ -28,39 +28,86 @@ The format below is present in the public Codex CLI tags **0.144.3** and
   [Terminal event flush](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tasks/mod.rs#L1033-L1067)
 - In 0.180.0, the first agent protocol delivers completed text in the
   `status.completed` member of a `<subagent_notification>`. The second
-  forwards it as inter-agent communication. In the third, helpers send
-  their own reports. The terminal row is independent of these transports.
+  forwards it as inter-agent communication. The terminal row holds the text
+  in both. In the third, a helper reports through a message tool and its
+  final text can be empty.
   [Status](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agent/status.rs)
   [Notification](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/context/subagent_notification.rs)
   [Completion delivery](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agent/control/completion.rs#L97-L134)
 - `PatchApplyEnd` can name changed paths in its `changes` map when that
   event is kept. Shell execution has no structured list of files written.
   The check uses the final text for file names, including shell-written
-  reports. For saves, the rollout's `response_item` rows carry function and
-  custom tool results. The output body can be a string or content items,
-  including MCP text and printed shell receipts.
+  reports.
   [Patch event](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L4298)
-  [Retention policy](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/policy.rs#L139-L199)
+- Most models call tools from code in an `exec` cell. The rollout holds the
+  cell as a `custom_tool_call` with its code, and an output with only what the
+  code prints. What the log tells of the calls inside depends on the
+  `history_mode` of the first row. A `paginated` log has an `item_completed`
+  row for each: an MCP call with its arguments and result, a command with its
+  text, status and output. A `legacy` log has `mcp_tool_call_end` for MCP calls
+  and nothing for a command. Without a cell, `response_item` rows hold the call
+  and its result.
+  [Tool mode](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json)
+  [History mode](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L940-L947)
+  [Retention policy](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/policy.rs#L139-L360)
+  [Items](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/items.rs#L329-L592)
+  [Cell output](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/code_mode/mod.rs#L325-L338)
   [MCP conversion](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/models.rs#L2159)
   [Tool output body](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/models.rs#L2382)
+- The second protocol forks a helper from its parent by default. The helper's
+  log then starts with a copy of the parent's events, with the time of the
+  copy, among them the end of each earlier turn. In 0.180.0,
+  `subagent_history_start_ordinal` in the first row gives the `ordinal` of the
+  helper's own first row. 0.144.3 has neither field.
+  [Kept rows](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agent/history.rs#L249-L305)
+  [Marker](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L3709-L3714)
 
 ## Decisions
 
-Use the existing root Stop. Discover helpers from rollout metadata within the
-local sessions directory from the root's rollout date onwards. Inspect
-unrelated rollout headers for provenance and read tool results and terminal
-events only from rollouts that belong to this session. Track each selected
-rollout's cursor so a long log can be read across Stops. A running helper or
-partial row delays the reminder. An already-held Stop can advance the cursors
-and collect proof without issuing another reminder.
+Use the existing root Stop. `SubagentStop` hands over the helper's last message
+and the path of its log, so it needs no search. It also needs a new
+registration in every installed copy, and today's registrations already reach
+every Stop.
 
-Only names in successful helper terminal text qualify. Reuse path extraction,
-hashing, receipt recognition, private state and the two-reminder limit from
-`_FileCheck`. Resolve relative paths against the helper's recorded working
-directory. Require a known creation time after the root session began. Skip the
-client's own directories, temporary paths, hidden paths and Git working trees.
+Discover helpers from rollout metadata within the local sessions directory from
+the root's rollout date onwards. Inspect unrelated rollout headers for
+provenance and read tool results and terminal events only from rollouts that
+belong to this session. Read the logs that are known already first. Then search,
+and remember each log that belongs to another session, because its first row
+never changes. A search that runs out of time goes on at the next Stop.
+
+Track each selected rollout's cursor so a long log can be read across Stops. A
+running helper or a row that the client still writes delays the reminder. A
+finished row above the size limit, or one that is no JSON, is skipped: to wait
+for it would silence the check for the rest of the session. An already-held Stop
+can advance the cursors and collect proof without issuing another reminder.
+
+Only names in successful helper terminal text qualify. What a helper inherits
+from a fork is no report and no proof of its own. Skip the rows before the
+marker. In a log without one, a turn that ended before the fork, or at an
+unknown time, gives no report. Reuse path extraction, hashing, receipt
+recognition, private state and the two-reminder limit from `_FileCheck`. Resolve
+relative paths against the helper's recorded working directory. Require a known
+creation time after the root session began. Skip the client's own directories,
+hidden paths, Git working trees and every temporary folder that the hook knows,
+because a helper can use `/tmp` while `TMPDIR` names another.
 The assistant applies the existing reminder's instructions about scratch files,
 secrets and code. Candidate file bytes are used locally for hashing.
+
+A save that names a file gets a ticket, and a command then sends the file. The
+check ties the ticket to the file by the arguments of the save, inside a cell
+too. A receipt counts wherever a row shows it and whatever failed after it.
+
+Often the log shows that a file was sent and not what the server answered: the
+command wrote the answer elsewhere, or the cell did not print it. A false
+reminder about a kept file is worse than a missed one, so such a file is left
+out until it changes. In a `paginated` log the doubt needs a command that
+succeeded and names the address of a ticket. A `legacy` log has no row for a
+command, so a cell is enough that speaks of an upload and calls one of the
+client's own tools. An answer that refuses or holds the file ends the doubt. When
+the command names no file that exists, the doubt covers every file that the
+reports name until then. A ticket that no command used is no doubt. The state
+holds no command and no secret of a ticket.
 
 Keep the existing 1.5-second look and 2.5-second outer deadline. Store cursor,
 receipt and naming state beside the root transcript using the hook's private
@@ -75,10 +122,19 @@ to it for ten minutes, the check passes over it.
 ## Limits
 
 The public client schema does not promise a stable rollout format or that
-every connector receipt reaches it. Code-mode calls whose receipts stay
-inside the cell, tickets without a logged call association, and activity in
-archived, compressed or remotely hosted rollouts are outside the evidence
-used here. A report that appears after the last root Stop needs a later Stop
+every connector receipt reaches it.
+
+Saves from inside a cell are the normal case. In a `legacy` log the check
+usually cannot tell whether such a save worked, and it stays silent about that
+file, also when the save failed. A `paginated` log settles most of them.
+
+Some kept files can still be named. A receipt in a skipped row, or one that the
+client cut, stays unknown. So does a send by a script of the assistant's own that
+does not show the address, and a send that still runs at the Stop.
+
+Workers of the third agent protocol are not covered: they report through
+messages, which the check does not read. Archived, compressed and remotely
+hosted rollouts are not covered either. A report that appears after the last root Stop needs a later Stop
 to be checked. The fixture tests exercise the local format and do not prove
 delivery against a live client, model or server. Creation times cannot
 distinguish a newly recreated file from a newly written report, and the
