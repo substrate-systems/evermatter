@@ -199,11 +199,10 @@ def _listing(root: Path) -> dict[str, Any] | None:
 
 
 def _skills(root: Path, _args: Mapping[str, Any]) -> dict[str, Any] | None:
-    from . import context_views, skills_context
+    from . import context_views
 
     listing = _listing(root)
-    return listing and {**listing, "behind": context_views._skill_rows_behind(
-        root, skills_context.session_pages(root, context_views.CallerView.current(root)))}
+    return listing and {**listing, "behind": context_views._skill_rows_behind(root, context_views.CallerView.current(root).sees)}
 
 
 def _recurrence(root: Path, _args: Mapping[str, Any]) -> list[dict[str, Any]]:
