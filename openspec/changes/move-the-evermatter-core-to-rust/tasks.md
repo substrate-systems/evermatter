@@ -16,6 +16,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 2.5 Reads 4.
 - [ ] 2.6 Writes 2.
 - [ ] 2.7 The ancillary commands.
+  - [ ] When `schema.inspect` and the category tie save and inspect replies are served, add their read conformance cases (handed over from `relate-signals-and-widen-search` task 4.5).
 - [ ] 2.8 The protocol, with a setting that brings the Python listener and its filter back until 2.9.
 - [ ] 2.9 Retirement of Python's core paths, after an explicit approval.
   - Before it: the core computes the list of due items itself. Until then the worker computes it, and during a recall the engine asks the door's copy of it, never the worker (D1, D10).
