@@ -69,6 +69,7 @@ from evermatter import (  # noqa: E402
     hook_cadence_carrier,
     ranking_config,
     read_door_recall,
+    read_door_search,
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
@@ -411,15 +412,25 @@ def recall_frame(root: Path, args: dict) -> dict:
 
 
 def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
-    """Ask the engine as the door will."""
-    answer, due_rows = read_engine_recall_day.answers(root, args.get("purpose")), []
+    """Ask the engine as the door will. The door hands a reply back when a commit landed before its proof, so the engine is
+    asked again then. A fault while no commit landed is the engine's."""
+    for attempt in range(4):
+        answer, due_rows, before = read_engine_recall_day.answers(root, args.get("purpose")), [], read_door_search.commits(root)
 
-    def told(question: str, about: dict) -> dict:
-        said = answer(question, about)
-        due_rows.extend(said["rows"])
-        return said
+        def told(question: str, about: dict, answer=answer, due_rows=due_rows) -> dict:
+            said = answer(question, about)
+            due_rows.extend(said["rows"])
+            return said
 
-    return proven(root, engine_client.request("recall", args, answer=told, **recall_frame(root, args)), due_rows=due_rows)
+        reply = engine_client.request("recall", args, answer=told, **recall_frame(root, args))
+        try:
+            return proven(root, reply, due_rows=due_rows)
+        except AssertionError:
+            now = read_door_search.commits(root)
+            if now == before or attempt == 3:
+                raise
+            logging.getLogger(__name__).warning("a commit landed before the proof: %s, then %s", before, now)
+    raise AssertionError("unreachable")
 
 
 def with_a_method(token: str, ref: str) -> str:

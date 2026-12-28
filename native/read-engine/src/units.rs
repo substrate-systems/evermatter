@@ -20,10 +20,10 @@ use crate::read::Reader;
 use crate::sha256;
 use crate::yaml::Y;
 
-/// What the worker's registries say about units (`read_engine_unit_state.state`).
+/// What opens a unit (`read_engine_unit_state._opens`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Vocabulary {
+pub(crate) struct Opens {
     /// The form of the stored occurrences (`semantic_units.STRUCTURAL_FORMAT`).
     format: i64,
     /// The kind of unit that each heading opens, by the heading's folded text.
@@ -34,6 +34,13 @@ pub struct Vocabulary {
     title_level: i64,
     /// The kind of an observation in one line.
     compact_kind: String,
+}
+
+/// What the worker's registries say about units (`read_engine_unit_state._units`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vocabulary {
+    opens: Opens,
     /// The category that each label of one names.
     categories: HashMap<String, String>,
     /// Labels that name one only on pages of some projects or types.
@@ -67,16 +74,14 @@ struct Replaces {
 /// How much of a date is known (`date_precision.Precision`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Precision {
-    #[serde(rename = "grain")]
-    _grain: String,
-    #[serde(rename = "bound")]
-    _bound: String,
+pub(crate) struct Precision {
+    pub(crate) grain: String,
+    pub(crate) bound: String,
     /// The date rows that accept it.
-    applies_to: HashSet<String>,
+    pub(crate) applies_to: HashSet<String>,
 }
 
-impl Vocabulary {
+impl Opens {
     /// The kind of the unit that a heading opens, if it opens one.
     fn kind(&self, title: &str) -> Result<Option<&String>, Reason> {
         let key = label(title)?;
@@ -85,7 +90,9 @@ impl Vocabulary {
         }
         Ok(self.headings.get(&key))
     }
+}
 
+impl Vocabulary {
     /// The category that a label names, or none for a label that the vault does not know.
     fn category(&self, key: &str) -> Result<Option<&String>, Reason> {
         if self.scoped_categories.contains(key) {
@@ -117,7 +124,7 @@ impl Vocabulary {
 }
 
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
-fn label(written: &str) -> Result<String, Reason> {
+pub(crate) fn label(written: &str) -> Result<String, Reason> {
     let label = written.trim_matches(is_space).trim_end_matches(':').trim_matches(is_space);
     let folded = fold::label_key(label).ok_or(Reason::PageUnported)?;
     let parts: Vec<&str> =
@@ -243,24 +250,75 @@ fn of_page(reader: &Reader, vocabulary: &Vocabulary, path: &str, sha256: &str) -
     let stored: Stored = serde_json::from_str(&text).map_err(|_| Reason::PageUnported)?;
     if stored.structural_complete != Some(true)
         || stored.parser_version != Some(reader.state.parser_version())
-        || stored.structure.format != vocabulary.format
+        || stored.structure.format != vocabulary.opens.format
         || stored.parent_source_hash.as_deref() != Some(sha256)
     {
         return Err(Reason::DerivationBehind);
     }
-    emitted(stored.structure, vocabulary)
+    emitted(stored.structure, &vocabulary.opens)
 }
 
-fn emitted(structure: Structure, vocabulary: &Vocabulary) -> Result<Vec<Unit>, Reason> {
+/// The units of a page that a link can hang on, by the name that only one of them has.
+pub(crate) struct Named {
+    /// The page's own reference as stored. None for a page that has none.
+    pub(crate) reference: Option<String>,
+    /// The rows that the author wrote in each unit.
+    pub(crate) units: HashMap<String, BTreeMap<String, String>>,
+    /// The names whose address belongs to a unit that left this page (`unit_anchors.shadowed_refs`).
+    pub(crate) shadowed: HashSet<String>,
+}
+
+/// What the graph keeps of a page before its units.
+#[derive(Deserialize)]
+struct Reading {
+    parent_ref: Option<String>,
+    parent_source_hash: Option<String>,
+    parser_version: Option<i64>,
+    structural_complete: Option<bool>,
+}
+
+/// The named units of a page, from what the graph keeps of it (`semantic_index.Interpretations.parent`). None while that
+/// is not whole, or is of another parser or of other bytes.
+pub(crate) fn named(
+    reader: &Reader, opens: &Opens, path: &str, sha256: &str, summary: &str,
+) -> Result<Option<Named>, Reason> {
+    let reading: Reading = serde_json::from_str(summary).map_err(|_| Reason::PageUnported)?;
+    if reading.structural_complete != Some(true)
+        || reading.parser_version != Some(reader.state.parser_version())
+        || reading.parent_source_hash.as_deref() != Some(sha256)
+    {
+        return Ok(None);
+    }
+    let read: Stored = serde_json::from_str(summary).map_err(|_| Reason::PageUnported)?;
+    if read.structure.format != opens.format {
+        return Err(Reason::PageUnported);
+    }
+    let (mut units, mut shared) = (HashMap::new(), HashSet::new());
+    for unit in emitted(read.structure, opens)? {
+        let Some(name) = unit.anchor else { continue };
+        if units.insert(name.clone(), unit.rows).is_some() {
+            shared.insert(name);
+        }
+    }
+    units.retain(|name, _| !shared.contains(name));
+    let parent = reading.parent_ref.as_deref().map_or_else(|| vault_ref(path), str::to_owned);
+    let names: HashMap<String, &String> =
+        units.keys().map(|name| (stored(&format!("{parent}#{}", quoted(name))), name)).collect();
+    let addresses: Vec<String> = names.keys().cloned().collect();
+    let shadowed = shadowed(reader, path, &addresses)?.iter().map(|address| names[address].clone()).collect();
+    Ok(Some(Named { reference: reading.parent_ref.as_deref().map(stored), units, shadowed }))
+}
+
+fn emitted(structure: Structure, opens: &Opens) -> Result<Vec<Unit>, Reason> {
     let mut units: Vec<(Unit, Vec<String>)> = Vec::new();
     let mut ranges = Vec::new();
     let mut within = 0;
     for section in structure.rich {
         // A section inside a unit is part of it, whatever its own heading says.
-        if section.line <= within || section.level <= vocabulary.title_level {
+        if section.line <= within || section.level <= opens.title_level {
             continue;
         }
-        let Some(kind) = vocabulary.kind(&section.title)? else { continue };
+        let Some(kind) = opens.kind(&section.title)? else { continue };
         within = section.end_line;
         if !section.substantive_body {
             continue;
@@ -297,7 +355,7 @@ fn emitted(structure: Structure, vocabulary: &Vocabulary) -> Result<Vec<Unit>, R
         let unit = Unit {
             key: line.key,
             form: Form::Compact,
-            kind: vocabulary.compact_kind.clone(),
+            kind: opens.compact_kind.clone(),
             heading: None,
             anchor: line.anchor,
             names: Vec::new(),
@@ -348,6 +406,12 @@ pub struct Source<'a> {
 /// `context_refs.vault_ref` of a path in the characters that this port serves.
 pub fn vault_ref(path: &str) -> String {
     format!("{}vault/{}", SCHEMES[1], path.split('/').map(quoted).collect::<Vec<_>>().join("/"))
+}
+
+/// The anonymous address belongs to the revision that issued it.
+pub(crate) fn source_bound(fingerprint: &str, hash: &str, revision: i64) -> String {
+    let image = format!("{fingerprint}\0{hash}\0{revision}");
+    format!("unit-{}", sha256::hex_digest(image.as_bytes()))
 }
 
 /// A unit with its author's words.
@@ -459,8 +523,7 @@ impl<'a> Units<'a> {
                     (sharing[&address] == 1 && !shadowed.contains(&stored(&address))).then_some(address)
                 }
                 None => {
-                    let image = format!("{}\0{}\0{}", unit.fingerprint, source.sha256, source.revision);
-                    Some(format!("{}#unit-{}", source.parent, sha256::hex_digest(image.as_bytes())))
+                    Some(format!("{}#{}", source.parent, source_bound(&unit.fingerprint, source.sha256, source.revision)))
                 }
             };
             let unit = Shown {
@@ -938,7 +1001,7 @@ fn python_str(value: &Y) -> Result<Option<String>, Reason> {
 }
 
 /// The text when it is a day written `YYYY-MM-DD`.
-fn day(text: &str) -> Option<&str> {
+pub(crate) fn day(text: &str) -> Option<&str> {
     calendar::iso_date(text).filter(|day| day.iso() == text).map(|_| text)
 }
 
@@ -1089,7 +1152,7 @@ fn moved(reader: &Reader, addresses: &[String]) -> Result<Moved, Reason> {
 }
 
 /// The addresses of this page that belong to a unit which left it, as stored (`unit_anchors.shadowed_refs`).
-fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet<String>, Reason> {
+pub(crate) fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet<String>, Reason> {
     let moved = moved(reader, addresses)?.into_iter().filter(|(address, (page, name, parent))| {
         let parent = parent.clone().unwrap_or_else(|| vault_ref(page));
         page != path || *address != stored(&format!("{parent}#{}", quoted(name)))
