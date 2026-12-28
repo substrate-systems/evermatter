@@ -28,7 +28,7 @@ ANY_TEXT = st.text(
 #: A title needs a letter, and a save drops the space around it.
 TITLES = ANY_TEXT.map(lambda text: f"Tide{text}table".strip())
 TAGS = st.lists(st.from_regex(r"[a-z][a-z0-9-]{0,8}", fullmatch=True), max_size=3, unique=True)
-CLASSES = st.sampled_from([["health"], ["finance"], []])
+CLASSES = st.sampled_from([["health"], ["financial"], []])
 
 #: A save costs far more than a value, so it gets fewer examples. They share one vault, each with its own text.
 VALUE = settings(max_examples=500, deadline=None)
@@ -75,15 +75,15 @@ def test_a_saved_file_keeps_its_header(vault: Path, name: str, classes: list[str
 
 
 @SAVE
-@given(title=TITLES, tags=TAGS, summary=ANY_TEXT)
-def test_a_new_note_keeps_its_header(vault: Path, title: str, tags: list[str], summary: str) -> None:
+@given(title=TITLES, tags=TAGS)
+def test_a_new_note_keeps_its_header(vault: Path, title: str, tags: list[str]) -> None:
     serial = next(_serial)
     saved = note_module.note(
         vault, content=f"# Tides\n\nText {serial}.\n", note_type="insight", title=title, slug=f"tides-{serial}",
         status="draft", tags=tags, today=TODAY,
     )
     header = _header(vault, saved.path)
-    assert (header["type"], header.get("tags") or []) == ("insight", tags)
+    assert (header["type"], header["title"], header.get("tags") or []) == ("insight", title, tags)
     assert header["evermatter_id"]
 
 

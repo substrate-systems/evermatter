@@ -5,6 +5,7 @@
 The rules that a tool can check are in `[lints]` of `native/read-engine/Cargo.toml`. This file holds the rest.
 
 - **Before each commit** run `bash native/lint.sh`. Clippy checks all targets with the Rust version that the manifest declares, so it also finds what that version refuses. It runs no test with that version. CI runs the same script. Do not run `cargo fmt` over the crate.
+- **After a change to `Cargo.toml` or `Cargo.lock`** run `bash native/dependencies.sh`. It refuses a crate with a published security notice, a withdrawn version, a source other than crates.io and a declared crate that no code uses. CI runs it on each pull request that builds the engine. `native/deny.toml` says how to accept a notice that does not reach the engine.
 - **One Rust test:** `cargo test --locked --manifest-path native/read-engine/Cargo.toml NAME`.
 - **One comparison with Python:** `PYTHONPATH=tests uv run python -m pytest -p conftest native/FILE.py::TEST`. It builds the engine first, or uses the one that `EVERMATTER_READ_ENGINE_BINARY` names.
 - **What CI runs:** the lint, the Rust tests and every module of `native/run_tests.py` run on a pull request that changes a path of `NATIVE_PATHS` (`scripts/ci_change_scope.py`), and on each Full run: nightly, for a release and by manual dispatch. A merge queue run, a push to `main` and a release pull request run none of them. Put a new module in one part of `native/run_tests.py`.
