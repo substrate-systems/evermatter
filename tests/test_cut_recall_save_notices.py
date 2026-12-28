@@ -333,9 +333,10 @@ def test_a_recall_gives_the_settle_step_of_three_unconfirmed_saves_once(
     reply = _recall(server, vault, who, packet, **size)
 
     lines = reply["save_notice"].splitlines()
-    at = lines.index(f"For each of these 3 saves, one by one: {write_intake_settle.unknown_step(None, read_first=True)}")
+    warning = "A later save to the same place may already include this input. Compare the two before you send it again."
+    at = lines.index(f"For each of these 3 saves, one by one: {warning} {write_intake_settle.unknown_step(None, read_first=True)}")
     named = lines[at + 1:at + 4]
-    assert str(reply).count("settle it as landed") == 1
+    assert str(reply).count("settle it as landed") == 1 and reply["save_notice"].count(warning) == 1
     for title, ref in refs.items():
         (line,) = (line for line in named if f'"{title}"' in line)
         assert "It may have landed." in line and ref in line
