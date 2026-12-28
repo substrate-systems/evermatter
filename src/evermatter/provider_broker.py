@@ -87,7 +87,7 @@ class Switch:
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise ValueError(f"{SWITCH_ENV} must be the JSON object that the platform chart renders") from error
-        if unknown := sorted(set(providers) - set(connected_sources.keys("destination"))):
+        if unknown := sorted(set(providers) - {row.key for row in connected_sources.rows()}):
             # A chart newer than this image may name one. It stays off; file and link fetches keep working.
             logger.warning("%s names providers that this broker cannot reach: %s", SWITCH_ENV, ", ".join(unknown))
         return cls(
@@ -99,6 +99,10 @@ class Switch:
         if row.key not in self.all_cells and cell not in self.cells.get(row.key, frozenset()):
             return False
         return connected_sources.on_for_cloud(row, self.cell_columns.get(cell, self.column))
+
+    def anywhere(self, row: connected_sources.Provider) -> bool:
+        """Whether the platform turned the row on for any cell."""
+        return row.key in self.all_cells or bool(self.cells.get(row.key))
 
 
 def _wait(sent: deque[float], limit: int, window: float, now: float) -> float:
