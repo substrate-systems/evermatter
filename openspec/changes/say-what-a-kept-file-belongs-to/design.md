@@ -49,6 +49,10 @@ One function (to be built) serves both tools. For each value it takes off the li
 
 The last refusal is what keeps `linked_to` true: it never names a page whose link no read would show.
 
+`WIKILINK_DELIMITERS` in `transcript_links.py` is the one set of such characters. The answer to an uploaded picture held a second copy with one more character, the mark of a block reference. That character joins the shared set, and the copy goes.
+
+A value of more than 1024 characters, the bound of a page path, is not looked up. Its sentence says that it is too long to name a page, and the save goes on like after any other value that links nothing.
+
 `prefer_editable` is what keeps a saved file from taking a title from a person's page. The third refusal covers the case where only the saved file has the title.
 
 When a current page and an archived or replaced one share a title, the lookup gives the current page. An ambiguous title raises `AmbiguousTitle`, which already lists only candidates that the caller may see. A title that cannot be checked yet raises `PageTitlesWarming` or `PageLookupDeadline`. The function turns each into its own sentence. No unexpected error of the lookup may stop the save either. It counts as "could not be checked".
@@ -214,6 +218,7 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | | Two pages have one title | 1.6, 4.3 |
 | | One of two pages with one title is hidden | 1.6 |
 | | Page titles are not ready | 1.6 |
+| | A name that is too long | 1.22 |
 | | Another save arrives while page titles load | 1.17 |
 | A: The reply of a save names the pages it linked | Files and text through both tools | 1.7 |
 | | A file and a repeat in one call | 1.7 |

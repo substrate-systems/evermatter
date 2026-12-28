@@ -141,8 +141,9 @@ def _is_page_path(value: object) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 1024 and value.endswith(".md") and "\n" not in value
 
 
-#: Characters that end or split the target inside link brackets.
-WIKILINK_DELIMITERS = frozenset("#|[]")
+#: Characters that end or split the target inside link brackets, or start a block reference there. The one set
+#: for every writer that puts a page's path or a file's name into a link.
+WIKILINK_DELIMITERS = frozenset("#|[]^")
 
 
 # --- Links ---------------------------------------------------------------------------

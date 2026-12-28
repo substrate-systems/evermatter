@@ -32,6 +32,8 @@ DESCRIPTION = (
 )
 REPLY_FIELDS = ("linked_to", "not_linked")
 _VALUE_LIMIT = 120
+#: The longest name that is looked up: the bound of a page path. A longer value names no page.
+_NAME_LIMIT = 1024
 
 
 def archive_refusal(arguments: Mapping[str, object]) -> OpError | None:
@@ -197,6 +199,9 @@ def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bo
         said, titled = _bound_words(values[value]) if bound else (value, None)
         shown = _display(said)
         missing = _missing(shown)
+        if len(named) > _NAME_LIMIT:
+            missed.append(f"{shown} is too long to name a page (over {_NAME_LIMIT} characters)")
+            continue
         try:
             # A path stays literal, even if another page has that title.
             if bound and not memory_refs.names_reference(named):

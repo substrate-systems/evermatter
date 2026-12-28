@@ -1753,7 +1753,10 @@ def _picture_step(page: object) -> dict[str, str] | None:
         return None
     name = page.removesuffix(".md")
     # A file's name can come from a stranger. One that closes the link or starts a line would speak as this step.
-    link = f"[[{name}]]" if name.isprintable() and not set(name) & set("[]|#^") else "a link to this answer's page"
+    from .transcript_links import WIKILINK_DELIMITERS
+
+    unsafe = not name.isprintable() or WIKILINK_DELIMITERS.intersection(name)
+    link = "a link to this answer's page" if unsafe else f"[[{name}]]"
     return {"step": "meaning", "text": (
         "The picture is kept. Unless you saved what it says, do so now, as capture allows, on the page of each person "
         "the user knows and each piece of work it concerns: a handle or number, a date, a decision, a promise, and "

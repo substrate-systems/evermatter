@@ -141,6 +141,12 @@ When the save cannot link a value, it SHALL still store the file and link the ot
 - **WHEN** a call gives a title while the server still loads the page titles
 - **THEN** the file is stored, and the sentence says that the title could not be checked
 
+#### Scenario: A name that is too long
+
+- **WHEN** a call names a known person and a value of more than 1024 characters
+- **THEN** the file is stored and linked to the person
+- **AND** the sentence says that the value is too long to name a page, and the save looks no page up for it
+
 #### Scenario: Another save arrives while page titles load
 
 - **WHEN** one caller saves a file or text with three titles while the server still loads the page titles, and a second caller saves text a moment later

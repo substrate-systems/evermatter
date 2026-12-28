@@ -25,6 +25,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [ ] 1.19 In `tests/test_one_step_upload.py`, test "Another page stands at the path of a page without a stored id" for each tool: delete two named pages without ids between issue and arrival, make one again with another title and one with the same title.
 - [ ] 1.20 Test "The same file with a name that has no page" for each tool, for a file and for text, and "The stored link is a path inside the managed folder" with a stored link that is such a path and one that is a bare title.
 - [ ] 1.21 In `tests/test_one_step_upload.py`, test "A picture without named pages" for each tool. In `tests/test_belongs_to.py`, compare the inbound read of a hidden page, by path, title and id, with that of a vault without the page (design D9, third row).
+- [ ] 1.22 Test "A name that is too long": assert the link of the other name, the sentence, and that no lookup runs for the long value.
 
 ## 2. Code
 

@@ -227,6 +227,21 @@ def test_a_page_whose_link_would_not_read_back_is_not_reported_as_linked(vault, 
     assert pages.parse_frontmatter((vault / saved).read_text())[0]["belongs_to"] == [f"[[{person[:-3]}]]"]
 
 
+def test_a_name_that_is_too_long_is_not_looked_up(vault, monkeypatch):
+    note(vault, "rhea", FIRST)
+    looked_up = []
+    resolve_page = page_names.resolve_page
+    monkeypatch.setattr(page_names, "resolve_page",
+                        lambda root, value, **options: looked_up.append(value) or resolve_page(root, value, **options))
+
+    reply = send(vault, monkeypatch, "save_evidence", **payload("save_evidence"), belongs_to=[FIRST, "berth " * 171])
+
+    assert reply.get("linked_to") == [FIRST], reply
+    [sentence] = reply["not_linked"]
+    assert "too long to name a page" in sentence and "[[" in sentence and len(sentence) < 400
+    assert looked_up == [FIRST]
+
+
 def _as_a_client(root: Path, name: str, *args, **arguments) -> dict:
     command = next(item for item in commands.product_commands_for("mcp") if item.name == name)
     with library_scope(), request_budget.bound_to(request_budget.MCP_REQUEST_BUDGET_SECONDS):
