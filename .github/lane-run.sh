@@ -1,0 +1,23 @@
+set -u
+cd "$W" || exit 1
+PY="$W/.venv/bin/python"
+if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+M=native/read-engine/Cargo.toml
+export PYTHONPATH="$W/src:$W/tests"
+echo "== 0. it compiles"
+if ! cargo check --locked --manifest-path $M --all-targets > "$T/check.txt" 2>&1; then
+  grep -E -A14 "^error" "$T/check.txt" | cut -c1-240 | head -400
+  echo "STOP: does not compile"; exit 3
+fi
+tests() {  # NAME SECONDS ARGS: the counts, each red test by name, and what it said
+  local name=$1 limit=$2; shift 2
+  timeout "$limit" "$PY" -m pytest -q -rfE --tb=short "$@" > "$T/$name.txt" 2>&1; echo "exit $?"
+  grep -E "^[0-9]+ (passed|failed)|^(FAILED|ERROR) " "$T/$name.txt" | cut -c1-260
+  grep -E "^(E  |_____)" "$T/$name.txt" | cut -c1-900 | head -150
+}
+echo "== 1. every test of the engine"
+cargo build --release --locked --manifest-path $M 2>&1 | tail -2
+[ -x "$W/native/read-engine/target/release/evermatter-read" ] || { echo "STOP: no engine"; exit 3; }
+export EVERMATTER_READ_ENGINE_BINARY="$W/native/read-engine/target/release/evermatter-read"
+echo "== 4. the door in the real service, and the reasons that it knows"
+tests t28 2400 -p conftest native/test_read_door_search.py
