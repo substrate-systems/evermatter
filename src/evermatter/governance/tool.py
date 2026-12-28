@@ -27,6 +27,7 @@ import yaml
 
 from .. import (
     access,
+    bounded_yaml,
     deferred_index,
     epistemic_graph,
     find_corpus,
@@ -738,7 +739,7 @@ def _canonical_documents(documents: Any) -> dict[str, str]:
         if not isinstance(raw_content, str):
             raise GovernanceError("INVALID_GOVERNANCE_PROPOSAL", "policy YAML must be text")
         try:
-            parsed = yaml.safe_load(raw_content)
+            parsed = bounded_yaml.safe_load(raw_content)
         except yaml.YAMLError as exc:
             raise GovernanceError("INVALID_GOVERNANCE_PROPOSAL", "invalid policy YAML") from exc
         if not isinstance(parsed, dict):
@@ -6344,7 +6345,7 @@ def _toggle_rules(vault_root: Path, operation: str, **kwargs: Any) -> dict[str, 
                     "the active policy generation is missing a rule source",
                 )
             source_text = source_bytes.decode("utf-8")
-        data = yaml.safe_load(source_text)
+        data = bounded_yaml.safe_load(source_text)
         if not isinstance(data, dict):
             raise GovernanceError("INVALID_POLICY_DOCUMENT", f"{source} is not a mapping")
         options = data.get("options")

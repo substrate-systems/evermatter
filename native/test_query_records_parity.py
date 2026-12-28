@@ -9,13 +9,16 @@ not port is refused with its named reason.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import datetime as dt
 import functools
 import io
 import json
 import random
+import sqlite3
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -56,7 +59,7 @@ from evermatter import (
     structured_collections,
 )
 from evermatter import server as server_module
-from evermatter.collection_store import ownership, served_import
+from evermatter.collection_store import connection, ownership, served_import
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.governance import lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
@@ -258,6 +261,12 @@ item_schema:
 SIGNALS = CHARTS.replace(CHARTED, SIGNALLED).replace("title: Charts", "title: Signals").replace(
     "  details: [sheet, checked, edition]\n", "")
 
+
+def with_a_list_in_the_key(manifest: str) -> str:
+    return manifest.replace("natural_key: [edition]", "natural_key: [edition, tags]").replace(
+        "    remark:", "    tags: {type: array, items: {type: string}}\n    remark:")
+
+
 WORKS = "Knowledge Base/Records/Harbor works/_collection.md"
 
 LOG = "Knowledge Base/Records/Watch log/_collection.md"
@@ -361,9 +370,17 @@ def engine_query(engine_client, root: Path, args: dict, *, change=lambda state: 
     def governed(sent: dict) -> dict:
         return {**sent, "governance": read_engine_client.governance_digest(root)}
 
+    def with_names(store: dict) -> dict:
+        """Grant the index of row names, as the door does for a title."""
+        names = state["titles"] and state["titles"]["names"]
+        path = Path(store["root"]) / names["file"] if names else None
+        if path is None or not path.exists():
+            return store
+        return {**store, "files": {**store["files"], path.name: read_engine_client.file_identity(path)}}
+
     return engine_read(
         engine_client, root, leaf(args), "records", state=lambda _state: {"records": change(state)},
-        digests=digests or governed, **frame)
+        digests=digests or governed, store=with_names, **frame)
 
 
 async def python_query(client, args: dict) -> dict:
@@ -399,6 +416,12 @@ class Asker:
         same_bytes(oracle, served, args)
         assert not oracle.get("error"), args
         return None
+
+    async def left(self, args: dict, reason: str, **frame) -> dict:
+        """Python's reply to a question that the engine leaves to it for this reason."""
+        oracle, served = await self.both(args, **frame)
+        assert (served.status, served.reason, served.reply) == ("not_served", reason, None), (args, oracle)
+        return oracle
 
 
 async def walk(asker: Asker, args: dict, rows: int) -> None:
@@ -445,6 +468,10 @@ def test_a_filtered_page_of_one_collection_is_pythons_page(ask):
         }
         for shape, args in shapes.items():
             await asker.compare({"collection": "Harbor works", **args}, shape)
+        # Four of the seven vessels have no build date. Fulmar's note is empty, and one note sorts after "zz".
+        for column, op, value, count in (("built", "lte", "2026-12-31", 2), ("built", "gt", "1990-01-01", 3), ("note", "lt", "zz", 5)):
+            found = await asker.compare({"collection": CID, "filters": [{"column": column, "op": op, "value": value}]}, column)
+            assert found["total_matched"] == count, (column, op)
         for named in (CID, f"evermatter://memory/{CID}", WORKS, "  HARBOR works "):
             await asker.compare({"collection": named, "limit": 1}, named)
 
@@ -853,7 +880,7 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
         assert (await asker.compare({"title": "Quay"}, "none is set up"))["coverage"] == "unavailable"
         charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
-        await collection(client, signals, SIGNALS, [{"edition": "a", "name": "Quay"}])
+        await collection(client, signals, with_a_list_in_the_key(SIGNALS), [{"edition": "a", "tags": ["a", "b"], "name": "Quay"}])
         await collection(client, charts, CHARTS, [
             {"edition": "First", "name": "Quay", "checked": "2030-05-01", "sheet": 4, "remark": "torn"},
             {"edition": "Second", "name": "Quay", "sheet": None},
@@ -902,28 +929,520 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
     ask(scenario)
 
 
-def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask, vault_root, monkeypatch):  # noqa: F811
-    """The engine must hand over also when no collection declares a title, and an index that is absent or behind must
-    not turn into "no such row"."""
+CHARTED_AT, SIGNALLED_AT = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
+
+
+@pytest.fixture
+def names_at_rest(monkeypatch):
+    """The index of row names changes only where a test reads the names."""
     monkeypatch.setattr(row_name_index, "start", lambda _root: None)
 
-    async def scenario(client, asker):
-        async def python_answer(title: str) -> dict:
-            oracle, served = await asker.both({"title": title})
-            assert (served.status, served.reason) == ("not_served", "title_names"), title
-            return oracle
 
+async def read_names(root: Path) -> None:
+    assert await asyncio.to_thread(row_name_index.run_pass, root), "the names of the rows were not read"
+
+
+async def add(client, path: str, *rows: dict) -> None:
+    for row in rows:
+        await call(client, "record_memory", {"action": "append", "collection": path, "item": row, "why": "Register a row"})
+
+
+async def edit_row(client, action: str, path: str, record: str, **fields) -> None:
+    """Change the row whose lasting id is ``record``, by the id of its present version."""
+    [row] = [row for row in (await python_query(client, {"collection": path}))["rows"] if row["record_id"] == record]
+    await call(client, "record_memory", {
+        "action": action, "collection": path, "item_id": row["id"], "why": "The register was wrong", **fields})
+
+
+def edit_names(root: Path, *statements: str) -> None:
+    """Change the index as nothing in the product does, for a state that no test can wait for."""
+    with contextlib.closing(sqlite3.connect(row_name_index.sidecar_path(root), isolation_level=None)) as names:
+        for statement in statements:
+            names.execute(statement)
+
+
+def damage_names(root: Path, table: str) -> None:
+    """Overwrite the first page of one table. Opening the index does not read it, so only a search meets the damage."""
+    path = row_name_index.sidecar_path(root)
+    with contextlib.closing(sqlite3.connect(path)) as names:
+        names.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        size, = names.execute("PRAGMA page_size").fetchone()
+        page, = names.execute("SELECT rootpage FROM sqlite_schema WHERE name=?", (table,)).fetchone()
+    with path.open("r+b") as file:
+        file.seek((page - 1) * size)
+        file.write(b"\xff" * size)
+
+
+def cells(store) -> list[str]:
+    """The tables that hold the present rows cell by cell."""
+    return [name for name, in store.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'cq_*'")]
+
+
+def change_unindexed(root: Path, old: str, new: str) -> None:
+    """Change a cell while the indexes on its table are hidden, so that they still find the row by the old value."""
+    with contextlib.closing(sqlite3.connect(connection.store_path(root), isolation_level=None, timeout=20)) as store:
+        indexes = "type='index' AND name GLOB 'cq_*' AND sql IS NOT NULL"
+        hidden = store.execute(f"SELECT * FROM sqlite_schema WHERE {indexes}").fetchall()
+        store.execute("PRAGMA writable_schema=ON")
+        store.execute(f"DELETE FROM sqlite_schema WHERE {indexes}")
+        store.execute("PRAGMA writable_schema=RESET")
+        changed = 0
+        for table in cells(store):
+            for column in [row[1] for row in store.execute(f'PRAGMA table_info("{table}")') if row[2] != "INTEGER"]:
+                changed += store.execute(f'UPDATE "{table}" SET "{column}"=? WHERE "{column}"=?', (new, old)).rowcount
+        store.execute("PRAGMA writable_schema=ON")
+        store.executemany("INSERT INTO sqlite_schema VALUES (?,?,?,?,?)", hidden)
+        store.execute("PRAGMA writable_schema=RESET")
+    assert hidden and changed == 1, (len(hidden), changed)
+
+
+def titles_of(reply: dict) -> list[str]:
+    return [row["title"] for row in reply["matches"]]
+
+
+def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask, vault_root, names_at_rest):  # noqa: F811
+    """An index that is behind must not turn into "no such row", and one that the engine cannot read must leave the
+    search to Python."""
+    async def scenario(client, asker):
+        async def unread(state: str) -> None:
+            found = await asker.left({"title": "Quay"}, "title_names")
+            assert found["coverage"] != "complete" and "catching up" in found["summary"], (state, found)
+
+        assert (await asker.left({"title": "Quay"}, "title_names"))["coverage"] == "complete", "no collection"
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
+        await collection(client, CHARTED_AT, CHARTS, [{"edition": "First", "name": "Quay"}, {"edition": "Second", "name": "!!!"}])
+        await published(vault_root)
         row_name_index.reset(vault_root)
-        absent = await python_answer("Quay")
-        assert absent["matches"] == [] and absent["coverage"] != "complete", absent
-        assert row_name_index.run_pass(vault_root)
-        found = await python_answer("QUAY")
-        assert [row["title"] for row in found["matches"]] == ["Quay"] and found["coverage"] == "complete", found
-        await call(client, "record_memory", {
-            "action": "append", "collection": PILOTS, "why": "A second pilot", "item": {"pilot": "Fulmar"}})
-        behind = await python_answer("Fulmar")
-        assert behind["matches"] or behind["coverage"] != "complete", behind
+        await unread("absent")
+
+        await read_names(vault_root)
+        found = await asker.compare({"title": "QUAY"}, "current")
+        assert titles_of(found) == ["Quay"] * 2 and found["coverage"] == "complete", found
+        assert [row["field"] for row in found["matches"]] == ["pilot", "name"]
+        missed = await asker.compare({"title": "Gannet"}, "current miss")
+        assert missed["coverage"] == "complete" and missed["summary"].startswith("No row has this title")
+        for title in ("!!!", "???", "Quay" * 80):
+            found = await asker.compare({"title": title}, "no name stands for it")
+            assert titles_of(found) == ([title] if title == "!!!" else []), title
+            assert found["coverage"] == "partial" and "catching up" not in found["summary"], found
+
+        # One collection behind leaves the other one searched, and the declared title of a row is found all the same.
+        await add(client, PILOTS, {"pilot": "Fulmar"})
+        found = await asker.compare({"title": "Fulmar"}, "behind")
+        assert (found["matches"], found["coverage"]) == ([], "partial") and "catching up" in found["summary"], found
+        assert titles_of(await asker.compare({"title": "Quay"}, "behind elsewhere")) == ["Quay"]
+        await add(client, CHARTED_AT, {"edition": "Third", "name": "Fulmar"})
+        found = await asker.compare({"title": "Fulmar"}, "behind, and declared")
+        assert titles_of(found) == ["Fulmar"] and "catching up" in found["summary"], found
+        assert (await asker.compare({"title": "fulmar"}, "a declared title has one spelling"))["matches"] == []
+        assert (await asker.compare({"title": "!!!"}, "signs while behind"))["coverage"] == "partial"
+        assert (await asker.compare({"title": "Fulmar", "collection": "Pilots"}, "behind and named"))["coverage"] == "unavailable"
+        await read_names(vault_root)
+        assert len((await asker.compare({"title": "fulmar"}, "current again"))["matches"]) == 2
+
+        # A restored store holds another history up to the same count of changes.
+        edit_names(vault_root, "UPDATE collections SET head='0', head_txn=head_txn-1")
+        assert "catching up" in (await asker.compare({"title": "Quay"}, "another history"))["summary"]
+        for change in ("PRAGMA user_version=99", "UPDATE collections SET rules='other'",
+                       "DROP TABLE counts", "DROP INDEX by_spelling", "DROP TRIGGER added"):
+            row_name_index.reset(vault_root)
+            await read_names(vault_root)
+            await asker.compare({"title": "Quay"}, "current")
+            edit_names(vault_root, change)
+            await unread(change)
+        for table in ("counts", "names"):
+            row_name_index.reset(vault_root)
+            await read_names(vault_root)
+            damage_names(vault_root, table)
+            met = await asyncio.to_thread(asker.query, {"title": "Quay"})
+            assert met.reason == "title_names", (table, met)
+            # This name has no count, so its search reads no damaged page of the names. Python's mark in the file is all
+            # that tells the engine of the damage.
+            clean = await asyncio.to_thread(asker.query, {"title": "Gannet"})
+            assert clean.served == (table == "names"), (table, clean)
+            await unread(f"a damaged page of {table}")
+            await asker.left({"title": "Gannet"}, "title_names")
+        row_name_index.reset(vault_root)
+        await read_names(vault_root)
+        row_name_index.reset(vault_root)
+        row_name_index.sidecar_path(vault_root).write_bytes(b"This is no database." * 400)
+        await unread("damaged")
+
+    ask(scenario)
+
+
+def test_a_title_search_counts_what_the_index_of_row_names_leaves_out(ask, vault_root, names_at_rest, monkeypatch):  # noqa: F811
+    async def scenario(client, asker):
+        await collection(client, SAMPLED, SAMPLED_TEXT, [])
+        await published(vault_root)
+        await asyncio.to_thread(import_days, vault_root)
+        await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}, {"pilot": "Wren"}])
+        await collection(client, CHARTED_AT, CHARTS, [{"edition": "First", "name": "Quay"}])
+        await published(vault_root)
+        await read_names(vault_root)
+        found = await asker.compare({"title": "quay"}, "derived rows")
+        assert len(found["matches"]) == 2 and found["coverage"] == "partial", found
+        assert (await asker.compare({"title": "Quay", "collection": DERIVED}, "derived alone"))["coverage"] == "unavailable"
+
+        monkeypatch.setattr(row_name_index, "COLLECTION_ROWS", 1)
+        row_name_index.reset(vault_root)
+        await read_names(vault_root)
+        found = await asker.compare({"title": "Quay"}, "too many rows")
+        assert titles_of(found) == ["Quay"] and "declare title_lookup" in found["summary"], found
+        await add(client, CHARTED_AT, {"edition": "Second", "name": "Wren"})
+        await read_names(vault_root)
+        found = await asker.compare({"title": "Wren"}, "too many rows, and a declared title")
+        assert titles_of(found) == ["Wren"] and "3 Records collections" in found["summary"], found
+        await asker.compare({"title": "Wren", "collection": PILOTS}, "too many rows, named")
+
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        await collection(client, LOG, WATCH, [])
+        found = await asker.compare({"title": "Wren"}, "and a file")
+        assert "4 Records collections" in found["summary"], found
+        assert await asker.agree({"title": "Wren", "collection": "Watch log"}) == "name_unresolved"
+
+    ask(scenario)
+
+
+def test_a_title_finds_every_spelling_of_a_name_and_the_typed_one_first(ask, vault_root, names_at_rest):  # noqa: F811
+    async def scenario(client, asker):
+        names = [
+            "The Lantern\u2019s Hour", "lanterns hour", "LANTERNS H\u00d3UR", "\u00c9lan", "Elan", "\u0141\u00f3d\u017a", "Stra\u00dfe",
+            "\u6f6e\u306e\u706f\u53f0", "1984", "Ship 1984", "One two three four five six seven eight nine ten eleven twelve",
+            "\"Mole\" / Quay", "\U0001f6a2 Quay", "of the", "the of the", "Dunlin", "dunlin ", " Dunlin",
+            # Names that share a key: the signs, and the end of a run of a script without spaces, are no part of it.
+            "V", "V++", "V#", "\u6771\u4eac\u90fd", "\u6771\u4eac \u4eac\u90fd",
+        ]
+        await collection(client, PILOTS, LINKS, [{"pilot": name} for name in names])
+        # The title in two fields of one row, spelled otherwise in the first.
+        await collection(client, CHARTED_AT, CHARTS, [
+            {"edition": "First", "name": "DUNLIN", "remark": "Dunlin", "checked": "2026-01-02", "sheet": 4},
+            {"edition": "dunlin", "name": "Dunlin"}, {"edition": "Third", "name": "Wren", "remark": "1984"}])
+        long = "Lanterns' hour " * 30
+        await collection(client, SIGNALLED_AT, SIGNALS, [
+            {"edition": "First", "name": "Lanterns' hour"}, {"edition": "Second", "name": long}, {"edition": "Third", "name": "\u2026"}])
+        await published(vault_root)
+        await read_names(vault_root)
+        asked = [
+            *names, "the lantern's hour", "Lantern\u02bcs H\u00f4ur", "a lanterns hour", "ELAN", "lodz", "STRASSE", "\u6f6e\u306e", "\u706f\u53f0",
+            "\u6f6e\u306e\u706f\u53f0 ", "\uff11\uff19\uff18\uff14", "19 84", "mole quay", "quay", "The", "First", "wren", "x" * 300, "x" * 301, "\ud558\ub8e8", "v++",
+        ]
+        for title in asked:
+            found = await asker.compare({"title": title}, title)
+            assert title not in names or title in titles_of(found), title
+        for title in (long, "\u2026"):
+            assert titles_of(await asker.compare({"title": title}, title)) == [title]
+            assert titles_of(await asker.compare({"title": title.rstrip() + "."}, title)) == []
+        # The rows without the article come after those with the whole title.
+        found = await asker.compare({"title": "THE LANTERNS HOUR"}, "a title with its article")
+        assert titles_of(found) == ["The Lantern\u2019s Hour", "lanterns hour", "LANTERNS H\u00d3UR", "Lanterns' hour"], found
+        for limit, goes_on in ((1, True), (3, True), (4, False)):
+            left = await asker.agree({"title": "THE LANTERNS HOUR", "limit": limit})
+            assert left == ("title_names" if goes_on else None), limit
+        found = await asker.compare({"title": "LANTERNS HOUR"}, "each spelling")
+        assert titles_of(found) == ["The Lantern\u2019s Hour", "lanterns hour", "LANTERNS H\u00d3UR", "Lanterns' hour"], found
+        found = await asker.compare({"title": "Dunlin"}, "the typed spelling first")
+        assert titles_of(found) == ["Dunlin"] * 3 + ["dunlin ", " Dunlin"]
+        assert [row["field"] for row in found["matches"]] == ["pilot", "remark", "name", "pilot", "pilot"]
+        assert await asker.agree({"title": "Dunlin", "collection": "Charts"}) is None
+        # The last page still fits, and one row more does not.
+        assert await asker.agree({"title": "Dunlin", "limit": 5}) is None
+        assert await asker.agree({"title": "Dunlin", "limit": 4}) == "title_names"
+        # The rows with the typed spelling fill the page: with another spelling elsewhere, and with none.
+        assert await asker.agree({"title": "Dunlin", "limit": 3}) == "title_names"
+        assert await asker.agree({"title": "Elan", "limit": 1}) == "title_names"
+        assert await asker.agree({"title": "Wren", "limit": 1}) is None
+
+    ask(scenario)
+
+
+def test_the_pages_of_namesakes_are_pythons_from_the_first_one(ask, vault_root, names_at_rest):  # noqa: F811
+    """A page that goes on holds a token that only Python can make or read."""
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "QUAY"}])
+        await collection(client, CHARTED_AT, CHARTS, [
+            {"edition": edition, "name": "Quay"} for edition in ("First", "Second")])
+        await collection(client, SIGNALLED_AT, SIGNALS, [{"edition": "a", "name": "quay"}])
+        await published(vault_root)
+        await read_names(vault_root)
+        rows, more = [], {}
+        while True:
+            page = await asker.left({"title": "Quay", "limit": 1, **more}, "title_names")
+            rows += page["matches"]
+            if "next_cursor" not in page:
+                break
+            more = {"more": page["next_cursor"]}
+        whole = await asker.compare({"title": "Quay"}, "one page")
+        assert rows == whole["matches"] and titles_of(whole) == ["Quay", "Quay", "QUAY", "quay"], rows
+        first = await asker.left({"title": "Quay", "limit": 1}, "title_names")
+        await add(client, SIGNALLED_AT, {"edition": "b", "name": "Quay"})
+        stale = await asker.left({"title": "Quay", "limit": 1, "more": first["next_cursor"]}, "title_names")
+        assert "matches" not in stale and "QUERY_CURSOR_STALE" in json.dumps(stale), stale
+
+    ask(scenario)
+
+
+def test_a_value_that_many_rows_share_is_counted_and_a_part_of_their_key_lists_them(ask, vault_root, names_at_rest):  # noqa: F811
+    async def scenario(client, asker):
+        remarks = ["Torn", "torn", "TORN", "torn", "T\u00f3rn", "torn"]
+        keyed = CHARTS.replace("natural_key: [edition]", "natural_key: [name, edition]").replace(
+            "title_lookup:\n  field: name\n  details: [sheet, checked, edition]\n", "")
+        await collection(client, CHARTED_AT, keyed, [
+            {"edition": f"{n}", "name": "North quay", "remark": remark} for n, remark in enumerate(remarks)] + [
+            {"edition": f"{n}", "name": "South quay", "remark": remark}
+            for n, remark in enumerate(["Long night"] * 6 + ["The Long Night"])])
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        await published(vault_root)
+        await read_names(vault_root)
+        found = await asker.compare({"title": "north quay"}, "a part of the key")
+        assert len(found["matches"]) == 6 and "shared" not in found, found
+        found, served = await asker.both({"title": "torn"})
+        same_bytes(found, served, "a shared value")
+        assert [record["path"] for record in served.records] == [CHARTED_AT], served.records
+        [shared] = found["shared"]
+        assert (found["matches"], shared["rows"], shared["field"]) == ([], 6, "remark"), found
+        assert sorted(shared["filters"][0]["value"]) == sorted(set(remarks))
+        listed = await asker.compare({"collection": shared["collection"]["ref"], "filters": shared["filters"]}, "its rows")
+        assert listed["total_matched"] == 6
+        found = await asker.compare({"title": "Long night"}, "another shared value")
+        assert (found["matches"], found["shared"][0]["rows"]) == ([], 7), found
+        found = await asker.compare({"title": "The Long Night"}, "a value that adds an article to a shared one")
+        assert titles_of(found) == ["The Long Night"] and [item["rows"] for item in found["shared"]] == [7], found
+        assert "skips" not in found["summary"], found
+        await add(client, PILOTS, {"pilot": "Torn"})
+        await read_names(vault_root)
+        found = await asker.compare({"title": "torn"}, "a shared value beside a row")
+        assert titles_of(found) == ["Torn"] and len(found["shared"]) == 1, found
+
+        def small(size: int):
+            return lambda state: {**state, "titles": {**state["titles"], "page_bytes": size}}
+
+        for title in ("torn", "north quay"):
+            assert await asker.agree({"title": title}, change=small(300)) == "title_names", title
+        # A row that is gone leaves the value to fewer rows than the reply counts apart.
+        row = (await asker.compare({"title": "north quay"}, "rows"))["matches"][0]["record_ref"].rsplit("/", 1)[1]
+        await edit_row(client, "retract", CHARTED_AT, row)
+        await read_names(vault_root)
+        found = await asker.compare({"title": "torn"}, "five rows")
+        assert len(found["matches"]) == 6 and "shared" not in found, found
+
+    ask(scenario)
+
+
+def test_shared_values_of_a_collection_stand_together_under_every_key_of_the_title(ask, vault_root, names_at_rest):  # noqa: F811
+    """A title that starts with an article has two keys, and each of them can find a value that many rows share."""
+    async def scenario(client, asker):
+        wide = CHARTS.replace("    remark: {type: string}\n", "    remark: {type: string}\n    aside: {type: string}\n")
+        assert wide != CHARTS
+        await collection(client, CHARTED_AT, wide, [
+            {"edition": f"{n}", "name": f"Chart {n}", "remark": "The Long Night", "aside": "Long Night"} for n in range(6)])
+        await collection(client, SIGNALLED_AT, SIGNALS, [
+            {"edition": f"{n}", "name": f"Signal {n}", "remark": "The Long Night"} for n in range(6)])
+        # Only the second key finds this one, so it comes last whatever its id is.
+        third = SIGNALLED_AT.replace("Signals", "Buoys")
+        assert third != SIGNALLED_AT
+        await collection(client, third, SIGNALS.replace(SIGNALLED, str(uuid.UUID(int=1))).replace("title: Signals", "title: Buoys"), [
+            {"edition": f"{n}", "name": f"Buoy {n}", "remark": "Long Night"} for n in range(6)])
+        await published(vault_root)
+        await read_names(vault_root)
+        found = await asker.compare({"title": "The Long Night"}, "two keys")
+        where = [item["collection"]["title"] for item in found["shared"]]
+        assert sorted(where) == ["Buoys", "Charts", "Charts", "Signals"] and where[-1] == "Buoys", found
+        assert abs(where.index("Charts") - (len(where) - 1 - where[::-1].index("Charts"))) == 1, found
+        await asker.compare({"title": "Long Night"}, "one key")
+
+    ask(scenario)
+
+
+def test_a_title_finds_a_row_only_by_the_name_that_it_has_now(ask, vault_root, names_at_rest):  # noqa: F811
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}, {"pilot": "Wren"}])
+        await published(vault_root)
+        await read_names(vault_root)
+
+        async def write(action: str, title: str, **fields) -> None:
+            [found] = (await asker.compare({"title": title}, action))["matches"]
+            await edit_row(client, action, PILOTS, found["record_ref"].rsplit("/", 1)[1], **fields)
+
+        async def each(shape: str, **counts: int) -> None:
+            behind = [await asker.compare({"title": title}, f"{shape}, behind") for title in counts]
+            assert all(not found["matches"] and "catching up" in found["summary"] for found in behind), behind
+            await read_names(vault_root)
+            for title, count in counts.items():
+                found = await asker.compare({"title": title}, shape)
+                assert (len(found["matches"]), found["coverage"]) == (count, "complete"), (shape, found)
+
+        await write("retract", "Quay")
+        await each("deleted", Quay=0, Wren=1)
+        await add(client, PILOTS, {"pilot": "Quay"})
+        await each("restored", Quay=1, Wren=1)
+        await write("update", "Wren", changes={"pilot": "Fulmar"})
+        await each("renamed", Quay=1, Wren=0, Fulmar=1)
+
+    ask(scenario)
+
+
+def test_a_name_that_the_row_does_not_hold_is_never_shown(ask, vault_root, names_at_rest):  # noqa: F811
+    """The value in the store decides, not the index."""
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}, {"pilot": "Wren"}])
+        await published(vault_root)
+        for change, title in {
+            "UPDATE names SET key='fulmar', spelling='Fulmar' WHERE key='quay'": "Fulmar",
+            "UPDATE names SET key='fulmar', spelling='Fulmar' WHERE key='wren'": "fulmar",
+            "UPDATE names SET spelling='QUAY' WHERE key='quay'": "QUAY",
+            "UPDATE names SET spelling='QUAY' WHERE key='quay' AND spelling<>'QUAY'": "Quay",
+        }.items():
+            row_name_index.reset(vault_root)
+            await read_names(vault_root)
+            # The counts follow the names, as the index's own triggers keep them.
+            edit_names(vault_root, change, "DELETE FROM counts",
+                       "INSERT INTO counts SELECT key,collection,field,flags,count(*) FROM names GROUP BY key,collection,field")
+            oracle = await asker.left({"title": title}, "title_names")
+            assert (oracle["coverage"], oracle["matches"]) == ("unavailable", []), (change, oracle)
+
+    ask(scenario)
+
+
+def test_a_title_search_shows_no_cells_that_are_not_the_row_s_own(ask, vault_root, names_at_rest):  # noqa: F811
+    """A damaged store can hold the cells of another version, or an index that does not follow them."""
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        await collection(client, CHARTED_AT, CHARTS, [
+            {"edition": "First", "name": "Quay"}, {"edition": "Second", "name": "Fulmar"}])
+        await published(vault_root)
+        await read_names(vault_root)
+        # The names of this register are behind, so its declared index finds the rows.
+        await add(client, CHARTED_AT, {"edition": "Third", "name": "Dunlin"})
+        for title in ("Wren", "Quay", "Fulmar"):
+            assert titles_of(await asker.compare({"title": title}, "sound")) == [title]
+
+        async def refused(title: str) -> None:
+            # Python leaves out the damaged collection, says so, and still searches the other one.
+            oracle = await asker.left({"title": title}, "title_names")
+            assert (oracle["coverage"], oracle["matches"]) == ("partial", []), oracle
+
+        change_unindexed(vault_root, "Fulmar", "Gannet")
+        await refused("Fulmar")
+        with contextlib.closing(sqlite3.connect(connection.store_path(vault_root), timeout=20)) as store, store:
+            changed = [store.execute(f'UPDATE "{table}" SET row_version=row_version+1').rowcount for table in cells(store)]
+        assert sum(changed) == 4, changed
+        for title in ("Wren", "Quay"):
+            await refused(title)
+
+    ask(scenario)
+
+
+def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(ask, vault_root, names_at_rest, monkeypatch):  # noqa: F811
+    charts = {
+        "closed": CHARTS.replace("lifecycle: active", "lifecycle: closed"),
+        "keyed by a link": CHARTS.replace("edition: {type: string, required: true}", "edition: {type: link, required: true}").replace(
+            "[sheet, checked, edition]", "[sheet, checked]"),
+        "dated": CHARTS.replace("natural_key: [edition]", "natural_key: [checked, edition]"),
+        "keyed by a list": with_a_list_in_the_key(CHARTS),
+        "indexed by a flag": CHARTS.replace("indexes:\n  by_name:\n    keys: [{field: name}]\n", "").replace(
+            "    name: {type: string, required: true}", "    name: {type: string, required: true, filterable: true}"),
+        "nested": CHARTS.replace("details: [sheet, checked, edition]", "details: [wet, depth, drawn, sheet]").replace(
+            "    remark:", (
+                "    legend: {type: object, properties: {scale: {type: number}, signs: {type: array, items: {type: string}}}}\n"
+                "    depth: {type: number}\n    wet: {type: boolean}\n    drawn: {type: datetime}\n    remark:")),
+        "tabled": CHARTS.replace("item_schema:\n", (
+            "record_presentation:\n  version: 1\n  tables:\n    - field: calls\n"
+            "      columns: [{field: ship, type: link, link_kind: wikilink}]\nitem_schema:\n")).replace(
+            "    remark:", "    calls: {type: array, items: {type: object}}\n    remark:"),
+        "with a link": CHARTS.replace(
+            "name: {type: string, required: true}", "name: {type: string, required: true}\n    home: {type: link}"),
+        "keyed by other rows": CHARTS.replace("edition: {type: string, required: true}", (
+            f"edition: {{type: string, required: true, references: {{collection: {LINKED}}}}}")).replace(
+            "[sheet, checked, edition]", "[sheet, checked]"),
+    }
+
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Quay", "home": f"[[{INSIGHTS}/Wren]]"}])
+        await published(vault_root)
+        await read_names(vault_root)
+        for number, (kind, manifest) in enumerate(charts.items(), 21):
+            path = f"Knowledge Base/Records/{kind}/_collection.md"
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            row = {"edition": "First", "name": "Quay", "checked": "2030-05-01", "sheet": 4}
+            row |= {"nested": {"legend": {"scale": 1.0, "signs": ["\u00e9", "b"]}, "depth": 12.0, "wet": True,
+                               "drawn": "2026-01-02T03:04:05Z"}, "with a link": {"home": "[[Wren]]"},
+                    "tabled": {"calls": [{"ship": "[[Wren]]"}]}, "keyed by a link": {"edition": "[[Wren]]"},
+                    "keyed by a list": {"tags": ["a", "b"]},
+                    "keyed by other rows": {"edition": "Quay"}}.get(kind, {})
+            await collection(client, path, manifest.replace(CHARTED, identity).replace("title: Charts", f"title: {kind}"), [row])
+        await published(vault_root)
+
+        async def each(shape: str) -> list[dict]:
+            replies = [await asker.compare({"title": "Quay", **named}, (shape, named))
+                       for named in ({}, *({"collection": kind} for kind in charts))]
+            assert replies[0]["matches"], shape
+            return replies
+
+        for state in ("behind", "current"):
+            if state == "current":
+                await read_names(vault_root)
+            whole, *_ = await each(state)
+            details = {row["collection"]["title"]: row["details"] for row in whole["matches"]}
+            keyed = {"edition": "First", "tags": ["a", "b"], "sheet": 4, "checked": "2030-05-01"}
+            assert details["keyed by a list"] == keyed, (state, whole)
+            assert len(details) > 1, state
+        assert details.keys() >= {"Pilots", "closed", "dated", "nested"}, whole
+        for title in ("quay", "First", "!!!"):
+            await asker.compare({"title": title}, title)
+        for args in ({}, {"sort_by": "name"}, {"filters": [{"column": "name", "value": "Quay"}]}):
+            await asker.compare({"collection": "indexed by a flag", **args}, json.dumps(args))
+        with monkeypatch.context() as patched:
+            patched.setattr(record_currency, "owner_day", lambda root, day=record_currency.owner_day: dataclasses.replace(
+                day(root), today=dt.date(2031, 1, 1)))
+            passed = (await each("a date passed since the change"))[0]
+            assert any("date_passed" in row for row in passed["matches"]), passed
+
+        for reason, args in {
+            "name_unresolved": {"title": "Quay", "collection": "Lost register"},
+            "args_unported": {"title": "Quay", "limit": 0},
+        }.items():
+            assert await asker.agree(args) == reason, args
+        withdrawn = context_refs.stored(whole["matches"][0]["record_ref"])
+        with monkeypatch.context() as patched:
+            patched.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({withdrawn}))
+            assert await asker.agree({"title": "Quay"}) == "governance"
+        assert await asker.agree({"title": "Quay"}, principal=lambda who: {**who, "is_owner": False}) == "not_owner"
+
+    ask(scenario)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_any_title_gets_pythons_answer_while_rows_come_and_go(ask, vault_root, names_at_rest, seed):  # noqa: F811
+    """The engine leaves a search to Python only where the answer goes on after one page."""
+    pick = random.Random(seed)
+    words = ["quay", "Quay", "QU\u00c0Y", "the quay", "The Quay", "wren", "Wren's", "wrens", "\u6f6e\u306e", "7", "!!"]
+    title = lambda: " ".join(pick.choices(words, k=pick.choice((1, 1, 1, 2))))  # noqa: E731
+
+    async def scenario(client, asker):
+        registers = {CHARTED_AT: CHARTS, SIGNALLED_AT: SIGNALS.replace("title_lookup:\n  field: name\n", "")}
+        for path, manifest in registers.items():
+            await collection(client, path, manifest, [])
+        await published(vault_root)
+        served = 0
+        for step in range(30):
+            path = pick.choice(list(registers))
+            held = (await python_query(client, {"collection": path}))["rows"]
+            if held and pick.random() < 0.3:
+                await edit_row(client, "retract", path, pick.choice(held)["record_id"])
+            else:
+                await add(client, path, {"edition": f"{step} {title()}", "name": title(), "remark": pick.choice(words[:3])})
+            if pick.random() < 0.6 or not step:
+                await read_names(vault_root)
+            for _ in range(4):
+                args = {"title": title(), **({"limit": pick.choice((1, 3))} if pick.random() < 0.3 else {})}
+                oracle, answer = await asker.both(args)
+                if "next_cursor" in oracle:
+                    assert (answer.status, answer.reason) == ("not_served", "title_names"), args
+                else:
+                    same_bytes(oracle, answer, (seed, step, args))
+                    served += 1
+        assert served > 60, served
 
     ask(scenario)
 
@@ -932,7 +1451,7 @@ def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_
     """YAML ends a line, and with it a comment, at more characters than a line feed, takes a tab beside a key, and lets
     every key be indented. A quoted text can go on at the first column. A key that the engine misses or invents there
     says "not set up" of a register that a title finds, or shows the long text that a browse leaves out."""
-    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # else every title search is Python's
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # a title is looked up in declared fields alone
     charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
     lookup = "title_lookup:\n  field: name\n"
     indented = SIGNALS.replace("\n", "\n  ").removesuffix("  ---\n  ") + "---\n"
@@ -976,7 +1495,7 @@ def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_
 
 def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask, monkeypatch):
     """A table can declare that a text in a child row is a link. An engine that misses the table shows the link as text."""
-    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # else every title search is Python's
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # a title is looked up in declared fields alone
     calls = HARBOR.replace("    note: {type: string}\n", """    note: {type: string}
     calls:
       type: array
@@ -1073,7 +1592,7 @@ def test_date_bounds_read_the_named_column_or_the_date(ask):
         await collection(client, WORKS, HARBOR.replace("    built: {type: date}", "    date: {type: date}\n    built: {type: date}"), [
             {**row, **({"date": f"2026-01-0{n + 1}"} if n else {})} for n, row in enumerate(VESSELS)])
         for bounds, count in (
-            ({"date_from": "2026-01-03", "date_to": "2026-01-05"}, 3), ({"date_to": "2026-01-02"}, 2),
+            ({"date_from": "2026-01-03", "date_to": "2026-01-05"}, 3), ({"date_to": "2026-01-02"}, 1),
             ({"date_column": "built", "date_from": "2000-01-01"}, 2), ({"date_column": "moored", "date_from": "2026-01-02"}, None),
             ({"date_column": "built"}, 7),
         ):

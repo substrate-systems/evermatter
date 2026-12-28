@@ -457,9 +457,8 @@ def test_a_records_query_gets_the_workers_reply(service, query):
         "no row": ("served", query(filters=[{"column": "slug", "value": "gannet"}])),
         "a later page": ("served", query(sort_by="slug", limit=2, more=first["continuation"])),
         "sum": ("served", query(options={"aggregate": "sum:word_count"})),
-        # A name in another spelling is only in the index of row names, which the worker reads.
-        "title": ("title_names", titled("quarterly-note")),
-        "title miss": ("title_names", titled("gannet")),
+        "title": ("served", titled("quarterly-note")),
+        "title miss": ("served", titled("gannet")),
         "list": ("full_list", listed),
         "an unknown column": ("args_unported", query(columns=["gannet"])),
         "REST": ("", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
@@ -467,6 +466,7 @@ def test_a_records_query_gets_the_workers_reply(service, query):
             "read_page", {"page": service.page["path"]}, service.owner)),
     }, ready=named)
     assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
+    assert "evermatter://record/" in replies["title"][2] and "evermatter://record/" not in replies["title miss"][2]
     assert "Publications ledger" in replies["list"][2]
     assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
 

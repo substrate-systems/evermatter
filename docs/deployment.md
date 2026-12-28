@@ -2290,8 +2290,11 @@ chunker segments them at fused topic boundaries — bge similarity valleys plus
 scene-change, speaker-turn, and OCR-change events from the persisted scene
 frames. A transcript match then surfaces `transcript_match_at` on the hit with
 the nearest scene frame attached. Pure measurement, no LLM, no new dependency;
-gate off is byte-identical. The worker re-embeds a video's sidecar once after
-its frame OCRs so segments see all signals (bounded, off the request path).
+gate off is byte-identical. The service's writers and the store's vector drain
+have a fixed memory budget: they score a long transcript in batches. One with too
+many lines, or too much text in them, to fit even so is not found by meaning; its
+words still find it. The worker re-embeds a video's sidecar once after its frame
+OCRs so segments see all signals (bounded, off the request path).
 Upgrade existing recordings with `evermatter backfill-media --retime` (opt-in —
 re-runs ASR; combine with `--rediarize` to gain both markers in one pass).
 
