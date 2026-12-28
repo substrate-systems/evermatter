@@ -8,6 +8,8 @@ Read `docs/agent-guidance/worktrees.md` before Git mutations. Commit/push only t
 
 Before connector diagnosis or service/index operations, read `docs/agent-guidance/live-cell.md`. Identify the actual service manager, interpreter and external state root first. Never run an out-of-process index drain against a running service, restart reflexively, or delete duplicate state by hand.
 
+Before a change under `native/`, read `docs/agent-guidance/rust-engine.md`.
+
 Read `CONTRIBUTING.md` before committing: use the pinned project-local uv writer and run the public-artifact privacy gate. Keep runtime tests in temporary state.
 
 ## CI load: the PR tier is the merge evidence

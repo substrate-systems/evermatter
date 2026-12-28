@@ -929,7 +929,7 @@ fn bare(anchors: &[Candidate], rules: &Rules) -> Result<Vec<Sense>, Reason> {
             && item.contact.len() == 1
             && item.evidence.of(Evidence::CONTACT) == Evidence::RARE_TERM
         {
-            names.entry((&item.row.kind, item.contact.first().unwrap())).or_default().push(item);
+            names.entry((&item.row.kind, item.contact.first().expect("one word"))).or_default().push(item);
         }
     }
     let mut senses = Vec::new();
