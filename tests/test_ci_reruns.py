@@ -90,6 +90,9 @@ def _words(job: str, step_name: str) -> list[str]:
     """A step's command as shell words, with the workflow's env values filled in, also where an expression names one."""
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     command = next(step["run"] for step in workflow["jobs"][job]["steps"] if step_name in step.get("name", ""))
+    if job == WINDOWS:
+        # PowerShell reads `$NAME` as its own, empty variable: the recorder would be off, and nothing would fail.
+        assert not re.search(r"\$(?!\{\{)", command), f"{job}: the {step_name} step names a variable that PowerShell does not have"
     reran = workflow["env"]["EXOMEM_RERAN_TESTS"]
     command = command.replace("\\\n", " ").replace("${{ env.EXOMEM_RERAN_TESTS }}", reran)
     # GitHub's `format('text {0}', env.EXOMEM_RERAN_TESTS)` becomes its text.
