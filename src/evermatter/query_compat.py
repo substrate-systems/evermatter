@@ -162,6 +162,9 @@ def match(row: dict, filt: dict, *, as_string: bool = False) -> bool:
         else:
             equal = ("" if actual is None else str(actual)) == ("" if value is None else str(value))
         return equal if op == "eq" else not equal
+    if actual in (None, ""):
+        # An empty field, by the meaning of `missing`, is neither before nor after anything.
+        return False
     if left_number is not None and right_number is not None:
         left, right = left_number, right_number
     elif left_number is None and right_number is None:
