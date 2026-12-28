@@ -12468,8 +12468,13 @@ class EpistemicGraphIndex:
                 )
             ]
             not_reached = 0
-            dependency = view.interpretations.dependency()
-            kept_measures = relation_list_measures.kept(self.vault_root, dependency)
+            try:
+                # Only pages of the public instance are kept, so no private vocabulary matters here.
+                dependency = view.interpretations.public_dependency()
+            except (ValueError, OSError):
+                # The definitions cannot be read. The scan counts their pages as unavailable, and nothing is kept.
+                dependency = None
+            kept_measures = {} if dependency is None else relation_list_measures.kept(self.vault_root, dependency)
             new_measures: dict[str, relation_list_measures.Kept] = {}
             for position, row in enumerate(rows):
                 if budget is not None and not budget.can_afford(candidates_reserve):
@@ -12498,7 +12503,7 @@ class EpistemicGraphIndex:
                         source_rows = heapq.nsmallest(source_cap + 1, source_rows)
             source_rows = heapq.nsmallest(source_cap + 1, source_rows)
             # Kept also when the read stopped early, so that the next one starts from these pages.
-            if new_measures or len(kept_measures) > len(menu_rows):
+            if dependency is not None and (new_measures or len(kept_measures) > len(menu_rows)):
                 relation_list_measures.keep(self.vault_root, dependency, new_measures, menu_rows.keys())
             if not_reached:
                 if not source_rows:

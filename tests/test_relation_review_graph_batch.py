@@ -1255,3 +1255,25 @@ def test_a_list_that_ran_out_of_time_goes_on_from_the_pages_it_measured(
         not_reached.append(whole["coverage"].get("pages_not_reached", 0))
     assert not_reached == [7, 2, 0]
     assert whole["coverage"]["eligible_pages"] == 12
+
+
+def test_a_vocabulary_file_that_cannot_be_read_leaves_the_list_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the memory of the measurements needs definitions that the list itself can do without."""
+    from evermatter import relation_list_measures
+
+    root = tmp_path / "vault"
+    _write(root, f"{KB}/page.md", "---\ntype: insight\nstatus: active\n---\n# Page\n\nPlain text.\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    assert index.relation_review_batch(limit_pages=5, limit_per_page=5)["status"] == "available"
+    relation_list_measures.clear()
+
+    registry = root / "Knowledge Base/_Schema/relation-registry.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_bytes(b"schema_version: 1\n# caf\xe9\nextensions: {}\n")
+    listed = index.relation_review_batch(limit_pages=5, limit_per_page=5)
+    assert (listed["status"], listed["coverage"]["definitions_unavailable_pages"]) == ("available", 1)
+    assert str(root) not in relation_list_measures._KEPT
