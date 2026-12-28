@@ -456,7 +456,7 @@ def _read_page(wire: dict[str, Any], ctx: Context) -> Translated:
 class ReadInstructions(Wire):
     topic: str | None = Field(
         default=None,
-        description="A tool name, or an operation such as records.describe.",
+        description="The tool name, or operation such as records.describe, to read about.",
     )
     profile: str | None = Field(default=None, description="compact (default), full, diagnostics, or session (with skill_contract).")
     section: str | None = Field(default=None, description="One part of the compact policy; index lists the parts.")
@@ -1620,7 +1620,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),
     _tool("read_instructions", "Read instructions",
-          "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
+          "Read how to use this memory: the user's rules, or help text on one tool or operation. Returns text and runs nothing.",
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
     _tool("create_note", "Create note",
@@ -1730,9 +1730,10 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("transfer_artifact", when={"operation": "download"}, reverse=_spell_download)],
           claims=(("transfer_artifact", "download"),)),
     _tool("cancel_uploads", "Cancel waiting uploads",
-          "Cancel files you sent in this session that were never saved, and free their space. The reply gives an outcome for each.",
+          "Delete waiting files you sent in this session that were never saved. Saved files stay. The reply gives an outcome for each.",
           CancelUploads, "write", _cancel_uploads,
           [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})],
+          destructive=True,
           claims=(("transfer_artifact", "cancel"),)),
     _tool("query_records", "Query records",
           "Find a stored title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",

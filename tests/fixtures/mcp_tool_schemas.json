@@ -216,7 +216,7 @@
     }
   },
   "cancel_uploads": {
-    "description": "Cancel files you sent in this session that were never saved, and free their space. The reply gives an outcome for each.",
+    "description": "Delete waiting files you sent in this session that were never saved. Saved files stay. The reply gives an outcome for each.",
     "inputSchema": {
       "properties": {
         "uploads": {
@@ -1241,12 +1241,12 @@
     }
   },
   "read_instructions": {
-    "description": "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
+    "description": "Read how to use this memory: the user's rules, or help text on one tool or operation. Returns text and runs nothing.",
     "inputSchema": {
       "properties": {
         "topic": {
           "type": "string",
-          "description": "A tool name, or an operation such as records.describe."
+          "description": "The tool name, or operation such as records.describe, to read about."
         },
         "profile": {
           "type": "string",
