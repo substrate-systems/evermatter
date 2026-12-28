@@ -416,16 +416,25 @@ def asserted_pairs(
     disabled, missing, or warming graph index yields `[]` — an explicit absence,
     never a fabricated result.
     """
+    return measured_asserted_pairs(vault_root, index=index) or []
+
+
+def measured_asserted_pairs(
+    vault_root: Path,
+    *,
+    index: epistemic_graph_module.EpistemicGraphIndex | None = None,
+) -> list[tuple[str, str]] | None:
+    """Distinguish an empty authoritative graph result from unavailable evidence."""
     try:
         idx = index or _index(vault_root)
         result = idx.relation_edges(_core_keys_with("opposes"))
         if result.status != "available":
-            return []
+            return None
         pairs = {pair_key(src, dst) for src, dst in result.edges}
         return sorted(pair for pair in pairs if pair[0] != pair[1])
     except Exception as error:  # noqa: BLE001 — a graph miss never breaks review
         log.debug("asserted contradiction lookup failed: %s", error)
-        return []
+        return None
 
 
 def structural_pair(

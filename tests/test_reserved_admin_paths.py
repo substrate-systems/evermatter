@@ -354,6 +354,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         record_word_index,
         release_notes,
         review_state,
+        row_name_index,
         served_context,
         source_custody,
         source_imports,
@@ -418,6 +419,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "original-pool",
         "references-store",
         "record-words",
+        "row-names",
         "refs-store",
         "review-state",
         "source-corrections",
@@ -490,6 +492,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         (state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME, "read-door-shadow"),
         (brief_watermarks.sidecar_path(root), "brief-watermarks"),
         (record_word_index.sidecar_path(root), "record-words"),
+        (row_name_index.sidecar_path(root), "row-names"),
         (
             review_state.state_path(root).with_name(
                 f".{review_state.STATE_FILENAME}.abc123_4.tmp"
@@ -4911,7 +4914,7 @@ def test_every_command_and_finite_selector_has_total_path_role_metadata() -> Non
         "browse_memory": {"path"},
         "remember": {"sources"},
         "edit_memory": {"path"},
-        "replace_memory": {"old_path", "sources"},
+        "replace_memory": {"old_path", "by", "sources"},
         "compile_source": {"sources"},
         "preserve_artifacts": {"files"},
         "process_media": {"path", "paths"},

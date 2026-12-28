@@ -617,6 +617,8 @@ def _legacy_note(
 
     # Apply the type's default status if the caller didn't specify one.
     type_definition = _definition_for_write(vault_root, note_type)
+    if type_definition.key != note_type.strip().casefold():
+        note_type = type_definition.key
     if status is None:
         status = type_definition.statuses[0]
 
@@ -1031,7 +1033,7 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
     and a deprecated type's refusal names the type to write instead.
     """
     basis = note_types.Basis(vault_root)
-    definition = basis.resolve(note_type).require()
+    definition = basis.resolve_input(note_type).require()
     reason = note_types.write_refusal(basis, note_type, definition)
     if reason is not None or definition is None:
         raise NoteError("INVALID_NOTE", ["note_type"], reason or "")
@@ -1087,7 +1089,7 @@ def _validate(
     reasons: list[str] = []
 
     basis = basis or note_types.Basis(vault_root)
-    resolution = basis.resolve(note_type)
+    resolution = basis.resolve_input(note_type)
     if not resolution.available:
         raise note_types.unavailable_error(unassigned=resolution.unassigned)
     refusal = note_types.write_refusal(basis, note_type, resolution.note_type)
@@ -2237,7 +2239,9 @@ def note(
         # The replaced page already holds these keys, so they register nothing and ask for no decision.
         topics = list(_carried_topics)
     type_basis = note_types.Basis(root)
-    type_definition = type_basis.resolve(note_type).require()
+    type_definition = type_basis.resolve_input(note_type).require()
+    if type_definition is not None and type_definition.key != note_type.strip().casefold():
+        note_type = type_definition.key
     if status is None:
         status = type_definition.statuses[0] if type_definition is not None else "active"
 

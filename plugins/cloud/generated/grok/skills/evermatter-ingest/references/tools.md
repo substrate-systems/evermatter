@@ -128,7 +128,7 @@ A held upload works on a personal server and on Evermatter Cloud.
    reply's) and the file's name as the person gives it. For a batch, send each file with its own `tickets`
    entry, in the order given.
    With the CLI, `evermatter attach <file> --handoff-file handoff.json --root <dir>` (CLI only) takes
-   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.262.0`.
+   the reply saved as JSON; a sandbox can install it with `pip install evermatter==0.264.0`.
    A file larger than one request goes in parts, which the block does by itself. Add no other field:
    the service refuses it. A refusal that says the upload still works means nothing was kept and the
    ticket came back: fix the cause and send again, up to five sends. A refusal that says the upload is
@@ -191,8 +191,8 @@ it. Never ask the person to run `evermatter save` for a video before this call h
 3. Repeat the reply's `user_summary` to the person, then follow its `outcome`.
 4. `saved_text_only`: the video's details and its captions are kept as a text document with timed lines.
    The video file is not kept, and nobody watched or listened to it. Read the Source with `read_page`.
-5. `saved_link_only`, with `details`: no captions could be read. The Source holds the link and what the site
-   states about the video. Tell the person what `reason` says, never that the video was transcribed. A later
+5. `saved_link_only`, with `details`: no captions could be read. The Source holds the link and, for a public
+   video, what the site states about it. Tell the person what `reason` says, never that the video was transcribed. A later
    save of the same address reads the video again and files its captions beside that record.
 6. `parts` says what each part of the video is. `captions` and `comments` each hold a `state`: `present`,
    `pending`, `failed`, `unavailable` or `not_fetched`. A `failed` or `not_fetched` part carries a `reason` and a
@@ -217,7 +217,7 @@ keeps only the link, or when the post needs the person's login.
    the site, only when the provider row keeps the original and the post needs their login; a row that
    keeps only the link ignores it. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.262.0'`.
+   `pip install 'evermatter[link]==0.264.0'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds
@@ -272,7 +272,7 @@ downloads only what the provider rows allow, and you download nothing here.
    run this once, with one `--link 'LINK'` for each file, eight at most in one run.
 
    ```sh
-   uvx evermatter@0.262.0 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
+   uvx evermatter@0.264.0 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
    ```
 
    `LINK` is a reply's `link`, exactly as it gives it, in single quotes. Never put a file's name or path in the

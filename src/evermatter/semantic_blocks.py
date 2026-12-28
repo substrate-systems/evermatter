@@ -30,7 +30,6 @@ _BLOCK_TYPE_ALIASES: dict[str, str] = semantic_kinds.heading_aliases()
 
 RELATION_TYPES: frozenset[str] = relation_registry.core_registry().keys
 
-_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _METADATA_RE = re.compile(r"^\s*[-*+]\s+([A-Za-z0-9 _-]+):\s*(.*)$")
 _NORMALIZE_RE = re.compile(r"[\s-]+")
@@ -297,15 +296,15 @@ def scan_semantic_blocks(markdown: str) -> tuple[SemanticBlockCandidate, ...]:
             fence_char = marker[0]
             fence_length = len(marker)
             continue
-        heading = _HEADING_RE.match(line)
+        heading = markdown_regions.heading_line(line)
         if heading is None:
             continue
-        level = len(heading.group(1))
+        level, title = heading
         while ancestors and ancestors[-1][0] >= level:
             _, previous = ancestors.pop()
             ends[previous] = line_number - 1
         parent = ancestors[-1][1] if ancestors else None
-        headings.append((heading.group(2).strip(), level, line_number, parent))
+        headings.append((title, level, line_number, parent))
         ancestors.append((level, line_number))
     ends.update((line, len(lines)) for _, line in ancestors)
     candidates: list[SemanticBlockCandidate] = []
@@ -413,7 +412,7 @@ def _has_substantive_body(body: str) -> bool:
             continue
         if (
             line.strip()
-            and _HEADING_RE.match(line) is None
+            and markdown_regions.heading_line(line) is None
             and not _is_reserved_metadata_row(line)
         ):
             return True

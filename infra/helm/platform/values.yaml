@@ -590,6 +590,18 @@ artifactBroker:
     # a cell over it answers busy rather than holding the fleet's slots.
     slotsPerCell: 2
     scratchMiB: 1792
+  # serve-connected-sources-on-cloud: for which cells the broker sends a list to a provider. `cellIds` lists the
+  # cells, such as one test cell; `allCells` serves every cell. An empty list with `allCells` false means no cell.
+  # The broker also refuses a cell whose column (cellctl.linkAcquisitionCellSettings over
+  # cellctl.linkAcquisitionFleetDefault, hosted when neither names one) has the provider off, such as `business`,
+  # whatever is set here. A change restarts the broker and no cell.
+  providers:
+    soundiiz: {cellIds: [], allCells: false}
+    listenbrainz: {cellIds: [], allCells: false}
+  # connect-listenbrainz-on-cloud: Substrate's public HTTPS origin, such as https://evermatter.ai, with no path. The
+  # broker asks it whether a person's connection to a source is live. Empty turns every source off for every cell,
+  # whatever `providers` says; lists, files and links keep working.
+  connectionOrigin: ""
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
@@ -694,6 +706,13 @@ cloudGateway:
   # Turn it on after the gateway reads EVERMATTER_CLOUD_UPLOAD_ALL_CELLS and the canary has
   # run a full upload and download. Resumable sessions stay per cell (uploadSessions.cellIds).
   uploadAllCells: false
+  # The cells for which the gateway signs a playlist for Soundiiz, while the person has the service on in Home. An empty
+  # list with allCells off selects no cell. It needs artifactTransportEnabled and the cell in artifactBroker.cellIds or
+  # allCells. It stands apart from artifactBroker.providers on purpose: name the cell here before you name it there, and
+  # take it out there first (docs/runbooks/cloud-artifact-transport.md, "Lists for a provider").
+  soundiiz:
+    cellIds: []
+    allCells: false
   # add-cloud-upload-sessions: the upload cells in cellIds also serve resumable upload sessions
   # behind the gateway. maxGiB is the largest file one session commits, rendered on the cell as
   # EVERMATTER_UPLOAD_SESSION_MAX_BYTES. It is only a ceiling: a file needs about three times its
