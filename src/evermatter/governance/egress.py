@@ -70,6 +70,7 @@ from .. import (
     obsidian_links,
     originals,
     read_door,
+    recall_delivery,
     request_budget,
     reserved_paths,
     state_paths,
@@ -152,6 +153,9 @@ def profile_fit_deliveries(vault_root: Path) -> list[Callable[[dict[str, Any]], 
 def defer_activation_observation(
     vault_root: Path, observe: Callable[[Any, BaseException | None], None],
 ) -> bool:
+    if (queue := recall_delivery.holding()) is not None:
+        queue.observe(observe)
+        return True
     release = _profile_fit_release(vault_root)
     if release is None:
         return False
@@ -8959,12 +8963,20 @@ def finish_profile_activation(
     release = invocation.pop((_PROFILE_FIT_SOURCE, vault_root), None) if invocation is not None else None
     if release is None:
         return packet
+    queue = recall_delivery.holding()
+    if queue is not None and failure is not None:
+        queue.drop(failure)
+        return packet
     try:
         if failure is not None or not isinstance(packet, dict) or packet.get("abstained"):
+            if queue is not None:
+                queue.withhold()
             return packet
         if not _current_unrestricted_source_access(vault_root, purpose=release.purpose):
             from .. import activation_result, working_set
 
+            if queue is not None:
+                queue.withhold()
             packet = working_set.abstained_packet(
                 reason=activation_result.WITHHELD, max_chars=packet["budget"]["limit_chars"], generation={},
             )
@@ -10758,8 +10770,6 @@ _DESTINATION = re.compile(
     r"|\b(?:href|src)\s*=\s*(?:\"([^\"\n]*)(?:\"|$)|'([^'\n]*)(?:'|$)|([^\s\"'<>]+))",
     re.IGNORECASE | re.MULTILINE,
 )
-#: The title after a link destination.
-_DESTINATION_TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*$""")
 #: An editor's own address of a page. It names the page in a parameter.
 _EDITOR_ADDRESS = re.compile(r"obsidian://[^\s\"'<>)\]]+", re.IGNORECASE)
 #: A scheme before a destination. `file:` holds a path, so it is not one of them.
@@ -10817,6 +10827,22 @@ def _is_file_name(name: str) -> bool:
 
 def _has_file_suffix(path: str) -> bool:
     return path.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) or obsidian_links.names_attachment(path)
+
+
+def _without_link_title(written: str) -> str:
+    """What a Markdown link writes between its parentheses, without the title and the spaces that follow the destination.
+
+    A title is a last part in double quotes, single quotes or parentheses that holds no such mark itself and has a
+    space before it. A pattern for this tries each space of a long run as the start, so the end is read first.
+    """
+    written = written.rstrip()
+    closing = written[-1:]
+    opening = "(" if closing == ")" else closing
+    if closing and closing in "\"')":
+        start = written.rfind(opening, 0, -1)
+        if start > 0 and written[start - 1].isspace() and written.find(closing, start + 1) == len(written) - 1:
+            return written[:start].rstrip()
+    return written
 
 
 def _decoded(text: str, addresses: Iterable[tuple[int, int]]) -> tuple[str, list[tuple[int, int, int, int]]]:
@@ -11749,7 +11775,7 @@ class _ArtifactReferenceGate:
             written = text[start:end]
             if match.lastindex == 2:
                 if text.startswith(")", end):
-                    written = _DESTINATION_TITLE.sub("", written)
+                    written = _without_link_title(written)
                 else:
                     # A text that ends inside the link has no closing parenthesis. A file name can hold spaces, so
                     # nothing shows where it ends unless its first word already names something.

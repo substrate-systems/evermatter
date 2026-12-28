@@ -31,7 +31,7 @@ Edge = tuple[str, str]
 class StoredPlan:
     """One governed unit's relationship intent and any anchors needed by its ends."""
 
-    digest: str
+    digest: str | None
     change: relationships.Change | None = None
     writes: tuple[vault.PlannedWrite, ...] = ()
     guards: tuple[vault.PathGuard, ...] = ()
@@ -473,7 +473,8 @@ def plan_change(
 
 
 def plan_retire(root: Path, location: relationships.UnitLocator, *, reason: str | None) -> StoredPlan | None:
-    """Retire this unit's own relationships in the commit that removes it."""
+    """Retire all incident edges, binding the preview to the ones the writer can see."""
+    from . import request_budget, vault
     from .governance.principal import effective_principal
     from .vault_store import read
 
@@ -482,9 +483,19 @@ def plan_retire(root: Path, location: relationships.UnitLocator, *, reason: str 
         if identity is None:
             return None
         retired = relationships.active_incident_ids(view.connection, identity.id)
-    if not retired:
-        return None
-    digest = hashlib.sha256(json.dumps(retired, separators=(",", ":")).encode()).hexdigest()
+        if not retired:
+            return None
+        reviewed = retired
+        if (visible := vault.writer_link_visibility(root)) is not None:
+            ids = set(retired)
+            visible_ids = []
+            with closing(relationships.incident(view.connection, identity.parent_path)) as incident:
+                candidates = (edge for edge in incident if edge.relationship.id in ids)
+                while batch := tuple(islice(candidates, read.KEYS_PER_QUERY)):
+                    request_budget.checkpoint()
+                    visible_ids.extend(edge.relationship.id for edge in _write_visible_edges(root, view, batch, visible))
+            reviewed = tuple(sorted(visible_ids))
+    digest = hashlib.sha256(json.dumps(reviewed, separators=(",", ":")).encode()).hexdigest() if reviewed else None
     return StoredPlan(digest, relationships.Change(
         actor=effective_principal().audience_id,
         retired=tuple(relationships.Retirement(identity) for identity in retired),

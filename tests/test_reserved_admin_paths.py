@@ -4911,7 +4911,7 @@ def test_every_command_and_finite_selector_has_total_path_role_metadata() -> Non
         "browse_memory": {"path"},
         "remember": {"sources"},
         "edit_memory": {"path"},
-        "replace_memory": {"old_path", "sources"},
+        "replace_memory": {"old_path", "by", "sources"},
         "compile_source": {"sources"},
         "preserve_artifacts": {"files"},
         "process_media": {"path", "paths"},

@@ -331,6 +331,38 @@ class RenderedRefusalMiddleware(Middleware):
         )
 
 
+class RecallDeadlineMiddleware(Middleware):
+    """Answer a recall at its deadline, whatever its stages wait for (`late_recall`).
+
+    It runs inside authorization and the call trace, so the late reply passes their checks and gets its ledger row,
+    and outside the save notice, which reads stored state and could wait for the same thing.
+    """
+
+    def __init__(self, *, surface_descriptor: capabilities.ActiveSurfaceDescriptor) -> None:
+        self.surface_descriptor = surface_descriptor
+
+    async def on_call_tool(self, context, call_next):
+        from . import late_recall, recall_summary, request_budget
+        from .command_surface import current_activation_result
+
+        budget = request_budget.current()
+        if budget is None or context.message.name != "activate_context":
+            return await call_next(context)
+        ended, result = await late_recall.ended_or_left(call_next(context), budget)
+        if ended:
+            return result
+        arguments = context.message.arguments or {}
+        with capabilities.active_surface(self.surface_descriptor):
+            packet = late_recall.reply(arguments, budget)
+            observation = current_activation_result()
+            if observation is not None:
+                observation.capture(packet)
+            packet = capabilities.project_call_routes(packet, strict=False)
+            packet = recall_summary.project(packet, str(arguments.get("response_detail") or "compact"))
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        return tool.convert_result(packet)
+
+
 class SaveNoticeMiddleware(Middleware):
     """Add the caller's count-only `save_notice` to each owner reply of the serving process.
 
@@ -1600,6 +1632,7 @@ def build_server(
     mcp.add_middleware(CallTraceMiddleware(
         hosted=cloud, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor,
     ))
+    mcp.add_middleware(RecallDeadlineMiddleware(surface_descriptor=surface_descriptor))
     mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root, surface_descriptor=surface_descriptor))
     mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
     mcp.add_middleware(ReadViewEchoMiddleware())

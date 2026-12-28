@@ -147,6 +147,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     from . import (
         commands,
         context_refs,
+        page_names,
         write_intake,
         write_intake_guard,
         write_intake_kept,
@@ -183,6 +184,9 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     kept = None
     try:
         command, injected, leaf = _merged_call(vault_root, taken, overrides or {})
+        # A page that the overrides name is named now. One that the row holds keeps the row's value.
+        given = {name: leaf.get(name) for name in overrides or {}}
+        leaf = {**leaf, **page_names.bind_on_arrival(vault_root, command.path_roles, given)}
         # The guard adds its own values to the leaf; a fresh call of the same save carries only these.
         resend_leaf = dict(leaf)
         if writer_lease._invocation_reads_only(command, leaf):  # noqa: SLF001 - share the dispatcher's classification
@@ -637,11 +641,9 @@ def _merged_call(
     declared = write_intake_pins.parameters(row.command, row.form, row.tool)
     missing, handles = write_intake_pins.unattached(merged, row.file_states, declared)
     if missing:
-        # The row dropped a link that it never staged, at its grace end (`drop_links`).
         raise OpError(
             "KEPT_FILE_LINK_DROPPED",
-            f"the link to {', '.join(missing)} was dropped when this kept save's grace ended, "
-            "so the file must be attached again.",
+            f"the kept save needs these files again: {', '.join(missing)}.",
             "Send the save's whole file list in `overrides`, with a new `download_url` for each "
             "file named; the diagnostics list the files that the save sends now.",
             details={"committed": False, "attach_again": missing, "files": handles},
@@ -1043,8 +1045,11 @@ def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exce
     from . import write_intake, write_intake_kept
 
     if not write_intake.refuses_login(error):
+        marked = write_intake_pins.states(row.file_states)
+        attach_again = write_intake_pins.names_to_attach(marked) if (
+            isinstance(error, OpError) and error.code == "KEPT_FILE_LINK_DROPPED") else ()
         write_intake_kept.mark(
-            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
+            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1, attach_again=attach_again), fill=row.fill,
             overrides=overrides,
         )
     return error
