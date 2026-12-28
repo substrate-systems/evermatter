@@ -231,7 +231,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # With both, the merged wire is 44,461 bytes. Round the total up to the next 10 bytes.
 # With the search result level as well, the merged wire of 2026-12-28 is 45,091 bytes, and the total is set to it.
 # With the text of `download_files` as well it is 45,171 bytes.
-TOTAL_BUDGET = 45_171
+# `create_note.fields` says which fields a skill takes, 78 B on 2026-12-28: agents sent a skill without its summary,
+# then with fields that a skill refuses. The wire is 45,249 bytes.
+TOTAL_BUDGET = 45_250
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -241,7 +243,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 2200,
     "cancel_uploads": 600,
-    "create_note": 2630,
+    "create_note": 2710,
     "decide_review_item": 1200,
     "download_files": 650,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24

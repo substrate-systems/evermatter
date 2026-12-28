@@ -21,10 +21,8 @@ on:
 # `release` environment. Restricting that environment to `main`, holding the App
 # key there and a `v*` tag ruleset are operator settings; source alone
 # establishes no live protection.
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+# Every job names its own rights.
+permissions: {}
 
 # Only a run on a release tag publishes, one run per tag at a time. GitHub
 # replaces an older pending run with a newer one, which checks again.

@@ -25,7 +25,7 @@ mod parts;
 pub(crate) mod pyjson;
 mod reach;
 mod resolve;
-mod row_names;
+pub(crate) mod row_names;
 mod short_name;
 mod slice;
 mod state;
