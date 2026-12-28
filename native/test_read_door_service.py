@@ -446,6 +446,9 @@ def test_a_records_query_gets_the_workers_reply(service, query):
     first = result_of(query(sort_by="slug", limit=2)())["structuredContent"]
     listed = lambda: service.post_mcp("query_records", {}, service.owner)  # noqa: E731
     titled = lambda title: lambda: service.post_mcp("query_records", {"title": title}, service.owner)  # noqa: E731
+    # A worker that has just started builds the index of row names, and says "try again shortly" until it holds each name.
+    named = lambda: result_of(titled("quarterly-note")())["structuredContent"]["coverage"] == "complete"  # noqa: E731
+    service.until(named, 120)
     receipts = receipt_count(service)
     replies = same_from_both(service, {
         "columns": ("served", query(columns=["slug"])),
@@ -462,7 +465,7 @@ def test_a_records_query_gets_the_workers_reply(service, query):
         "REST": ("", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
         "a page beside a collection": ("served", lambda: service.post_mcp(
             "read_page", {"page": service.page["path"]}, service.owner)),
-    })
+    }, ready=named)
     assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
     assert "Publications ledger" in replies["list"][2]
     assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
