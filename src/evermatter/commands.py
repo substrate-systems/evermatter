@@ -8535,6 +8535,12 @@ def op_activate_context(
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
+                                row_names = records_digest.lookup_names(
+                                    vault_root, packet, store_reads, str(turn or ""), bounded.focus or "",
+                                )
+                                if row_names is not None and row_names.groups:
+                                    # A collection that a name reached can end without room for its rows, too.
+                                    next_action_held = read_next_action.hold(packet, next_action_held)
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
@@ -8562,7 +8568,7 @@ def op_activate_context(
                             ):
                                 records_cut = records_digest.for_packet(
                                     vault_root, packet, store_reads, linked=records_linked, turn=str(turn or ""),
-                                    focus=bounded.focus if bounded is not None else "",
+                                    focus=bounded.focus if bounded is not None else "", names=row_names,
                                 )
                             read_next_action.settle_records(
                                 packet, records_cut, next_action_held, trigger=trigger, turn=turn,

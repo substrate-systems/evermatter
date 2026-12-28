@@ -83,6 +83,12 @@ def owner():
         yield
 
 
+@pytest.fixture(autouse=True)
+def declared_indexes_only(monkeypatch):
+    """These cases pin the declared lookup, including coverage with the name index switched off."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
+
+
 def test_exact_namesakes_keep_provenance_and_resume_across_collections(store):
     create(store, CID, "Archive")
     create(store, TWIN, "Editions")
