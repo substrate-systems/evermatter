@@ -485,3 +485,20 @@ def test_the_two_logs_of_a_search_agree_but_for_the_scores_each_side_computes():
     assert read_door.mark(scored) == read_door.mark(row) and "vector_score" in scored["top_k"][0]["signals"]
     swapped = {**row, "top_k": row["top_k"][::-1]}
     assert read_door.mark(swapped) != read_door.mark(row)
+
+
+@pytest.mark.parametrize(("mcp", "rest"), [("off", "off"), ("on", "off"), ("off", "on"),
+                                           ("on", "shadow"), ("shadow", "on"), ("shadow", "shadow")])
+def test_rest_search_switch_routes_and_counts_only_its_own_path(monkeypatch, mcp, rest):
+    if mcp != "off":
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY", mcp)
+    if rest != "off":
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", rest)
+    tool = {"search_memory": "ask_memory"}
+    path = {"/api/search_memory": "ask_memory_rest"}
+    assert read_door_serve.routes() == read_door.Routes(tool if mcp == "on" else {}, path if rest == "on" else {})
+    copied = {"/api/ask_memory": "ask_memory"} if mcp == "shadow" else {}
+    assert read_door_serve.shadowed() == read_door.Routes(
+        tool if mcp == "shadow" else {}, copied | (path if rest == "shadow" else {}))
+    if rest == "on":
+        assert read_door_serve.shadowed(["ask_memory_rest"]).paths == copied | path
