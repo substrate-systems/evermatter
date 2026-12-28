@@ -85,6 +85,10 @@ def searches(service) -> dict:
         "deep": ("served", search(service, "policy", deep=True)),
         "deep, with every detail": ("served", search(service, "policy", detail="full", deep=True)),
         "deep, without a hit": ("served", search(service, "gannet", deep=True)),
+        "a list of units": ("served", search(service, "", options={"kinds": ["observation"]})),
+        "the first unit of a list": ("served", search(service, "", limit=1, options={"kinds": ["observation"]})),
+        "a list of units, deep": ("deep_paging", search(service, "", options={"kinds": ["observation"]}, deep=True)),
+        "a short list of a category": ("not_ported", search(service, "", options={"categories": ["operating constraint"]})),
         "deep, with its neighbourhood": (
             "graph_enrich_unported", search(service, "policy", deep=True, options={"graph_enrich": True})),
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),
@@ -240,5 +244,5 @@ def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, eng
     known = read_door_search.known_refusal(args)
     # No worker holds this vault's gate. So a search that the engine takes ends at the closed store, and one that it does not
     # take ends before that: at its arguments, at the reranker, or at the vectors that this vault has none of.
-    reasons = ("store_closed",) if known is None else ("args_unported", "reranker", "vector_lane")
+    reasons = ("store_closed",) if known is None else ("args_unported", "args_unported_projects", "reranker", "vector_lane")
     assert (found.status, found.reason in reasons) == ("not_served", True), (args, found.reason)

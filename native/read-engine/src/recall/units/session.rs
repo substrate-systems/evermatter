@@ -2,8 +2,8 @@
 //! rules in force, the recorded positions and the profiles each take some of them. A unit stands on its own here: its
 //! words, its dates and its standing, with its page as a reference.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use regex::Regex;
 use rusqlite::Connection;
@@ -19,6 +19,7 @@ use crate::search::pages::Pages;
 use crate::search::query::space;
 use crate::search::{calendar_day, graph, rank};
 use crate::sha256;
+use crate::search::unit_hit::{self, Address, Image};
 use crate::search::units::{self, Form, Relation, Unit, Vocabulary};
 
 /// `read_engine_recall_units._session`.
@@ -55,7 +56,10 @@ pub struct Rules {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub reference: String,
+    /// The unit as its author wrote it: its sentence, then its tags and its `(context)`.
     pub text: String,
+    /// Its sentence alone.
+    pub sentence: String,
     /// The title of its page.
     pub title: String,
     /// The day that its author gave it, or nothing.
@@ -168,6 +172,7 @@ pub struct Session<'a> {
     pub units: &'a Vocabulary,
     pub graph: &'a graph::Config,
     pub today: (u32, u32, u32),
+    deadline: &'a Regex,
 }
 
 /// A unit and what the units of its page say of it.
@@ -185,6 +190,7 @@ impl<'a> Session<'a> {
             reader: recall.reader,
             pages: recall.pages,
             rules,
+            deadline: &recall.language.deadline,
             units: search.units(),
             graph: &search.graph,
             today: search.day()?,
@@ -309,37 +315,31 @@ impl<'a> Session<'a> {
             return Ok(Vec::new());
         }
         let (hash, revision) = self.image(path)?;
+        let image = Image { path, hash: &hash, revision };
         // A page without a reference of its own goes by its path in Python.
         let parent = page.parent_ref.as_deref().ok_or(Reason::PageUnported)?;
         let texts = self.texts(path, &hash)?;
         let mut found: Vec<Candidate> = Vec::new();
         for unit in &page.units {
-            if page.units.iter().filter(|other| unit.anchor.is_some() && other.anchor == unit.anchor).count() > 1 {
-                // Two units with one name have no address each.
-                return Err(Reason::PageUnported);
-            }
-            let anchor = match &unit.anchor {
-                Some(anchor) => anchor.clone(),
-                None => {
-                    let bound = format!("{}\0{hash}\0{revision}", unit.fingerprint);
-                    format!("unit-{}", sha256::hex_digest(bound.as_bytes()))
-                }
-            };
-            let reference = format!("{parent}#{}", quoted(&anchor));
-            if unit.anchor.is_some() && self.shadowed(path, parent, &anchor, &reference)? {
+            let Some(Address { reference, anchor }) = unit_hit::address(self.reader, &page, unit, parent, &image)? else {
                 continue;
-            }
+            };
             let (rows, targets) = self.rows(unit)?;
-            let (content, context) = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
+            let (content, tags, context) = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
+            let tags: &[String] = if unit.form == Form::Compact { tags } else { &[] };
+            let date = match rows.as_of {
+                Some(day) => day,
+                None => own_time(context.as_deref().unwrap_or_default(), self.deadline)?,
+            };
+            // A context that says only the unit's date is not said again beside that date.
+            let said = context.as_deref().filter(|context| *context != date);
             found.push(Candidate {
                 line: Line {
                     reference,
-                    text: content.trim_matches(space).to_owned(),
+                    text: authored(content, tags, said).trim_matches(space).to_owned(),
+                    sentence: content.trim_matches(space).to_owned(),
                     title: self.pages.page(path)?.title.clone(),
-                    date: match rows.as_of {
-                        Some(day) => day,
-                        None => own_time(context.as_deref().unwrap_or_default())?,
-                    },
+                    date,
                     kind: unit.kind.clone(),
                     categories: self.categories(unit)?,
                     check_by: rows.check_by,
@@ -364,43 +364,29 @@ impl<'a> Session<'a> {
             .map_err(self.reader.fail(Reason::PageUnported))
     }
 
-    /// The text and the context of each unit, by the key of its occurrence.
-    fn texts(&self, path: &str, hash: &str) -> Result<HashMap<String, (String, Option<String>)>, Reason> {
+    /// The sentence, the tags and the context of each unit, by the key of its occurrence.
+    fn texts(&self, path: &str, hash: &str) -> Result<HashMap<String, Words>, Reason> {
         let lost = |error| self.reader.fail(Reason::StoreError)(error);
         let mut statement = self
             .reader
             .conn
             .prepare_cached(
-                "SELECT unit_ref, content, context FROM semantic_units \
+                "SELECT unit_ref, content, tags_json, context FROM semantic_units \
                  WHERE parent_path = ? AND parent_source_hash = ? AND parser_version = ?",
             )
             .map_err(lost)?;
         let rows = statement
-            .query_map((path, hash, self.reader.parser_version()), |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+            .query_map((path, hash, self.reader.parser_version()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get(3)?))
+            })
             .map_err(lost)?;
-        rows.collect::<Result<_, _>>().map_err(lost)
-    }
-
-    /// Whether an address belongs to a unit that held it before (`unit_anchors.shadowed_refs`).
-    fn shadowed(&self, path: &str, parent: &str, anchor: &str, reference: &str) -> Result<bool, Reason> {
-        let held: Option<(String, Option<String>, String)> = {
-            use rusqlite::OptionalExtension;
-            self.reader
-                .conn
-                .prepare_cached(
-                    "SELECT u.parent_path, u.parent_ref, u.anchor FROM store_unit_aliases a \
-                     JOIN store_unit_ids u ON u.id = a.unit_id WHERE a.old_ref IN (?, ?)",
-                )
-                .and_then(|mut statement| {
-                    statement
-                        .query_row(spellings(reference), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                        .optional()
-                })
-                .map_err(self.reader.fail(Reason::StoreError))?
-        };
-        Ok(held.is_some_and(|(held, by, name)| {
-            held != path || by.is_some_and(|by| rest(&by) != rest(parent)) || name != anchor
-        }))
+        let mut texts = HashMap::new();
+        for row in rows {
+            let (key, content, tags, context) = row.map_err(lost)?;
+            let tags: Vec<String> = serde_json::from_str(&tags).map_err(|_| Reason::PageUnported)?;
+            texts.insert(key, (content, tags, context));
+        }
+        Ok(texts)
     }
 
     /// The rows of a unit that say when it holds and what it replaces. A row that Python would report refuses.
@@ -599,6 +585,29 @@ impl Rules {
     }
 }
 
+/// A unit's sentence, the tags of an observation in one line and its context.
+type Words = (String, Vec<String>, Option<String>);
+
+/// `session_units.authored_text`: a unit's sentence with the tags and the `(context)` that the parser takes off its
+/// end, so that a rule keeps the exception in its brackets. A unit without a sentence has no text, whatever stands
+/// after it.
+fn authored(content: &str, tags: &[String], context: Option<&str>) -> String {
+    if content.is_empty() {
+        return String::new();
+    }
+    let mut text = content.to_owned();
+    for tag in tags {
+        text.push_str(" #");
+        text.push_str(tag);
+    }
+    if let Some(context) = context.filter(|context| !context.is_empty()) {
+        text.push_str(" (");
+        text.push_str(context);
+        text.push(')');
+    }
+    text
+}
+
 /// `session_units.current`: a unit in force, with the date of its review when that has passed.
 pub enum Standing {
     Gone,
@@ -673,56 +682,33 @@ struct Rows {
     as_of: Option<String>,
 }
 
-/// `working_set_currency._DEADLINE_CUE`: the words before a day on which something is due.
-const DUE: &str =
-    r"(?:\bdue|\bby|\bbefore|\buntil|\btill|\bdeadline|\bexpir\w*|\bno later than)(?:\s+on)?[\s:,-]*$";
-
 /// `working_set_currency.own_time`: the first day that a unit's context names, unless something is due on it.
-fn own_time(context: &str) -> Result<String, Reason> {
-    thread_local! {
-        static PATTERNS: OnceCell<(Regex, Regex)> = const { OnceCell::new() };
-    }
-    let compiled = || {
-        let day = Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}");
-        let due = Regex::new(&format!("(?i){}", fold::python_pattern(DUE)));
-        (day.expect("a fixed pattern"), due.expect("a fixed pattern"))
-    };
+fn own_time(context: &str, deadline: &Regex) -> Result<String, Reason> {
+    static DAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}").expect("a fixed pattern"));
     let text: String = context.chars().take(512).collect();
     if text.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
         return Err(Reason::PageUnported);
     }
-    PATTERNS.with(|patterns| {
-        let (day, due) = patterns.get_or_init(compiled);
-        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
-        let mut from = 0;
-        while let Some(found) = day.find_at(&text, from) {
-            let (before, after) = (&text[..found.start()], &text[found.end()..]);
-            if digit(before.chars().next_back()) || digit(after.chars().next()) {
-                // The pattern may start again within these digits.
-                from = found.start() + 1;
-                continue;
-            }
-            from = found.end();
-            let start = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
-            if !due.is_match(&fold::caseless(&before[start..])) && calendar_day(found.as_str()).is_some() {
-                return Ok(found.as_str().to_owned());
-            }
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let mut from = 0;
+    while let Some(found) = DAY.find_at(&text, from) {
+        let (before, after) = (&text[..found.start()], &text[found.end()..]);
+        if digit(before.chars().next_back()) || digit(after.chars().next()) {
+            // The pattern may start again within these digits.
+            from = found.start() + 1;
+            continue;
         }
-        Ok(String::new())
-    })
-}
-
-/// `urllib.parse.quote` with no safe character.
-fn quoted(anchor: &str) -> String {
-    let mut out = String::new();
-    for byte in anchor.bytes() {
-        if byte.is_ascii_alphanumeric() || b"_.-~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
+        from = found.end();
+        let start = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
+        let prefix = &before[start..];
+        if prefix.chars().any(fold::recent) {
+            return Err(Reason::PageUnported);
+        }
+        if !deadline.is_match(&fold::caseless(prefix)) && calendar_day(found.as_str()).is_some() {
+            return Ok(found.as_str().to_owned());
         }
     }
-    out
+    Ok(String::new())
 }
 
 /// A label that `canonicalize_category` accepts, in plain letters.
@@ -742,16 +728,6 @@ fn is_tag(written: &str) -> bool {
         && tag.chars().all(|c| c.is_ascii_alphanumeric() || "_-/".contains(c))
 }
 
-/// A reference without its scheme (`context_refs.stored`).
-fn rest(reference: &str) -> &str {
-    reference.split_once("://").map_or(reference, |(_, rest)| rest)
-}
-
-/// Both spellings of a reference.
-fn spellings(reference: &str) -> [String; 2] {
-    ["exomem", "evermatter"].map(|scheme| format!("{scheme}://{}", rest(reference)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -760,6 +736,7 @@ mod tests {
         Line {
             reference: format!("ref#{text}"),
             text: text.to_owned(),
+            sentence: text.to_owned(),
             title: String::new(),
             date: String::new(),
             kind: None,
@@ -788,9 +765,30 @@ mod tests {
         assert_eq!((served.omitted, served.expired), (1, 1));
     }
 
+    #[test]
+    fn a_unit_is_served_with_what_its_author_wrote_after_its_sentence() {
+        let tags = ["kiln".to_owned(), "glaze".to_owned()];
+        let rule = "Fire on weekdays only";
+        for (content, tags, context, text) in [
+            (rule, &tags[..0], Some("except a commission"), "Fire on weekdays only (except a commission)"),
+            (rule, &tags[..], Some("2026-03-01"), "Fire on weekdays only #kiln #glaze (2026-03-01)"),
+            (rule, &tags[..1], None, "Fire on weekdays only #kiln"),
+            (rule, &tags[..0], Some(""), "Fire on weekdays only"),
+            // A unit without a sentence is not served, so nothing stands in for one.
+            ("", &tags[..], Some("except a commission"), ""),
+        ] {
+            assert_eq!(authored(content, tags, context), text);
+        }
+    }
+
+    /// `working_set_currency._DEADLINE_CUE`: what the worker sends with each recall.
+    const DUE: &str =
+        r"(?:\bdue|\bby|\bbefore|\buntil|\btill|\bdeadline|\bexpir\w*|\bno later than)(?:\s+on)?[\s:,-]*$";
+
     /// Catches a rule dated by the day on which something else is due, or by digits that are no day.
     #[test]
     fn a_unit_is_dated_by_its_context() {
+        let deadline = crate::recall::turn::deadline(DUE).unwrap();
         for (context, day) in [
             ("2026-01-02", "2026-01-02"),
             ("due on 2026-01-02, said 2026-01-01", "2026-01-01"),
@@ -803,17 +801,16 @@ mod tests {
             ("due\u{1c}2026-01-02", ""),
             ("e\u{301}by 2026-01-02", ""),
             ("expire\u{301} 2026-01-02", "2026-01-02"),
+            // A newer pictograph is no letter in any version.
+            ("\u{1fae8}by 2026-01-02", ""),
             ("12026-01-02", ""),
             ("2026-13-01 2026-02-28", "2026-02-28"),
         ] {
-            assert_eq!(own_time(context).unwrap(), day, "{context}");
+            assert_eq!(own_time(context, &deadline).unwrap(), day, "{context}");
         }
-        assert_eq!(own_time("\u{663} 2026-01-02"), Err(Reason::PageUnported));
-    }
-
-    /// Catches an address that no longer opens the unit: Python writes every byte outside the plain set as an escape.
-    #[test]
-    fn an_anchor_is_escaped_as_python_does() {
-        assert_eq!(quoted("who is-it_a.b~c/d é"), "who%20is-it_a.b~c%2Fd%20%C3%A9");
+        // A digit of another script, and a letter that the oldest Python does not know.
+        for context in ["\u{663} 2026-01-02", "\u{1e030}by 2026-01-02"] {
+            assert_eq!(own_time(context, &deadline), Err(Reason::PageUnported), "{context}");
+        }
     }
 }

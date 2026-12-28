@@ -6,6 +6,7 @@ paths; only the caller's session identity is chosen by the test.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,16 @@ from test_vault_store_migration import migrate_apply
 from test_vault_store_migration import vault as store_vault  # noqa: F401
 from test_vocabulary_registries import _served
 
-from evermatter import command_surface, commands, registry_history, request_budget, vocabulary_delta
+from evermatter import (
+    command_surface,
+    commands,
+    read_door,
+    read_door_shadow,
+    read_engine_recall_day,
+    registry_history,
+    request_budget,
+    vocabulary_delta,
+)
 from evermatter import due_state as due_state_module
 from evermatter.governance.principal import library_scope
 
@@ -575,3 +585,61 @@ def test_a_claim_goes_back_under_the_key_it_was_made_with(vault, monkeypatch) ->
     attempt.take_back()
     who["conversation"] = "client:one@a day"
     assert due_state.acknowledged("vocabulary", vault_root=vault) is None
+
+
+def test_a_recall_that_had_no_time_for_the_words_answers_for_them_when_the_door_asks_again(tmp_path, monkeypatch):
+    """Catches a right engine that counts as wrong, because the second read is silent on the words that the first one did
+    not get to, and one whose missing or wrong words nobody ever finds."""
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _promote(call, "vault.hosts")
+    _as(monkeypatch, "session-b")
+    real, late = request_budget.skipped_at_deadline, [True]
+    monkeypatch.setattr(request_budget, "skipped_at_deadline", lambda stage, **how: (
+        True if late[0] and stage == vocabulary_delta.STAGE else real(stage, **how)))
+    turn = "which relations exist in this vault?"
+
+    def asked(again=b"", sample=None):
+        marks = []
+        held = [(var, var.set(value)) for var, value in (
+            (read_door._LEFT, marks), (read_door._AGAIN, again),
+            (read_door.VOCABULARY_REPLAY, None if sample is None else read_door.vocabulary_replay(json.dumps(sample).encode())))]
+        try:
+            return call("recall_context", {"turn": turn}), marks
+        finally:
+            for var, token in held:
+                var.reset(token)
+
+    def judged(worker, engine, left, kept):
+        sent = (json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": reply}}).encode() for reply in (worker, engine))
+        # The engine is Python here, too, so only what the two leave of the vocabulary counts.
+        left, kept = ([one for one in side if one.startswith(told) or one == unread] for side in (left, kept))
+        return read_door_shadow.compare(*sent, (left, kept), recall=True)
+
+    unread, told = read_door.mark({"kind": read_door.VOCABULARY_UNREAD}), ("claim:", "vocabulary_proposal:")
+    first, left = asked()
+    assert unread in left and "vocabulary_delta" not in first and read_door.vocabulary_basis(left) is None
+    # The engine's shadow reads the ledger itself then, and the door hands on what it found there.
+    attempt = read_door.Attempt(shadow=True, vocabulary=read_door.vocabulary_basis(left))
+    token = read_door.ATTEMPT.set(attempt)
+    try:
+        with library_scope():
+            assert read_engine_recall_day._vocabulary_delta(vault, {"turn": turn})["added"]
+    finally:
+        read_door.ATTEMPT.reset(token)
+    assert attempt.vocabulary == (None, True)
+    late[0] = False
+    silent, said = asked(b"anew")
+    assert "vocabulary_delta" not in silent and unread in said, "without the sample it says again that it did not read them"
+    second, again = asked(b"anew", attempt.vocabulary)
+    engine, kept = asked()
+    assert _keys(second["vocabulary_delta"]) == _keys(engine["vocabulary_delta"]) == ["vault.hosts"], "neither second read told them"
+    assert unread not in again and [one for one in again if one.startswith(told)] == [one for one in kept if one.startswith(told)]
+    for worker, marks in ((first, left), (silent, said)):
+        found = judged(worker, engine, marks, kept)
+        assert found == read_door_shadow.Compared("worker_warming", ("$.reply.vocabulary_delta",)), found.classes
+    assert judged(second, engine, again, kept).verdict == "same"
+    without = {name: value for name, value in engine.items() if name != "vocabulary_delta"}
+    other = {**engine, "vocabulary_delta": {**engine["vocabulary_delta"], "new": 2}}
+    for wrong in (without, other):
+        assert judged(second, wrong, again, kept).verdict == "differs"

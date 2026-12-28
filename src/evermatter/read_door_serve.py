@@ -45,6 +45,8 @@ RELEASE_MS = 250
 _PARTS_MS = {read_door.RECALL_REST: (100, 50)}
 #: What a wait before the engine is asked leaves for the engine's own work.
 ENGINE_MS = 250
+#: How many pages are decided between two looks at the time.
+RELEASE_PAGES = 50
 #: How often a read looks whether the saves of its login are done.
 SAVES_LOOK_SECONDS = 0.01
 #: How long a receipt may wait for the receipt lock that the worker shares, and prepare its row.
@@ -252,7 +254,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         call_ledger,
         published_admission,
         read_door_recall,
+        read_door_release,
         read_door_search,
+        recall_summary,
         source_corrections,
     )
     from .collection_store import ownership
@@ -270,34 +274,50 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root),
         source_corrections.receipts_stamp(root))
     with ownership.read_scope(root) as owners:
-        before = read_door_search.commits(root) if search and arguments.get("deep") else None
+        before = read_door_search.commits(root) if search or recall else None
         answer = _ask(attempt, held, command, root, arguments, started)
-        if recall:
-            read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
+        vocabulary = answer.reply.get("vocabulary_delta") if recall else None
         if records and DOOR.listing != "warmed" and any(egress._artifact_texts(answer.reply, False)):  # noqa: SLF001
             # The release step looks up the names in such text, and `_forget` has dropped the door's table of all files.
             # The worker keeps its own.
             raise Pass("names_unlisted")
         filtering = time.monotonic()
-        paths = list(dict.fromkeys(record["path"] for record in answer.records))
         # What the caller would see of a page that must not leave. A search names many pages, and shows some beside a hit.
-        shown = read_door_search.hits(answer) if search else paths
+        shown = read_door_search.logged_paths(answer) if search else None
+        paths = [] if search or recall else list(dict.fromkeys(record["path"] for record in answer.records))
         with (
             egress.disclosure_boundary(root, command.name) as collector, published_admission.deciding(),
             companions.request_byte_proofs(),
             _store_view(root) if records and paths else _owned_pages(root),
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
-                withheld = (_withheld(root, paths, whole=records) if asks is None
+                if search or recall:
+                    try:
+                        proof = read_door_release.read(
+                            root, answer, before=before, due_rows=attempt.due_rows)
+                        attempt.release_faults = proof.check(root, answer.reply, shown, search=search)
+                    except egress.WorkingSetResolutionUnavailable:
+                        raise Pass("names_unlisted") from None
+                    if attempt.release_faults:
+                        raise Pass("unrecorded")
+                    if proof.beside and _withheld(attempt, root, sorted(proof.beside), whole=False):
+                        # A link can name a page that must not leave, and the text does not say which page it means.
+                        raise Pass("names_unlisted")
+                    attempt.release_paths = frozenset(proof.paths)
+                    paths = list(proof.paths)
+                withheld = (_withheld(attempt, root, paths, whole=records) if asks is None
                             else asks.withheld(root, answer, arguments))
-                replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
+                replaced = [] if records or asks or withheld else _replaced(
+                    attempt, root, answer.reply, paths, held.corrections[1])
                 if withheld or replaced:
                     # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
                     # its search drops (`op_find`).
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
-                                         for path in withheld or replaced if path in shown}
+                                         for path in withheld or replaced}
                     raise Pass("withheld" if withheld else "links_to_replaced")
-                reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
+                if recall:
+                    read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
+                reply = read_door_search.packed(root, answer, shown or [], arguments, before) if search else answer.reply
                 if asks is None and not records:
                     # The first record is the page that was asked for. It bears the page's path when the page has no ref.
                     collector.refs = {page["path"]: page["unit"] for page in answer.records[:1]
@@ -359,13 +379,19 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             call_ledger.note_released_items(egress.released_item_count(collector, result))
     intents = answer.intents
     if recall:
-        # Its claims are made.
+        if attempt.shadow or attempt.sampled:
+            attempt.cut_short = recall_summary.cut_short(answer.reply)
+        claims = [intent for intent in intents if intent["kind"] == "claim"]
+        if claims:
+            claims.append({"kind": "vocabulary_proposal", "block": vocabulary})
         intents = [intent for intent in intents if intent["kind"] == "query_log"]
         if not attempt.shadow:
             receipts_left = [intent for intent in attempt.intents if intent["kind"] == "receipt"]
-            attempt.noted = [*receipts_left, *intents] if attempt.sampled else None
+            attempt.noted = [*receipts_left, *intents, *claims] if attempt.sampled else None
             read_door_recall.leave(attempt, root, arguments, result)
             intents = []
+        else:
+            intents += claims
     request_id, client = mcp_request_id(), _observed_client()
     attempt.intents.extend({**intent, "request_id": request_id, "client": client} for intent in intents)
     return result
@@ -394,20 +420,28 @@ def _reply_bytes(result: dict[str, Any]) -> int:
     return len(text.encode()) + len(json.dumps(text, ensure_ascii=False).encode())
 
 
-def _withheld(root: Path, paths: list[str], *, whole: bool) -> list[str]:
+def _withheld(attempt: read_door.Attempt, root: Path, paths: list[str], *, whole: bool) -> list[str]:
     """The pages and collections that a reply came from and that may not leave now. Records leave ``whole`` or not at
-    all: the engine never shortens one."""
+    all: the engine never shortens one. Many pages can link one, so they are decided together, while there is time."""
     from .governance import egress
-    from .governance.principal import effective_principal
 
-    if whole:
-        released = egress.full_release_among(root, paths)
-        return [path for path in paths if path not in released]
-    levels = [egress.release_level_for(root, path, principal=effective_principal(), record=False) for path in paths]
-    return [path for path, level in zip(paths, levels, strict=True) if level is None or level < egress.RELEASE_FLOOR]
+    released: set[str] = set()
+    for start in range(0, len(paths), RELEASE_PAGES):
+        if start:
+            _in_time(attempt)
+        released |= egress.release_among(
+            root, paths[start:start + RELEASE_PAGES], level=egress.LEVEL_FULL if whole else egress.RELEASE_FLOOR)
+    return [path for path in paths if path not in released]
 
 
-def _replaced(root: Path, reply: dict[str, Any], paths: list[str], ids: frozenset[str]) -> list[str]:
+def _in_time(attempt: read_door.Attempt) -> None:
+    if attempt.remaining_ms() <= 0:
+        raise Pass("budget")
+
+
+def _replaced(
+    attempt: read_door.Attempt, root: Path, reply: dict[str, Any], paths: list[str], ids: frozenset[str],
+) -> list[str]:
     """The Sources that a correction replaced among the pages that a page links. The engine shows their titles, and
     Python leaves such a link as it is stored. Each page's own id decides, so this process needs no index for it.
     ``ids`` name what was replaced when the read began, and the release check finds one that was replaced since."""
@@ -416,7 +450,14 @@ def _replaced(root: Path, reply: dict[str, Any], paths: list[str], ids: frozense
     if not ids:
         return []
     silence = source_corrections.Silence(ids, unplaced=ids, root=root)
-    return [path for path in paths if path != reply.get("path") and silence.covers(path)]
+    replaced = []
+    for path in paths:
+        if path == reply.get("path"):
+            continue
+        _in_time(attempt)
+        if silence.covers(path):
+            replaced.append(path)
+    return replaced
 
 
 def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[str | int, ...], str]]:
@@ -452,8 +493,7 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
     # The engine asked this too, but an owner's session can end while it reads.
     if not raw_protection.has_unrestricted_access(root, effective_principal()):
         raise Pass("governance_moved")
-    if attempt.remaining_ms() <= 0:
-        raise Pass("budget")
+    _in_time(attempt)
 
 
 def _coverage(root: Path, reply: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:

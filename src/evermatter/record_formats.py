@@ -30,7 +30,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import PROFILES, profile_for
-from .governance import egress
+from .governance import egress, scrubber
 from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
@@ -3500,13 +3500,14 @@ def query_collection(
                 {name: record.values[name] for name in child_fields if name in record.values}
                 for record in parsed.records
             ])
-        parsed = replace(
-            parsed,
-            records=tuple(
-                replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
-                for record in parsed.records
-            ),
-        )
+        if shown.child_tables:
+            parsed = replace(
+                parsed,
+                records=tuple(
+                    replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
+                    for record in parsed.records
+                ),
+            )
         offset = _continuation_offset(continuation, manifest, parsed.snapshot, cursor_query)
         rows = _query_rows(
             parsed.records,
@@ -4489,10 +4490,7 @@ def _encode_continuation(payload: dict[str, Any]) -> str:
     # alphanumeric runs as possible credentials. Continuations are opaque,
     # round-tripping product identifiers, so bound every run below that
     # heuristic without weakening the scrubber or changing the signed bytes.
-    encoded = "~".join(
-        compact[index : index + _CURSOR_CHUNK_CHARS]
-        for index in range(0, len(compact), _CURSOR_CHUNK_CHARS)
-    )
+    encoded = scrubber.in_segments(compact, _CURSOR_CHUNK_CHARS)
     checksum = hashlib.sha256(_CURSOR_DOMAIN + raw).hexdigest()
     token = f"{_CURSOR_VERSION}.{encoded}.{checksum}"
     if len(token.encode("utf-8")) > _MAX_TOKEN_ENVELOPE_BYTES:

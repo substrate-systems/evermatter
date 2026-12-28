@@ -100,10 +100,13 @@ def make_release(directory: Path, engine: Path) -> Path:
     return python
 
 
-def free_port() -> int:
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        return reservation.getsockname()[1]
+def free_ports() -> tuple[int, int]:
+    """Two different free ports. One after the other, the system can give the same port twice, and the service then
+    opens no local listener."""
+    with socket.socket() as first, socket.socket() as second:
+        for reservation in (first, second):
+            reservation.bind(("127.0.0.1", 0))
+        return first.getsockname()[1], second.getsockname()[1]
 
 
 def result_of(response: httpx.Response) -> dict[str, Any]:
@@ -154,7 +157,7 @@ class Service:
 
     def start(self, **settings: str) -> None:
         """Start the service and wait until it answers. ``settings`` adds to its environment."""
-        self.port, self.local_port = free_port(), free_port()
+        self.port, self.local_port = free_ports()
         with self.log.open("a") as log:
             self.process = subprocess.Popen(
                 [self.python, "-c", DAEMON, "serve", "--runtime-dir", self.runtime_dir, "--worker-python", self.python,

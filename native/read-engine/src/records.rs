@@ -19,7 +19,7 @@ use crate::json::J;
 use crate::links::{self, Links, Targets};
 use crate::list;
 use crate::page::{self, Fill};
-use crate::protocol::{Reason, Record, Reply, Request, Status};
+use crate::protocol::{unported, Reason, Record, Reply, Request, Status};
 use crate::read;
 use crate::rows::Stored;
 use crate::sha256;
@@ -185,6 +185,9 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         return Ok(Admitted { state, today, work: Work::List });
     }
     if args.action == "find_title" {
+        if state.titles.as_ref().is_some_and(|titles| titles.row_names) {
+            return Err(Reason::TitleNames);
+        }
         let title = args.title.take().ok_or(Reason::ArgsUnported)?;
         let collection = args.collection.take().map(|named| name(&named, &state.ref_prefix)).transpose()?;
         let wanted = titles::Wanted { title, collection, limit: args.limit.take() };
@@ -193,10 +196,14 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         }
         return Ok(Admitted { state, today, work: Work::Title(wanted) });
     }
+    if let Some((name, _)) = args.other.iter().find(|given| !absent(*given)) {
+        return Err(unported(name));
+    }
+    if !matches!(args.detail.as_deref(), None | Some("full")) {
+        return Err(unported("detail"));
+    }
     if args.action != "query"
         || args.title.is_some()
-        || !args.other.iter().all(absent)
-        || !matches!(args.detail.as_deref(), None | Some("full"))
         // Python reads an empty text as one that was not given, but not everywhere.
         || [&args.sort_by, &args.date_from, &args.date_to, &args.date_column, &args.aggregate]
             .into_iter()
@@ -256,6 +263,11 @@ struct Spec {
     _depends_on: Option<IgnoredAny>,
     #[serde(rename = "description")]
     _description: Option<IgnoredAny>,
+    /// Both ask the store for an index, which the published projection names.
+    #[serde(rename = "filterable")]
+    _filterable: Option<IgnoredAny>,
+    #[serde(rename = "sortable")]
+    _sortable: Option<IgnoredAny>,
 }
 
 impl Spec {

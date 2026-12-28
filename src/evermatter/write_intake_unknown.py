@@ -123,6 +123,7 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
     "open" claim leaves the row. Returns whether the row changed.
     """
     from . import write_intake, write_intake_access, write_intake_kept, write_intake_redeem
+    from .mutation_terminal import whole_landing
 
     if state == "open":
         return False
@@ -136,6 +137,10 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
                 f"UPDATE intake SET claim_read_at = ? WHERE id = ? AND generation = ? AND {unresolved}",
                 (now, intake_id, generation),
             ).rowcount == 1
+        if state == "applied":
+            files, custody = write_intake_kept.landing_requirements(conn, intake_id)
+            if not whole_landing(custody, found, committed=True, files=files, full_reply=True):
+                state = "partial"
         if state == "applied":
             outcome = {"inferred" if by_target else "settled_by_claim": True, "committed": True}
             if isinstance(found, Mapping):
@@ -154,9 +159,7 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
                           if state == "partial" and isinstance(found, Mapping) else None)
             if state == "partial":
                 # The replay's own refusal for a save that left parts out (`write_intake._incomplete_save`).
-                error = dict(incomplete) if incomplete is not None else {
-                    "code": write_intake.INCOMPLETE_SAVE, "message": "the save left some of its parts out",
-                    "committed": True}
+                error = dict(incomplete) if incomplete is not None else write_intake_redeem.lost_reply()
                 code = write_intake.INCOMPLETE_SAVE
             else:
                 error = dict(found) if isinstance(found, Mapping) else {

@@ -2,10 +2,10 @@
 
 Governance decides who sees a file from the file's path, its page metadata and the page it
 inherits from. The relayout changes paths, and a path selector that names the old path stops
-selecting. This module evaluates today's policy at today's paths and a translated copy of the
-policy at the new paths, each with the membership kernel that serves the store itself
-(`governance.membership`), and reports what differs. The translated copy runs every `paths`,
-`exclude_paths`, `refs` and `exclude_refs` value through `layout.translate_path`. A selector
+selecting. This module evaluates the policy at today's paths and at the new paths, each with the
+membership kernel that serves the store itself (`governance.membership`), and reports what
+differs. The kernel reads every `paths`, `exclude_paths`, `refs` and `exclude_refs` value as it
+will in the layout of that side (`layout.Reading`), with every place that a rule holds. A selector
 that names a page which the plan renames cannot be translated, and the owner converts it to an
 id ref. The `_access.yaml` tiers go through the same translation.
 
@@ -86,12 +86,14 @@ MAPS = "maps"
 DOES_NOT_MAP = "does_not_map"
 HOLDS_NO_FILES = "holds_no_files"
 
-#: The `Scope` fields that hold path text, each with the kernel rule that reads it. The scope schema fixes them.
-_SELECTOR_FIELDS: tuple[tuple[str, Callable[[tuple[str, ...], str, layout.Layout], bool]], ...] = (
-    ("paths", membership.path_selector_matches),
-    ("exclude_paths", membership.path_selector_matches),
-    ("refs", membership.ref_selector_matches),
-    ("exclude_refs", membership.ref_selector_matches),
+_Matches = Callable[[tuple[str, ...], str, layout.Reading], bool]
+#: The `Scope` fields that hold path text, each with the kernel rule that reads it and, where the field takes files in,
+#: the rule that reads the other place of a value. The scope schema fixes them.
+_SELECTOR_FIELDS: tuple[tuple[str, _Matches, _Matches | None], ...] = (
+    ("paths", membership.path_selector_matches, membership.other_path_matches),
+    ("exclude_paths", membership.path_selector_matches, None),
+    ("refs", membership.ref_selector_matches, membership.other_ref_matches),
+    ("exclude_refs", membership.ref_selector_matches, None),
 )
 
 
@@ -303,8 +305,9 @@ def read_policy(root: Path) -> tuple[str, governance_policy.Policy | None, str]:
     return STATE_EVALUATED, loaded, f"{len(loaded.scopes)} scopes"
 
 
-def _translate(values: Iterable[str], registry: layout.Registry, target: layout.Layout) -> tuple[str, ...]:
-    return tuple(layout.translate_path(value, target, registry) for value in values)
+def _reading(registry: layout.Registry, target: layout.Layout) -> layout.Reading:
+    """How the kernel reads each path selector in the `target` layout."""
+    return layout.Reading(target, layout.Areas(registry.areas))
 
 
 def _tier_places(cfg: Mapping[str, list[str]], registry: layout.Registry, target: layout.Layout) -> dict[str, list[str]]:
@@ -315,22 +318,9 @@ def _tier_places(cfg: Mapping[str, list[str]], registry: layout.Registry, target
     }
 
 
-def _translated_policy(
-    policy: governance_policy.Policy, registry: layout.Registry, target: layout.Layout,
-) -> governance_policy.Policy:
-    """The policy as the requested layout reads each path selector."""
-    scopes = {
-        scope_id: dataclasses.replace(
-            scope,
-            paths=_translate(scope.paths, registry, target),
-            exclude_paths=_translate(scope.exclude_paths, registry, target),
-            refs=_translate(scope.refs, registry, target),
-            exclude_refs=_translate(scope.exclude_refs, registry, target),
-        )
-        for scope_id, scope in policy.scopes.items()
-        # A move does not change which classes a file holds, so class scopes stay out of the path comparison.
-        if not scope.sensitivity
-    }
+def _without_class_scopes(policy: governance_policy.Policy) -> governance_policy.Policy:
+    """The policy without its class scopes: a move does not change which classes a file holds, so no path compares them."""
+    scopes = {scope_id: scope for scope_id, scope in policy.scopes.items() if not scope.sensitivity}
     return dataclasses.replace(policy, scopes=scopes)
 
 
@@ -440,7 +430,7 @@ class _World:
         facts: Mapping[str, PageFact],
         paths: Mapping[str, str] | None,
         edges: Mapping[str, Inherit],
-        translated_for: layout.Layout,
+        reading: layout.Reading,
         assigned: Callable[[str], frozenset[str] | None],
         public: Callable[[str], bool],
         proofs: payload_proof.Proofs,
@@ -449,7 +439,7 @@ class _World:
         self._facts = facts
         self._paths = paths
         self._edges = edges
-        self._layout = translated_for
+        self._reading = reading
         self._assigned = assigned
         self._public = public
         self._proofs = proofs
@@ -464,12 +454,12 @@ class _World:
         if fact is not None and fact.subject is not None:
             return membership.evaluate_subject(
                 None, dataclasses.replace(fact.subject, path=path), self._policy, assigned,
-                translated_for=self._layout, public_storage=public,
+                reading=self._reading, public_storage=public,
             )
         if fact is not None:
             raise membership.MembershipUnresolved("the page metadata is unreadable")
         return membership.evaluate_binary_subject(
-            path, self._policy, assigned=assigned, translated_for=self._layout,
+            path, self._policy, assigned=assigned, reading=self._reading,
             inherited=self._container(item), classified_registry=public,
             companion=lambda: self._proofs.companion(item, projected=self._paths is not None),
         )
@@ -604,16 +594,17 @@ def _untranslatable(policy: governance_policy.Policy, plan: RelayoutPlan) -> lis
         for current, new in sorted(plan.moved.items())
         if posixpath.basename(current) != posixpath.basename(new)
     ]
+    before, after = _reading(plan.registry, plan.current), _reading(plan.registry, plan.target)
     found: list[Untranslatable] = []
     for scope_id, scope in sorted(policy.scopes.items()):
-        for field_name, matches in _SELECTOR_FIELDS:
+        for field_name, matches, other in _SELECTOR_FIELDS:
+            # The kernel reads a scope that serves a read view at one place (`membership._other_place_scopes`).
+            rules = (matches,) if other is None or scope.serves_view is not None else (matches, other)
             for value in getattr(scope, field_name):
-                original = layout.translate_path(value, plan.current, plan.registry)
-                translated = layout.translate_path(value, plan.target, plan.registry)
                 lost = [
-                    current
-                    for current, new in renamed
-                    if matches((original,), current, plan.current) and not matches((translated,), new, plan.target)
+                    current for current, new in renamed
+                    if any(rule((value,), current, before) for rule in rules)
+                    and not any(rule((value,), new, after) for rule in rules)
                 ]
                 if lost:
                     found.append(
@@ -621,7 +612,7 @@ def _untranslatable(policy: governance_policy.Policy, plan: RelayoutPlan) -> lis
                             scope_id,
                             field_name,
                             value,
-                            translated,
+                            layout.translate_path(value, plan.target, plan.registry),
                             len(lost),
                             tuple(lost[:SAMPLE_LIMIT]),
                         )
@@ -1046,8 +1037,8 @@ def require_membership(
             assigned, public = _assignment(root, compiled, requirement, registry, selected)
             proofs = payload_proof.Proofs(root, facts, {}, (), source=selected)
             scopes = _World(
-                _translated_policy(compiled, registry, selected), facts, None, _edges_before(facts, facts),
-                selected, assigned, public, proofs,
+                _without_class_scopes(compiled), facts, None, _edges_before(facts, facts),
+                _reading(registry, selected), assigned, public, proofs,
             )
             compared = [path for path in eligible if path not in gone]
             with proofs.prefetch(compared):
@@ -1101,20 +1092,21 @@ def _count_members(
     """The number of files evaluated, each scope's members before and after the move, and each file's scopes after it."""
     plan, policy = reading.plan, reading.policy
     after_paths = reading.after_paths
-    original = _translated_policy(policy, plan.registry, plan.current)
-    translated = _translated_policy(policy, plan.registry, plan.target)
+    placed = _without_class_scopes(policy)
     assigned_before, public_before = _assignment(reading.root, policy, reading.requirement, plan.registry, plan.current)
     assigned_after, public_after = _assignment(reading.root, policy, reading.requirement, plan.registry, plan.target)
     proofs = payload_proof.Proofs(
         reading.root, reading.after_facts, after_paths, plan.pointers.edits, source=plan.current, target=plan.target,
     )
     today = _World(
-        original, reading.before_facts, None, reading.edges_today, plan.current, assigned_before, public_before, proofs,
+        placed, reading.before_facts, None, reading.edges_today, _reading(plan.registry, plan.current),
+        assigned_before, public_before, proofs,
     )
     after = _World(
-        translated, reading.after_facts, after_paths, reading.edges_after, plan.target, assigned_after, public_after, proofs,
+        placed, reading.after_facts, after_paths, reading.edges_after, _reading(plan.registry, plan.target),
+        assigned_after, public_after, proofs,
     )
-    diffs = {scope_id: ScopeDiff(scope_id, scope.name) for scope_id, scope in original.scopes.items()}
+    diffs = {scope_id: ScopeDiff(scope_id, scope.name) for scope_id, scope in placed.scopes.items()}
 
     def diff(scope_id: str) -> ScopeDiff:
         # A registry binding can place a file in a class scope by path; that part is measured, so it is counted.

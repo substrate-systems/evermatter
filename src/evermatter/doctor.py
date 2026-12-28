@@ -512,6 +512,14 @@ def _check_editable_lock_parity(profile: Profile) -> DoctorCheck | None:
     )
 
 
+def _line_break(id_: str, name: str, value: str) -> DoctorCheck | None:
+    """The finding for a `value` that must not be printed: broken quotes in a settings file take in the lines after a
+    value, which can hold a secret."""
+    if "\n" not in value and "\r" not in value:
+        return None
+    return _check(id_, "fail", f"{name} holds a line break.", f"Check the quotes around {name} where it is set.")
+
+
 def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
     raw = vault or os.environ.get("EVERMATTER_VAULT_PATH")
     if not raw:
@@ -522,6 +530,9 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
             "Set EVERMATTER_VAULT_PATH to the vault root or pass --vault. Then run "
             "`uv run python -m evermatter init --vault <path>` if the vault is new.",
         )
+
+    if broken := _line_break("vault.path", "EVERMATTER_VAULT_PATH", raw):
+        return None, broken
 
     path = Path(raw).expanduser()
     from .vault import shipped_schema_root
@@ -1275,6 +1286,32 @@ def _check_collection_store(vault_root: Path | None) -> DoctorCheck | None:
     if "collections-store-v1" not in enrolled:
         return None
     return _check("collection_store", "pass", f"This vault has store collections. {connection.UNSUPPORTED_WRITERS}")
+
+
+def _check_collection_view_paths(vault_root: Path | None) -> DoctorCheck | None:
+    """Store collections whose files can never be written, because of a character in their folder's name."""
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .collection_store import connection, views
+    from .collection_store.connection import CollectionStoreError
+
+    path = connection.store_path(vault_root)
+    if not path.is_file():
+        return None
+    try:
+        with closing(connection.open_reader(path)) as reader:
+            stopped = views.unpublishable(reader)
+            manifests = dict(reader.execute("SELECT collection_id, manifest_path FROM collections"))
+    except (CollectionStoreError, OSError, sqlite3.Error):
+        return None  # a store that cannot be read, or that its writer has not migrated yet, is no finding about a path
+    if not stopped:
+        return None
+    return _check(
+        "collection_view_paths", "warn",
+        " ".join(f"{manifests[cid]}: {views.refused_sentence(fault)}." for cid, (_count, fault) in sorted(stopped.items())),
+        "Create a collection under a folder name without that character and move the rows there.",
+        details={"collections": {manifests[cid]: count for cid, (count, _fault) in sorted(stopped.items())}},
+    )
 
 
 def _check_collection_import(vault_root: Path | None) -> DoctorCheck | None:
@@ -3600,7 +3637,10 @@ def _check_remote_env() -> list[DoctorCheck]:
     checks.append(_check_remote_owner_binding())
 
     host = os.environ.get("EVERMATTER_HOST", "127.0.0.1")
-    checks.append(_check("env.EVERMATTER_HOST", "pass", f"EVERMATTER_HOST resolves to {host}."))
+    checks.append(
+        _line_break("env.EVERMATTER_HOST", "EVERMATTER_HOST", host)
+        or _check("env.EVERMATTER_HOST", "pass", f"EVERMATTER_HOST resolves to {host}.")
+    )
     if os.environ.get("EVERMATTER_REST_API_KEY"):
         checks.append(_check("env.EVERMATTER_REST_API_KEY", "pass", "REST API key is set."))
     else:
@@ -4162,7 +4202,10 @@ def _check_probe_protected_resource(base_url: str) -> DoctorCheck:
 def _check_remote_probes() -> list[DoctorCheck]:
     checks = [_check_probe_local(), _check_probe_traffic(), _check_probe_identity_proof()]
     base_url = os.environ.get("EVERMATTER_BASE_URL", "").strip().rstrip("/")
-    if base_url:
+    if _line_break("probe", "EVERMATTER_BASE_URL", base_url):
+        for check_id in ("probe.oauth_discovery", "probe.protected_resource"):
+            checks.append(_line_break(check_id, "EVERMATTER_BASE_URL", base_url))
+    elif base_url:
         checks.append(_check_probe_oauth_discovery(base_url))
         checks.append(_check_probe_protected_resource(base_url))
     else:
@@ -5044,6 +5087,9 @@ def _doctor_report(
     collection_store = _check_collection_store(vault_root)
     if collection_store is not None:
         checks.append(collection_store)
+    view_paths = _check_collection_view_paths(vault_root)
+    if view_paths is not None:
+        checks.append(view_paths)
     collection_import = _check_collection_import(vault_root)
     if collection_import is not None:
         checks.append(collection_import)

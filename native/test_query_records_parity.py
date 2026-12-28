@@ -51,6 +51,7 @@ from evermatter import (
     record_currency,
     record_page,
     records,
+    row_name_index,
     server_transfer,
     structured_collections,
 )
@@ -626,10 +627,11 @@ def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell
         for args in (
             {"columns": ["port"]}, {"columns": ["stops", "goods"]}, {"filters": [{"column": "port", "value": "Mole"}]},
             {"filters": [{"column": "stops", "op": "exists"}]}, {"sort_by": "cargo"}, {"columns": ["child_index"]},
-            {"options": {"expand_child": "stops"}}, {"options": {"expand_children": True}},
             {"options": {"aggregate": "sum:hours"}}, {"options": {"aggregate": "profile"}},
         ):
             assert await asker.agree({"collection": VOYAGED, **args}) == "args_unported", args
+        for name, value in (("expand_child", "stops"), ("expand_children", True)):
+            assert await asker.agree({"collection": VOYAGED, "options": {name: value}}) == f"args_unported_{name}"
 
     ask(scenario)
 
@@ -749,7 +751,7 @@ def test_drawn_child_table_queries_match_python_or_go_back_to_it(ask):
                 requests.append({"limit": rng.randint(1, len(rows)), **rng.choice(choices)})
             for args in requests:
                 reason = await asker.agree({"collection": identity, **args})
-                assert reason in {None, "args_unported", "page_unported"}, (shape, args, reason)
+                assert reason in {None, "args_unported", "args_unported_expand_child", "page_unported"}, (shape, args, reason)
                 equal += reason is None
                 asked += 1
         print(f"Child table parity: {equal} of {asked} replies equal")
@@ -846,6 +848,7 @@ def test_a_number_shows_with_its_unit_and_a_unit_the_vocabulary_lost_is_not_show
 def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask, monkeypatch):
     """A miss that does not say so reads as "you do not have it", and a namesake without its details as the wrong row."""
     async def scenario(client, asker):
+        monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
         assert (await asker.compare({"title": "Quay"}, "no collection"))["coverage"] == "complete"
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
         assert (await asker.compare({"title": "Quay"}, "none is set up"))["coverage"] == "unavailable"
@@ -899,10 +902,37 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
     ask(scenario)
 
 
+def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask, vault_root, monkeypatch):  # noqa: F811
+    """The engine must hand over also when no collection declares a title, and an index that is absent or behind must
+    not turn into "no such row"."""
+    monkeypatch.setattr(row_name_index, "start", lambda _root: None)
+
+    async def scenario(client, asker):
+        async def python_answer(title: str) -> dict:
+            oracle, served = await asker.both({"title": title})
+            assert (served.status, served.reason) == ("not_served", "title_names"), title
+            return oracle
+
+        await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
+        row_name_index.reset(vault_root)
+        absent = await python_answer("Quay")
+        assert absent["matches"] == [] and absent["coverage"] != "complete", absent
+        assert row_name_index.run_pass(vault_root)
+        found = await python_answer("QUAY")
+        assert [row["title"] for row in found["matches"]] == ["Quay"] and found["coverage"] == "complete", found
+        await call(client, "record_memory", {
+            "action": "append", "collection": PILOTS, "why": "A second pilot", "item": {"pilot": "Fulmar"}})
+        behind = await python_answer("Fulmar")
+        assert behind["matches"] or behind["coverage"] != "complete", behind
+
+    ask(scenario)
+
+
 def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_root, monkeypatch):  # noqa: F811
     """YAML ends a line, and with it a comment, at more characters than a line feed, takes a tab beside a key, and lets
     every key be indented. A quoted text can go on at the first column. A key that the engine misses or invents there
     says "not set up" of a register that a title finds, or shows the long text that a browse leaves out."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # else every title search is Python's
     charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
     lookup = "title_lookup:\n  field: name\n"
     indented = SIGNALS.replace("\n", "\n  ").removesuffix("  ---\n  ") + "---\n"
@@ -944,8 +974,9 @@ def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_
     ask(scenario)
 
 
-def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask):
+def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask, monkeypatch):
     """A table can declare that a text in a child row is a link. An engine that misses the table shows the link as text."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")  # else every title search is Python's
     calls = HARBOR.replace("    note: {type: string}\n", """    note: {type: string}
     calls:
       type: array
@@ -990,12 +1021,14 @@ def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
 
     async def scenario(client, asker):
         await collection(client, WORKS, HARBOR, [*VESSELS, *(
-            {"vessel": f"Skiff {n}", "tons": 0.1 * n, "rig": "ketch", "note": f"~{n},5 m"} for n in range(8))])
+            {"vessel": f"Skiff {n}", "tons": 0.1 * n, "rig": "ketch", "note": f"~{n},5 m"} for n in range(8)), *(
+            {"vessel": f"Yawl {n}", "note": note} for n, note in enumerate(("1:30:00", "0:45 run", "oak", "5: late", "<5", "1,234", "0,125", "2,5")))])
         by_field = [f"{function}:{field}" for function in ("sum", "avg", "min", "max", "distinct", "group")
                     for field in ("tons", "crew", "note", "vessel", "rig", "afloat", "built")]
         for aggregate in ("count", " count ", " sum : tons ", *by_field):
             found = await asker.compare({"collection": CID, "options": {"aggregate": aggregate}}, aggregate)
             assert found["aggregate"] and not found["rows"], aggregate
+            assert (aggregate in ("sum:note", "avg:note")) == ("left out" in found["aggregate"].get("note", "")), aggregate
         ketch = {"value": "ketch", "op": "eq", "column": "rig"}
         for args in (
             {"filters": [ketch], "options": {"aggregate": "sum:tons"}},
@@ -1091,6 +1124,21 @@ def test_every_filter_and_sort_picks_the_rows_that_python_picks(ask):
         await agree(filters=[{"column": "tons", "op": "gt", "value": 1}, {"column": "crew", "op": "lt", "value": 3}])
         assert set(refused.values()) <= {"args_unported"}, refused
         assert len(refused) < asked / 10, refused
+
+    ask(scenario)
+
+
+def test_a_register_whose_fields_ask_for_an_index_is_read_as_any_other(ask):
+    """`filterable` and `sortable` ask the store for an index. Neither changes what a row shows."""
+    marked = CHARTS.replace("indexes:\n  by_name:\n    keys: [{field: name}]\n", "").replace(
+        "    sheet: {type: integer}", "    sheet: {type: integer, sortable: true}").replace(
+        "    name: {type: string, required: true}", "    name: {type: string, required: true, filterable: true}")
+
+    async def scenario(client, asker):
+        await collection(client, "Knowledge Base/Records/Charts/_collection.md", marked, [
+            {"edition": "First", "name": "Quay", "sheet": 4}, {"edition": "Second", "name": "Mole", "sheet": 2}])
+        for args in ({}, {"sort_by": "sheet"}, {"filters": [{"column": "name", "value": "Quay"}]}):
+            await asker.compare({"collection": CHARTED, **args}, json.dumps(args))
 
     ask(scenario)
 

@@ -63,6 +63,9 @@ impl Source {
 pub struct Named {
     pub title: String,
     pub id: String,
+    /// The key and the version of the row in the store, which its record names.
+    pub key: String,
+    pub version: i64,
     pub deferral: Option<(J, J)>,
 }
 
@@ -120,7 +123,11 @@ pub fn gather(
     }
     let mut names = HashMap::new();
     for (id, rows) in wanted {
-        name(read[id].0, &rows, &mut names)?;
+        let source = read[id].0;
+        name(source, &rows, &mut names)?;
+        // The block shows a row by its short id alone, so the door needs the row that the id is made of.
+        let named = rows.iter().filter_map(|row| names.get(row));
+        reading.from.extend(named.map(|named| (source.path.clone(), named.key.clone(), named.version)));
     }
     let shown = |(id, placed): &(&str, &Placed)| shown(read[id].0, placed, &names, day);
     reading.live = chosen.live.iter().map(shown).collect::<Result<_, _>>()?;
@@ -413,7 +420,7 @@ fn name(
             return Err(Reason::PageUnported);
         }
         let (version, payload): (i64, String) = (row.get(2).map_err(&fail)?, row.get(3).map_err(&fail)?);
-        let version = ["exomem-collection-row:v1", id, &key, &version.to_string(), &payload].join("\0");
+        let named = ["exomem-collection-row:v1", id, &key, &version.to_string(), &payload].join("\0");
         let cells = stored.cells(row, 6, &fields, DECODED).map_err(&fault)?;
         let value = |at: usize| cells.value(reader.conn, &memo, row, at, fields[at]).map_err(&fault);
         let mut parts = Vec::new();
@@ -432,8 +439,8 @@ fn name(
                 (holds(&until) && holds(&words)).then_some((until, words))
             }
         };
-        let id = part_id(&key, &sha256::hex_digest(version.as_bytes()));
-        names.insert(row.get(0).map_err(&fail)?, Named { title, id, deferral });
+        let id = part_id(&key, &sha256::hex_digest(named.as_bytes()));
+        names.insert(row.get(0).map_err(&fail)?, Named { title, id, key, version, deferral });
     }
     Ok(())
 }
