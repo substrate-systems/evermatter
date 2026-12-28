@@ -327,23 +327,25 @@ class _FirstStartStoreRuntime(_StoreDefaultRuntime):
 
 
 _LEFT_UNFINISHED = {"pages": False, "collections": 0, "collections_unfinished": True}
+_LEFT_SET_ASIDE = {"pages": False, "collections": 2, "collections_unfinished": False, "collections_set_aside": True}
 
 
+@pytest.mark.parametrize("left", [_LEFT_UNFINISHED, _LEFT_SET_ASIDE], ids=["unfinished", "set_aside"])
 @pytest.mark.parametrize("ended", ["failed", "plan_refused", "too_long", "declined"])
-def test_every_outcome_records_that_the_collections_are_not_usable(tmp_path, ended):
+def test_every_outcome_records_that_the_collections_are_not_usable(tmp_path, ended, left):
     """Defect: the record of a move that did not happen left out that an earlier one had stopped half-way."""
     async def scenario():
         module = _manager()
-        slow = {"pages": 10, "store_mode": False, "in_store": _LEFT_UNFINISHED,
+        slow = {"pages": 10, "store_mode": False, "in_store": left,
                 "downtime": {"expected_seconds": module.STORE_DEFAULT_MIGRATION_SECONDS + 1}}
         manager, _ingress, runtime, target = _store_default_supervisor(
             tmp_path, migration_error=RuntimeError("no space") if ended == "failed" else None,
             plan=slow if ended == "too_long" else None,
         )
-        runtime.in_store = _LEFT_UNFINISHED
+        runtime.in_store = left
         if ended == "plan_refused":
             async def refused(_target):
-                raise module.StoreMoveRefused("no backup", _LEFT_UNFINISHED)
+                raise module.StoreMoveRefused("no backup", left)
             runtime.store_default_plan = refused
 
         result = await manager.upgrade(target, decline_store_migration=ended == "declined")
@@ -351,7 +353,7 @@ def test_every_outcome_records_that_the_collections_are_not_usable(tmp_path, end
         assert result["ok"] is True
         record = result["handoff"]["vault_store"]
         assert record["state"] == ("declined" if ended == "declined" else "refused")
-        assert record["in_store"] == _LEFT_UNFINISHED
+        assert record["in_store"] == left
 
     asyncio.run(scenario())
 
@@ -2008,6 +2010,33 @@ def test_a_long_ingress_wait_leaves_background_work_its_whole_budget(tmp_path):
         assert runtime.events.count("stop") == 1
 
     asyncio.run(scenario())
+
+
+def test_a_repeated_wait_leaves_the_worker_time_to_end_or_name_its_work(tmp_path):
+    """Fails when the attempts before it used up the bound and a repeated wait gets one poll: work that would end
+    early then puts the update off, and the refusal names nothing."""
+    stop = _manager().managed_stop
+    waits = []
+
+    async def scenario():
+        manager, _runtime, target, _worker = _serving_stop_supervisor(tmp_path, stop)
+        manager.stop_drain_timeout = 1.0
+
+        async def waited_whole(_expected, seconds):
+            waits.append(seconds)
+            await asyncio.sleep(1.1)
+
+        async def still_busy(_timeout):
+            return False
+
+        manager._drain_background_work = waited_whole
+        manager.ingress.drain = still_busy
+        result = await manager.upgrade(target)
+        assert not result["ok"], result
+
+    asyncio.run(scenario())
+    assert len(waits) > 1
+    assert waits == [1.0] * len(waits)
 
 
 def test_background_work_claims_while_the_handoff_waits_for_quiet_ingress(tmp_path):

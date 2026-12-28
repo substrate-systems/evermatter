@@ -340,7 +340,7 @@ def launcher_or_active(which, args):
         if action == "drain-unit":
             os.fstat(int(values[1]))
             if CONFIG.get("background_work_busy"):
-                print("managed stop: the serving worker has background work in progress", file=sys.stderr)
+                print("managed stop: the serving worker has background work in progress (example-job)", file=sys.stderr)
                 return 3
             return 0
         if action == "prepare-unit":
@@ -1259,6 +1259,7 @@ def test_background_work_that_does_not_pause_defers_the_run(
         assert report["unit_state"] == "serving" and "example-warm" in report["detail"]
     else:
         assert report["unit_state"] == "unchanged" and world.receipt() is None
+        assert "example-job" in report["detail"]
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     assert doctor_module._check_unattended_upgrade().status == "pass"
 
@@ -1361,12 +1362,20 @@ def _recovery_required(
          "The vault stays in files. Reason: no space. The step that moves the collections did not finish, and "
          "until it does, collections can refuse to be read or saved. Upgrade again, or follow \"A pending migration\" in "
          "docs/managed-service-upgrades.md. The next upgrade tries again, unless the service environment sets EVERMATTER_KEEP_VAULT_IN_FILES=1."),
+        ({"state": "refused", "reason": "no space",
+          "in_store": {"pages": False, "collections": 2, "collections_unfinished": False, "collections_set_aside": True}},
+         "The vault stays in files. Reason: no space. In the store: 2 collections, and no pages. The state directory of "
+         "the vault holds no collections.sqlite, so no collection can be read or saved. Stop the service, rename the "
+         "most recently modified collections.sqlite.superseded-<suffix> there back to collections.sqlite, as "
+         "docs/managed-service-upgrades.md describes under \"A migrator that timed out or left the store unsafe\", "
+         "start the service, then upgrade again. The next upgrade tries again, unless the service environment sets "
+         "EVERMATTER_KEEP_VAULT_IN_FILES=1."),
         ({"state": "unknown", "in_store": None, "reason": "no answer"},
          "It is unknown whether the vault is in the store. Reason: no answer. "
          "`evermatter store-mode status` shows what is in the store."),
         (None, None),
     ],
-    ids=["moved", "moved_and_failed", "already", "declined", "refused", "kept", "rolled_back", "part_moved", "unfinished", "unknown", "no_default"],
+    ids=["moved", "moved_and_failed", "already", "declined", "refused", "kept", "rolled_back", "part_moved", "unfinished", "set_aside", "unknown", "no_default"],
 )
 def test_the_upgrade_says_what_happened_to_the_vault(tmp_path: Path, record: dict | None, said: str | None) -> None:
     """Defect: the move, the largest change that an upgrade makes, appeared only in a JSON record."""

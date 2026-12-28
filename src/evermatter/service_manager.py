@@ -1013,7 +1013,10 @@ class Supervisor:
             try:
                 stop_lock = await self._drain_background_work(
                     expected,
-                    max(self.stop_drain_timeout - background_waited, managed_stop.STOP_DRAIN_POLL_SECONDS),
+                    max(
+                        self.stop_drain_timeout - background_waited,
+                        min(self.stop_drain_timeout, managed_stop.STOP_ANSWER_SECONDS),
+                    ),
                 )
             except managed_stop.BackgroundWorkBusy as error:
                 error.waited_s = background_waited + time.monotonic() - waiting_since
@@ -2024,7 +2027,8 @@ class StoreMoveRefused(RuntimeError):
 
 def _unfinished_collections(held: Any) -> dict[str, Any]:
     """The record's ``in_store`` when an earlier move left the vault without its collections, else nothing."""
-    return {"in_store": held} if isinstance(held, dict) and held.get("collections_unfinished") else {}
+    left = isinstance(held, dict) and (held.get("collections_unfinished") or held.get("collections_set_aside"))
+    return {"in_store": held} if left else {}
 
 
 #: What the migrator child leaves of that wait after its own deadline, which is absolute,
@@ -2589,22 +2593,9 @@ class WorkerRuntime:
     @staticmethod
     def _parse_environment(text: str) -> dict[str, str]:
         """Read systemd `KEY=value` assignments; never log a value."""
-        values: dict[str, str] = {}
-        for line in text.splitlines():
-            entry = line.strip()
-            if not entry or entry.startswith("#") or "=" not in entry:
-                continue
-            name, _, value = entry.partition("=")
-            name = name.strip()
-            if not name or not (name[0].isalpha() or name[0] == "_"):
-                continue
-            if not all(character.isalnum() or character == "_" for character in name):
-                continue
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
-            values[name] = value
-        return values
+        from . import env_compat
+
+        return env_compat.service_file_settings(text)
 
     @staticmethod
     async def _interpreter_probe(

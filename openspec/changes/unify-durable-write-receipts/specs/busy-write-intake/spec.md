@@ -219,7 +219,7 @@ The resend rule: a matching resend SHALL queue a failed save again only when the
 
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
-Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 100 ms. The block SHALL list the caller's queued saves that waited past the intake wait and its undismissed failed saves, each with its reference and its title or sending tool, led by one sentence the agent can repeat to the user. A save SHALL leave the block only when applied, or failed and dismissed. The service SHALL record no delivery.
+Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 500 ms. The block SHALL list the caller's queued saves that waited past the intake wait and its undismissed failed saves, each with its reference and its title or sending tool, led by one sentence the agent can repeat to the user. A save SHALL leave the block only when applied, or failed and dismissed. The service SHALL record no delivery.
 
 #### Scenario: A failed save stays on every reply until it is dismissed
 
@@ -247,7 +247,7 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 #### Scenario: An unreadable intake is not reported as settled
 
-- **WHEN** the intake store cannot be read within 100 ms during a recall or a save, or the issuer cannot confirm the login of a caller with unsettled saves
+- **WHEN** the intake store cannot be read within 500 ms during a recall or a save, or the issuer cannot confirm the login of a caller with unsettled saves
 - **THEN** the reply marks `unsettled_writes` unknown instead of omitting it
 - **AND** it names no save
 

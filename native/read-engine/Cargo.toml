@@ -20,8 +20,7 @@ libc = "=0.2.192"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-17"] }
 # The search markers are the worker's own patterns, sent by the frame; this matcher runs in linear time.
 regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-gencat", "unicode-perl"] }
-# A separate process may link its own SQLite: the worker never loads this binary. A search runs one statement
-# for each candidate page, so `cache` keeps the prepared ones.
+# A separate process may link its own SQLite: the worker never loads this binary.
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache", "functions", "hooks"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 # A number in a filter or a dataset reads as the same double that Python parses.
@@ -34,6 +33,9 @@ unicode-normalization = "=0.1.26"
 # The encoder's tokeniser normalises text by grapheme.
 unicode-segmentation = "=1.13.3"
 unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+
+[dev-dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["trace"] }
 
 # The engine runs in its own process, so it may compile in its own SQLite (native/check_wheel.py).
 [package.metadata.evermatter]

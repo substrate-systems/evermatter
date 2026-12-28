@@ -9,6 +9,7 @@ that dies in the resume case is a real child process, killed by the operating sy
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import logging
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 import zlib
 from contextlib import closing
 from pathlib import Path
@@ -637,6 +639,98 @@ def test_a_bounded_turn_leaves_the_cursor_behind_the_pages_it_did_not_reach(stor
     assert index_of(stored).store_cursor() is not None
 
 
+def statement_page(number, statements):
+    lines = "".join(f"- [fact] item {number} {line}\n" for line in range(statements))
+    return put(f"Knowledge Base/Notes/Long {number}.md", f"---\ntitle: Long {number}\ntype: note\n---\n{lines}".encode())
+
+
+def test_rows_that_wait_for_publication_stay_inside_the_preparation_budget(stored, writer, encoder, monkeypatch):
+    """Defect: a page's reservation ended before its rows were published, so eight long pages waited uncounted."""
+    catch_up(stored)
+    for number in range(8):
+        write.commit(writer, statement_page(number, 900))
+    publish, batches = EmbeddingIndex.upsert_batch, []
+
+    def spy(self, replacements, units, **keywords):
+        held = sum(vectors_.nbytes for _path, _chunks, vectors_, _mtime in replacements)
+        held += sum(vectors_.nbytes for _state, vectors_, _mtime in units)
+        batches.append((len(units), held, runtime_resources.semantic_preparation_status()["reserved_bytes"]))
+        return publish(self, replacements, units, **keywords)
+
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", spy)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        drained = catch_up(stored)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert drained.embedded == 8 and drained.owed == 0
+    assert peak <= runtime_resources.SEMANTIC_PREPARATION_BYTES
+    assert all(reserved >= 2 * held for _pages, held, reserved in batches)
+    assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+
+
+def test_short_pages_are_still_published_together(stored, writer, encoder, monkeypatch):
+    catch_up(stored)
+    for number in range(4):
+        write.commit(writer, statement_page(number, 2))
+    publish, sizes = EmbeddingIndex.upsert_batch, []
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", lambda self, replacements, units, **keywords: (
+        sizes.append(len(units)), publish(self, replacements, units, **keywords)))
+
+    catch_up(stored)
+
+    assert sizes == [4]
+
+
+def test_a_change_of_model_publishes_the_new_pages_rows_under_their_own_reservation(
+    stored, writer, encoder, monkeypatch,
+):
+    """Defect: publishing the older model's pages also gave back the share of the first page of the new one."""
+    catch_up(stored)
+    for number in range(2):
+        write.commit(writer, statement_page(number, 2))
+    prepare, publish, models, seen = vectors._prepare, EmbeddingIndex.upsert_batch, [], []
+
+    def each_page_by_another_model(*arguments, **keywords):
+        stamp, rows = prepare(*arguments, **keywords)
+        models.append(rows.producer)
+        return stamp, rows._replace(producer=f"model {len(models)}")
+
+    def spy(self, replacements, units, **keywords):
+        seen.append(runtime_resources.semantic_preparation_status()["reserved_bytes"])
+        return publish(self, replacements, units, **{**keywords, "identity": models[0]})
+
+    monkeypatch.setattr(vectors, "_prepare", each_page_by_another_model)
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", spy)
+    drained = vectors.drain(stored)
+
+    assert drained.embedded == 2 and len(seen) == 2 and min(seen) > 0
+    assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+
+
+def test_a_turn_that_ends_in_an_error_gives_its_reservation_back(stored, writer, encoder, monkeypatch):
+    catch_up(stored)
+    for number in range(2):
+        write.commit(writer, statement_page(number, 2))
+    prepare, calls = vectors._prepare, []
+
+    def fails_on_the_second_page(*arguments, **keywords):
+        calls.append(arguments)
+        if len(calls) == 2:
+            assert runtime_resources.semantic_preparation_status()["reserved_bytes"] > 0
+            raise RuntimeError("the turn ends here")
+        return prepare(*arguments, **keywords)
+
+    monkeypatch.setattr(vectors, "_prepare", fails_on_the_second_page)
+    with pytest.raises(RuntimeError, match="the turn ends here"):
+        vectors.drain(stored)
+
+    assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+
+
 def test_the_service_turn_drains_a_store_mode_vault_without_a_receipt(stored, writer, encoder):
     """A semantic drain that waits for a receipt, which a store-mode commit never queues, so no
     vector row is ever written."""
@@ -1232,12 +1326,14 @@ def scoped_vault(root, selector, *, video_block):
     clip = b"---\ntitle: Clip\ntype: source\n---\n\nA clip.\n"
     (video / "clip.mp4.frames").mkdir(parents=True, exist_ok=True)
     (video / "clip.mp4").write_bytes(b"\0video")
-    (video / "clip.mp4.md").write_bytes(relationship_files.splice_block(clip, ["A line."]) if video_block else clip)
+    # A block that counts no relationship: a relations file would make the migration derive its pages when it ends.
+    lines = ["### Stored relationships"]
+    (video / "clip.mp4.md").write_bytes(relationship_files.splice_block(clip, lines) if video_block else clip)
     (video / "clip.mp4.frames/scene-001.jpg.md").write_text(
         "---\ntitle: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n---\n\nA frame.\n"
     )
     plain = b"---\ntitle: Linked\ntype: note\n---\n# Linked\n\nA harbour walk.\n"
-    (notes / "Linked.md").write_bytes(relationship_files.splice_block(plain, ["A line."]))
+    (notes / "Linked.md").write_bytes(relationship_files.splice_block(plain, lines))
     restrict_external(root, selector)
     migration.build_indexes(root)
     assert migration.migrate_apply(root) == 0

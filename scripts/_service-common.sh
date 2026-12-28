@@ -1248,6 +1248,11 @@ if isinstance(held, dict) and (held.get("pages") or held.get("collections")):
 if isinstance(held, dict) and held.get("collections_unfinished"):
     stored += (" The step that moves the collections did not finish, and until it does, collections can refuse to be "
                "read or saved. Upgrade again, or follow \"A pending migration\" in docs/managed-service-upgrades.md.")
+if isinstance(held, dict) and held.get("collections_set_aside"):
+    stored += (" The state directory of the vault holds no collections.sqlite, so no collection can be read or saved. "
+               "Stop the service, rename the most recently modified collections.sqlite.superseded-<suffix> there back "
+               "to collections.sqlite, as docs/managed-service-upgrades.md describes under \"A migrator that timed "
+               "out or left the store unsafe\", start the service, then upgrade again.")
 if state == "migrated":
     late = ", but the move also reported: " + reason if reason else ""
     print("The vault moved into the store{}.{}".format(late, stored))
