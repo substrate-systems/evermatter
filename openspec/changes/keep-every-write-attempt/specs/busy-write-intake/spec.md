@@ -1090,7 +1090,14 @@ A successful covered save SHALL use one point lookup for its target and scope in
 
 ### Requirement: A later save supersedes a kept row only when it holds every value of the row
 
-A later save SHALL supersede a kept row only for the same kind of save on the same target, with the same names and equal JSON values. Types, capitals and list order count. Only fields of a table row may be added, and how a new collection starts. The next requirement permits one correction. A row kept without input SHALL be superseded only by its identical call. Identical calls that name a page renamed between them are outside this guarantee.
+A later save SHALL supersede a kept row only for the same kind of save on the same target, with the same names and equal JSON values. Types, capitals and list order count. Fields of a table row may be added, and how a new collection starts. A save that creates a page or a file MAY also add arguments other than a text. The next requirement permits one correction. A row kept without input SHALL be superseded only by its identical call. Identical calls that name a page renamed between them are outside this guarantee.
+
+#### Scenario: A corrected new page closes the refused one
+
+- **WHEN** a new page is refused because its type needs a summary
+- **AND** the same page with a summary lands
+- **THEN** the refused save is no longer listed as failed
+- **AND** a page of the same title with another text leaves it listed
 
 #### Scenario: An unrelated edit of the same page or plan item leaves the row listed
 

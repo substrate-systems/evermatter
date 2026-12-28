@@ -69,11 +69,15 @@ def carries(custody: Custody, landed: Mapping[str, Any], kept: Mapping[str, Any]
     def selects(path: str) -> bool:
         return path.removeprefix(_EDIT).removeprefix("edits.") in selectors
 
-    # Only a table row can gain fields without changing the meaning of its other arguments. How a new collection starts
-    # says nothing about the row that it starts with.
+    # A table row can gain fields without changing the meaning of its other arguments, and so can a new page or file:
+    # it holds what the kept call gave it and says more. A text that only the later call gives can stand for one that
+    # the kept call left to the server. How a new collection starts says nothing about the row that it starts with.
     extras = made.keys() - asked.keys() - {_STARTS}
-    if extras and (custody.profile is None or custody.values is None
-                   or any(not name.startswith(f"{custody.values}.") for name in extras)):
+    if custody.effect == "create":
+        if any(name in TEXTS or selects(name) for name in extras):
+            return False
+    elif extras and (custody.profile is None or custody.values is None
+                     or any(not name.startswith(f"{custody.values}.") for name in extras)):
         return False
     parts = [part for name, value in asked.items()
              for part in _differing(name, value, made.get(name, _ABSENT))]
