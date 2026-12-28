@@ -6,6 +6,7 @@ and logs the file alone, so each kind of save that the log knows is made here by
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import re
@@ -25,8 +26,17 @@ from test_vault_store_migration import vault as vault  # noqa: F401 - the fixtur
 from test_vault_store_read_write import stored as stored  # noqa: F401 - the fixture, by name
 from test_vault_store_served import call, commit, store_thread
 
-from evermatter import add, client_artifacts, memory_refs, saves_of_days, schema, vocabulary_gate
+from evermatter import (
+    add,
+    client_artifacts,
+    memory_refs,
+    saves_of_days,
+    schema,
+    time_zone_setting,
+    vocabulary_gate,
+)
 from evermatter import vault as vault_module
+from evermatter.collection_store import import_time
 from evermatter.governance import policy
 from evermatter.governance.principal import library_scope, owner_principal, request_scope
 from evermatter.vault_store import mode, write
@@ -400,3 +410,23 @@ def test_a_capture_that_commits_with_its_earlier_allocation_time_leaves_later_sa
     assert (newest["op"], newest["date"]) == ("add", sealed["allocation"]["captured"])
     said = saves.day()
     assert Counter(map(_shown, said["items"])) - before == _said(saves, [*made, (KEPT, "note", talk)]), said["outcome"]
+
+
+def test_an_import_stands_under_the_owners_day_and_not_under_that_of_the_machine(saves) -> None:
+    def day(zone: str) -> str:
+        return dt.datetime.now(import_time.zone(zone)).date().isoformat()
+
+    # These two zones are 26 hours apart, so the machine's day is not the day in at least one of them.
+    zone = next(zone for zone in ("Etc/GMT+12", "Pacific/Kiritimati") if day(zone) != dt.date.today().isoformat())
+    with request_scope(owner_principal(surface="mcp")):
+        time_zone_setting.set_zone(saves.root, zone)
+    today = day(zone)
+    before = Counter(map(_shown, saves.day()["items"]))
+
+    (did, kind, name), = _import(saves)
+
+    copied, = (entry for entry in saves.logged_entries() if entry["op"] == "adopt-copy")
+    assert copied["date"] == today
+    said = saves.day()
+    assert (said["time_zone"], said["from"]) == (zone, today)
+    assert Counter(map(_shown, said["items"])) - before == Counter([(did, kind, name, None)]), said["outcome"]

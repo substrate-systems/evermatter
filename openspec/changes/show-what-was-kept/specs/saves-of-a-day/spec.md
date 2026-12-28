@@ -127,6 +127,16 @@ The reply SHALL name unavailable history and withhold its count. A fixed `not_co
 
 One table beside the reader SHALL say whether an operation of the log counts as kept, as changed or as neither. An operation outside the table SHALL be counted as another change. An entry with a bare date SHALL count for that date. Removals, moves and upkeep SHALL NOT count as saves. An item SHALL show the present title of a page that moved and the present words of a fact that was reworded.
 
+#### Scenario: An import on a machine whose day is not the owner's
+
+- **WHEN** an import copies files while the date in the owner's time zone differs from the date of the machine
+- **THEN** its log entry carries the owner's date and the reply for the owner's today lists the import
+
+#### Scenario: Two revisions of a Source in the same second
+
+- **WHEN** a Source is revised twice in the same second and the second write is repeated
+- **THEN** the log holds one entry for each revision and none for the repeated write
+
 #### Scenario: An operation that the table does not name
 
 - **WHEN** the log holds an entry with an unknown operation

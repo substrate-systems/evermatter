@@ -261,8 +261,11 @@ def _now_iso() -> str:
     return dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z")
 
 
-def _today(today: dt.date | None) -> dt.date:
-    return today or dt.date.today()
+def _today(root: Path, today: dt.date | None) -> dt.date:
+    """The day an import is dated: the owner's day, as record entries are, unless the caller names one."""
+    from . import time_zone_setting
+
+    return today or time_zone_setting.owner_day(root)
 
 
 def _clean(path: str | None) -> str:
@@ -2250,7 +2253,7 @@ def start(
         consume, max_candidates = pinned["consume"], pinned["max_candidates"]
     _refuse_outside_vault(root, path)
     _refuse_pending_renames(root, "start", under=_clean(path))
-    run_date = _today(today)
+    run_date = _today(root, today)
     kb = managed_root(root)
     if not kb.is_dir():
         if not initialize_kb:
@@ -2927,7 +2930,7 @@ def plan(
             _supersede_cursors(run, "plan")
             draft = {
                 "selection_hash": sel_hash,
-                "date": _today(today).isoformat(),
+                "date": _today(root, today).isoformat(),
                 "items": [],
                 "skipped": [],
                 "next": 0,
@@ -4807,7 +4810,7 @@ def apply(
     from .writer_lease import active_manager, active_mutation_recovery_identity
 
     root = Path(root)
-    run_date = _today(today)
+    run_date = _today(root, today)
     store = AdoptionRunStore(root)
     with _LOCK:
         run = store.load_for_update(run_id)
@@ -5147,7 +5150,7 @@ def cancel(root: Path, *, run_id: str, why: str | None) -> dict:
         _refuse_pending_renames(root, "cancel", run_id=run_id)
         _leave_to_others(root, store, run)
         # The Sources this page filed stay, so the indexes and the log record them.
-        warning = _record_owed_or_report(root, store, run, today=_today(None))
+        warning = _record_owed_or_report(root, store, run, today=_today(root, None))
         run["cancel"] = {"at": _now_iso(), "why": (why or "").strip() or None}
         run["phase"] = "cancelled"
         store.save(run)
@@ -5499,7 +5502,7 @@ def finish(
     does `plan` and `apply`. The `file` chain re-runs `finish` itself and reads the phase.
     """
     root = Path(root)
-    run_date = _today(today)
+    run_date = _today(root, today)
     store = AdoptionRunStore(root)
     with _LOCK:
         run = store.load_for_update(run_id)

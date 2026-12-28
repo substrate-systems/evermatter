@@ -6445,11 +6445,8 @@ def _require_activity_log(root: Path) -> None:
 
 def _audit_day(root: Path) -> str:
     from . import time_zone_setting
-    from .collection_store import import_time
-    from .governance.principal import OWNER_AUDIENCE
 
-    zone = time_zone_setting.current(root, audience=OWNER_AUDIENCE).name
-    return dt.datetime.now(import_time.zone(zone) or dt.UTC).date().isoformat()
+    return time_zone_setting.owner_day(root).isoformat()
 
 
 def _plan_required_audit(

@@ -202,8 +202,11 @@ def _require_kb(root: Path) -> None:
         )
 
 
-def _today(today: dt.date | None) -> dt.date:
-    return today or dt.date.today()
+def _today(root: Path, today: dt.date | None) -> dt.date:
+    """The day an import is dated: the owner's day, as record entries are, unless the caller names one."""
+    from . import time_zone_setting
+
+    return today or time_zone_setting.owner_day(root)
 
 
 def _resolve_manifest_path(root: Path, manifest_path: str | None, today: dt.date) -> tuple[Path, str]:
@@ -1590,7 +1593,7 @@ def adopt(
             f"adopt mode {mode!r} is not supported; supported modes: {supported}",
         )
     root_path = Path(root)
-    run_date = _today(today)
+    run_date = _today(root_path, today)
     try:
         scan = overview_module.overview(
             root_path,

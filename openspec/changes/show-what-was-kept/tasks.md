@@ -36,6 +36,7 @@
 - [x] 3.26 Read each file of the log in the order of its writing, with a draft that is committed after later saves and a capture that commits with its allocation time.
 - [x] 3.27 Read, look up and decide nothing for a Source of another day, and build the names of the listed items only, with a test that counts what a reply asks about pages in both storage kinds.
 - [x] 3.28 Log each revision of a Source, also two of one second, and a repeated write of one revision once.
+- [x] 3.29 Date an import by the owner's day, as record entries are.
 
 ## 4. Delivery
 

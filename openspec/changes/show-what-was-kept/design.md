@@ -45,6 +45,10 @@ The rule by which the intake closes a kept refusal belongs to `busy-write-intake
 
 The reply leads with a count of the things it can establish. A page changed five times counts once. Each reply lists up to 50 items in instant order and bounds their names. A bare date belongs to its recorded day and the item says "time not recorded". To continue, pass `continuation` from the last reply. As with other lists, a token binds the offset to its dates and snapshot. If the admitted result changed, start again.
 
+A writer that logs a bare date writes the owner's day, or the day in UTC while no time zone is set: the entries of rows do, and so does an import. The day of the machine would put a save from the hours around midnight under a day that the owner did not live it on.
+
+The log writer drops an entry that the log already holds word for word, so a repeated write of one event logs it once. A revision of a Source writes the heading and words of the revision before it. Its entry therefore names the content hash of the revised page: two revisions of one second are two entries, and a repeated write of one revision stays one.
+
 More than ten rows in the same state in one collection share one summary. The reader joins transaction effects and fetches row admission and labels in batches by collection. For imports, new entries hold destination paths. The summary counts currently readable pages once and takes its time from their entries. An older import can contribute only where its entry identifies a page the caller may still read. The summary names no folder.
 
 What an entry counts as comes from one table beside the reader:
