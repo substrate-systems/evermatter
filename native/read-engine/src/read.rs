@@ -577,15 +577,17 @@ fn admit_vault(vault: &Vault) -> Result<(), Reason> {
         return Err(Reason::HeldFs);
     }
     let root = Path::new(&vault.root);
-    let prefix = vault.managed_prefix.strip_suffix('/').unwrap_or_default();
-    let consistent = root.is_absolute()
-        && !prefix.is_empty()
-        && prefix.is_ascii()
-        && plain_segment(prefix)
-        && Path::new(&vault.managed) == root.join(prefix);
-    if vault.layout != "nested"
-        || vault.custody
-        || !consistent
+    // The managed folder of a vault in the root layout is the vault's own folder.
+    let prefix = vault.managed_prefix.strip_suffix('/').unwrap_or(&vault.managed_prefix);
+    let placed = match vault.layout.as_str() {
+        "nested" => prefix.is_ascii() && plain_segment(prefix),
+        "root" => prefix.is_empty(),
+        _ => false,
+    };
+    if vault.custody
+        || !root.is_absolute()
+        || !placed
+        || Path::new(&vault.managed) != root.join(prefix)
         || !vault.layer_roots.iter().all(|layer| layer.is_ascii())
     {
         return Err(Reason::VaultLayout);
@@ -1966,7 +1968,7 @@ fn folder_files(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Resu
     let state = reader.state;
     let folder = page.path.rsplit_once('/').map_or("", |(folder, _)| folder);
     // The managed root holds Evermatter's own files beside the notes.
-    let Some(below) = folder.strip_prefix(&state.vault.managed_prefix) else {
+    let Some(below) = folder.strip_prefix(&state.vault.managed_prefix).filter(|below| !below.is_empty()) else {
         return Err(Reason::PageUnported);
     };
     let head = |path: &str, bytes: usize| {
@@ -2414,6 +2416,39 @@ pub(crate) mod tests {
         assert_eq!(admit_vault(&state.vault), Ok(()));
         state.vault.held_fs = false;
         assert_eq!(admit_vault(&state.vault), Err(Reason::HeldFs));
+    }
+
+    /// Catches a vault whose pages are looked up below another folder than the one that Python reads.
+    #[test]
+    fn a_vault_is_read_where_its_layout_puts_the_pages() {
+        for (layout, prefix, managed, admitted) in [
+            ("nested", "Knowledge Base/", "/v/Knowledge Base", true),
+            ("root", "", "/v", true),
+            ("root", "Knowledge Base/", "/v/Knowledge Base", false),
+            ("root", "", "/v/Knowledge Base", false),
+            ("nested", "", "/v", false),
+            ("nested", "Knowledge Base/", "/v", false),
+            ("nested", ".kept/", "/v/.kept", false),
+            ("unmanaged", "", "/v", false),
+        ] {
+            let mut vault = state().vault;
+            (vault.layout, vault.managed_prefix, vault.managed) = (layout.into(), prefix.into(), managed.into());
+            assert_eq!(admit_vault(&vault).is_ok(), admitted, "{layout} {prefix} {managed}");
+        }
+    }
+
+    /// Catches a path of the root layout that is looked up in the folder of the nested one, and a folder that lies outside
+    /// the managed root there.
+    #[test]
+    fn a_path_in_a_vault_without_a_managed_folder_is_the_stored_one() {
+        let mut state = state();
+        (state.vault.managed_prefix, state.vault.layer_roots) = (String::new(), vec!["Records".into()]);
+        for spelled in ["Insights/Retry policy.md", "Insights/Retry policy"] {
+            assert_eq!(name_of(spelled, &state), Ok(Name::Path("Insights/Retry policy.md".into())), "{spelled}");
+        }
+        for refused in ["_Imports/a/quay.md", ".kept/quay.md", "Records/Tides/r-1.md", "_trash/quay.md", "Face-Deletion/a.md"] {
+            assert_eq!(name_of(refused, &state), Err(Reason::NameUnresolved), "{refused}");
+        }
     }
 
     #[test]

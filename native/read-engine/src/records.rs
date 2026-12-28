@@ -27,14 +27,17 @@ use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Mode, Y};
 
 mod aggregates;
+mod names;
 mod titles;
+mod whole;
 
 /// `state.records` of the frame (`read_engine_client.records_frame_state`): what the reply depends on beside
 /// the store, each value from the function or constant that Python's own query reads.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct State {
-    /// `command_surface.serves_no_rendered()`: the caller is the MCP `query_records` tool.
+    /// `command_surface.serves_no_rendered()`: the caller is the MCP `query_records` tool. Any other gets the rows once more
+    /// as a text (`whole`).
     flat: bool,
     /// The vault reads its collections from the store.
     store_mode: bool,
@@ -64,6 +67,8 @@ pub(crate) struct State {
     titles: Option<titles::Lookup>,
     /// For a query with an aggregate, what its reply depends on.
     aggregate: Option<aggregates::Reduction>,
+    /// The filters as JSON text, for a reply that repeats the whole query: the frame's `args` lose the order of their keys.
+    filters: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +84,8 @@ struct Limits {
     row_overhead: usize,
     /// `record_page.max_row_bytes()`.
     max_row_bytes: usize,
+    /// `query_data.MAX_RESPONSE_BYTES`.
+    response_bytes: usize,
     /// `record_page.wrapper_reserve()`, and the room that a reply with links keeps for their notes.
     reserve: usize,
     links_reserve: usize,
@@ -161,9 +168,6 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
         .ok_or(Reason::BadFrame)?;
-    if !state.flat {
-        return Err(Reason::Surface);
-    }
     if state.pending_saves > 0 {
         return Err(Reason::SavesPending);
     }
@@ -185,9 +189,6 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         return Ok(Admitted { state, today, work: Work::List });
     }
     if args.action == "find_title" {
-        if state.titles.as_ref().is_some_and(|titles| titles.row_names) {
-            return Err(Reason::TitleNames);
-        }
         let title = args.title.take().ok_or(Reason::ArgsUnported)?;
         let collection = args.collection.take().map(|named| name(&named, &state.ref_prefix)).transpose()?;
         let wanted = titles::Wanted { title, collection, limit: args.limit.take() };
@@ -1468,8 +1469,17 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         Work::List => list::serve(&admitted.state, window)?,
         work => {
             let control = window.control();
+            let index = admitted.state.titles.as_ref().and_then(titles::Lookup::index);
+            if let Some(index) = index {
+                if !window.granted(index) {
+                    return Err(Reason::IndexMissing);
+                }
+                window.read(index)?;
+            }
+            window.read(Path::new(STORE_FILE))?;
+            let window = &*window;
             let query = Query {
-                conn: window.read(Path::new(STORE_FILE))?,
+                conn: window.opened(Path::new(STORE_FILE))?,
                 control: &control,
                 memo: Memo::default(),
                 links: Links::default(),
@@ -1479,7 +1489,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             match work {
                 Work::Query { args, collection } => page_of(&query, args, collection)?,
                 Work::Title(wanted) => {
-                    titles::serve(&query, admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?, wanted)?
+                    let index = index.map(|index| window.opened(index)).transpose()?;
+                    titles::serve(&query, admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?, index, wanted)?
                 }
                 Work::List => unreachable!("a list opens its own reads"),
             }
@@ -1554,16 +1565,38 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         ("expand_children", J::Bool(false)),
         ("expand_child", J::Null),
     ]);
+    let asked = |aggregate: J| -> Result<J, Reason> {
+        let shown = state.filters.as_deref().and_then(J::from_compact);
+        let shown = shown.filter(|shown| shown.canonical() == written.canonical()).ok_or(Reason::BadFrame)?;
+        Ok(repeated(shown, aggregate))
+    };
     if let Some(aggregate) = &args.aggregate {
         let reduction = state.aggregate.as_ref().ok_or(Reason::BadFrame)?;
-        let filters_shown = J::from_compact(&reduction.filters)
-            .filter(|shown| shown.canonical() == written.canonical())
-            .ok_or(Reason::BadFrame)?;
         if args.columns.is_some() || args.detail.is_some() || args.continuation.is_some() {
             return Err(Reason::ArgsUnported);
         }
-        let repeated = repeated(filters_shown, J::str(aggregate.as_str()));
-        return aggregates::serve(query, &collection, reduction, aggregate, &filters, repeated);
+        let asked = asked(J::str(aggregate.as_str()))?;
+        return aggregates::serve(query, &collection, reduction, aggregate, &filters, asked);
+    }
+    let limit = match args.limit {
+        Some(limit) if limit > 0 => limits.max_rows.min(limit as usize),
+        _ => limits.default_rows,
+    };
+    // Python projects the first rows to infer the columns of a whole row. To find a row by its key it reads the whole
+    // collection, and infers them also when the caller names the columns: its note then knows the links in those rows.
+    let by_key = filters.iter().any(|filter| filter.column == RECORD_ID);
+    if !state.flat {
+        let page = whole::Page {
+            filters: &filters,
+            columns,
+            sort_by,
+            descending,
+            limit,
+            continuation: args.continuation.as_deref(),
+            infers: columns.is_none() || by_key,
+            query: asked(J::Null)?,
+        };
+        return whole::serve(query, &collection, page);
     }
     let mut envelope = Envelope {
         collection: &collection,
@@ -1581,18 +1614,13 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         symbols: &state.units,
     };
     let offset = match &args.continuation {
-        Some(token) => page::offset(token, &collection.id, &collection.snapshot, &envelope.fingerprint)
-            .ok_or(Reason::ArgsUnported)?,
+        Some(token) => page::offset(token, |offset| {
+            Some(page::continuation(&collection.id, &collection.snapshot, &envelope.fingerprint, offset))
+        })
+        .ok_or(Reason::ArgsUnported)?,
         None => 0,
     };
-    let limit = match args.limit {
-        Some(limit) if limit > 0 => limits.max_rows.min(limit as usize),
-        _ => limits.default_rows,
-    };
 
-    // Python projects the first rows to infer the columns of a whole row. To find a row by its key it reads the whole
-    // collection, and infers them also when the caller names the columns: its note then knows the links in those rows.
-    let by_key = filters.iter().any(|filter| filter.column == RECORD_ID);
     let left_out: Vec<&str> = left_out.iter().map(String::as_str).collect();
     let inferred: Vec<&str> =
         left_out.iter().copied().chain(collection.measured()).chain(collection.linked()).collect();
@@ -1654,41 +1682,12 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     query.proved(&parts)?;
 
     envelope.omitted = named(&omitted);
-    let sources = |count: usize| -> Vec<J> {
-        match collection.kept {
-            Kept::Summary => Vec::new(),
-            Kept::Files => {
-                let mut files: Vec<_> = parts[..count].iter().map(|part| &part.source).collect();
-                // Where Python reads the whole collection, it names the files in the order of that read.
-                if by_key || !collection.tables.is_empty() {
-                    files.sort_unstable();
-                }
-                files.into_iter().map(|(path, version)| source(path, version)).collect()
-            }
-            Kept::Log { .. } => {
-                (count > 0).then(|| source(&collection.source, &collection.snapshot)).into_iter().collect()
-            }
-        }
-    };
+    // Where Python reads the whole collection, it names the files in the order of that read.
+    let in_order = by_key || !collection.tables.is_empty();
+    let sources = |count: usize| sources_of(&collection, &parts[..count], in_order);
 
     // A row's id goes on before the count, its last change after it.
-    let marked: Vec<Vec<(String, J)>> = parts
-        .iter()
-        .map(|part| {
-            let mut row = part.row.clone();
-            let text = |name| match row.iter().find(|(key, _)| key == name) {
-                Some((_, J::Str(text))) => text.as_str(),
-                _ => unreachable!("each row carries its key and its version"),
-            };
-            let id = read::part_id(text(RECORD_ID), text(ITEM_VERSION));
-            // `page_ids.ROW_ID_SLOTS`; a row that holds both names gets no id.
-            let free = ["id", "row_id"].into_iter().find(|slot| row.iter().all(|(key, _)| key != slot));
-            if let Some(free) = free {
-                row.push((free.to_owned(), J::Str(id)));
-            }
-            row
-        })
-        .collect();
+    let marked: Vec<_> = parts.iter().map(with_id).collect();
     let next = |count: usize| Some(offset + count).filter(|next| *next < total);
     let age = age_bytes(&collection);
     let fitting = fill
@@ -1699,28 +1698,62 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         // A row larger than a page is cut into fragments.
         .ok_or(Reason::PageUnported)?;
     let mut rows = Vec::with_capacity(fitting);
-    let mut records = vec![Record {
-        path: collection.path.clone(),
-        unit: collection.id.clone(),
-        revision: collection.revision,
-        fragment: String::new(),
-        whole: false,
-    }];
     for (part, mut row) in parts.iter().zip(marked).take(fitting) {
         query.mark(&collection, part, &mut row)?;
-        let key = part.row.iter().find(|(name, _)| name == RECORD_ID);
-        if let Some((_, J::Str(key))) = key {
-            records.push(Record {
-                path: part.source.0.clone(),
-                unit: key.clone(),
-                revision: part.row_version,
-                fragment: String::new(),
-                whole: false,
-            });
-        }
         rows.push(J::Obj(row));
     }
-    Ok((envelope.reply(&collection.snapshot, rows, sources(fitting), total, next(fitting)), records))
+    let reply = envelope.reply(&collection.snapshot, rows, sources(fitting), total, next(fitting));
+    Ok((reply, records_of(&collection, &parts[..fitting])))
+}
+
+/// `collection_refs.mark_rows`: a row with its id.
+fn with_id(part: &Shown) -> Vec<(String, J)> {
+    let mut row = part.row.clone();
+    let text = |name| match row.iter().find(|(key, _)| key == name) {
+        Some((_, J::Str(text))) => text.as_str(),
+        _ => unreachable!("each row carries its key and its version"),
+    };
+    let id = read::part_id(text(RECORD_ID), text(ITEM_VERSION));
+    // `page_ids.ROW_ID_SLOTS`; a row that holds both names gets no id.
+    let free = ["id", "row_id"].into_iter().find(|slot| row.iter().all(|(key, _)| key != slot));
+    if let Some(free) = free {
+        row.push((free.to_owned(), J::Str(id)));
+    }
+    row
+}
+
+/// The sources of the rows that a reply shows, beside the manifest: in the order of the rows, or `in_order` of the
+/// collection.
+fn sources_of(collection: &Collection, parts: &[Shown], in_order: bool) -> Vec<J> {
+    match collection.kept {
+        Kept::Summary => Vec::new(),
+        Kept::Files => {
+            let mut files: Vec<_> = parts.iter().map(|part| &part.source).collect();
+            if in_order {
+                files.sort_unstable();
+            }
+            files.into_iter().map(|(path, version)| source(path, version)).collect()
+        }
+        Kept::Log { .. } => {
+            (!parts.is_empty()).then(|| source(&collection.source, &collection.snapshot)).into_iter().collect()
+        }
+    }
+}
+
+/// What the door decides the release of: the collection, and each row that the reply shows.
+fn records_of(collection: &Collection, parts: &[Shown]) -> Vec<Record> {
+    let record = |path: &str, unit: &str, revision| Record {
+        path: path.to_owned(),
+        unit: unit.to_owned(),
+        revision,
+        fragment: String::new(),
+        whole: false,
+    };
+    let rows = parts.iter().filter_map(|part| match part.row.iter().find(|(name, _)| name == RECORD_ID) {
+        Some((_, J::Str(key))) => Some(record(&part.source.0, key, part.row_version)),
+        _ => None,
+    });
+    [record(&collection.path, &collection.id, collection.revision)].into_iter().chain(rows).collect()
 }
 
 #[cfg(test)]

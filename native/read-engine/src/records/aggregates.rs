@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::{bounded_json, reply_of, units_of, Collection, Place, Query, Spec};
+use super::{bounded_json, records_of, reply_of, units_of, whole, Collection, Place, Query, Spec};
 use crate::filters::{self, Filter, Totalled};
 use crate::fold;
 use crate::json::J;
@@ -13,11 +13,8 @@ use crate::protocol::{Reason, Record};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reduction {
-    /// The call's filters as JSON text. This reply repeats them, and the frame's `args` lose the order of their keys.
-    pub filters: String,
-    /// `query_data.PROFILE_MAX_DISTINCT` and `MAX_RESPONSE_BYTES`.
+    /// `query_data.PROFILE_MAX_DISTINCT`.
     max_distinct: usize,
-    response_bytes: usize,
     /// Whether this Python's `sum` carries the low part that a float addition loses, as it does since 3.12.
     compensated: bool,
 }
@@ -147,21 +144,19 @@ pub(super) fn serve(
         matches!(function.as_str(), "min" | "max" | "sum" | "avg")
     });
     let units = units_of(unit.map(|key| (function.as_str(), key)), &query.state.units);
+    let rendered = if query.state.flat {
+        None
+    } else {
+        Some(("rendered", J::Str(whole::rendered(collection, &repeated, &[], Vec::new(), answer.clone())?)))
+    };
     let (rows, sources) = (Vec::new(), Vec::new());
     let reply = reply_of(collection, &collection.snapshot, rows, sources, matched, J::Null, answer, repeated);
-    let reply = J::obj(reply.into_iter().chain(units));
+    let reply = J::obj(reply.into_iter().chain(units).chain(rendered));
     // Python cuts or refuses an answer near its cap, which it measures on another rendering.
-    if reply.canonical().len() > reduction.response_bytes / 4 {
+    if reply.canonical().len() > query.state.limits.response_bytes / 4 {
         return Err(Reason::PageUnported);
     }
-    let record = Record {
-        path: collection.path.clone(),
-        unit: collection.id.clone(),
-        revision: collection.revision,
-        fragment: String::new(),
-        whole: false,
-    };
-    Ok((reply, vec![record]))
+    Ok((reply, records_of(collection, &[])))
 }
 
 #[cfg(test)]

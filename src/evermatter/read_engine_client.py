@@ -1012,6 +1012,19 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+def _names_index(root: Path) -> dict[str, Any]:
+    """The index of row names that a title is looked up in, and what tells whether it is the store's of this moment."""
+    from . import read_engine_recall_state, row_name_index
+    from .collection_store import title_lookup
+
+    return {
+        "file": row_name_index.SIDECAR_NAME,
+        "rules": read_engine_recall_state._row_names(root),  # noqa: SLF001
+        "parts": sorted(row_name_index._schema_objects()),  # noqa: SLF001
+        "max_visits": title_lookup._limits().max_row_visits,  # noqa: SLF001
+    }
+
+
 def records_frame_state(
     vault_root: str | os.PathLike[str], args: Mapping[str, Any], *, flat: bool, pending_saves: int,
     unreflected: dict[str, int | None] | None = None,
@@ -1021,8 +1034,8 @@ def records_frame_state(
     ``args`` are the call's leaf arguments, the same that the frame carries: some parts are only for a list of the
     collections, a lookup of a title or an aggregate. Each value comes from the function or constant that Python's own
     query uses, and ``native/read-engine/src/records.rs`` names what it does with each. ``flat`` is
-    `command_surface.serves_no_rendered` for the call: only the public `query_records` tool pages by the budget that the
-    engine ports. ``pending_saves`` counts the saves of the caller's login that were still queued when the caller stopped
+    `command_surface.serves_no_rendered` for the call: the public `query_records` tool gets a flat page, and a call over
+    REST gets the whole query and the rows once more as a text. ``pending_saves`` counts the saves of the caller's login that were still queued when the caller stopped
     waiting (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any
     (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the engine refuses a list without
     them (``deadline``).
@@ -1071,7 +1084,7 @@ def records_frame_state(
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
         "list": None if members is None else {"members": members, "unreflected": unreflected},
         "titles": {
-            "row_names": row_names.enabled() and records_rows.edits_whole(root),
+            "names": _names_index(root) if row_names.enabled() and records_rows.edits_whole(root) else None,
             "default_rows": ir.Page().limit,
             "max_rows": title_lookup._MAX_PAGE,  # noqa: SLF001
             "max_collections": collections._MAX_DISCOVERY_CANDIDATES,  # noqa: SLF001
@@ -1081,11 +1094,11 @@ def records_frame_state(
             "unsupported": title_lookup._SUMMARIES["TITLE_LOOKUP_UNSUPPORTED"],  # noqa: SLF001
         } if args.get("action") == "find_title" else None,
         "aggregate": {
-            "filters": json.dumps(args.get("filters") or [], ensure_ascii=False, separators=(",", ":")),
             "max_distinct": query_data.PROFILE_MAX_DISTINCT,
-            "response_bytes": query_data.MAX_RESPONSE_BYTES,
             "compensated": sum([0.1] * 10) == 1.0,
         } if args.get("aggregate") else None,
+        "filters": json.dumps(args.get("filters") or [], ensure_ascii=False, separators=(",", ":"))
+        if args.get("aggregate") or not flat else None,
         "ref_prefix": memory_refs.REF_PREFIX,
         "managed_prefix": kbdir.managed_join(""),
         "units": measurement_units.symbols(root),
@@ -1096,6 +1109,7 @@ def records_frame_state(
             "page_bytes": record_page.BUDGET_BYTES,
             "row_overhead": record_page.ROW_OVERHEAD_BYTES,
             "max_row_bytes": record_page.max_row_bytes(),
+            "response_bytes": query_data.MAX_RESPONSE_BYTES,
             "reserve": record_page.wrapper_reserve(),
             "links_reserve": 2 * record_governance.LINKS_WITHOUT_PAGE_MAX_BYTES,
         },
