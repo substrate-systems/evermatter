@@ -62,10 +62,10 @@ about scratch files, program code, secrets and files the person already had.
 
 ## Limits
 
-The check has not run on a real client. Its records were read in the source
-above, and the tests write invented logs with the fields of those structs, whose
-lines the test file names. Until task 2.1 passes, no user note or guide says
-that Grok Build reminds. Access of the installed plugin to the private list,
+The check has not run on a real client, and it is active all the same (see the
+proposal). Its records were read in the source above, and the tests write
+invented logs with the fields of those structs, whose lines the test file names.
+Until task 2.1 passes, no user note or guide says that Grok Build reminds. Access of the installed plugin to the private list,
 the timing of a completion relative to the Stop, and releases with another
 on-disk format are open until then.
 
@@ -90,4 +90,4 @@ writes its report into the repository it works in gets no reminder for it. A
 file counts only with a known creation time after the session began: where the
 platform or the file system reports none, the check is silent for the whole
 session, and the hook's log does not say so. A log that became shorter than the
-part already read stops the check for that session.
+part already read stops the check until it is longer again.

@@ -10,5 +10,5 @@
 
 ## 2. Released client
 
-- [ ] 2.1 Verify the installed plugin on a released Grok Build with blocking and background helpers, including receipt visibility at Stop and access to the file list.
+- [ ] 2.1 Verify the installed plugin on a released Grok Build with blocking and background helpers, including receipt visibility at Stop and access to the file list. The tests' Stop payload has the keys of one session with a helper on a released client. That session's store no longer exists, so it was not replayed through the hook, and this task needs a new session.
 - [ ] 2.2 Then announce the check in a user note, the README and the guides.
