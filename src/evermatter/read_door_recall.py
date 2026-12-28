@@ -157,8 +157,7 @@ def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client
     waits for that, as Python's own does (``recall_delivery``)."""
     from . import recall_delivery, vocabulary_delta
 
-    if attempt.shadow or attempt.rehearsal:
-        # The worker of a shadow told its caller itself.
+    if attempt.rehearsal:
         return
     for claim in (intent for intent in answer.intents if intent["kind"] == "claim"):
         won = functools.partial(
@@ -183,8 +182,13 @@ def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, An
     """Whether this reply gets the claim. The attempt then knows how to give it back."""
     from . import due_state
 
+    if attempt.shadow:
+        return attempt.vocabulary[1]
+    # The claim goes back after the request, when nothing says any more whose it was.
+    ledger = {**ledger, "whose": due_state.emission_key(ledger["vault_root"], session=ledger["session"])}
     if not due_state.claim(claim["scope"], claim["value"], **ledger):
         return False
+    attempt.vocabulary = claim["previous"], True
     attempt.taken.append(functools.partial(due_state.release, claim["scope"], claim["value"], **ledger))
     return True
 

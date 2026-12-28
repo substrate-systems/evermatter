@@ -940,7 +940,7 @@ def _ranking_frontmatter(authored: str, memo: dict[str, dict] | None) -> dict:
     try:
         frontmatter = None if memo is None else memo.get(authored)
         if frontmatter is None:
-            frontmatter = vault.yaml_safe_load(authored)
+            frontmatter = vault.yaml_safe_load(authored, own=True)
     except yaml.YAMLError as error:
         raise ValueError("invalid ranking frontmatter") from error
     if not isinstance(frontmatter, dict):
@@ -13706,7 +13706,7 @@ class LexicalStore:
             def admitted(path: str, frontmatter_yaml: str) -> int:
                 if visible is not None and not visible(path):
                     return 0
-                frontmatter = vault.yaml_safe_load(frontmatter_yaml)
+                frontmatter = vault.yaml_safe_load(frontmatter_yaml, own=True)
                 if not isinstance(frontmatter, dict):
                     raise ValueError("title contact lacks its lifecycle projection")
                 return int(not frontmatter.get("superseded_by") and status_basis.classify(

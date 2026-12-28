@@ -21,8 +21,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from . import (
     access,
+    bounded_yaml,
     capabilities,
     entity_candidates,
     indexes,
@@ -75,6 +78,7 @@ from .vault import (
     split_wikilink_target,
     writer_link_visibility,
     yaml_flow_list,
+    yaml_json,
     yaml_scalar,
 )
 
@@ -412,6 +416,17 @@ def _validate_field_values(
 # ---------------- render ----------------
 
 
+def _entity_value(value: str) -> str:
+    """The value as given when a header reads the same text back, so that a date stays a date, else in quotes."""
+    value = value.strip()
+    try:
+        read = bounded_yaml.safe_load(f"value: {value}")["value"]
+        plain = read == value or (type(read) in (int, dt.date) and str(read) == value)
+    except (yaml.YAMLError, KeyError, TypeError):
+        plain = False
+    return value if plain else yaml_json(value)
+
+
 def _render_entity(
     *,
     entity_type: str,
@@ -448,7 +463,7 @@ def _render_entity(
     lines.append(f"created: {date_iso}")
     lines.append(f"updated: {date_iso}")
     if aliases:
-        lines.append("aliases: [" + ", ".join(yaml_scalar(alias) for alias in aliases) + "]")
+        lines.append("aliases: " + yaml_flow_list(aliases))
 
     optional_values = _entity_writer_optional_values(
         affiliation=affiliation,
@@ -469,11 +484,11 @@ def _render_entity(
         if isinstance(value, list):
             lines.append(f"{field}: " + yaml_flow_list(value))
         else:
-            lines.append(f"{field}: {value}")
+            lines.append(f"{field}: {_entity_value(value)}")
     # Declared facets, already validated and normalized: (name, values, multi).
     for field, values, multi in facets or ():
         if multi:
-            lines.append(f"{field}: [" + ", ".join(yaml_scalar(v) for v in values) + "]")
+            lines.append(f"{field}: " + yaml_flow_list(values))
         else:
             lines.append(f"{field}: {yaml_scalar(values[0])}")
 

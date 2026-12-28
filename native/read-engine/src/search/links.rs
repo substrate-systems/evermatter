@@ -3,6 +3,7 @@
 //! A link keeps its stored text unless its target names one page whose title, written back as a link, names
 //! that same page. The lookups read the catalogue's `wikilink_keys`, the rows the worker's resolver holds.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -12,7 +13,7 @@ use crate::fold;
 use crate::loose::{self, key_of, stem_of, Files};
 use crate::protocol::Reason;
 use crate::read::Reader;
-use crate::shown::without_suffix;
+use crate::shown::{links_outside_code, without_suffix};
 use crate::silence::Silence;
 
 use super::behind::Behind;
@@ -111,31 +112,36 @@ impl<'a> Links<'a> {
         Ok(Some(self.loose.get_or_init(|| Loose { files, stored, untitled })))
     }
 
-    pub fn render(&mut self, excerpt: &str) -> Result<String, Reason> {
+    /// `keeps_cuts`: the query's previews were already cut around their links (`Query::whole_links`), so a half link
+    /// that is still there was kept on purpose, for the words in it.
+    pub fn render(&mut self, excerpt: &str, keeps_cuts: bool) -> Result<String, Reason> {
         if !excerpt.contains("[[") {
             return Ok(excerpt.to_owned());
         }
-        let text = without_cut_link(excerpt);
-        // A code span, a fence and a comment that says where a text came from blank their links: not ported.
-        if text.contains('`') || text.contains("~~~") || self.passages.attributed(&text) {
+        let text = if keeps_cuts { Cow::Borrowed(excerpt) } else { without_cut_link(excerpt) };
+        // Origin comments still need the worker's own rules.
+        if self.passages.attributed(&text) {
             return Err(Reason::PageUnported);
         }
         let mut out = String::new();
-        let mut rest = text.as_str();
-        while let Some(open) = rest.find("[[") {
-            let Some((target, tail, length)) = link(&rest[open..]) else {
-                out.push_str(&rest[..=open]);
-                rest = &rest[open + 1..];
-                continue;
-            };
-            out.push_str(&rest[..open]);
-            match self.title(target.trim_matches(space))? {
-                Some(title) => out.push_str(&format!("[[{title}{tail}]]")),
-                None => out.push_str(&rest[open..open + length]),
+        let mut cursor = 0;
+        for (start, end) in links_outside_code(&text) {
+            // The mask says where the link is. Its target and alias come from the original text.
+            let inner = &text[start + 2..end - 2];
+            let (target, tail) = inner.split_at(inner.find('|').unwrap_or(inner.len()));
+            if let Some(title) = self.title(target.trim_matches(space))? {
+                out.push_str(&text[cursor..start]);
+                out.push_str("[[");
+                out.push_str(&title);
+                out.push_str(tail);
+                out.push_str("]]");
+                cursor = end;
             }
-            rest = &rest[open + length..];
         }
-        out.push_str(rest);
+        if cursor == 0 {
+            return Ok(text.into_owned());
+        }
+        out.push_str(&text[cursor..]);
         Ok(out)
     }
 
@@ -150,6 +156,7 @@ impl<'a> Links<'a> {
         };
         let mut shown = None;
         if let Some(Page { path, title: Some(title) }) = self.page(page)? {
+            self.named.insert(path.clone());
             let title = title.trim_matches(space).to_owned();
             if title.contains("<!--") {
                 return Err(Reason::PageUnported);
@@ -158,9 +165,6 @@ impl<'a> Links<'a> {
             if !title.is_empty() && !title.contains(TITLE_REFUSED) && !self.silence.covers(&path) {
                 let back = self.page(&title)?;
                 shown = back.filter(|back| back.path == path).map(|_| format!("{title}{anchor}"));
-                if shown.is_some() {
-                    self.named.insert(path);
-                }
             }
         }
         self.shown.insert(target.to_owned(), shown.clone());
@@ -396,18 +400,66 @@ pub fn page_part(value: &str) -> &str {
 }
 
 /// `page_names._without_cut_link`: no link that the excerpt ended inside.
-fn without_cut_link(text: &str) -> String {
+fn without_cut_link(text: &str) -> Cow<'_, str> {
     match text.rfind("[[") {
         Some(start) if !text[start..].contains("]]") => {
-            format!("{}\u{2026}", text[..start].trim_end_matches(space))
+            Cow::Owned(format!("{}\u{2026}", text[..start].trim_end_matches(space)))
         }
-        _ => text.to_owned(),
+        _ => Cow::Borrowed(text),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_rendering_leaves_code_as_written() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            text: String,
+            rendered: Option<String>,
+        }
+
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/preview_links.json")).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE prior_paths (path, prior_stem, prior_path);
+             CREATE TABLE pages (path, title, in_vault);
+             CREATE TABLE wikilink_keys (path, path_key, stem_key, title_key);
+             INSERT INTO pages VALUES ('nelvori.md', 'Velnora', 1);
+             INSERT INTO wikilink_keys VALUES ('nelvori.md', 'nelvori', 'nelvori', 'velnora');",
+        )
+        .unwrap();
+        let state = crate::read::tests::state();
+        let control = crate::store::Control::until(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        let reader = Reader { conn: &conn, control: &control, state: &state };
+        let silence = Silence::default();
+        let behind = Behind::default();
+        let passages = serde_json::from_value(serde_json::json!({
+            "heading": "", "readings": ["", ""], "low_confidence": "", "boundaries": ["", ""],
+            "legacy_artifact": "", "legacy_notes": "", "confidence": "", "origin": "exomem-origin",
+            "chunk_words": 0, "locate_words": 0, "context": 0, "most": 0,
+        }))
+        .unwrap();
+        let mut links = Links::new(&reader, &silence, &behind, &passages);
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        for case in cases {
+            let Some(expected) = case.rendered else { continue };
+            checked += 1;
+            let shown = links.render(&case.text, false);
+            if shown.as_ref() != Ok(&expected) {
+                failures.push(format!("{:?}: expected {expected:?}, got {shown:?}", case.text));
+            }
+        }
+        assert!(failures.is_empty(), "{} of {checked} failed:\n{}", failures.len(), failures.join("\n"));
+        // Half a link that a preview kept for the words in it goes only for a query whose previews kept every cut.
+        let kept = "old [[ note then pevran is due";
+        assert_eq!(links.render(kept, true).as_deref(), Ok(kept));
+        assert_eq!(links.render(kept, false).as_deref(), Ok("old\u{2026}"));
+    }
 
     /// A link that ends the path of one file names it. Two such files, or a part of a folder's name, name none.
     #[test]

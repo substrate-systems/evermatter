@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from . import capabilities, kbdir
+from . import bounded_yaml, capabilities, kbdir
 from .cli_ops import OpError
 from .vocabulary import registry
 
@@ -85,7 +85,7 @@ WRITER_FIELDS: Mapping[str, str] = MappingProxyType(
 @cache
 def default_statuses() -> tuple[str, ...]:
     """The statuses a type takes when its entry names none, from the shipped pack."""
-    return tuple(yaml.safe_load(registry.pack_text(PACK))["default_statuses"])
+    return tuple(bounded_yaml.safe_load(registry.pack_text(PACK))["default_statuses"])
 
 
 def folder_below_notes(folder: str) -> tuple[str, ...]:
@@ -557,7 +557,7 @@ class _Adapter:
         if text is None:
             return {"schema_version": 1, "entries": {}}
         try:
-            value = yaml.safe_load(text)
+            value = bounded_yaml.safe_load(text)
         except yaml.YAMLError as error:
             raise registry.RegistryError(
                 "INVALID_REGISTRY_OVERLAY: note-types YAML is invalid"

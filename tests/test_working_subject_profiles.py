@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 import test_domain_profiles
-import yaml
 from test_context_catalogue import _write
 from test_domain_profiles import (
     BOTH_TURN,
@@ -146,9 +145,9 @@ def test_the_working_subject_reads_the_registry_once_and_not_again_while_it_is_u
     _registry(profiles_vault, ATLAS.replace("cooking", "games"))
     key = _key(_clone(tmp_path / "atlas", ATLAS_SSH))
     parsed: list[str] = []
-    real = yaml.safe_load
+    real = project_keys.bounded_yaml.safe_load
     monkeypatch.setattr(
-        yaml, "safe_load",
+        project_keys.bounded_yaml, "safe_load",
         lambda text, *a, **k: (parsed.append(text) if str(text).startswith("projects:") else None, real(text, *a, **k))[1],
     )
 

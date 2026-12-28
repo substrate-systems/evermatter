@@ -53,6 +53,7 @@ from evermatter import (
     runtime_resources,
     semantic_drain,
     semantic_index,
+    semantic_segments,
     warmup,
 )
 from evermatter import vault as vault_module
@@ -588,6 +589,334 @@ def test_a_page_too_large_to_embed_is_not_retried_until_it_changes(stored, write
     commit(writer, HARBOUR + b"\nA new line.\n")
     catch_up(stored)
     assert tried == [ALPHA, ALPHA], "changed bytes are tried again"
+
+
+def timed_transcript(lines: int, last: str = "the pilot thanks the crew") -> bytes:
+    """An audio page with one time-stamped line every five seconds, and `last` as its final line."""
+    spoken = [f"the pilot reads mark {number} of the harbour chart aloud" for number in range(lines - 1)] + [last]
+    stamped = "\n".join(
+        f"[{semantic_segments.format_ts(number * 5)}] {text}" for number, text in enumerate(spoken)
+    )
+    return f"---\ntitle: Alpha\nmedia_type: audio\n---\n# Alpha\n\n## Extracted text\n\n{stamped}\n".encode()
+
+
+#: More lines than the budget holds a window with its vector for, at the legacy width that these tests use and at
+#: wider ones, and few enough to be read and cut inside it.
+LONG_TRANSCRIPT = 6_000
+#: More lines than the budget holds even without a vector for each.
+ENDLESS_TRANSCRIPT = 30_000
+#: The counts that earlier builds parked a page with: written out, so that a count which did not go up is noticed.
+OLDER_COUNTS = (1 << 30, (1 << 30) + 1)
+
+
+def attempts_of(root, rel: str) -> int:
+    with closing(sqlite3.connect(index_of(root).path)) as database:
+        return database.execute(
+            "SELECT attempts FROM store_page_vectors WHERE file_path = ?", (rel,)
+        ).fetchone()[0]
+
+
+def park_as_an_older_build(root, writer_, body: bytes, rel: str = ALPHA, count: int = OLDER_COUNTS[0]) -> None:
+    """A page with these bytes, given up on by the earlier build that parked with `count`."""
+    with pytest.MonkeyPatch.context() as older:
+
+        def refuse(*_arguments, **_keywords):
+            raise runtime_resources.PreparationBudgetExceeded("semantic preparation budget exceeded")
+
+        older.setattr(embeddings, "parent_rows_from_source", refuse)
+        commit(writer_, body, rel)
+        assert catch_up(root).owed == 1
+    sidecar_execute(root, "UPDATE store_page_vectors SET attempts = ? WHERE file_path = ?", count, rel)
+
+
+def encode_in_turns(monkeypatch, encoder, on_batch) -> None:
+    """The encoder behind the real turns of a bulk encode, which is where a stop is seen; `on_batch` runs in each."""
+
+    def encode(texts, **_options):
+        on_batch(texts)
+        return encoder(texts)
+
+    model = SimpleNamespace(device="cpu", encode=encode)
+
+    def embed(texts, *, is_query=False):
+        return embeddings._encode_in_turns(
+            model, texts, admission=runtime_resources.model_admission, execution=runtime_resources.model_execution
+        )
+
+    monkeypatch.setattr(embeddings, "embed_texts", embed)
+
+
+def test_a_long_timed_transcript_is_found_by_meaning_inside_the_preparation_budget(
+    stored, writer, encoder, monkeypatch
+):
+    """A budget charged for two vectors per line refuses a transcript whose real chunks fit it many
+    times over, so a long recording is never found by what was said in it."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    windows: list[int] = []
+
+    def counted(texts, *, is_query=False):
+        if not any("[" in text for text in texts):  # only the chunks carry timestamps
+            windows.append(len(texts))
+        return encoder(texts, is_query=is_query)
+
+    monkeypatch.setattr(embeddings, "embed_texts", counted)
+    monkeypatch.setattr(runtime_resources, "_preparation_peak", 0)
+    commit(writer, timed_transcript(LONG_TRANSCRIPT, last="a volcano observatory opens in spring"))
+
+    drained = catch_up(stored)
+
+    assert (drained.embedded, drained.owed) == (1, 0)
+    segments = [text for text in chunk_texts(stored, ALPHA) if "[" in text]
+    assert len(segments) > 1
+    assert all(semantic_segments.TIMED_LINE_RE.match(text.split("\n\n", 1)[1].splitlines()[0]) for text in segments)
+    spoken = [" ".join(line.text for line in semantic_segments.parse_timed_lines(text)) for text in segments]
+    assert max(len(text.split()) for text in spoken) <= embeddings.MAX_WORDS_PER_CHUNK
+    assert "\n".join(text.split("\n\n", 1)[1] for text in segments).count("\n") == LONG_TRANSCRIPT - 1, (
+        "every line is in one chunk"
+    )
+    hits = index_of(stored).search(Encoder()(["volcano observatory opens spring"], is_query=True)[0], 50)
+    best = next(text for path, _chunk, text, _score in hits if path == ALPHA)
+    assert "volcano observatory" in best
+    assert sum(windows) >= LONG_TRANSCRIPT, "its topics were scored"
+    assert max(windows) <= semantic_segments.TOPIC_BATCH_GAPS + semantic_segments.WINDOW_LINES
+    status = runtime_resources.semantic_preparation_status()
+    assert 0 < status["peak_reserved_bytes"] <= status["budget_bytes"] - status["small_reserve_bytes"]
+    assert status["reserved_bytes"] == 0
+
+
+@pytest.mark.parametrize("lines", [LONG_TRANSCRIPT, 100], ids=["batched", "whole"])
+def test_a_save_is_found_by_meaning_before_the_topics_of_a_transcript_are_scored(
+    stored, writer, encoder, monkeypatch, lines
+):
+    """A note prepared first and published with the pages after it stays out of the search by meaning
+    for the minutes that the recording behind it takes."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    commit(writer, timed_transcript(lines), "Knowledge Base/Notes/Watch 1.md")
+    commit(writer, HARBOUR)
+    current = []
+
+    def at_topics(texts, *, is_query=False):
+        if any("reads mark" in text and "[" not in text for text in texts):  # only the chunks carry timestamps
+            current.append(index_of(stored).store_stamps([ALPHA])[ALPHA].sha256 == stored_sha(stored, ALPHA))
+        return encoder(texts, is_query=is_query)
+
+    monkeypatch.setattr(embeddings, "embed_texts", at_topics)
+
+    assert vectors.drain(stored).embedded == 2
+    assert current and all(current)
+
+
+def test_a_page_whose_publication_fails_before_a_transcript_is_not_passed_over(stored, writer, encoder, monkeypatch):
+    """A sidecar that is busy for a moment fails the rows and their debt; if the turn then moved its cursor on,
+    nothing would embed the note again until its next save."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    commit(writer, timed_transcript(100), "Knowledge Base/Notes/Watch 1.md")
+    commit(writer, HARBOUR)
+    failed = []
+
+    def busy_once(name):
+        real = getattr(EmbeddingIndex, name)
+
+        def call(self, *arguments, **keywords):
+            if name not in failed:
+                failed.append(name)
+                raise sqlite3.OperationalError("database is locked")
+            return real(self, *arguments, **keywords)
+
+        monkeypatch.setattr(EmbeddingIndex, name, call)
+
+    busy_once("upsert_batch")
+    busy_once("record_store_stamps")
+    catch_up(stored)
+
+    assert failed == ["upsert_batch", "record_store_stamps"]
+    stamp = index_of(stored).store_stamps([ALPHA])[ALPHA]
+    assert (stamp.owed, stamp.sha256) == (False, stored_sha(stored, ALPHA))
+
+
+@pytest.mark.parametrize("lines", [LONG_TRANSCRIPT, 100], ids=["batched", "whole"])
+def test_a_stop_after_a_transcript_keeps_the_pages_that_the_turn_finished(
+    stored, writer, encoder, monkeypatch, lines
+):
+    """A restart during a page that throws away the minutes spent on the recordings before it."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    speakers = {
+        f"Knowledge Base/Notes/Watch {number}.md": who for number, who in enumerate(("bosun", "cook", "mate", "nurse"))
+    }
+    *finished, stopped = speakers
+    for rel in finished:
+        body = timed_transcript(lines).replace(b"pilot", speakers[rel].encode())
+        park_as_an_older_build(stored, writer, body, rel)
+    log_book = "\n\n".join(f"the nurse reads mark {number} " + "aloud " * 300 for number in range(100))
+    park_as_an_older_build(stored, writer, note("Watch", log_book), stopped)
+    stop = threading.Event()
+    before_the_stop = []
+
+    def stop_halfway(texts):
+        if not stop.is_set() and any("nurse" in text for text in texts):
+            before_the_stop.extend(published)
+            stop.set()
+
+    encode_in_turns(monkeypatch, encoder, stop_halfway)
+    if lines == LONG_TRANSCRIPT:
+        # Small rows, so that only the scoring in batches publishes each page at once.
+        monkeypatch.setattr(vectors, "_rows_bytes", lambda _rows: 4096)
+    published = []
+    upsert = EmbeddingIndex.upsert_batch
+
+    def watched(self, *arguments, **keywords):
+        published.append(sorted(keywords["store_stamps"]))
+        return upsert(self, *arguments, **keywords)
+
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", watched)
+
+    with pytest.raises(foreground_priority.BulkCancelled):
+        vectors.drain(stored, stop=stop)
+
+    stamps = index_of(stored).store_stamps(speakers)
+    assert [rel for rel in speakers if stamps[rel].owed] == [stopped]
+    assert all(chunk_texts(stored, rel) for rel in finished)
+    assert published == [[rel] for rel in finished]
+    # A batched page is published at once: nothing can publish it after a kill.
+    assert before_the_stop == (published if lines == LONG_TRANSCRIPT else published[:-1])
+    encoder.texts.clear()
+    assert catch_up(stored).embedded == 1
+    assert encoder.texts and not any(speakers[rel] in text for text in encoder.texts for rel in finished)
+
+
+def test_a_stop_between_the_batches_of_a_transcript_stores_no_half_cut(stored, writer, encoder, monkeypatch):
+    """A stop that waits for the whole transcript, minutes later, or one taken for a failed encode, after
+    which the page keeps a cut that knows no topics."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    before = chunk_texts(stored, ALPHA)
+    commit(writer, timed_transcript(LONG_TRANSCRIPT))
+    stop = threading.Event()
+
+    def stop_halfway(texts):
+        if any(f"reads mark {LONG_TRANSCRIPT // 2} " in text for text in texts):
+            stop.set()
+
+    encode_in_turns(monkeypatch, encoder, stop_halfway)
+    encoder.texts.clear()
+
+    with pytest.raises(foreground_priority.BulkCancelled):
+        vectors.drain(stored, stop=stop)
+
+    assert LONG_TRANSCRIPT // 2 - 100 < len(encoder.texts) < LONG_TRANSCRIPT // 2 + 100, "it ended in the middle"
+    assert chunk_texts(stored, ALPHA) == before
+    assert index_of(stored).store_stamps([ALPHA])[ALPHA].sha256 != stored_sha(stored, ALPHA)
+    assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+    assert runtime_resources._process_gate().admitted_count() == 0
+
+    assert catch_up(stored).embedded == 1
+    stamp = index_of(stored).store_stamps([ALPHA])[ALPHA]
+    assert (stamp.owed, stamp.sha256) == (False, stored_sha(stored, ALPHA))
+
+
+@pytest.mark.parametrize("owed", [True, False], ids=["owed", "new"])
+def test_a_save_during_a_long_transcript_is_embedded_before_the_next_one(stored, writer, encoder, monkeypatch, owed):
+    """Recordings that one turn takes one after another, minutes each: a note saved meanwhile stays out
+    of the search by meaning until the last of them is done."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    commit(writer, note("Alpha", "The first text of the note."))
+    if owed:
+        catch_up(stored)  # else the older build would refuse the note too
+    first, second = "Knowledge Base/Notes/Watch 1.md", "Knowledge Base/Notes/Watch 2.md"
+    for rel in (first, second):
+        if owed:
+            park_as_an_older_build(stored, writer, timed_transcript(LONG_TRANSCRIPT), rel)
+        else:
+            commit(writer, timed_transcript(LONG_TRANSCRIPT), rel)
+
+    def save_once(_rel):
+        if len(tried) == 1:
+            commit(writer, HARBOUR)
+
+    tried = watch_pages(monkeypatch, save_once)
+    assert vectors.drain(stored).more
+    assert len(tried) == 1
+
+    catch_up(stored)
+    catch_up(stored)  # the next poll, which takes the pages that are still owed
+    assert tried == ([first, ALPHA, second] if owed else [second, ALPHA, first])
+
+
+@pytest.mark.parametrize("count", OLDER_COUNTS)
+def test_a_page_that_an_older_build_parked_gets_its_vectors_after_the_update(
+    stored, writer, encoder, monkeypatch, count
+):
+    """A parked page waits for changed bytes, and a finished recording never changes: without a new
+    attempt, the update that can index it would leave it out for good."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    park_as_an_older_build(stored, writer, timed_transcript(LONG_TRANSCRIPT), count=count)
+    tried = watch_pages(monkeypatch)
+
+    assert catch_up(stored).embedded == 1
+    catch_up(stored)
+
+    assert tried == [ALPHA]
+    stamp = index_of(stored).store_stamps([ALPHA])[ALPHA]
+    assert (stamp.owed, stamp.sha256) == (False, stored_sha(stored, ALPHA))
+    assert ALPHA in hit_paths(stored, "harbour chart")
+
+
+@pytest.mark.parametrize("count", OLDER_COUNTS)
+def test_a_parked_page_that_still_does_not_fit_is_tried_once_per_update_and_after_a_rollback(
+    stored, writer, encoder, monkeypatch, count
+):
+    """A retry at each turn or each start would load the model for a page that can never fit. A
+    marker that the older build does not know would hide what that build parks after a rollback."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    catch_up(stored)
+    park_as_an_older_build(stored, writer, timed_transcript(ENDLESS_TRANSCRIPT), count=count)
+    # Its bytes alone go over the budget, so it is refused before its rows are asked for: watch the page itself.
+    real, tried = vectors._prepare, []
+
+    def prepare(root, index, rel, *arguments, **keywords):
+        tried.append(rel)
+        return real(root, index, rel, *arguments, **keywords)
+
+    monkeypatch.setattr(vectors, "_prepare", prepare)
+
+    assert catch_up(stored).owed == 1
+    catch_up(stored)
+    embeddings.clear_embedding_indexes()  # as a restart: only the sidecar says what was tried
+    catch_up(stored)
+
+    assert tried == [ALPHA]
+    assert index_of(stored).store_stamps([ALPHA])[ALPHA].owed, "the failure stays visible"
+    assert attempts_of(stored, ALPHA) > max(OLDER_COUNTS), "an older build reads it as parked too"
+
+    # The older build is back and parks the page by its own count; then the update returns.
+    sidecar_execute(stored, "UPDATE store_page_vectors SET attempts = ? WHERE file_path = ?", count, ALPHA)
+    catch_up(stored)
+    catch_up(stored)
+    assert tried == [ALPHA, ALPHA]
+
+
+@pytest.mark.parametrize("count", OLDER_COUNTS)
+def test_a_parked_page_whose_retry_fails_for_another_reason_is_an_ordinary_failed_page(
+    stored, writer, encoder, monkeypatch, count
+):
+    """A failure that keeps the parked count puts the page behind every other failed page for good,
+    and one that parks it again ends its only retry on a fault that passes."""
+    catch_up(stored)
+    park_as_an_older_build(stored, writer, HARBOUR, count=count)
+    encoder.refuse = "harbour"
+
+    assert vectors.drain(stored).owed == 1
+    assert attempts_of(stored, ALPHA) == 1
+
+    encoder.refuse = None
+    catch_up(stored)
+    assert not index_of(stored).store_stamps([ALPHA])[ALPHA].owed
 
 
 def test_rows_that_a_foreign_writer_rewrote_are_withheld_even_though_the_cursor_passed_them(

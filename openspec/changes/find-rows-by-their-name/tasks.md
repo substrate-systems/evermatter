@@ -9,10 +9,15 @@
 - [x] 2.1 Serve rows found by name in `records`, with the order, the bounds, the check of the current value and the limits of the spec.
 - [x] 2.2 Keep the collection's title and its call in a reply without room for the rows, and name the call as the next step.
 - [x] 2.3 Answer the unrestricted owner's titles from the index, with order, continuation and recheck, and never word a partial check as an absence.
-- [x] 2.4 Let the Rust engine form the same keys and hand over as design 6 says, also all title lookups of the unrestricted owner. Test each case through both engines.
+- [x] 2.4 Let the Rust engine form the same keys and hand over as design 6 says. Test each case through both engines.
 - [x] 2.5 Test that a restricted caller's replies do not change.
-- [ ] 2.6 Decide by 7 January what a name in a language without capital letters needs, from a count on real messages of that kind. Two cases are known. A short name such as "京都" is found inside "東京都", because text without spaces has no word boundary and no capital to test. "東京都" and "東京 京都" share a key, because the key joins character pairs with the same space as words. Recall tells them apart by their spelling, and the title lookup lists both. A mark for the end of such a run changes stored keys, so it needs a new version of the key rule.
-- [ ] 2.7 Let the title lookup skip the search for other spellings when the exact matches already fill the page.
+- [x] 2.6 Let the Rust engine answer a title lookup of the unrestricted owner as design 6 says. Compare both engines in every state of the index.
+- [ ] 2.7 Decide by 7 January what a name in a language without capital letters needs, from a count on real messages of that kind. Two cases are known. A short name such as "京都" is found inside "東京都", because text without spaces has no word boundary and no capital to test. "東京都" and "東京 京都" share a key, because the key joins character pairs with the same space as words. Recall tells them apart by their spelling, and the title lookup lists both. A mark for the end of such a run changes stored keys, so it needs a new version of the key rule.
+- [x] 2.8 Skip the search for other spellings when exact matches fill the page, checking for at most one other match if needed to decide whether to issue a continuation.
+- [x] 2.9 Give the written spelling first claim on the five recall rows even when the turn adds a leading stopword.
+- [x] 2.10 Keep the answers from other collections when a matching row or shared-value filter cannot be read or fitted.
+- [x] 2.11 Include fully admitted natural-key values in title matches, including lists and objects.
+- [x] 2.12 List the rows without the article after those with the whole title, in both engines, and name a collection that could not give its matches with the search that can.
 
 ## 3. Proof
 

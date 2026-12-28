@@ -1353,3 +1353,48 @@ def test_a_near_miss_domain_on_any_capture_tool_warns_naming_the_registered_key_
     assert any(
         "DOMAIN_NEAR_MISS" in warning and "kilns" in warning for warning in result["warnings"]
     )
+
+
+@pytest.mark.parametrize("damage", ["opened: 2026-02-31\n", "note: [open\n"], ids=["date", "syntax"])
+def test_a_capture_with_a_kind_that_the_unreadable_registry_holds_is_refused(
+    vault: Path, source_schema: schema_module.SourceSchema, damage: str
+) -> None:
+    """Read as built-ins alone, the registry would gain a second entry and the source a wrong folder."""
+    path = st.registry_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{damage}source_kinds:\n  field-notebook:\n    path_label: Field Notes\n", encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(vocabulary_registry.RegistryError, match="source-taxonomy.yaml cannot be read") as refused:
+        _capture(vault, source_schema, title="Shore walk", source_type="field-notebook")
+
+    assert "2026-02-31" not in str(refused.value) and "[open" not in str(refused.value)
+    assert path.read_bytes() == before
+    assert not list((vault / "Knowledge Base" / "Sources").rglob("*shore-walk*"))
+
+
+def test_a_registration_decides_on_the_text_that_it_writes_over(vault: Path, monkeypatch) -> None:
+    """The file gains the same kind between the resolution and the guarded read."""
+    path = st.registry_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    kind = st.load_taxonomy(vault).resolve_kind("field-notebook")
+    held = "source_kinds:\n  field-notebook:\n    path_label: Shore Notes\n"
+    read = st.read_guarded_text
+
+    def read_after_a_change(root: Path, target: Path):
+        path.write_text(held, encoding="utf-8")
+        return read(root, target)
+
+    monkeypatch.setattr(st, "read_guarded_text", read_after_a_change)
+    plan = st.plan_registrations(vault, kind=kind)
+
+    assert not plan.writes and not plan.introductions
+    assert plan.taxonomy.kinds["field-notebook"].path_label == "Shore Notes"
+
+
+def test_a_new_domain_whose_name_yaml_types_reads_back(vault: Path) -> None:
+    plan = st.plan_registrations(vault, domains=[st.load_taxonomy(vault).resolve_domain("null")])
+    path = vault / plan.writes[0].path
+    path.write_text(plan.writes[0].content, encoding="utf-8")
+
+    assert "null" in st.load_taxonomy(vault).domains
