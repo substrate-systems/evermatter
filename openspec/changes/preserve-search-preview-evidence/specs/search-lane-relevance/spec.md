@@ -28,7 +28,8 @@ For an unrestricted owner, a search preview SHALL serve a link trim only when it
 
 - **WHEN** the compact cut falls inside a recognised link of the excerpt that full detail releases
 - **THEN** links are read in that excerpt as it arrives, which a search has usually folded already
-- **AND** the compact preview follows the same rule as every other preview
+- **AND** a paragraph break or a fenced block that the fold removed is not seen, so a link there can be trimmed
+- **AND** the compact preview otherwise follows the same rule as every other preview
 
 #### Scenario: The engine cannot weigh a trim
 
@@ -37,7 +38,7 @@ For an unrestricted owner, a search preview SHALL serve a link trim only when it
 
 ### Requirement: A recognised link closes in one paragraph outside code
 
-A recognised link SHALL be a wikilink or embed (`[[target]]`, `[[target|label]]`, `![[target]]`) or a Markdown link or image (`[label](target)`, `![label](target)`) that closes in the paragraph where it opens and stands outside inline and fenced code. Anything else SHALL be text, and a cut in it SHALL stay as it is: a link that never closes, a link in code, a reference-style link and a bare address.
+A recognised link SHALL be a wikilink or embed (`[[target]]`, `[[target|label]]`, `![[target]]`) or a Markdown link or image (`[label](target)`, `![label](target)`) that closes in the paragraph where it opens, within 2,048 characters of the cut, outside inline and fenced code. The target of a Markdown link SHALL stand on one line with at most one level of its own parentheses. Anything else SHALL be text, and a cut in it SHALL stay as it is.
 
 #### Scenario: A cut falls inside a bare address
 
@@ -51,8 +52,27 @@ A recognised link SHALL be a wikilink or embed (`[[target]]`, `[[target|label]]`
 
 #### Scenario: A link stands in code
 
-- **WHEN** the edge of a preview falls inside link syntax in inline code or in a fenced block
+- **WHEN** the edge of a preview falls inside link syntax in inline code, or in a fenced block whose lines the lane still has
 - **THEN** the preview returns the original plain bytes
+
+#### Scenario: A link never closes
+
+- **WHEN** the edge of a preview falls behind a `[[` or a `[` that never closes in its paragraph
+- **THEN** the preview returns the original plain bytes
+
+### Requirement: A reply that shows links by title keeps a trimmed preview
+
+A search reply that shows links by title SHALL remove an open `[[` and the text after it from an excerpt only for a caller whose previews keep the plain cut. For the unrestricted owner it SHALL show the preview's text as it is, apart from the titles.
+
+#### Scenario: A match stands behind an open link
+
+- **WHEN** the owner's preview holds a matching word behind a `[[` that does not close in the preview
+- **THEN** the reply shows that word
+
+#### Scenario: A guest reads the same page
+
+- **WHEN** a guest's preview ends inside a wikilink
+- **THEN** the reply removes the half link as before
 
 ### Requirement: A restricted caller's preview keeps the plain cut
 

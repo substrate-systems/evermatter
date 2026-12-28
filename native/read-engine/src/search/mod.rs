@@ -1479,7 +1479,8 @@ impl Run<'_> {
             return Ok(Some(excerpt.to_owned()));
         }
         let shown = excerpt::compact(excerpt, self.query).map_err(|_| Reason::PageUnported)?;
-        let shown = if self.reader.state.surface.links_by_title { links.render(&shown)? } else { shown };
+        let by_title = self.reader.state.surface.links_by_title;
+        let shown = if by_title { links.render(&shown, self.query.whole_links)? } else { shown };
         Ok(Some(shown).filter(|shown| !shown.is_empty()))
     }
 

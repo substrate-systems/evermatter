@@ -15,7 +15,7 @@ from test_dataset_value_search import _as_external, _note, _preserve
 from test_derived_identifier_egress import _call_bound
 from test_vault_store_embeddings import install_encoder
 
-from evermatter import embeddings, preview_links, readiness, vault
+from evermatter import capabilities, embeddings, find, page_names, preview_links, readiness, vault
 from evermatter import find_results as excerpts
 from evermatter.find_types import Hit
 from evermatter.governance import egress
@@ -269,6 +269,31 @@ def test_only_an_unrestricted_owner_gets_previews_without_half_links(vault):
                             (request_scope(guest), False)):
         with scope:
             assert excerpts.whole_links_for_caller(vault) is expected
+
+
+@pytest.mark.parametrize("body", [
+    "see [[Notes/pevran ledger " + "of the kiln " * 30 + "|the ledger]]",
+    "old [[ note then pevran is due on friday " + "and later " * 40,
+    "write `[[pevran tide log` " + "and later " * 40,
+], ids=["a match in the cut target", "a link that never closes", "a link in code"])
+def test_a_chat_reply_keeps_the_match_that_the_preview_kept(body, vault, monkeypatch):
+    """The reply that shows links by title dropped everything behind an open `[[`, the matching word included."""
+    monkeypatch.setattr(capabilities, "shows_links_by_title", lambda: True)
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda root, *_args, **_kwargs: find._get_query_resolver(root))
+    _note(vault, "Notes/guide.md", body, updated="2026-01-01", number=1)
+    written = next(vault.rglob("guide.md")).relative_to(vault).as_posix()
+    hit = Hit(path=written, type="insight", scope=None, title="Guide", updated="2026-01-01", excerpt=body)
+    shown = {}
+    for who in ("owner", "guest"):
+        principal = owner_principal(surface="mcp") if who == "owner" else RequestPrincipal(audience_id="external", surface="mcp")
+        with request_scope(principal):
+            asked_for = "zovrel pevran" if excerpts.whole_links_for_caller(vault) else None
+            released = egress.project(hit, egress.LEVEL_FULL, compact=True, query_norm=asked_for)
+            reply = page_names.name_released_reply(vault, {"hits": [released]})
+        assert "path" not in reply["hits"][0], "the reply names the page by its id"
+        shown[who] = reply["hits"][0]["excerpt"]
+    assert "pevran" in shown["owner"]
+    assert "pevran" not in shown["guest"], "a restricted caller's reply is as before"
 
 
 def test_a_connector_that_limits_the_owner_keeps_todays_cut(configured_boundary, vault):  # noqa: F811

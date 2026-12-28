@@ -112,11 +112,13 @@ impl<'a> Links<'a> {
         Ok(Some(self.loose.get_or_init(|| Loose { files, stored, untitled })))
     }
 
-    pub fn render(&mut self, excerpt: &str) -> Result<String, Reason> {
+    /// `keeps_cuts`: the query's previews were already cut around their links (`Query::whole_links`), so a half link
+    /// that is still there was kept on purpose, for the words in it.
+    pub fn render(&mut self, excerpt: &str, keeps_cuts: bool) -> Result<String, Reason> {
         if !excerpt.contains("[[") {
             return Ok(excerpt.to_owned());
         }
-        let text = without_cut_link(excerpt);
+        let text = if keeps_cuts { Cow::Borrowed(excerpt) } else { without_cut_link(excerpt) };
         // Origin comments still need the worker's own rules.
         if self.passages.attributed(&text) {
             return Err(Reason::PageUnported);
@@ -449,12 +451,16 @@ mod tests {
         for case in cases {
             let Some(expected) = case.rendered else { continue };
             checked += 1;
-            let shown = links.render(&case.text);
+            let shown = links.render(&case.text, false);
             if shown.as_ref() != Ok(&expected) {
                 failures.push(format!("{:?}: expected {expected:?}, got {shown:?}", case.text));
             }
         }
         assert!(failures.is_empty(), "{} of {checked} failed:\n{}", failures.len(), failures.join("\n"));
+        // Half a link that a preview kept for the words in it goes only for a query whose previews kept every cut.
+        let kept = "old [[ note then pevran is due";
+        assert_eq!(links.render(kept, true).as_deref(), Ok(kept));
+        assert_eq!(links.render(kept, false).as_deref(), Ok("old\u{2026}"));
     }
 
     /// A link that ends the path of one file names it. Two such files, or a part of a folder's name, name none.
