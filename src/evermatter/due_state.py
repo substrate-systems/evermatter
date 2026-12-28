@@ -88,7 +88,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, is_dataclass
@@ -100,6 +100,7 @@ from . import (
     call_spans,
     collection_profiles,
     context_refs,
+    lifecycle_statuses,
     owner_relation_review,
     page_ids,
     published_admission,
@@ -2519,8 +2520,8 @@ class PageWrite:
     """One committed page write, as a projection delta reads it.
 
     `prior_markdown` is the page as it stood before an edit or delete, and
-    `related_pages` are other pages the same operation changed. Both only widen
-    which cited Sources are refreshed.
+    `related_pages` are other pages the same operation changed. Here both only widen
+    which cited Sources are refreshed; `apply_write_delta` also refreshes the related pages.
     """
 
     path: str
@@ -2619,12 +2620,16 @@ def apply_write_delta(
     Returns the updated projection, or None when there is nothing to delta against
     — a missing or unreadable projection is recovered by a read surface, never by
     turning this write into a vault-wide scan it would then have to pay for.
-    `prior_markdown` and `related_pages` are as `PageWrite` describes them.
+    `prior_markdown` and `related_pages` are as `PageWrite` describes them. The entries of the
+    related pages are recomputed too: a superseded page owes nothing more. They are the same save.
     """
+    page = str(rel_path).replace("\\", "/").lstrip("/")
+    related = tuple(related_pages)
     return apply_write_deltas(
         vault_root,
-        [PageWrite(str(rel_path), prior_markdown, tuple(related_pages))],
+        [PageWrite(page, prior_markdown, related), *(PageWrite(other) for other in related)],
         today=today,
+        governed=(page,),
     )
 
 
@@ -2837,6 +2842,16 @@ def _drop_deferred_source(vault_root: Path, key: str) -> None:
         )
 
 
+def _is_retired(basis: lifecycle_statuses.Basis, page: Any) -> bool:
+    """Whether a page was read and its status is known not to be live."""
+    if page is None:
+        return False
+    status = basis.classify(
+        page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter
+    )
+    return status.lifecycle_class not in (None, "live")
+
+
 @_queued
 @_owner_local
 def apply_write_deltas(
@@ -2844,6 +2859,7 @@ def apply_write_deltas(
     writes: Iterable[PageWrite],
     *,
     today: dt.date | None = None,
+    governed: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """Recompute the entries of a batch of written pages with one load and one save.
 
@@ -2851,6 +2867,11 @@ def apply_write_deltas(
     reason: a missing projection is recovered by a read surface. One batch shares one
     wikilink snapshot, one review-ref lookup and one save of the projection, so a
     bulk import pays for the projection once per batch rather than once per page.
+
+    ``governed`` names the page of each governed write, for a caller whose pages are not one
+    write each. Any other page is refreshed, but it is no write, and it leaves the artifact
+    roles alone: each delta there has a time limit, and one that misses it withdraws the roles
+    of every page until a reconcile. A role is served only while its page is unchanged.
 
     The page-local half always runs here and the returned projection carries it. The
     Source half, which resolves the pages' `sources:` claims, needs the wikilink
@@ -2876,6 +2897,7 @@ def apply_write_deltas(
         )
         for write in writes
     ]
+    counted = len(writes if governed is None else governed)
     page_of: dict[str, Any] = {}
     for write in writes:
         _track_batch_path(vault_root, write.path)
@@ -2934,6 +2956,8 @@ def apply_write_deltas(
             if enabled:
                 trial_basis = note_types.Basis(vault_root, owner_local=True)
                 for rel, page in page_of.items():
+                    if governed is not None and rel not in governed:
+                        continue
                     try:
                         artifact_role_state.apply_delta(vault_root, rel, page, families=enabled)
                         if page is not None and trial_basis.selects(
@@ -2953,6 +2977,16 @@ def apply_write_deltas(
                 else:
                     pages_map.pop(rel, None)
             categories[category] = pages_map
+        observed = categories.get(_OBSERVATION_FAMILY)
+        if governed is not None and observed and _observations_at_write_time():
+            # The observation delta covers the written page alone. A page that the same save
+            # retired owes no Records row either, as in the whole-vault check.
+            basis = lifecycle_statuses.Basis(vault_root)
+            categories[_OBSERVATION_FAMILY] = {
+                rel: bucket
+                for rel, bucket in observed.items()
+                if rel in governed or not _is_retired(basis, page_of.get(rel))
+            }
         for category, settleable in DELTA_DEFECTS.items():
             pages_map = dict(categories.get(category) or {})
             for rel in page_of:
@@ -2978,7 +3012,7 @@ def apply_write_deltas(
             # "more automatic" claim is measured against, and it has to be
             # persisted because the emission governor above it is per-process
             # memory no projector can read.
-            "emission": _bump_ledger(vault_root, current, writes=len(writes)),
+            "emission": _bump_ledger(vault_root, current, writes=counted),
             # Carried, not rebuilt. A page write learns nothing about bindings
             # and must not drop the index the structured deltas depend on --
             # losing it here would silently send every later plan write back to
