@@ -46,7 +46,8 @@ def refresh(lock: Path, before: dt.datetime) -> None:
     text = lock.read_text(encoding="utf-8")
     old = versions(text)
     wanted = [f"--upgrade-package={name}<{same_major(version)}" for name, version in old.items() if name not in HELD]
-    uv = ["uv", "lock", "--project", str(lock.parent)]
+    # No package may run its own build code here, only tell its published metadata.
+    uv = ["uv", "lock", "--no-build", "--project", str(lock.parent)]
     subprocess.run([*uv, f"--exclude-newer={before:%Y-%m-%dT%H:%M:%SZ}", *wanted], check=True, capture_output=True)
     subprocess.run(uv, check=True, capture_output=True)  # Without the date, which uv would keep in the lock.
     new = lock.read_text(encoding="utf-8")

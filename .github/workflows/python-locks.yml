@@ -8,8 +8,7 @@ on:
     - cron: "40 3 * * 1"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: weekly-python-locks
@@ -19,6 +18,9 @@ jobs:
     name: Refresh the Python locks
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
     env:
       BRANCH: chore/weekly-python-locks
     steps:
@@ -35,32 +37,23 @@ jobs:
           python3 scripts/refresh_python_locks.py > "$RUNNER_TEMP/changed.txt"
           cat "$RUNNER_TEMP/changed.txt"
           git diff --quiet || echo "changed=true" >> "$GITHUB_OUTPUT"
-      # The release app, because GitHub starts no checks for a pull request that the workflow's own token opens.
-      - name: Get a token that can open the pull request
-        if: steps.locks.outputs.changed == 'true'
-        id: app-token
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ secrets.RELEASE_PLEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
       - name: Open the pull request
         if: steps.locks.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          APP: ${{ steps.app-token.outputs.app-slug }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
             echo "An earlier week's pull request is still open."
             exit 0
           fi
-          git config user.name "$APP[bot]"
-          git config user.email "$APP[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch --create "$BRANCH"
           git commit --all --message "chore(deps): refresh the Python locks"
           gh auth setup-git
           git push --force origin "$BRANCH"
           { echo "The newest releases of the same major version that are at least a week old:"; echo
-            sed 's/^/- /' "$RUNNER_TEMP/changed.txt"; } > "$RUNNER_TEMP/body.md"
+            sed 's/^/- /' "$RUNNER_TEMP/changed.txt"; echo
+            echo "GitHub starts no checks for a pull request that a workflow opens: close and reopen it to start them."; echo
+            echo "User note: none"; } > "$RUNNER_TEMP/body.md"
           gh pr create --base main --head "$BRANCH" --title "chore(deps): refresh the Python locks" --body-file "$RUNNER_TEMP/body.md"

@@ -36,3 +36,12 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+  - package-ecosystem: github-actions
+    directories: [/, "/.github/actions/*"]
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-locks
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
