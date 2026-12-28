@@ -112,6 +112,15 @@ def _write_active_secret_completion(registry_path: Path, public_key_path: Path) 
     )
 
 
+def test_the_github_fallback_pins_every_collection_that_the_checks_need() -> None:
+    """Without Ansible Galaxy, the static checks install the same versions, each at one commit."""
+    requirements = yaml.safe_load((INFRA / "ansible/collections/requirements.yml").read_text(encoding="utf-8"))
+    needed = {(entry["name"], entry["version"]) for entry in requirements["collections"] if "version" in entry}
+    script = (ROOT / "scripts/ci-install-ansible-collections.sh").read_text(encoding="utf-8")
+    pinned = re.findall(r"^(community\.\S+) community\.\S+ (\S+) [0-9a-f]{40}$", script, flags=re.MULTILINE)
+    assert needed and sorted(pinned) == sorted(needed)
+
+
 def test_hosted_ci_wires_every_static_security_gate() -> None:
     workflow = (ROOT / ".github/workflows/hosted-infrastructure.yml").read_text(encoding="utf-8")
     validator = (INFRA / "scripts/validate.sh").read_text(encoding="utf-8")
@@ -205,6 +214,7 @@ def test_hosted_ci_wires_every_static_security_gate() -> None:
     assert install_step["if"] == "steps.validator-cache.outputs.cache-hit != 'true'"
     assert "GITHUB_PATH=/dev/null scripts/ci-install-trivy.sh" in install_step["run"]
     assert 'install -m 0755 "${RUNNER_TEMP}/trivy/trivy" "$HOME/.local/bin/trivy"' in install_step["run"]
+    assert "scripts/ci-install-ansible-collections.sh" in install_step["run"]
     expose_step = next(
         step
         for step in static_job["steps"]

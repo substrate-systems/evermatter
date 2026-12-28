@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 from duplicate_fixtures import index, source_filing
@@ -21,6 +22,7 @@ from evermatter import (
     link_acquisition,
     link_providers,
     media_text,
+    source_corrections,
     video_research,
 )
 from evermatter.vocabulary import registry
@@ -1096,6 +1098,12 @@ def test_a_returned_video_names_the_source_that_holds_it_and_claims_nothing_abou
         lookups.clear()
         reply = ask(vault, topic="pegs")[rows]
         assert len(reply) == 2 and len(lookups) == 1 and [row.get("saved") for row in reply].count(kept) == 1
+
+    # A Source that a correction replaced is not named.
+    with monkeypatch.context() as replaced:
+        replaced.setattr(source_corrections, "silence", lambda _vault: SimpleNamespace(covers=lambda path: "a-saved-talk" in str(path)))
+        for reply in (video_research.find(vault, topic="pegs"), _find(vault, topic="pegs")):
+            assert "already has" not in reply["user_summary"] and kept not in str(reply)
 
     # An index that cannot answer, and a Source that the caller may not read, both name nothing.
     with monkeypatch.context() as unread:

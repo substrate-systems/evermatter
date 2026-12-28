@@ -50,6 +50,7 @@ from evermatter import (
     plan_progress,
     record_formats,
     schema,
+    semantic_contract,
     semantic_writes,
     temporal,
     working_set_runtime,
@@ -120,6 +121,10 @@ SAMPLES = {
     "observe_memory:assess": {
         "operation": "assess", "path": LAMP, "unit": "oil", "verdict": "confirmed",
         "reason": "The cask count agrees.", "validate_only": True,
+    },
+    "observe_memory:remove": {
+        "operation": "remove", "path": LAMP, "unit_ref": "$oil", "reason": "The keepers no longer burn oil.",
+        "validate_only": True, "expected_hash": "$hash", "expected_fingerprint": "$fingerprint",
     },
     # A relocation previews with validate_only: the destination page and the home unit's reference.
     "observe_memory:move": {
@@ -711,6 +716,11 @@ def prepare_sample(root, monkeypatch, request, sample):
     if arguments.get("expected_hash") == "$hash":
         # A guarded supersede binds to the version that the shared pages wrote above.
         arguments["expected_hash"] = hashlib.sha256((root / arguments["path"]).read_bytes()).hexdigest()
+    if arguments.get("expected_fingerprint") == "$fingerprint":
+        # The version of the claim that the caller read.
+        page = (root / LAMP).read_text(encoding="utf-8")
+        units = semantic_contract.build_page_state(root, LAMP, page).document.units
+        arguments["expected_fingerprint"] = next(unit.fingerprint for unit in units if unit.anchor == "oil")
     command = READ_INVOCATIONS[sample]
     assert commands.invocation_is_read_only(command, arguments)
     return command, arguments, source_schema

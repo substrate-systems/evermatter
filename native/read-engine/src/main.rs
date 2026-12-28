@@ -5,6 +5,7 @@
 compile_error!("the read engine serves over a Unix domain socket; Windows has no engine yet");
 
 mod ask;
+mod backlinks;
 mod calendar;
 mod cells;
 mod citations;
@@ -105,6 +106,7 @@ fn bind(path: &PathBuf) -> std::io::Result<UnixListener> {
     // SAFETY: umask has no preconditions. The socket is created owner-only; the old mask is restored.
     let previous = unsafe { libc::umask(0o077) };
     let listener = UnixListener::bind(path);
+    // SAFETY: umask has no preconditions.
     unsafe { libc::umask(previous) };
     listener
 }
