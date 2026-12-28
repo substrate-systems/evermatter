@@ -4469,8 +4469,8 @@ def _add_source(
         query_log.log_write_call(tool="add", written_path=None if result.path_withheld else result.path,
                                  cited_sources=[])
     payload = result.as_dict()
-    if result.capture_outcome != "reused":
-        payload.update(links.report(vault_root, (result.path,)))
+    reused = result.capture_outcome == "reused"
+    payload.update(links.report(vault_root, () if reused else (result.path,), held_paths=(result.path,)))
     return payload
 
 
@@ -6228,6 +6228,7 @@ def op_preserve(
         # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
         if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
             receipt["sensitivity"] = kept
+        receipt.update(links.report(vault_root, (), held_paths=(duplicate.sidecar_path,)))
         if duplicate.family_added:
             # The page gained a family: that edit is a committed write.
             mark_active_mutation_committed()

@@ -19,6 +19,7 @@ from . import (
 )
 from .cli_ops import OpError
 from .governance import egress
+from .kbdir import managed_join
 from .vault_store import read as store_read
 
 log = logging.getLogger(__name__)
@@ -83,21 +84,27 @@ class Resolution:
         return tuple(transcript_links.link_to(page.path) for page in self.pages)
 
     def report_adoption(self, root: Path, result: dict) -> dict:
-        if result["summary"]["stored"]:
-            result.update(self.report(root, (
-                row["adoption"]["page_path"] for row in result["files"]
-                if row.get("adoption") and row["outcome"] == "stored"
-            )))
+        def pages(outcome: str) -> list[str]:
+            return [row["adoption"]["page_path"] for row in result["files"]
+                    if row.get("adoption") and row["outcome"] == outcome]
+
+        result.update(self.report(root, pages("stored"), held_paths=pages("replayed")))
         return result
 
-    def report(self, root: Path, saved_paths: Iterable[str | None]) -> dict[str, list[str]]:
+    def report(
+        self, root: Path, saved_paths: Iterable[str | None], *, held_paths: Iterable[str | None] = (),
+    ) -> dict[str, list[str]]:
+        """What the reply says of the links: the linked titles of a page that this call wrote, and one sentence for
+        each name that linked nothing. A page that held the file or text already (`held_paths`) took no link, so
+        a repeat gets the sentences alone, with that page as the one to link later."""
         if not (self.pages or self.missed):
             return {}
         try:
-            saved = next((path for path in saved_paths if path and not duplicates.withheld(root, path)), None)
+            wrote = next((path for path in saved_paths if path and not duplicates.withheld(root, path)), None)
+            saved = wrote or next((path for path in held_paths if path and not duplicates.withheld(root, path)), None)
             if saved is None:
                 return {}
-            titles = [page.title for page in self.pages if not duplicates.withheld(root, page.path)]
+            titles = [page.title for page in self.pages if wrote and not duplicates.withheld(root, page.path)]
             if titles and (by_view := egress.stored_values_by_view(root)) is not None:
                 titles = by_view(titles)
         except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - a reply lookup cannot undo a save
@@ -261,7 +268,22 @@ def differences(root: Path, requested: Sequence[str] | None, fields: Mapping[str
         return []
     held = transcript_links.links_in(fields.get(FIELD))[:MAX_PAGES]
     with egress.decide_without_receipt(root):
-        visible = resolve(root, {link: link for link in held}).links
+        visible = resolve(root, {_stored_path(root, link): link for link in held}).links
     if set(requested).issubset(visible):
         return []
-    return [{"field": FIELD, "provided": ", ".join(requested), "kept": ", ".join(visible) or "none"}]
+    # True for an empty field, for a hidden page and for a link that names no page by its path.
+    return [{"field": FIELD, "provided": ", ".join(requested), "kept": ", ".join(visible) or _NO_PAGE_TO_NAME}]
+
+
+_NO_PAGE_TO_NAME = "no page that this reply can name"
+
+
+def _stored_path(root: Path, link: str) -> str:
+    """The vault path that a stored link names: as written, or under the managed folder when only that page exists."""
+    target = link.strip()
+    if target.startswith("[[") and target.endswith("]]"):
+        target = target[2:-2].strip()
+    inside = managed_join(target)
+    if inside != target and not store_read.holds_file(root, f"{target}.md") and store_read.holds_file(root, f"{inside}.md"):
+        return inside
+    return target

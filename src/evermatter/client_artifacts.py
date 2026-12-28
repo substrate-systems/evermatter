@@ -2618,7 +2618,7 @@ def _commit_staged_sources(
         out.update(links.report(vault_root, (
             row.get("page") for row in resolved
             if row["outcome"] == "stored" and row.get("state") != "already_stored"
-        )))
+        ), held_paths=[row.get("page") for row in resolved if row.get("state") == "already_stored"]))
     if source_fields.get("custody_only") is True:
         # The resolved mark (a correction carries its predecessor's): the outcome line says so.
         out["custody_only"] = True
@@ -3067,7 +3067,7 @@ def preserve_artifacts(
     if links is not None:
         result.update(links.report(vault_root, (
             row.get("sidecar_path") for row in result["files"] if row.get("state") == "stored"
-        )))
+        ), held_paths=[row.get("sidecar_path") for row in result["files"] if row.get("state") == "already_stored"]))
     if sensitivity_reports:
         result["sensitivity"] = _call_sensitivity(vault_root, sensitivity_reports)
     return result

@@ -24,6 +24,7 @@ from evermatter import (
     duplicates,
     find,
     freshness,
+    lexstore,
     memory_refs,
     mutation_lock,
     page_names,
@@ -444,6 +445,50 @@ def test_adoption_keeps_links_and_replay_names_what_it_skipped(vault, monkeypatc
     assert "belongs_to" in json.dumps(replay["files"]), replay
     assert "linked_to" not in replay
     assert (vault / page).read_bytes() == before
+
+
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+@pytest.mark.parametrize("name", ["chart.pdf", None], ids=["file", "text"])
+@pytest.mark.usefixtures("duplicate_index")
+def test_a_repeat_that_names_only_an_unknown_page_says_so(vault, monkeypatch, stage_files, tool, name):
+    note(vault, "rhea", FIRST)
+    arguments = payload(tool, (name,) if name else ())
+    first = send(vault, monkeypatch, tool, **arguments, belongs_to=[FIRST])
+    assert first.get("linked_to") == [FIRST], first
+
+    repeat = send(vault, monkeypatch, tool, **arguments, belongs_to=["Aro Wren"])
+
+    assert "linked_to" not in repeat, repeat
+    [sentence] = repeat["not_linked"]
+    assert "Aro Wren" in sentence and "named no page that could take a link" in sentence and "[[" in sentence
+
+
+@pytest.mark.usefixtures("duplicate_index")
+def test_a_repeat_never_says_that_a_page_with_a_link_keeps_none(vault):
+    person = note(vault, "rhea", FIRST)
+    note(vault, "ivo", SECOND)
+    inside = person.removeprefix(pages.kb_root(vault).relative_to(vault).as_posix() + "/")[:-3]
+    assert inside != person[:-3]
+
+    def keep(names):
+        return commands.op_preserve_evidence(vault, scope="quay", category="raw", filename="day.txt",
+                                             content="Two boats", belongs_to=names)
+
+    def links_of(reply):
+        return [row for row in reply.get("fields_not_applied") or () if row["field"] == "belongs_to"]
+
+    with library_scope():
+        page = vault / keep([FIRST])["sidecar_path"]
+        written = page.read_text()
+        page.chmod(0o600)
+        for stored in (inside, FIRST):
+            page.write_text(written.replace(f"[[{person[:-3]}]]", f"[[{stored}]]"))
+            assert lexstore.get_store(vault).rebuild_atomic()
+            if stored == inside:
+                # A path inside the managed folder names the same page, so the repeat has nothing to report.
+                assert links_of(keep([FIRST])) == []
+            [difference] = links_of(keep([SECOND]))
+            assert difference["kept"] == (f"[[{person[:-3]}]]" if stored == inside else "no page that this reply can name")
 
 
 def test_archive_members_refuse_links_before_saving(vault, monkeypatch, stage_files):

@@ -111,7 +111,8 @@ A value that links nothing at issue leaves the ticket. The caller has read its s
 
 ### D6. Repeats, corrections, adoption and archives
 
-- **Repeat.** `_fields_not_applied` and `evidence_reuse.fields_left_out` compare the pages, not the words of the call. They list `belongs_to` only for a page that the stored file does not link. Two repeats return before that comparison today: text with a `source_identity` that is stored already (`add`), and an adopted Evidence file (`_replayed_evidence`), which compares the file name and the sensitivity alone. Both gain the comparison. `kept` leaves out each page that the caller may not read in full. When the only difference is a hidden link, the reply is silent.
+- **Repeat.** `_fields_not_applied` and `evidence_reuse.fields_left_out` compare the pages, not the words of the call. They list `belongs_to` only for a page that the stored file does not link. Two repeats return before that comparison today: text with a `source_identity` that is stored already (`add`), and an adopted Evidence file (`_replayed_evidence`), which compares the file name and the sensitivity alone. Both gain the comparison. `kept` leaves out each page that the caller may not read in full. When the only difference is a hidden link, the reply is silent. A stored link is read as the path it holds, in the vault or inside the managed folder, and never as a title: a visible page with that title must not stand in for it. When `kept` can name no page, it says "no page that this reply can name" and not "none". Those words are true for an empty field, for a hidden page and for a link that names no page by its path, and they are the same in all three cases.
+- **A repeat with a name that links nothing.** The stored page takes no link, and the comparison above lists only pages. So the reply of a repeat holds the sentences of `not_linked` too, with the stored page as the one to link later, and never `linked_to`.
 - **Correction.** `correction_carry` gains the field. A correction that names pages and links none of them carries the old links, so that one misspelt name does not clear them. For a correction through `upload`, the links are carried when the file arrives and never stand in the ticket. When no value of such a call names a page at issue, the ticket leaves the field out, because an empty list would clear the old links. The carried links are copied as they stand and are not resolved again. A link that the caller may not see is therefore neither lost nor reported. A replaced Source stays out of the inbound read, as `source_corrections.silence` decides today.
 - **Adoption.** `_capture_source_adoption` passes the source fields through. `_preserve_evidence_adoption` has fixed parameters and gains one.
 - **Archive members.** `archive="members"` stores no page for the archive itself. The call refuses `belongs_to` there, as it refuses a title.
@@ -230,6 +231,8 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | | Another page stands at the path of a page without a stored id | 1.19 |
 | A: A file that is stored already gains no link | The same file for another person | 1.10 |
 | | The same file for the same person | 1.10 |
+| | The same file with a name that has no page | 1.20 |
+| | The stored link is a path inside the managed folder | 1.20 |
 | | The stored page links a hidden page | 1.10 |
 | | The same text under one identity | 1.10 |
 | | The same held file is adopted again | 1.10 |

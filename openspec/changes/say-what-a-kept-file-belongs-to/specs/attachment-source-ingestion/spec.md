@@ -247,7 +247,7 @@ A save with `upload` SHALL resolve `belongs_to` before it issues the ticket. Its
 
 ### Requirement: A file that is stored already gains no link
 
-When the vault already holds the same bytes or text, the save SHALL write no link. When the call names a page that the stored file's page does not link, `fields_not_applied` SHALL list `belongs_to`. Its `kept` value SHALL name only pages that the caller may read in full. A stored link that the caller may not see SHALL NOT change the reply.
+When the vault already holds the same bytes or text, the save SHALL write no link. When the call names a page that the stored file's page does not link, `fields_not_applied` SHALL list `belongs_to`. Its `kept` value SHALL name only pages that the caller may read in full. A stored link that the caller may not see SHALL NOT change the reply. When the call names a value that links nothing, the reply SHALL hold its sentence in `not_linked`, as the reply of a first save does. When `kept` can name no page, it SHALL NOT say that the stored page has none.
 
 #### Scenario: The same file for another person
 
@@ -259,6 +259,18 @@ When the vault already holds the same bytes or text, the save SHALL write no lin
 
 - **WHEN** a call sends a stored file again with the pages that it is linked to
 - **THEN** `fields_not_applied` does not list `belongs_to`
+
+#### Scenario: The same file with a name that has no page
+
+- **WHEN** a call sends a stored file or text again and names only a value that has no page
+- **THEN** `not_linked` holds the sentence for that value, with the stored page as the one to link later
+- **AND** the reply holds no `linked_to`
+
+#### Scenario: The stored link is a path inside the managed folder
+
+- **WHEN** the stored page links a person by the path inside the managed folder, and a call sends the file again
+- **THEN** a call that names that person lists nothing, and a call that names another person gives the stored link in `kept`
+- **AND** a stored link that names no page by its path reads as "no page that this reply can name"
 
 #### Scenario: The stored page links a hidden page
 
