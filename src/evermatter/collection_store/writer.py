@@ -275,7 +275,8 @@ class CollectionWriter:
         if not self._operation.withholds_unproven_classes:
             self._operation.require_collection(cid, refresh=True)
             return
-        sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+        with self.handle.release_cache.lineage_step():
+            sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
         try:
             self._operation.require_collection(cid, refresh=True)
         except governance.RowsUnproven:
@@ -317,9 +318,9 @@ class CollectionWriter:
         preparation = {}
         try:
             # Direct preparation lends its authorization only until this mutation ends, before advisory reads.
-            authorization = self._record_authorization or nullcontext()
+            authorization, recheck = self._record_authorization or (nullcontext(), None)
             self._record_authorization = None
-            with self.handle.transaction(), authorization, self._authorization():
+            with self.handle.transaction(before_commit=recheck), authorization, self._authorization():
                 if not reconcile and self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone():
@@ -1364,7 +1365,8 @@ class CollectionWriter:
         if txn["manifest_version_before"] != txn["manifest_version_after"]:
             from ..vault_store import sensitivity_lineage
 
-            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
+            with self.handle.release_cache.lineage_step():
+                sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
@@ -1936,7 +1938,8 @@ class CollectionWriter:
         return preserved
 
     def reconcile_views(self, *, limit=64, after=None, pending_only=False, paths=None, missing_ready=None,
-                        stop: Callable[[], bool] | None = None, defer_physical=False):
+                        stop: Callable[[], bool] | None = None, pause: Callable[[], bool] | None = None,
+                        defer_physical=False):
         """Recover one path window; inspect never writes or invokes this path.
 
         The window does not bound file bytes, preserved inputs or directory enumeration.
@@ -1949,6 +1952,7 @@ class CollectionWriter:
         while the promotion inventory pauses filesystem changes.
         ``stop`` leaves further optional work pending between complete recovery and publication units;
         filesystem calls and transaction finalization still finish.
+        ``pause`` leaves a collection's history pending at a saved prefix. Other paths in the window go on.
         """
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1024:
             raise ValueError("reconcile limit must be between 1 and 1024")
@@ -1990,6 +1994,7 @@ class CollectionWriter:
                 rows = rows[:limit]
             visited_parents = set()
             history_pages = {}
+            paused = set()
             refused = {}
             # Every write below is of a window path's collection, or of the history sweep's: its projection state
             # (in-place hold marks included) and the history pages that it queues; a hold record that it stores takes
@@ -2022,10 +2027,21 @@ class CollectionWriter:
                 if projection["kind"] == "history":
                     from . import history
 
+                    if manifest.collection_id in paused:
+                        continue
                     if manifest.collection_id not in history_pages:
-                        context = history.PageContext(self.connection, self.root, manifest,
-                                                      cache=self.handle.release_cache)
-                        discovered = history.queue_pages(self, manifest, stopped=batch.stopped, limit=limit)
+                        try:
+                            context = history.PageContext(self.connection, self.root, manifest,
+                                                          cache=self.handle.release_cache, pause=pause)
+                            discovered = history.queue_pages(self, manifest, stopped=batch.stopped, limit=limit,
+                                                             pause=pause)
+                            context.window(history.main_path(manifest))
+                        except history.Paused:
+                            paused.add(manifest.collection_id)
+                            batch.pending = True
+                            result["paused"] = True
+                            continue
+                        context.pause = None  # nothing below keeps a place to go on from
                         requested = {row["path"] for row in rows
                                      if row["kind"] == "history" and row["collection_id"] == manifest.collection_id}
                         if not discovered:
@@ -2184,7 +2200,7 @@ class CollectionWriter:
                 self._precommit(manifest)
             else:
                 sweep = self.handle.release_cache.queued_history_sweep()
-                if sweep is not None:
+                if sweep is not None and pause is None:
                     from . import history
 
                     active_main = history.main_path(self._collection(sweep.key[0])[1])

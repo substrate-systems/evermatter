@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -532,6 +533,51 @@ def test_a_hold_releases_only_on_a_green_main_that_ran_the_core_shards(monkeypat
     assert queue.released("m" * 40)
 
 
+_BUILD, _PARTS = "read engine build", ("read engine (pages and searches)", "read engine (recalls)", "read engine (doors)")
+
+
+@pytest.mark.parametrize(("ran", "released"), [
+    # A failed build leaves its matrix skipped under the template's name.
+    ({_BUILD: "failure", "read engine (${{ matrix.part }})": "skipped"}, True),
+    ({_BUILD: "success", _PARTS[0]: "success", _PARTS[1]: "success", _PARTS[2]: "failure"}, True),
+    ({_BUILD: "failure", "merge queue verdict": "skipped", "signal release evidence landed": "skipped"}, True),
+    ({_BUILD: "failure", "docker (lean build + smoke)": "skipped"}, False),
+    ({_BUILD: "failure", "lint + targeted types": "failure"}, False),
+    ({_BUILD: "failure", "core tests (py3.11, shard 2/24)": "cancelled"}, False),
+    ({_BUILD: "failure", "publish the measured test times": "failure"}, False),
+    ({"read engine of another kind": "failure"}, False),
+    ({}, False),
+])
+def test_a_red_read_engine_on_main_holds_no_other_pull_request(monkeypatch, ran, released):
+    """Catches a hold that lasts until someone repairs the engine, which no queue run builds, and one let go although a
+    required job outside the engine did not pass."""
+    monkeypatch.setattr(
+        queue,
+        "api",
+        lambda path, *fields, method="GET": {
+            "git/commits/" + "m" * 40: {"tree": {"sha": "t" * 40}},
+            "commits/" + "m" * 40 + "/pulls": [],
+        }[path],
+    )
+    ran = {"core tests (py3.11, shard 1/24)": "success", queue.PR_GATE: "failure", **ran}
+    jobs = [{"name": name, "conclusion": conclusion} for name, conclusion in ran.items()]
+    monkeypatch.setattr(
+        queue, "api_items", lambda path, key: {"workflow_runs": [{"id": 7, "conclusion": "failure"}], "jobs": jobs}[key]
+    )
+
+    assert queue.released("m" * 40) is released
+
+
+def test_the_queue_knows_the_engine_jobs_and_those_that_the_gate_does_not_need():
+    """Catches a renamed or new job in ci.yml that the queue would take for a missing result, or for the engine's."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    template = jobs["read-engine-tests"]["name"]
+    parts = {template.replace("${{ matrix.part }}", part) for part in jobs["read-engine-tests"]["strategy"]["matrix"]["part"]}
+    assert queue.ENGINE_JOBS == {jobs["read-engine-build"]["name"], template, *parts}
+    outside = {job.get("name", key) for key, job in jobs.items() if key not in jobs["gate"]["needs"]}
+    assert queue.OPTIONAL_JOBS == outside - {queue.PR_GATE}
+
+
 def test_a_hold_releases_on_a_queue_passed_tree(monkeypatch):
     """Catches the holds outliving a queue run that already passed this exact tree."""
     tree = "t" * 40
@@ -549,8 +595,6 @@ def test_a_hold_releases_on_a_queue_passed_tree(monkeypatch):
 
 def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     """Catches a renamed required check or workflow, which would leave every pull request unqueued."""
-    import yaml
-
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     title = yaml.safe_load((ROOT / ".github/workflows/pr-title.yml").read_text())
     controller = yaml.safe_load((ROOT / ".github/workflows/merge-queue.yml").read_text())
@@ -581,8 +625,6 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
 
 def test_frozen_verifier_excludes_pushes_to_merge_queue_branches():
     """Catches a candidate push rerunning the verifier that already checked its PR."""
-    import yaml
-
     verifier = yaml.safe_load((ROOT / ".github/workflows/frozen-verifier.yml").read_text())
     assert f"{queue.BRANCH_PREFIX}**" in verifier[True]["push"]["branches-ignore"]
 

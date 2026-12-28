@@ -90,7 +90,7 @@ KIND_MAPPING_EVIDENCE: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "entity": ("src/evermatter/_scaffold/_Schema/references/page-types.md:569",),
         "entity:decision": (
             "src/evermatter/_scaffold/_Schema/references/page-types.md:569",
-            "src/evermatter/_scaffold/_Schema/references/page-types.md:639",
+            "src/evermatter/_scaffold/_Schema/references/page-types.md:652",
         ),
         "sources_fallback": ("src/evermatter/_scaffold/_Schema/references/page-types.md:119",),
     }

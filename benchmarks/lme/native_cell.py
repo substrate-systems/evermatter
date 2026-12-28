@@ -369,6 +369,7 @@ class NativeCell:
             "PYTHONPATH": str(self.product_root / "src"),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUTF8": "1",
+            "CAIO_IMPL": "thread",  # as the package itself sets it on Linux
             "FASTMCP_CHECK_FOR_UPDATES": "off",
             "FASTMCP_ENV_FILE": os.devnull,  # as the server itself sets it
             "FASTMCP_SHOW_SERVER_BANNER": "false",

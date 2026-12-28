@@ -86,6 +86,11 @@ _SYSTEM_FIELDS = frozenset(
 )
 
 
+def is_vault_link_kind(kind: str | None) -> bool:
+    """Whether a link's declared kind addresses the vault. An unset kind addresses memory."""
+    return kind is None or kind in _VAULT_RELATION_KINDS
+
+
 def _profile_system_fields(manifest: collections.CollectionManifest) -> frozenset[str]:
     return _system_fields(manifest.semantic_profile)
 
@@ -1403,7 +1408,7 @@ def _item_presentation_block(
             spec = manifest.schema.fields[descriptor.field]
             kind = spec.link_kind or "memory"
             label = _item_presentation_label(descriptor)
-            if kind not in _VAULT_RELATION_KINDS:
+            if not is_vault_link_kind(kind):
                 rendered_relationships.append(f"- **{label}:** {_presentation_scalar(value)}")
                 continue
             resolved = resolve_relationship(kind, str(value)) if resolve_relationship else None
@@ -1532,9 +1537,9 @@ def presentation_relationship_resolver(
         from .collection_store import preview
 
     if lookup_path is None:
-        lookup_path = lambda path: preview.presentation_label(root, path)
+        lookup_path = partial(preview.presentation_label, root)
     if wikilink_resolver is None:
-        wikilink_resolver = lambda: preview.presentation_wikilinks(root)
+        wikilink_resolver = partial(preview.presentation_wikilinks, root)
     records = snapshot.records if snapshot is not None else ()
     resolved_item_paths = (
         {
@@ -3495,13 +3500,14 @@ def query_collection(
                 {name: record.values[name] for name in child_fields if name in record.values}
                 for record in parsed.records
             ])
-        parsed = replace(
-            parsed,
-            records=tuple(
-                replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
-                for record in parsed.records
-            ),
-        )
+        if shown.child_tables:
+            parsed = replace(
+                parsed,
+                records=tuple(
+                    replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
+                    for record in parsed.records
+                ),
+            )
         offset = _continuation_offset(continuation, manifest, parsed.snapshot, cursor_query)
         rows = _query_rows(
             parsed.records,
