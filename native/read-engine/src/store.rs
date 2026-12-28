@@ -721,6 +721,7 @@ mod tests {
         write_gate(&fixture, true);
         // A separate open of the lock file, as the worker holds it: flock locks belong to open file descriptions.
         let worker = File::open(fixture.dir.join("read-gate.lock")).unwrap();
+        // SAFETY: the file stays open for the call.
         assert_eq!(unsafe { libc::flock(worker.as_raw_fd(), libc::LOCK_EX) }, 0);
         assert_eq!(
             begin(),
@@ -734,6 +735,7 @@ mod tests {
             .begin(&store_ref(&fixture, "i-1"), soon(), None)
             .unwrap();
         let probe = File::open(fixture.dir.join("read-gate.lock")).unwrap();
+        // SAFETY: the file stays open for the call.
         let exclusive = || unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         assert_ne!(
             exclusive(),

@@ -40,6 +40,7 @@ import math
 import os
 import sqlite3
 import unicodedata
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -1071,7 +1072,8 @@ class _Reader:
             )
         # Units are the ones each admitted page's selected interpretation emits;
         # the view never interprets a page this census does not admit.
-        self.view = GraphView(vault_root, connection, keep=self.admitted)
+        reader = weakref.proxy(self)  # The view never keeps its reader, so both go when the census ends.
+        self.view = GraphView(vault_root, connection, keep=lambda path: reader.admitted(path))
         self.view.register_relation_functions()
         self._columns = EDGE_COLUMNS
         self._candidate = CANDIDATE_STATUS

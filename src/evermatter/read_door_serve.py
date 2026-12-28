@@ -45,6 +45,8 @@ RELEASE_MS = 250
 _PARTS_MS = {read_door.RECALL_REST: (100, 50)}
 #: What a wait before the engine is asked leaves for the engine's own work.
 ENGINE_MS = 250
+#: How many pages are decided between two looks at the time.
+RELEASE_PAGES = 50
 #: How often a read looks whether the saves of its login are done.
 SAVES_LOOK_SECONDS = 0.01
 #: How long a receipt may wait for the receipt lock that the worker shares, and prepare its row.
@@ -288,9 +290,10 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             _store_view(root) if records and paths else _owned_pages(root),
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
-                withheld = (_withheld(root, paths, whole=records) if asks is None
+                withheld = (_withheld(attempt, root, paths, whole=records) if asks is None
                             else asks.withheld(root, answer, arguments))
-                replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
+                replaced = [] if records or asks or withheld else _replaced(
+                    attempt, root, answer.reply, paths, held.corrections[1])
                 if withheld or replaced:
                     # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
                     # its search drops (`op_find`).
@@ -394,20 +397,28 @@ def _reply_bytes(result: dict[str, Any]) -> int:
     return len(text.encode()) + len(json.dumps(text, ensure_ascii=False).encode())
 
 
-def _withheld(root: Path, paths: list[str], *, whole: bool) -> list[str]:
+def _withheld(attempt: read_door.Attempt, root: Path, paths: list[str], *, whole: bool) -> list[str]:
     """The pages and collections that a reply came from and that may not leave now. Records leave ``whole`` or not at
-    all: the engine never shortens one."""
+    all: the engine never shortens one. Many pages can link one, so they are decided together, while there is time."""
     from .governance import egress
-    from .governance.principal import effective_principal
 
-    if whole:
-        released = egress.full_release_among(root, paths)
-        return [path for path in paths if path not in released]
-    levels = [egress.release_level_for(root, path, principal=effective_principal(), record=False) for path in paths]
-    return [path for path, level in zip(paths, levels, strict=True) if level is None or level < egress.RELEASE_FLOOR]
+    released: set[str] = set()
+    for start in range(0, len(paths), RELEASE_PAGES):
+        if start:
+            _in_time(attempt)
+        released |= egress.release_among(
+            root, paths[start:start + RELEASE_PAGES], level=egress.LEVEL_FULL if whole else egress.RELEASE_FLOOR)
+    return [path for path in paths if path not in released]
 
 
-def _replaced(root: Path, reply: dict[str, Any], paths: list[str], ids: frozenset[str]) -> list[str]:
+def _in_time(attempt: read_door.Attempt) -> None:
+    if attempt.remaining_ms() <= 0:
+        raise Pass("budget")
+
+
+def _replaced(
+    attempt: read_door.Attempt, root: Path, reply: dict[str, Any], paths: list[str], ids: frozenset[str],
+) -> list[str]:
     """The Sources that a correction replaced among the pages that a page links. The engine shows their titles, and
     Python leaves such a link as it is stored. Each page's own id decides, so this process needs no index for it.
     ``ids`` name what was replaced when the read began, and the release check finds one that was replaced since."""
@@ -416,7 +427,14 @@ def _replaced(root: Path, reply: dict[str, Any], paths: list[str], ids: frozense
     if not ids:
         return []
     silence = source_corrections.Silence(ids, unplaced=ids, root=root)
-    return [path for path in paths if path != reply.get("path") and silence.covers(path)]
+    replaced = []
+    for path in paths:
+        if path == reply.get("path"):
+            continue
+        _in_time(attempt)
+        if silence.covers(path):
+            replaced.append(path)
+    return replaced
 
 
 def _decided(reply: dict[str, Any], paths: list[str]) -> Iterator[tuple[tuple[str | int, ...], str]]:
@@ -452,8 +470,7 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
     # The engine asked this too, but an owner's session can end while it reads.
     if not raw_protection.has_unrestricted_access(root, effective_principal()):
         raise Pass("governance_moved")
-    if attempt.remaining_ms() <= 0:
-        raise Pass("budget")
+    _in_time(attempt)
 
 
 def _coverage(root: Path, reply: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:

@@ -30,7 +30,9 @@ registry: connected-sources
 #
 # A destination row adds: `request` (`title`, `items`, `destination` and `description`: the names of the request
 # fields), `item_keys` (the keys a list item may carry; `title` is required), `max_items`, and `answer` (`link`,
-# `expires_at` and `unit`: the answer fields that hold the import link and its expiry).
+# `expires_at` and `unit`: the answer fields that hold the import link and its expiry). A row that is on in a column
+# other than `personal` also sets `cloud_limits`, which the platform's broker keeps: `per_minute` (requests to the
+# provider for all cells together, below the provider's documented limit), `cell_per_minute` and `cell_per_day` (one cell).
 entries:
   listenbrainz:
     label: ListenBrainz
@@ -122,8 +124,10 @@ entries:
       role: destination
       credential: none
       url: 'https://soundiiz.com/go/import-playlist'
-      deployments: {personal: 'on', hosted: 'off', business: 'off'}
-      reason: A Cloud vault cannot reach Soundiiz yet.
+      deployments: {personal: 'on', hosted: 'on', business: 'off'}
+      reason: This service does not send lists to Soundiiz. Give the person the list as text instead.
+      # Soundiiz documents 10 requests a minute for each address, and every Cloud cell shares the broker's address.
+      cloud_limits: {per_minute: 8, cell_per_minute: 2, cell_per_day: 20}
       max_bytes: 65536
       request: {title: title, items: tracklist, destination: destination, description: description}
       item_keys: [title, artists, album, isrc]

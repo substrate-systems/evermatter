@@ -572,8 +572,8 @@ def test_an_edit_beside_hidden_pages_resolves_only_the_links_that_can_reach_the_
         return len(resolved)
 
     few, more, bare = work(4, 10), work(8, 10), work(4, 0)
-    assert few == bare, (few, bare)
-    assert more == 2 * few, (few, more)
+    # The linkers name one target, so each side of the edit resolves it once, however many pages link to it.
+    assert few == more == bare == 2, (few, more, bare)
 
 
 def test_a_restricted_writers_links_resolve_over_one_resolver_however_many_pages_it_judges(

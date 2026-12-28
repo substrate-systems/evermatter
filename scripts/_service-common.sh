@@ -1224,6 +1224,56 @@ except BaseException:
 PY
 }
 
+# Say in plain words what an upgrade did with the vault's files and store. Reads the operator's result or status
+# JSON on stdin, and prints nothing for a release that moves no vault.
+evermatter_store_outcome() {
+    local python="$1"
+    "$python" -c '
+import json, sys
+result = json.load(sys.stdin)
+handoff = result.get("handoff") or (result.get("last_transition") or {}).get("handoff") or {}
+record = handoff.get("vault_store") or {}
+state, reason = record.get("state"), str(record.get("reason") or "").rstrip(".")
+held = record.get("in_store") or (record.get("migration") or {}).get("in_store")
+stored = ""
+if isinstance(held, dict) and (held.get("pages") or held.get("collections")):
+    count = held.get("collections") or 0
+    collections = "{} collection{}".format(count, "" if count == 1 else "s")
+    if not held.get("pages"):
+        stored = " In the store: {}, and no pages.".format(collections)
+    elif count:
+        stored = " In the store: the pages and {}.".format(collections)
+    else:
+        stored = " In the store: the pages, and no collections."
+if isinstance(held, dict) and held.get("collections_unfinished"):
+    stored += (" The step that moves the collections did not finish, and until it does, collections can refuse to be "
+               "read or saved. Upgrade again, or follow \"A pending migration\" in docs/managed-service-upgrades.md.")
+if isinstance(held, dict) and held.get("collections_set_aside"):
+    stored += (" The state directory of the vault holds no collections.sqlite, so no collection can be read or saved. "
+               "Stop the service, rename the most recently modified collections.sqlite.superseded-<suffix> there back "
+               "to collections.sqlite, as docs/managed-service-upgrades.md describes under \"A migrator that timed "
+               "out or left the store unsafe\", start the service, then upgrade again.")
+if state == "migrated":
+    late = ", but the move also reported: " + reason if reason else ""
+    print("The vault moved into the store{}.{}".format(late, stored))
+elif state == "already-store":
+    print("The vault was in the store already.")
+elif state == "declined":
+    print("The vault stays in files, because this upgrade was told not to move it. "
+          "The next upgrade moves it, unless you decline again or the service environment sets "
+          "EVERMATTER_KEEP_VAULT_IN_FILES=1.{}".format(stored))
+elif state == "refused":
+    # An owner who went back or said no keeps the files, so for them no later upgrade tries.
+    settled = reason.startswith(("VAULT_STORE_ROLLED_BACK", "VAULT_STORE_KEPT_IN_FILES"))
+    again = "" if settled else (" The next upgrade tries again, unless the service environment sets "
+                                "EVERMATTER_KEEP_VAULT_IN_FILES=1.")
+    print("The vault stays in files. Reason: {}.{}{}".format(reason or "not recorded", stored, again))
+elif state is not None:
+    print("It is unknown whether the vault is in the store. Reason: {}. `evermatter store-mode status` shows "
+          "what is in the store.".format(reason or "the move did not finish"))
+' 2>/dev/null
+}
+
 # Print the report's outcome, failed step and next step, or nothing when there is no report.
 evermatter_print_unattended_report() {
     local python="$1" runtime="$2"
@@ -1240,7 +1290,7 @@ line = "Unattended install: " + str(report.get("outcome", "unknown"))
 if report.get("step"):
     line += " at " + str(report["step"])
 print(line)
-for key, label in (("detail", "Detail"), ("restored_version", "Launcher restored to"), ("warm_state", "Matrix warm"), ("next_step", "Next step")):
+for key, label in (("detail", "Detail"), ("vault_store", "Vault"), ("restored_version", "Launcher restored to"), ("warm_state", "Matrix warm"), ("next_step", "Next step")):
     if report.get(key):
         print(f"  {label}: {report[key]}")
 PY

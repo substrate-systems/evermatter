@@ -240,7 +240,8 @@ _GOVERNANCE_TREES = frozenset({"_Schema", "_Governance", "_Adoption"})
 #: pin; the walk itself reads the effective conventions' skip folders).
 _SKIP_DIR_NAMES = frozenset({"_trash", "_attachments", "_Staging", "Templates"})
 _WIKILINK = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]")
-_HEADING = re.compile(r"^#{2,3}\s+(.+?)\s*$", re.MULTILINE)
+# A title is words with spaces between them, or one space character when the line has nothing else.
+_HEADING = re.compile(r"^#{2,3}\s+(\S+(?:[^\S\n]+\S+)*|[^\S\n])\s*$", re.MULTILINE)
 
 #: The FAST PATH: basic-Latin terms only. Kept byte-for-byte as it always
 #: was — every ASCII turn and title must tokenise exactly as it did before

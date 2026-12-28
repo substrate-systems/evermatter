@@ -476,11 +476,29 @@ In store mode, once stage 2 ships, every stored file SHALL carry a canonicity re
 - **THEN** it sees the file's origin, hash, size, format and derivation
 
 ### Requirement: Migration into the store is verified and reversible
-Until file mode retires (design D15), a migration SHALL be reversible by rollback; after that, a backup restore is the undo. Exomem SHALL migrate a file-mode vault into store mode offline. The migration SHALL load every page's exact bytes, bring a present lexical index up to the files and copy its rows, and stage the graph and reference rows from one fresh derivation of the files, in the derivation's row order and with its row ids. It SHALL verify before activation that every staged row equals that derivation, that a projection of every page reproduces the original bytes, and that no loaded file changed since it was loaded. It SHALL report how many graph rows were present in only one of the graph sidecar and the derivation, with the first differing keys, and SHALL NOT refuse for that difference. It SHALL report the same for the reference rows and the reference sidecar, and SHALL NOT refuse for that difference. It SHALL neither refuse nor fail when the graph or the reference sidecar is absent, unreadable, without a version stamp or at another schema version, and its result SHALL then say that this sidecar was not checked and why. Reverting to file mode SHALL first project every queued intent, including a full projection when projection was off. It SHALL refuse while held corrections or held deletions remain, unless they are exported for review. Exporting a held item SHALL move the person's held bytes into the export and project the store's version of that file, so the rebuild does not apply the held edit. It SHALL export the audit trail, the canonicity records and the stored relationships' history, which file mode has no tables for. After those steps, stopping the store and rebuilding the file-mode sidecars from the projected Markdown SHALL restore file mode with the same pages.
+Until file mode retires (design D15), a migration SHALL be reversible by rollback; after that, a backup restore is the undo. Exomem SHALL migrate a file-mode vault into store mode offline. The migration SHALL load every page's exact bytes, bring a present lexical index up to the files and copy its rows, and stage the graph and reference rows from one fresh derivation of the files, in the derivation's row order and with its row ids. It SHALL verify before activation that every staged row equals that derivation, that a projection of every page reproduces the original bytes, and that no loaded file changed since it was loaded. Before it writes anything, it SHALL refuse a page whose managed relations block counts more relationships of one anchor, type and direction than the vault's relations files hold for that page, and a page where removing that block would join two authored lines, and the refusal SHALL name the page and what a person can do. A block whose counts are held but whose rows name another end that this page no longer has SHALL NOT refuse the migration. Nor SHALL the block of a copy: a page in the same folder as another page, whose name without the suffix is that page's name, compared without case, and then more text that starts with neither a letter nor a digit, where the relations files hold every count of the block for that one other page. Nor SHALL the block of a page that a person renamed, moved or deleted: the relations files hold every count of the block for one path where no page is left, and an other end that the block names. The store SHALL keep those relationships at that path. In all three cases the migration SHALL report how many pages have such a block and name the first of them. It SHALL report how many graph rows were present in only one of the graph sidecar and the derivation, with the first differing keys, and SHALL NOT refuse for that difference. It SHALL report the same for the reference rows and the reference sidecar, and SHALL NOT refuse for that difference. It SHALL neither refuse nor fail when the graph or the reference sidecar is absent, unreadable, without a version stamp or at another schema version, and its result SHALL then say that this sidecar was not checked and why. Reverting to file mode SHALL first project every queued intent, including a full projection when projection was off. It SHALL refuse while held corrections or held deletions remain, unless they are exported for review. Exporting a held item SHALL move the person's held bytes into the export and project the store's version of that file, so the rebuild does not apply the held edit. A file that the revert replaces SHALL first move to a named slot beside it, and the store's version SHALL be written only where no file stands, so a save that lands while the revert runs stays in the export or on its path. It SHALL export the audit trail, the canonicity records and the stored relationships' history, which file mode has no tables for. After those steps, stopping the store and rebuilding the file-mode sidecars from the projected Markdown SHALL restore file mode with the same pages.
 
 #### Scenario: Migration preserves every page byte
 - **WHEN** a vault is migrated and then fully projected to an empty directory
 - **THEN** every projected file is byte-identical to the file it was migrated from, apart from one managed relations block
+
+#### Scenario: A relations block without its relations file refuses the migration
+- **WHEN** an operator migrates a file-mode vault where a page carries a managed relations block and the relationships that the block counts are not in the vault's relations files
+- **THEN** the dry run and the migration refuse, name the page, and say to bring back the relations files or to remove the block
+- **AND** the vault stays in files, and the page keeps its bytes
+- **AND** a block that counts fewer relationships than the relations files hold does not refuse the migration
+- **AND** the relationships of other pages do not account for the block, so a copy in another folder refuses the migration until its block is removed
+- **AND** a plan made beside a running service asks this of the pages whose indexed text shows a block, and the migration asks it of every page before anything moves
+
+#### Scenario: A relations block that is out of date does not refuse the migration
+- **WHEN** a page's managed relations block names the other end of a relationship by the path or the anchor it had before, or the page is a copy that lies beside the page it was copied from, has a name that extends that page's name, and still carries its block, or a person renamed, moved or trashed the page and its relations files stayed with the former path
+- **THEN** the dry run and the migration go on, and both report the number of such pages and the first page names
+- **AND** the store holds each page without the block
+- **AND** the store holds the relationships of a page that is gone at the path that it had
+
+#### Scenario: A relations block that keeps two authored lines apart refuses the migration
+- **WHEN** a page has text directly below its managed relations block, and removing the block would join that text to the last line above it
+- **THEN** the migration refuses before it writes anything, names the page, and says where to add an empty line
 
 #### Scenario: A late or older lexical index does not refuse the migration
 - **WHEN** a vault is migrated whose lexical index misses the last edit of a page, or holds a row that an earlier release wrote without its body offset
@@ -527,6 +545,17 @@ Until file mode retires (design D15), a migration SHALL be reversible by rollbac
 - **AND** a dry run lists them, counts no file of Exomem's earlier bytes as a person's edit, and changes no file
 - **AND** a file that a person changed at a queued path is held, so the revert refuses until it is exported
 - **AND** a revert killed while it projects is finished by the next run
+
+#### Scenario: Reverting keeps a save that lands while it runs
+- **WHEN** a person saves a file after the revert read it and before the revert puts the store's version there
+- **THEN** the export holds the saved bytes beside the held edit, `export.json` names the page, and the file has the store's version
+- **AND** a file that a person saves after the old one moved away keeps its path, and the export holds the store's version
+- **AND** bytes that a program still writes into the moved file stay in the slot that `export.json` names
+- **AND** a page that cannot be written stops the revert in store mode, with its file back in place
+
+#### Scenario: Reverting survives a power loss with its export
+- **WHEN** the revert writes into an export directory that did not exist, and the power fails after it replaced a page's file
+- **THEN** the export and every folder that the revert made for it are on disk, because each was flushed before the file was replaced
 
 #### Scenario: Reverting keeps a changed file whose page the store removed
 - **WHEN** an operator reverts with `--export-held` a vault where a person changed a file whose page the store has since removed or moved
@@ -635,9 +664,9 @@ A store-mode vault SHALL import a collection that still lives in files through t
 - **THEN** the vault enters store mode with a collection store that routes no collection
 - **AND** the `collections` report names the blocked collection with its failed check, and the result names each file collection and `maintenance.collections`
 
-#### Scenario: The owner's store-mode migration still needs a collection store
-- **WHEN** an owner runs `store-mode migrate` on a file-mode vault that has no collection store
-- **THEN** it refuses and names `collections migrate`
+#### Scenario: The owner's store-mode migration creates the collection store that it needs
+- **WHEN** an owner runs `store-mode migrate --apply` on a file-mode vault that has no collection store
+- **THEN** the vault enters store mode, and the result's `collections` report names each collection that stays in files
 
 ### Requirement: A change to the schema overlay settles the registry state in the background
 A store commit that may change page rows through a schema overlay or access rule SHALL record its revision and return. The store thread SHALL derive pages again in bounded batches without taking the vault mutation boundary, only when no derivation intent is due. Each batch and cursor SHALL commit together and resume after interruption. The last batch SHALL record the reflected revision. Status SHALL count overlay paths awaiting projection or held.
@@ -707,7 +736,7 @@ With worker writes and caching enabled the structural key SHALL include access r
 - **AND** the next edit uses the prepared interpretation after checking its dependencies
 
 ### Requirement: Store-mode graph and link reads answer at the request's snapshot
-In store mode, every reader of graph rows SHALL read the store's rows through the request's one snapshot, and SHALL NOT open the file-built graph sidecar, prove its readiness or schedule a rebuild. The snapshot revision and the registry state SHALL be the whole readiness model. Each derivation SHALL write the inbound-link rows of the pages its commit gave bytes to or removed by the scan rule of file mode's inbound-link index, so `list_inbound_links`, the inbound check of a move or delete, and the commit's guard on the linking pages answer by one rule. A page that only the store holds SHALL count as a linking page and as a link target, whether or not its file exists. While the registry job runs or its state is unknown, a graph or link reader SHALL serve its snapshot's rows with the registry notice, except that a link reader SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` while the store's owner-object version is behind this build's. For the same page bytes, a store-mode graph or link reader SHALL match file mode's page-derived answers for the owner and for a restricted caller. Stored relationships extend those answers in store mode after Stage 2 activates. For inbound links, an inbound list SHALL hold the same links, which store mode lists in path order and file mode in the order of its walk. A typed link to a page path that the store holds no page at SHALL derive as unresolved, even while a removed page's file waits for the projector.
+In store mode, every reader of graph rows SHALL read the store's rows through the request's one snapshot, and SHALL NOT open the file-built graph sidecar, prove its readiness or schedule a rebuild. The snapshot revision and the registry state SHALL be the whole readiness model. Each derivation SHALL write the inbound-link rows of the pages its commit gave bytes to or removed by the scan rule of file mode's inbound-link index, so `list_inbound_links`, the inbound check of a move or delete, and the commit's guard on the linking pages answer by one rule. A page that only the store holds SHALL count as a linking page and as a link target, whether or not its file exists. While the registry job runs or its state is unknown, a graph or link reader SHALL serve its snapshot's rows with the registry notice, except that a link reader SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` while the store's owner-object version is behind this build's. For the same page bytes, a store-mode graph or link reader SHALL match file mode's page-derived answers for the owner and for a restricted caller. Stored relationships extend the graph answers in store mode after Stage 2 activates. An inbound list SHALL not count them: it SHALL hold the links of the page text, the same in both modes, which store mode lists in path order and file mode in the order of its walk. A typed link to a page path that the store holds no page at SHALL derive as unresolved, even while a removed page's file waits for the projector.
 
 #### Scenario: A graph read never touches the sidecar or a projected file
 - **WHEN** a store-mode vault's graph sidecar is replaced by unreadable bytes and every projected page is damaged
@@ -973,18 +1002,76 @@ An outside edit, a binary included, SHALL import at the person's path although i
 - **AND** no hold is made, and the count shows the pair
 
 ### Requirement: Store mode becomes the default behind named gates
-Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that a self-hosted store-mode vault can meet and that refuses on one is served or retired, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
+Once the owner's vault has switched, restricted callers get file mode's answers, store paths fold case, the outcome evaluation shows no loss and every command that refuses a self-hosted store-mode vault is served or retired, a release SHALL make store mode the default. `exomem init` SHALL then create a store-mode vault where `store-mode migrate` admits it, a coordinator and the operator credential are set and no setting says no, else a file-mode vault with the reason.
 
 #### Scenario: A vault with an enrolled catalog keeps file mode when the default flips
 - **WHEN** a managed upgrade after the default flip finds a file-mode vault whose governance store is at schema v4
 - **THEN** the vault stays in file mode with `VAULT_STORE_GOVERNANCE_CATALOG`, and the refusal names `governance-schema downmigrate`
+
+#### Scenario: A new vault works when its move to the store fails
+- **WHEN** `exomem init` runs with a configured coordinator that does not answer
+- **THEN** it creates a working file-mode vault and exits 0
+- **AND** it reports file mode and the reason
+
+#### Scenario: A new vault stays in files where its owner said no
+- **WHEN** `exomem init` runs with `EVERMATTER_KEEP_VAULT_IN_FILES` set to anything but an empty or off value
+- **THEN** it creates a working file-mode vault, exits 0 and names the setting as the reason
+
+#### Scenario: A machine without the preconditions gets a file-mode vault and the reason
+- **WHEN** `exomem init` runs without a lease coordinator or without the operator credential
+- **THEN** it creates a working file-mode vault and exits 0
+- **AND** it reports file mode and names what is missing
 
 #### Scenario: Windows keeps file mode until its acceptance passes
 - **WHEN** `exomem init` runs on native Windows before Windows acceptance passes
 - **THEN** it creates a file-mode vault
 
 ### Requirement: A managed upgrade migrates a file-mode vault
-From the release that makes store mode the default, a managed upgrade SHALL migrate a file-mode vault, where `store-mode migrate` admits store mode, after a complete product-backup snapshot. Without a reachable backup target it SHALL NOT migrate. A refusal at any step, preflight included, or a failed verification SHALL leave file mode and report why. An owner SHALL be able to decline. Rollback SHALL remain until file mode retires.
+From the release that makes store mode the default, a managed upgrade SHALL migrate a file-mode vault, where `store-mode migrate` admits store mode, after a complete product-backup snapshot to a reachable target. It SHALL find a knowable refusal while the new worker runs, without a second stop. A refusal or a failed verification SHALL leave file mode and report why. An owner SHALL be able to decline for one upgrade. Rollback SHALL remain until file mode retires.
+
+#### Scenario: A move that cannot succeed costs no second stop
+- **WHEN** the new worker runs and the vault has no configured backup, or another check of the move refuses
+- **THEN** the upgrade records `refused` with the reason
+- **AND** the worker is not stopped again
+
+#### Scenario: A vault without a recent complete backup is not stopped again
+- **WHEN** the last recorded backup failed, is partial, or is older than two of the backup's intervals
+- **THEN** the upgrade records `refused`, and the reason names `evermatter backup run`
+- **AND** the worker is not stopped again
+
+#### Scenario: A move that commits before the worker fails has a way out
+- **WHEN** the pages are in the store and the worker does not become ready, or the supervisor died during the move
+- **THEN** `store-mode rollback` returns the vault to files
+- **AND** the resume serves it from files and does not move it again
+
+#### Scenario: The owner reads what happened to the vault
+- **WHEN** `scripts/upgrade.sh` finishes on a release that makes store mode the default
+- **THEN** it prints whether the vault moved, stayed in files with the reason, was declined, or is unknown, and what is in the store
+- **AND** a vault that is in the store is never said to stay in files, also after a decline or without an operator credential
+- **AND** it is unknown when the vault's mode could not be read
+
+#### Scenario: The second stop holds only the backup and the move
+- **WHEN** the upgrade moves a vault whose backup check, retention and sampled restore are due
+- **THEN** it takes the snapshot and leaves the other work to the backup's own schedule
+
+#### Scenario: A failed move reports what really moved
+- **WHEN** the migrator fails or runs out of time
+- **THEN** the upgrade reads the vault's records and reports whether the pages are in the store and how many collections are
+- **AND** it reports unknown when they cannot be read
+
+#### Scenario: A move that fails inside the collections step
+- **WHEN** a default move fails after its store is in place and before the vault's marker is written
+- **THEN** its process finishes that step once before the service starts
+- **AND** when the step fails again, the upgrade says that collections can refuse to be read or saved, and where the steps are that finish it
+
+#### Scenario: A move that stops while it swaps the collection store
+- **WHEN** a default move is killed while it puts its store in place of a live collection store, on a filesystem with hard links
+- **THEN** the live name holds either the store from before the move or the new store at every point of the swap, and the next move does not need an owner to rename a file
+- **AND** where no live store is left beside a superseded one, the upgrade says which file to rename back, and where the steps are
+
+#### Scenario: A resume keeps the owner's no
+- **WHEN** the owner declined the move and the upgrade stopped before it stopped the worker
+- **THEN** its resume does not move the vault
 
 #### Scenario: A failed verification at upgrade keeps file mode
 - **WHEN** a managed upgrade migrates a vault and the staged store differs from a fresh derivation
@@ -995,6 +1082,43 @@ From the release that makes store mode the default, a managed upgrade SHALL migr
 - **WHEN** a managed upgrade finds `Notes/Research food` beside `Notes/Research Food`
 - **THEN** the migration preflight refuses with `CASE_COLLISION`, naming the pair and the path-variants merge
 - **AND** the vault stays in file mode
+
+### Requirement: A managed upgrade does not move a vault against its owner or without end
+A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit.
+
+#### Scenario: A move that ends its supervisor every time does not keep the service down
+- **WHEN** the supervisor died during a move that had not committed, and the operator resumes the upgrade
+- **THEN** the release serves the vault from files, without a second attempt at the move
+- **AND** the record says that the move began and was not repeated
+
+#### Scenario: An owner says no once
+- **WHEN** the service environment sets `EVERMATTER_KEEP_VAULT_IN_FILES` to anything but an empty or off value
+- **THEN** no upgrade stops the worker for a move, and the reason is `VAULT_STORE_KEPT_IN_FILES`
+- **AND** the owner's own `store-mode migrate --apply` still moves the vault, also when it has no collection store yet
+
+#### Scenario: A move that cannot fit its limit is not begun
+- **WHEN** the expected downtime of the move is above the supervisor's limit
+- **THEN** the upgrade records `refused`, names a backup and then the owner's own command, and does not stop the worker again
+
+#### Scenario: A missing credential does not hide the owner's choice
+- **WHEN** the owner keeps the vault in files or rolled it back, and the service has no operator credential
+- **THEN** the recorded reason is the owner's choice
+
+### Requirement: A rolled-back vault stays in file mode
+After a completed `store-mode rollback`, no default step on the same state root SHALL move the vault again. The step SHALL refuse with `VAULT_STORE_ROLLED_BACK` and name the owner's command. An explicit `store-mode migrate` SHALL still move the vault and SHALL end that state.
+
+#### Scenario: The next upgrade leaves a rolled-back vault alone
+- **WHEN** a managed upgrade finds a vault whose last mode change was a rollback
+- **THEN** it takes no backup and moves nothing
+- **AND** the reason names `store-mode migrate`
+
+### Requirement: A vault that needs source erasure does not enter store mode
+While store mode cannot erase a captured Source, every migration into store mode SHALL refuse with `VAULT_STORE_SOURCE_ERASURE_IN_USE` when the erasure policy in its environment enables a system or cannot be read, or when an admitted erasure is unfinished or its record cannot be read. The refusal SHALL come before anything moves.
+
+#### Scenario: Enabled erasure keeps the files
+- **WHEN** the environment's policy enables a system and the owner's command, `init`, an upgrade or a Cloud cell's start step starts the move
+- **THEN** it refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE`
+- **AND** neither pages nor collections move
 
 ### Requirement: An outside-edit import gets name advice, not a hold
 When an outside-edit import runs, Exomem SHALL run the vocabulary and folder steps on it as advice. After the file's bytes have been stable for 2 s, a folder name those steps would steer, or a term that needs a vocabulary decision, SHALL raise one review item per path and suggested spelling, naming the registered spelling. The import SHALL keep the person's bytes. Exomem SHALL NOT hold an outside edit only for a name.

@@ -905,7 +905,7 @@ operator credential in `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN` in the prot
 coordinator environment and offline operator storage. Ordinary service requests
 receive only the writer credential. A managed service that moves file collections
 into the store at an upgrade reads the operator credential from `operator.env`
-beside `service.env`, for its migrator alone, as `docs/managed-service-upgrades.md`
+beside `service.env`, for its migrator and the check before it, as `docs/managed-service-upgrades.md`
 describes. Keep the existing vault identifier,
 replica identifier, signing key, and FastMCP home stable.
 
@@ -1306,17 +1306,21 @@ Store mode uses SQLite as the source for vault pages and indexes. The service
 projects the stored pages back to Markdown. Migration has been tested on
 Linux. Windows migration awaits NTFS acceptance.
 
-Use an existing collection store and a loopback lease coordinator with
+Use a loopback lease coordinator with
 `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host`. Upgrade every host that can open the
 vault to a build that checks the vault's store-mode marker before migration.
-Keep the service's vault, state root, and lease environment in your shell.
+Keep the service's vault, state root, and lease environment in your shell, and
+`EVERMATTER_SOURCE_ERASURE_POLICY` if the service sets it.
 Start the service once to build the indexes, then stop it and set
 `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN`.
 
 1. Run `evermatter store-mode migrate --dry-run` to check the store, lease, and indexes.
-2. Run `evermatter store-mode migrate --apply --why 'Enable store mode'` to move the vault.
-3. Run `evermatter store-mode status` and check for `mode=store`.
-4. Start the service on the same state root so it serves the stored pages.
+2. Take a backup, because this command takes none: `evermatter backup run`
+   (`docs/personal-vault-backup.md`), or a copy of the vault and its state root.
+3. Run `evermatter store-mode migrate --apply --why 'Enable store mode'` to move the vault.
+   It creates the collection store first when the vault has none.
+4. Run `evermatter store-mode status` and check for `mode=store`.
+5. Start the service on the same state root so it serves the stored pages.
 
 CLI subcommands that read or write vault pages directly, such as
 `collections adopt-local`, refuse with `VAULT_STORE_CLI_REFUSED`
@@ -1326,7 +1330,87 @@ To return to files, stop the service. From a directory outside the vault, run
 `evermatter store-mode rollback --apply --export-to ./store-mode-export --why 'Return to file mode'`.
 Use a new or empty export directory. Add `--export-held` to keep unimported
 edits in the export before the store's pages replace the Markdown projections.
+A file that you save while the rollback runs is not lost. `export.json` names each such page: under
+`changed_during_rollback` when your file is in the export's `changed` folder, and under `not_installed` when
+your file stayed in the vault and the store's version is in the export's `not-installed` folder.
+`pages_custody` names a file that a program was still writing, which stays under a dot name in its folder.
+
+If the rollback was killed, `pages_custody` names a dot name for each page that it had to replace. Most of those
+files do not exist. Where one does, it is the page's file as it was when the rollback moved it aside, and a save
+that you made after the export can be in that file only. Before you run the rollback again:
+
+1. If no file has the page's name, rename the file with the dot name back to the page's name.
+2. If a file has the page's name, leave it there: it is newer, or it is the store's version. Compare the two files
+   before you remove the one with the dot name.
+
+Then run the rollback with a new export directory and `--export-held`, and keep the first export.
+
 Check for `mode=file` before starting the service again.
+
+Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
+`EVERMATTER_SOURCE_ERASURE_POLICY` in its environment enables source erasure, or an
+admitted erasure is unfinished, because store mode cannot erase a captured Source yet.
+
+A rollback also stops later managed upgrades on the same state root from moving the vault. Your own
+`store-mode migrate --apply` ends that. `docs/managed-service-upgrades.md` describes the managed move,
+what it needs and how to decline it.
+
+#### Restore the backup from before the move
+
+A rollback keeps the changes made since the move, so prefer it. Restore the backup
+only to discard those changes or when the store is lost. The coordinator remembers
+the moved store. The restored vault therefore needs a new state root and a new coordinator
+database: with the old coordinator database every save refuses with `WRITER_LEASE_REQUIRED`,
+and with the old state root the service still serves the store's newer pages and
+refuses saves with `COLLECTION_STORE_DIVERGED`.
+
+**Check first whether the backup's collections can be served again.** A new coordinator
+database accepts a collection store of the first generation only. Restore the store's marker
+from the snapshot and read it. If your vault keeps its notes in another folder than
+`Knowledge Base`, use that name:
+`evermatter backup restore --snapshot <id> --target <new-directory> --path "Knowledge Base/_Collections/mode.json"`.
+
+- If the snapshot has no such file, the collections were in files. Leave out step 7.
+- If `generation` under `collection_store_fence` is 1, follow every step.
+- If it is 2 or more, no command can serve these collections with a new coordinator
+  database. A store gets such a generation from a `collections export` followed by a new
+  import, or from a first import whose files changed before it finished. The dry run in
+  step 7 still works, but the apply refuses with `COLLECTION_STORE_MARKER_CONFLICT`, and
+  saves to every collection of the restored vault refuse.
+
+For generation 2 or more, use the rollback while the moved store still exists: it keeps the
+collections. If that store is lost, the restored vault still holds the backup's notes, and
+`collections.sqlite` beside the marker holds the collections' rows. Keep that file and the
+snapshot for a release that can adopt them. Do not edit `mode.json`.
+
+1. Stop the service and its lease coordinator. Keep the old vault, state root and coordinator
+   database until the last step passes.
+2. Find the snapshot id. The managed move reports it in the upgrade result, under
+   `handoff.vault_store.migration.backup.backup.snapshot_id`. `restic snapshots` on the
+   repository lists every snapshot with its time.
+3. Restore the vault to a new directory:
+   `evermatter backup restore --snapshot <id> --target <new-vault>`.
+   With `include_originals` set to `false`, the backup holds no copy of the originals,
+   so copy those from the old vault.
+4. Create an empty state root and point `EVERMATTER_STATE_ROOT` at it. Point
+   `EVERMATTER_VAULT_PATH` at the restored vault. The service rebuilds its indexes there.
+   Do not copy the backup's machine-local state into it: that state belongs to the old
+   vault path, and the service refuses it at another one.
+5. Start the coordinator with a new, empty database path. Other vaults that use the old
+   database need their own coordinator with it.
+6. Prepare the new state root:
+   `evermatter maintain --migrate-state --offline --vault <new-vault>`.
+7. If the vault's collections were already in the store before the move, adopt the copy that
+   the backup holds, with the operator credential set. Run
+   `evermatter collections adopt-local --vault <new-vault> --why "<reason>" --dry-run`, then
+   the same command with `--preview-id <id>` instead of `--dry-run`. Without this step those
+   collections refuse with `COLLECTION_STORE_UNAVAILABLE`.
+8. Start the service, save a test note, and check for `mode=file` in
+   `evermatter store-mode status`.
+9. Configure a backup for the restored vault. The backup settings belong to a vault path,
+   so the restored vault has none until you add it.
+10. To keep the restored vault in files, add `EVERMATTER_KEEP_VAULT_IN_FILES=1` to the service
+    environment. The new state root holds no record of a rollback, so an upgrade can move the vault again.
 
 If a former holder refuses with `VAULT_STORE_CLAIM_DISPLACED`, follow its
 offline rollback instructions on that state root. If it reports

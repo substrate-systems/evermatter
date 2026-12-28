@@ -44,6 +44,8 @@ pub enum Reason {
     Surface,
     /// An argument or option the port does not serve.
     ArgsUnported,
+    /// The same with the argument's own name, which [`unported`] gives.
+    Unported(&'static str),
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -63,6 +65,8 @@ pub enum Reason {
     RegistrySkew,
     /// A page waits to be derived, and the reply depends on its derived rows.
     DerivationBehind,
+    /// The same, and the derivation of a page has failed, so the wait can last.
+    DerivationFailed,
     /// The derived rows are of another parser, schema or admission rule than the worker's.
     RowsOutdated,
     /// A vocabulary or a convention changed, and the rows that were read by it are not derived again yet.
@@ -126,6 +130,25 @@ pub enum Reason {
     DueRowsLate,
     /// Python shows stored links for this page or unit, or reports that it could not check the unit.
     UnitLinks,
+    /// More pages link the page than the door decides within one read.
+    LinkingPages,
+}
+
+macro_rules! named {
+    ($($name:literal)*) => { &[$(($name, concat!("args_unported_", $name))),*] };
+}
+
+/// What the tools' descriptions offer and the port does not serve, so that the shadow counts each by itself. A name
+/// that is not here comes from the caller, and no count may carry it.
+const NAMED: &[(&str, &str)] = named!(
+    "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters" "history"
+    "include_agent_history" "item_key" "kinds" "links" "mode" "more" "options" "output_format" "pending_write_refs"
+    "people" "projects" "query" "relations" "relationship_after" "relationship_limit" "result_level" "timeline" "view"
+);
+
+/// The refusal of the argument or option `name`.
+pub fn unported(name: &str) -> Reason {
+    NAMED.iter().find(|(known, _)| *known == name).map_or(Reason::ArgsUnported, |(_, token)| Reason::Unported(token))
 }
 
 impl Serialize for Reason {
@@ -154,6 +177,7 @@ impl Reason {
             Reason::ConnectorBoundary => "connector_boundary",
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
+            Reason::Unported(token) => token,
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",
@@ -170,6 +194,7 @@ impl Reason {
             Reason::Replaced => "replaced",
             Reason::RegistrySkew => "registry_skew",
             Reason::DerivationBehind => "derivation_behind",
+            Reason::DerivationFailed => "derivation_failed",
             Reason::RowsOutdated => "rows_outdated",
             Reason::RegistryBehind => "registry_behind",
             Reason::LinksBehind => "links_behind",
@@ -195,6 +220,7 @@ impl Reason {
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
             Reason::UnitLinks => "unit_links",
+            Reason::LinkingPages => "linking_pages",
         }
     }
 

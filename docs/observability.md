@@ -655,6 +655,9 @@ that waited, took 250 ms or more, ran overdue or was refused logs at INFO or
 higher. A boundary with no declared holder kind, such as `unknown`, also keeps
 its INFO pair.
 
+`lease_renew_failed` logs at INFO with the error code when a renewal of the
+writer lease gets no answer, once until the lease is granted again.
+
 Two log lines close loops the spans cannot: `lexical deferred upsert retry
 completed paths=… outcome=…` says what became of a lexical upsert the
 publication barrier was too busy to take, and `file watcher: startup graph
