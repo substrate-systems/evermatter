@@ -438,8 +438,12 @@ def test_a_summary_that_tells_of_other_saves_than_its_block_needs_fit_proof(wron
     named["user_summary"] = wrong(named["user_summary"])
     for worker, door in ((named, less), (less, named)):
         found = compare(mcp(worker), mcp(door), ([], []), recall=True)
-        assert found.verdict == "differs"
-        assert "$.reply.user_summary:value" in forbidding(found.verdict, found.classes)
+        if named["user_summary"] == less["user_summary"]:
+            # Neither summary says a word of the saves, so only their blocks differ. That proves neither side right or wrong.
+            assert found.verdict == "summary_unknown"
+        else:
+            assert found.verdict == "differs"
+            assert "$.reply.user_summary:value" in forbidding(found.verdict, found.classes)
         # Another difference counts all the same, and names what was not compared.
         other = compare(mcp(worker), mcp({**door, "turn_slice": {"items": []}}), ([], []), recall=True)
         assert other.verdict == "differs" and "summary_unknown" in other.classes
