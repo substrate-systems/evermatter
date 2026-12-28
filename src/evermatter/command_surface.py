@@ -489,6 +489,12 @@ class Command:
     prepare_arguments: Callable[..., dict[str, typing.Any]] | None = field(
         default=None, compare=False, hash=False
     )
+    #: The read that the write needs and that grows with the vault, `(vault_root, kwargs)`: a key
+    #: and the read (`request_side.LookUp`), or None. The thread that sends the write runs it
+    #: (`request_side.before_sending`).
+    look_up_first: Callable[..., tuple[typing.Any, Callable[[], typing.Any]] | None] | None = field(
+        default=None, compare=False, hash=False
+    )
     #: Admit the call's target, `(vault_root, kwargs)`, before the dispatcher's key replay, so a replay never
     #: answers for a page the caller may not write or see. It refuses by raising; it writes nothing.
     admit_before_replay: Callable[..., None] | None = field(default=None, compare=False, hash=False)
@@ -2139,7 +2145,7 @@ def fitted_recall(
         write_intake,
         write_intake_recall,
     )
-    from .read_door import in_door, left_out
+    from .read_door import fit_basis, in_door, left_out, note_fit
 
     whole, added = reply, {key: reply[key] for key in appended}
     pending = None
@@ -2165,6 +2171,7 @@ def fitted_recall(
         policy_in_full=policy_in_full,
     )
     size_left = size - reporting_detail.room(vault_root)
+    proof = fit_basis(released, added, size_left)
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
@@ -2190,6 +2197,8 @@ def fitted_recall(
         left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
+    # Before the notices: they and the transport's last login check differ between two readers, and the fit does not.
+    note_fit(proof, reply, bool(fitted.cut))
     return notices.send(reply, form)
 
 

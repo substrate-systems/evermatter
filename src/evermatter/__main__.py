@@ -444,7 +444,7 @@ def _load_session_settings(*, writes: bool = False) -> None:
     A command that `writes` stops when it cannot tell which store the operator means; a listing says so and goes on.
     """
     from . import cloud_cell, folder_settings
-    from .agenda_session import store_home, take_service_store
+    from .agenda_session import chosen_home, take_service_store
     from .fastmcp_env import ignore_working_folder
     from .session_settings import storage_identity
 
@@ -453,7 +453,7 @@ def _load_session_settings(*, writes: bool = False) -> None:
         ignore_working_folder()
         env_compat.promote_legacy()
         return
-    named = bool(storage_identity(os.environ)[0] or (store_home(os.environ) or "").strip())
+    named = bool(storage_identity(os.environ)[0] or chosen_home(os.environ))
     problem, shared = take_service_store()
     folder = _load_cwd_dotenv(refuse_conflicts=True)
     if not folder and (unused := folder_settings.unused_file()) is not None:
@@ -483,14 +483,14 @@ def _load_session_settings(*, writes: bool = False) -> None:
 
 def _ignored_store(folder: dict[str, str]) -> str | None:
     """What to say when the working folder's `.env` names another session store than the one in force, or None."""
-    from .agenda_session import store_home
+    from .agenda_session import chosen_home
     from .session_settings import session_store_name, storage_identity
 
     storage = storage_identity(folder)
     if storage[0] and storage != storage_identity(os.environ):
         return ("the EVERMATTER_OAUTH_STORAGE_URL line in the working-directory .env is ignored; the session store in "
                 f"force is {session_store_name()}")
-    home = store_home(folder)
+    home = chosen_home(folder)
     if home is None:
         return None
     if storage_identity(os.environ)[0]:
@@ -2136,6 +2136,8 @@ def _dreamer_main(argv: list[str]) -> int:
             print(json.dumps(status))
         else:
             print(f"dreamer: {status['setting']}  (state: {status['state']})")
+            stalled = status["stalled_since"]
+            print(f"  stalled since: {stalled if stalled is not None else 'null'}")
             if status.get("waiting_reason"):
                 print(f"  waiting: {status['waiting_reason']}")
             if status.get("sidecar") is not None:

@@ -2,8 +2,9 @@
 
 A diff class is where two replies differ, as a JSON path with every array index collapsed to `[]`,
 and how: `missing` (Python has it, the engine does not), `extra` (the engine has it, Python does not),
-`value`, `type`, `last_place` (a computed score, one unit apart in the place it is rounded to), or `order` (an array
-holds the same elements in another order). Two classes are special.
+`value`, `type`, `version` (two short ids of one page or part, each of another version), `last_place` (a computed score,
+one unit apart in the place it is rounded to), or `order` (an array holds the same elements in another order). Two
+classes are special.
 Each blocks the switch whatever else matches, so a case carries it beside its path classes:
 
 - `governance`: a page, unit or path that the engine's reply carries and Python's does not.
@@ -31,8 +32,10 @@ import json
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, fields
+from decimal import Decimal
 from typing import Any
 
+from . import context_refs, page_ids
 from .read_door import COMPUTED_SCORES, SCORE_PLACE
 from .reply_volatile import Window, align_warnings, normalise
 
@@ -75,7 +78,7 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
     "intents", "marks", "repeats", "reply",
     "cited_by_count", "cited_by_count_complete", "cited_by_state", "collections", "epistemic_status", "files",
     "files_unchecked", "follow", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref", "referents",
-    "signals", "skill", "skills",
+    "read_at", "signals", "skill", "skills",
 })
 
 
@@ -160,8 +163,35 @@ def _compare(python: Any, engine: Any, path: str, name: Callable[[Any], str]) ->
         yield from _compare_arrays(python, engine, f"{path}[]", name)
     elif not same(python, engine):
         rounded = (py_type == "number" and type(python) is type(engine) and path.rpartition(".")[2] in COMPUTED_SCORES
-                   and abs(python - engine) < 1.5 * SCORE_PLACE)
-        yield Diff(f"{path}:{'last_place' if rounded else 'value'}", f"python {_show(python)} / engine {_show(engine)}")
+                   and adjacent_score(python, engine))
+        kind = "last_place" if rounded else "version" if _another_version(python, engine) else "value"
+        yield Diff(f"{path}:{kind}", f"python {_show(python)} / engine {_show(engine)}")
+
+
+def _another_version(one: Any, other: Any) -> bool:
+    """Whether two short ids name one page or part, each in another version: the head names it, the tail its bytes."""
+    return page_ids.is_page_id(one) and page_ids.is_page_id(other) and one.partition(".")[0] == other.partition(".")[0]
+
+
+def adjacent_score(one: float, other: float) -> bool:
+    """Only neighbouring values on the published rounding grid can differ by one place."""
+    left, right = (Decimal(str(score)) for score in (one, other))
+    if not left.is_finite() or not right.is_finite():
+        return False
+    places = int(Decimal(1) / Decimal(str(SCORE_PLACE)))
+    scores = [divmod(numerator * places, denominator)
+              for numerator, denominator in (left.as_integer_ratio(), right.as_integer_ratio())]
+    return all(not remainder for _, remainder in scores) and abs(scores[0][0] - scores[1][0]) == 1
+
+
+def entry_identity(value: Any) -> tuple[str, str] | None:
+    """The leading identity of a ranked entry, before any scoring or presentation fields."""
+    if not isinstance(value, dict):
+        return None
+    for key in ("unit_ref", "path", "ref", "id", "target_ref"):
+        if isinstance(identity := value.get(key), str) and identity:
+            return key, identity
+    return None
 
 
 def _unmatched(items: list[Any], others: list[Any]) -> list[Any]:
@@ -179,10 +209,17 @@ def _unmatched(items: list[Any], others: list[Any]) -> list[Any]:
 def _compare_arrays(python: list[Any], engine: list[Any], path: str, name: Callable[[Any], str]) -> Iterator[Diff]:
     if same(python, engine):
         return
+    old, new = [list(map(entry_identity, entries)) for entries in (python, engine)]
+    if old == new and None not in old:
+        for before, after in zip(python, engine, strict=True):
+            yield from _compare(before, after, path, name)
+        return
     only_python, only_engine = _unmatched(python, engine), _unmatched(engine, python)
     if not only_python and not only_engine:
         yield Diff(f"{path}:order", f"python {_show(python)} / engine {_show(engine)}")
         return
+    if old != new and None not in old and None not in new and Counter(old) == Counter(new):
+        yield Diff(f"{path}:order", "the same identities appear in a different order")
     # Elements with no equal partner pair up by position, so a changed field reports its own path.
     for old, new in zip(only_python, only_engine, strict=False):
         yield from _compare(old, new, path, name)
@@ -227,6 +264,8 @@ def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
     if isinstance(value, dict):
         state = _STATE_FIELDS if path.endswith(".generation") else ()
         for key, item in value.items():
+            if key == "ref" and is_save_reference(path, item):
+                continue
             if key not in state and names_a_page(key, item):
                 yield from ((f"{path}.{key}", text) for text in _strings(item) if text)
             else:
@@ -236,9 +275,21 @@ def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
             yield from _identifiers(item, f"{path}[]")
 
 
+def is_save_reference(path: str, value: Any) -> bool:
+    """The notice's save row and redeem calls name write requests at these positions."""
+    if path not in ("$.unsettled_writes.saves[]", "$.unsettled_writes.saves[].redeem.arguments.arguments",
+                    "$.unsettled_writes.redeem_call.arguments.arguments"):
+        return False
+    from .context_refs import parse_ref
+    from .write_intake import NAMESPACE
+    from .write_intake_recall import ANY_REF
+
+    return value == ANY_REF or parse_ref(value, NAMESPACE) is not None
+
+
 def only_named(reply: Any, other: Any) -> list[str]:
     """Each page, unit or path that ``reply`` names and ``other`` does not carry anywhere."""
-    carried = "\n".join(_strings(other))
+    carried = {name for _, name in _identifiers(other)}
     return list(dict.fromkeys(name for _, name in _identifiers(reply) if name not in carried))
 
 
@@ -250,15 +301,18 @@ def governance(
 
     A reply can name a page by its reference or a link and leave out its path, and the engine's records name it by the
     path. ``refs`` holds the values by which Python names each of those paths: Python's reply carries the page when one
-    of its values is among them.
+    of its values is among them. A value that is a reference names a unit of the page as one of its parts, so the reply
+    carries that unit too. A text that only links the page names no unit.
     """
     named = set(_strings(python_reply))
-    carried = "\n".join(named)
+    carried = named
     found = list(_identifiers(engine_reply))
     for record in engine_records:
-        if named.intersection((refs or {}).get(record.get("path", "")) or ()):
+        if known := named.intersection((refs or {}).get(record.get("path", "")) or ()):
+            parts = {part for value in known
+                     if context_refs.parse_ref(value) is not None and " " not in value for part in value.split("/")}
             # A record without a unit of its own repeats the path there.
-            record = {field: value for field, value in record.items() if value != record["path"]}
+            record = {field: value for field, value in record.items() if value != record["path"] and value not in parts}
         found += [(f"$.records[].{field}", str(record[field])) for field in ("path", "unit") if record.get(field)]
     seen: set[tuple[str, str]] = set()
     diffs = []
@@ -284,7 +338,7 @@ def _statements(value: Any, path: str = "$.reply") -> Iterator[tuple[str, str]]:
 
 def truth(python_reply: Any, engine_reply: Any) -> list[Diff]:
     """What the engine drops or changes of the pages that Python names and of the statements in `TRUTH_FIELDS`."""
-    carried = "\n".join(_strings(engine_reply))
+    carried = set(_strings(engine_reply))
     dropped = dict.fromkeys(found for found in _identifiers(python_reply) if found[1] not in carried)
     found = [Diff(TRUTH, f"{path} names {_show(identifier)}, which the engine's reply drops") for path, identifier in dropped]
     ours, theirs = Counter(_statements(python_reply)), Counter(_statements(engine_reply))

@@ -388,6 +388,24 @@ fn a_folder_that_leaves_the_vault_while_it_is_opened_ends_the_walk_alone() {
     assert_kept(&listing, &vault.root);
 }
 
+/// Catches a listing that is given up for ten minutes because somebody closed a folder between its opening and its watch.
+#[test]
+fn a_folder_that_is_closed_before_its_watch_ends_the_walk_alone() {
+    let vault = Vault::new("closed");
+    let mut shell = Shell::new(&vault.root);
+    shell.make("mkdir a && true > a/x.md");
+    let held = Root::open(&vault.root).unwrap();
+    let mut tree = Tree::open(&held, None).unwrap();
+    let open = held.file("a", libc::O_DIRECTORY).unwrap();
+    shell.make("chmod 0 a");
+    assert_eq!(tree.watch("a", &open), Err(Reason::NameUnresolved), "this test needs a user whom a folder's rights bind");
+    assert!(!tree.is_refused());
+
+    // The next request that can read the folder keeps it.
+    shell.make("chmod 700 a");
+    assert_eq!((tree.folder(&held, "a", later()).err(), tree.is_refused()), (None, false));
+}
+
 /// Catches a mount below the root that is overlooked, also while a folder above the root has another name, and one
 /// elsewhere that costs a walk.
 #[test]

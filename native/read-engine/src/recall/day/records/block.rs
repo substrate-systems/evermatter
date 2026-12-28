@@ -466,6 +466,8 @@ mod tests {
             changed: "2030-02-01T00:00:00Z".to_owned(),
             bound: false,
             id: format!("id-{at}"),
+            item: format!("item-{at}"),
+            version: 1,
             values: vec![("note".to_owned(), J::str("a remark ".repeat(12)))],
             dates: Vec::new(),
         };

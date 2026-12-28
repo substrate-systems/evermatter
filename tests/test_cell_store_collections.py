@@ -32,6 +32,7 @@ from test_collection_store_service import (
 )
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
+from test_vault_store_rollback_stops import compactions, later_writes
 
 from evermatter import cell_lease, cell_store, epistemic_graph, lexstore, vault, writer_lease
 from evermatter.cli_ops import OpError
@@ -190,6 +191,19 @@ def test_a_rollback_keeps_every_row_with_those_saved_in_store_mode(cell, monkeyp
 
     everything = before | {"in-the-store", "after-the-way-back"}
     assert served(root, monkeypatch, save="after-the-way-back") == everything
+
+
+def test_a_cell_does_not_compact_its_store_again_after_its_rollback(cell, monkeypatch):
+    """A cell that copies its whole store at each start, because later saves of its Records free pages."""
+    root, host = cell
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["last_outcome"] == cell_store.ROLLED_BACK
+    assert "later" in served(root, monkeypatch, save="later")
+    later_writes(root, take=False)
+
+    ran = compactions(monkeypatch)
+    assert step(root, host, None, monkeypatch)["mode"] == mode.FILE_MODE
+    assert ran == []
 
 
 def test_a_build_without_the_release_still_takes_a_moved_cell_back(cell, monkeypatch):
