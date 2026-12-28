@@ -21,6 +21,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [x] 1.15 In `tests/test_source_corrections.py`, test "A Source correction keeps what the Source belongs to". Cover a correction of details only, one with a new file, one with new text, one through `upload`, one whose only name has no page, and one with both. Compare the restricted caller's reply with that of a second vault without the hidden link.
 - [ ] 1.16 In `native/test_page_links_parity.py`, add a page with a frontmatter link in `belongs_to`, and compare the page's links in both engines.
 - [ ] 1.17 In `tests/test_belongs_to.py`, test "Another save arrives while page titles load" with two callers through the dispatcher, for a file, for Evidence text and for Source text. Keep the title index loading for the whole test. Assert both saves, one sentence per title, and that no wait for the index runs while the write boundary is held.
+- [ ] 1.18 Test "A link that would not read back" by title and by path, for a file name with a quotation mark and one that ends in a blank. Assert the reply, the file's page and the inbound read of both pages.
 
 ## 2. Code
 

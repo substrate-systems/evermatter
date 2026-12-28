@@ -106,7 +106,7 @@ class Resolution:
             return {}
         result = {"linked_to": titles} if titles else {}
         if self.missed:
-            link = transcript_links.link_to(saved) if not transcript_links.WIKILINK_DELIMITERS.intersection(saved) else None
+            link = transcript_links.link_to(saved) if transcript_links.reads_back(saved) else None
             step = f"add {link} to the right page later" if link else "link the saved page by its id later"
             result["not_linked"] = [f"{reason}, so {step}." for reason in self.missed]
         return result
@@ -122,7 +122,8 @@ def _missing(shown: str) -> str:
 
 
 def _linkable(root: Path, path: str) -> bool:
-    return (not transcript_links.WIKILINK_DELIMITERS.intersection(path)
+    # A link that no read shows as this page is no link: the reply then has the words for a missing page.
+    return (transcript_links.reads_back(path)
             and vault.in_append_only_tree(path) is None
             # A stale title index must not count a deleted page towards ambiguity.
             and store_read.holds_file(root, path)

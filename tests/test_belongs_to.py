@@ -208,6 +208,24 @@ def test_a_lookup_failure_keeps_the_file(vault, monkeypatch, problem):
     assert "linked_to" not in reply
 
 
+@pytest.mark.parametrize("slug", ['say "hi"', "trail "], ids=["quote", "blank-at-the-end"])
+@pytest.mark.parametrize("by", ["title", "path"])
+def test_a_page_whose_link_would_not_read_back_is_not_reported_as_linked(vault, monkeypatch, slug, by):
+    person = note(vault, "rhea", FIRST)
+    odd = note(vault, slug, "Odd Name")
+    named = "Odd Name" if by == "title" else odd
+
+    reply = send(vault, monkeypatch, "save_evidence", **payload("save_evidence"), belongs_to=[FIRST, named, "Aro Wren"])
+
+    assert reply.get("linked_to") == [FIRST], reply
+    unlinkable, absent = reply["not_linked"]
+    assert unlinkable.replace(" ".join(named.split()), "Aro Wren") == absent
+    with library_scope():
+        [saved] = [row["path"] for row in commands.op_list_inbound_links(vault, person)["inbound"]]
+        assert commands.op_list_inbound_links(vault, odd)["inbound"] == []
+    assert pages.parse_frontmatter((vault / saved).read_text())[0]["belongs_to"] == [f"[[{person[:-3]}]]"]
+
+
 def _as_a_client(root: Path, name: str, *args, **arguments) -> dict:
     command = next(item for item in commands.product_commands_for("mcp") if item.name == name)
     with library_scope(), request_budget.bound_to(request_budget.MCP_REQUEST_BUDGET_SECONDS):

@@ -153,6 +153,20 @@ def link_to(rel_path: str) -> str:
     return f"[[{rel_path.removesuffix('.md')}]]"
 
 
+def reads_back(rel_path: str) -> bool:
+    """Whether `link_to(rel_path)`, written in a frontmatter list, reads back as a link to that same path.
+
+    The page writer quotes a list item and the link scan reads the written line, so a path with a quote or a
+    blank at its end comes back as another target. Both sides are the real ones: `yaml_flow_list` and `inbound_rows`.
+    """
+    from .vault import inbound_rows, split_wikilink_target, wikilink_page_key, yaml_flow_list
+
+    if WIKILINK_DELIMITERS.intersection(rel_path):
+        return False
+    rows = inbound_rows(rel_path, "links: " + yaml_flow_list([link_to(rel_path)]))[1]
+    return [wikilink_page_key(split_wikilink_target(row[2])[0]) for row in rows] == [rel_path.removesuffix(".md")]
+
+
 def links_in(value: object) -> list[str]:
     """The links a link field holds: its list, or its one value."""
     if isinstance(value, str):

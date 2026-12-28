@@ -45,7 +45,9 @@ One function (to be built) serves both tools. For each value it takes off the li
 - no page, or a ref that the lookup refuses;
 - a page that the caller may not read in full (`duplicates.withheld`);
 - a page in an append-only tree (`vault.in_append_only_tree`);
-- a path that link brackets cannot hold (`_WIKILINK_DELIMITERS`).
+- a path whose written link does not read back as that page (`transcript_links.reads_back`, to be built). The check writes the link as the page writer does and reads it as the inbound read does. It refuses a character that link brackets cannot hold (`WIKILINK_DELIMITERS`), a quotation mark and a blank at the end of the name.
+
+The last refusal is what keeps `linked_to` true: it never names a page whose link no read would show.
 
 `prefer_editable` is what keeps a saved file from taking a title from a person's page. The third refusal covers the case where only the saved file has the title.
 
@@ -200,6 +202,7 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | A: A name that links nothing never stops a save | One name of three has no page | 1.6 |
 | | A hidden page answers as a missing one | 1.6 |
 | | A page that takes no link | 1.6 |
+| | A link that would not read back | 1.18 |
 | | Two pages have one title | 1.6, 4.3 |
 | | One of two pages with one title is hidden | 1.6 |
 | | Page titles are not ready | 1.6 |

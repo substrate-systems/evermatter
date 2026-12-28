@@ -119,6 +119,12 @@ When the save cannot link a value, it SHALL still store the file and link the ot
 - **WHEN** a call names a saved file's page, or a page whose path holds a character that a link cannot hold
 - **THEN** the sentence has the words for a missing page
 
+#### Scenario: A link that would not read back
+
+- **WHEN** a call names a page whose file name holds a quotation mark or ends in a blank, by title or by path
+- **THEN** `linked_to` does not name the page, and the file's page holds no link to it
+- **AND** the sentence has the words for a missing page
+
 #### Scenario: Two pages have one title
 
 - **WHEN** a call gives a title that two pages share, and the caller may see both
