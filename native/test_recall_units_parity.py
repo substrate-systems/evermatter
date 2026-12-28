@@ -71,7 +71,7 @@ PAGES = {
     **page("Slipway winter rules", "type: insight\nstatus: active\nupdated: 2026-09-05\n", (
         "Rules for the slipway. See [[Cargo Sled]].\n\n"
         "- [constraint] The sled runs on weekdays only (2026-03-01) ^weekdays\n\n"
-        "- [decision] Runners are waxed overnight\n\n"
+        "- [decision] Runners are waxed overnight (except before the slipway winter rules change)\n\n"
         "- [finding] Ice is no rule\n\n"
         "- [preference] A view is no rule ^view\n\n"
         "## Constraint\n- id: weekends\n- relations: supersedes: [[#weekdays]]\n\nThe sled runs on any day with a lamp.\n\n"
@@ -108,6 +108,8 @@ def test_the_stance_and_the_rules_in_force_are_python_s(vault_root, engine, tmp_
     rules = [packet["standing_rules"] for packet in served]
     assert any(item["replaced"] for block in rules for item in block["items"]), rules
     assert any(block["overflow_refs"] for block in rules), rules
+    waxed = [item for block in rules for item in block["items"] if "waxed" in item["text"]]
+    assert waxed and not any(item["shares_turn_terms"] for item in waxed), rules
     assert rules[-1]["state"] == "empty", rules[-1]
     assert rules[-2]["reason"] == "slice_unavailable", (served[-2]["turn_slice"], rules[-2])
 
