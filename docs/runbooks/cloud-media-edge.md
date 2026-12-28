@@ -280,6 +280,8 @@ prefix. The provider deletes each hidden version when the grace period ends, so 
 3. Read the edge's request log around the hide time:
    `kubectl -n exomem-cloud logs deployment/exomem-media-edge --since=<hours>h | grep -e "condemn hid" -e "purge hid" -e "sent the hide"`
    Each hide that the edge made logs `condemn hid <name> for cell <cell>`. If the edge restarted, add `--previous`.
+   The edge's process sets up no logging yet, so these lines can be missing for a hide that the edge made. A
+   missing line proves nothing. Go on with step 4 for every cell that is not deleted, and treat each of its markers as unexplained.
    A purge of a deleted cell logs `purge hid <name> for cell <cell>`. The watcher counts these hides only when
    `DELETIONS_UNKNOWN` is open. In that case, fix `DELETIONS_UNKNOWN` first, and do not rescue the purge markers.
    A hide that the edge finished after a restart logs `settled write intent` for the cell instead.
