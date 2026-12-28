@@ -45,6 +45,7 @@ from evermatter import (  # noqa: E402
     working_set_runtime,
     writer_lease,
 )
+from evermatter.governance.principal import library_scope  # noqa: E402
 from evermatter.vault import walk_vault_md  # noqa: E402
 
 DEFAULT_SIZES = (2_000, 8_000)
@@ -591,7 +592,10 @@ def measure(
     # the shipped read path rather than the baseline: the focused FTS5
     # visibility measurement, and the fast-acknowledgement rows, which run
     # under the production `auto` selection (ruling R4).
-    with _lexical_backend("python"):
+    #
+    # The caller is the owner, as in the service this stands for. A caller that
+    # nothing names counts as an unknown guest, and a guest's search checks more.
+    with library_scope(), _lexical_backend("python"):
         return _measure(vault_root, size, samples, fts5_visibility=fts5_visibility)
 
 

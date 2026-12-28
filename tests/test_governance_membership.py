@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evermatter import find_corpus
+from evermatter import extraction_parts, find_corpus
 from evermatter.governance import membership, policy
 
 
@@ -1419,6 +1419,39 @@ def test_a_scene_frame_whose_video_page_is_gone_is_unresolved(vault: Path) -> No
 
     with pytest.raises(membership.MembershipUnresolved):
         membership.evaluate(frame, policy.load(vault))
+
+
+@pytest.mark.parametrize(("rel_path", "expected"), [
+    (_VIDEO_FRAME, True),
+    ("Knowledge Base/Evidence/Video/clip.mp4.FRAMES/scene-001.jpg.md", True),
+    ("Knowledge Base/Evidence/Video/clip.mp4.frame\u017f/scene-001.jpg.md", True),
+    ("Knowledge Base/Evidence/Video/clip.mp4.frames//scene-001.jpg.md", True),
+    ("Knowledge Base/Evidence/Video/clip.mp4.frames/./scene-001.jpg.md", True),
+    ("Knowledge Base/Evidence/Video/clip.mp4.frames/deeper/scene-001.jpg.md", False),
+    ("Knowledge Base/Notes/about.frames.md", False),
+    ("Knowledge Base/Notes/about.parts.md", False),
+    ("Knowledge Base/Notes/plain.md", False),
+])
+def test_a_path_alone_says_whether_a_page_may_inherit(rel_path: str, expected: bool) -> None:
+    assert membership.may_inherit(rel_path) is expected
+
+
+def test_the_further_parts_of_a_source_may_inherit() -> None:
+    source = Path("Knowledge Base/Sources/Articles/long.md")
+    part = extraction_parts.part_path(source, 2)
+
+    assert membership.may_inherit(part.as_posix())
+    assert not membership.may_inherit(source.as_posix())
+
+
+def test_a_walk_decides_an_ordinary_page_without_path_objects(monkeypatch) -> None:
+    """A first search asks this of every page, and path objects were most of its cost."""
+    def refuse(*_args):
+        raise AssertionError("a path object was built")
+
+    monkeypatch.setattr(membership, "Path", refuse)
+
+    assert not membership.may_inherit("Knowledge Base/Notes/Insights/plain.md")
 
 
 def test_a_video_parent_cannot_remove_a_frames_residual_scope(vault: Path) -> None:

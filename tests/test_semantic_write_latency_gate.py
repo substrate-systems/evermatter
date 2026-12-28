@@ -615,6 +615,25 @@ def test_the_historical_baseline_stays_pinned_to_the_python_rung(monkeypatch) ->
     assert os.environ.get("EVERMATTER_LEXICAL_BACKEND") == "sentinel"
 
 
+def test_the_measured_searches_are_the_owners(tmp_path, monkeypatch) -> None:
+    """The service names its caller. An unnamed one counts as an unknown guest, whose search checks more."""
+    from evermatter.governance import egress
+
+    module = load_module()
+    restricted: list[bool] = []
+    monkeypatch.setattr(
+        module,
+        "_measure",
+        lambda root, *_a, **_k: restricted.append(
+            egress.caller_restricted(root, principal=egress.effective_principal())
+        ) or {},
+    )
+
+    module.measure(tmp_path, 2_000, 5)
+
+    assert restricted == [False]
+
+
 def test_the_fast_ack_rows_run_on_the_production_backend_selection(monkeypatch) -> None:
     """`auto` inside, warmed and quiet before any sample, restored after."""
     module = load_module()
