@@ -365,3 +365,94 @@ def test_repeating_a_shared_title_without_its_article_never_counts_a_row_twice(s
     assert row_name_index.run_pass(root)
     entry, = entries(recall(root, "The North Quay Inn, or North Quay Inn?"))
     assert entry["matched"]["rows"] == 12 and not entry.get("rows")
+
+
+@pytest.fixture
+def contextual_library(store, monkeypatch):  # noqa: F811
+    import test_record_words
+
+    manifest = test_record_words.manifest
+    summary = {"films": "The repertory screenings.", "ledger": "Invoices.", "japanese": "映画記録。"}
+    monkeypatch.setattr(test_record_words, "manifest", lambda name, spec: manifest(name, spec) + summary.get(name, ""))
+    root = filled(store, monkeypatch, {
+        "films": {**BOOKS, "title": "Films Journal", "fields": {**BOOKS["fields"], "director": "string"},
+                  "rows": [{"code": 1, "label": "Glimmer"}, {"code": 2, "label": "Flicker"}]},
+        "ledger": {**BOOKS, "title": "Receipts Journal", "rows": [{"code": 1, "label": "Glimmer"}]},
+        "japanese": {**BOOKS, "title": "記録", "rows": [
+            {"code": 1, "label": "紺"}, {"code": 2, "label": "紺灯"}, {"code": 3, "label": "紺灯岬"}]},
+    })
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    return root
+
+
+@pytest.mark.parametrize(("turn", "expected"), [
+    ("did i like the film glimmer?", ["Films Journal"]),
+    ("did i like a screening of glimmer?", ["Films Journal"]),
+    ("who was the director of glimmer?", ["Films Journal"]),
+    ("was glimmer on an invoice for the film?", ["Films Journal", "Receipts Journal"]),
+    ("did the journal mention glimmer?", []),
+    ("turn down the glimmer", []),
+    ("film glimmer or glimmer?", ["Films Journal"]),
+    ("the glimmer and the glimmer", []),
+])
+def test_weak_name_needs_a_word_of_its_own_collection(contextual_library, turn, expected):
+    found = entries(recall(contextual_library, turn))
+    assert sorted(entry["collection"]["title"] for entry in found) == expected
+    assert all(entry["matched"]["rows"] == len(entry["rows"]) == 1 for entry in found)
+
+
+def test_the_context_word_must_be_in_the_same_text(contextual_library):
+    assert not entries(recall(contextual_library, "what about the film?", focus="glimmer"))
+
+
+@pytest.mark.parametrize("name", ["紺", "紺灯", "紺灯岬"])
+def test_a_short_name_inside_a_run_requires_collection_context(store, monkeypatch, name):  # noqa: F811
+    root = filled(store, monkeypatch, {"film": {**BOOKS, "title": "映画", "rows": [{"code": 1, "label": name}]}})
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    assert (labels(recall(root, f"あの{name}でした")), labels(recall(root, f"映画{name}を見た")),
+            labels(recall(root, name))) == ([], [name], [name])
+
+
+def test_one_collection_without_a_summary_uses_its_title_and_fields(library):
+    # Shelf has no authored summary. The field cue is absent from the other collection's schema.
+    assert labels(recall(library, "show the label quillmere")) == ["Quillmere"]
+
+
+def test_a_single_title_is_not_considered_common(store, monkeypatch):  # noqa: F811
+    root = filled(store, monkeypatch, {"notes": {
+        "title": "Notes", "fields": {"name": "string"}, "key": ["name"], "rows": [{"name": "Glimmer"}],
+    }})
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    assert [len(entries(recall(root, turn))) for turn in (
+        "what does the note glimmer say?", "what is the name glimmer?", "did glimmer remind you of glimmer?"
+    )] == [1, 1, 0]
+
+
+def test_contextual_names_count_and_bound_the_same_rows(store, monkeypatch):  # noqa: F811
+    spec = {**LOG, "title": "Screenings", "rows": [{"place": "Glimmer", "day": n} for n in range(12)]}
+    root = filled(store, monkeypatch, {"screenings": spec})
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    packet = recall(root, "what about the screening glimmer, or glimmer?")
+    entry, = entries(packet)
+    assert entry["matched"]["rows"] == 12 and not entry.get("rows")
+    assert packet["next_action"]["args"]["title"] == "glimmer"
+
+
+def test_context_words_do_not_walk_rows(contextual_library, monkeypatch):
+    choosing = row_name_recall._choose
+    reads = []
+
+    def traced(root, session, *args):
+        session.connection.set_trace_callback(reads.append)
+        try:
+            return choosing(root, session, *args)
+        finally:
+            session.connection.set_trace_callback(None)
+
+    monkeypatch.setattr(row_name_recall, "_choose", traced)
+    assert labels(recall(contextual_library, "did i like a screening of glimmer?")) == ["Glimmer"]
+    assert not any("FROM items" in sql or "JOIN items" in sql for sql in reads)

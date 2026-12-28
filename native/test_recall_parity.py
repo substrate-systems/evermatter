@@ -1109,3 +1109,14 @@ def test_row_names_hand_the_turn_to_python_even_when_only_a_count_is_due(
     assert entry["matched"]["rows"] == 12 and not entry.get("rows")
     assert shared["next_action"]["args"]["title"] == "North Quay Inn"
     assert "Quillmere" in single["records"]["entries"][0]["rows"][0]["key"]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_collection_word_sends_a_lowercase_weak_name_to_python(
+    vault_root, engine, tmp_path, packets, register,  # noqa: F811
+):
+    register(f"{LEDGER}/_collection.md", ledger("Screenings", "", "a4"),
+             [{"night": "2026-10-01", "keeper": "Glimmer"}])
+    turn = "did i like the screening glimmer?"
+    packet, = same_parts(vault_root, engine, tmp_path, packets, {}, [turn], carried=[turn])
+    assert "Glimmer" in packet["records"]["entries"][0]["rows"][0]["values"].values()

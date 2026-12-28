@@ -9,7 +9,7 @@ The open change `find-words-inside-records` looks for any uncommon word of the t
 ## What Changes
 
 - A derived index holds the names of Records rows. It is a file of its own, and a short pass after a commit keeps it current. It needs no declaration in a manifest.
-- Recall finds each row whose whole name stands in the turn, and serves it in the `records` block before rows that are only new.
+- Recall finds each row whose whole name stands in the turn, and serves it in the `records` block before rows that are only new. A word of its collection can support a weak name written another way.
 - For the unrestricted owner, `query_records` with a title answers from this index in every collection that it covers, declared or not. Letter case, spacing, accents and apostrophes do not matter.
 - A lookup that could not check a collection says so, and never words that as "no such row".
 - The setting `EVERMATTER_RECALL_ROW_NAMES` is on by default. `off` gives today's recall and title lookup.
@@ -33,6 +33,6 @@ What closing `fold-record-title-lookup` gives up: restricted callers keep the ti
 What still misses, and is out of scope:
 
 - a name in another inflection or language, or a shortened name ("Lantern" for "The Lantern's Hour");
-- a name of one word, or of common words only, that the turn writes in another way than the row, or that opens a longer sentence. The title lookup finds it, and the reply names it when recall found nothing else;
+- a weak name written another way or at the start of a longer sentence when the turn offers no collection word. Where the name is likely, the reply points to the exact-title lookup;
 - names of more than eight words in recall, and names inside long text;
 - collections kept in files or derived from other data, and recall for restricted callers.

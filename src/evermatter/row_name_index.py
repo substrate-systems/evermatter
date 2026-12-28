@@ -14,13 +14,13 @@ from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path
 
-from . import bm25, foreground_priority, row_names, state_paths, structured_collections
+from . import bm25, foreground_priority, row_names, state_paths, structured_collections, vault
 from . import record_word_index as shared
 from .collection_store import connection, runtime, typed_storage
 
 log = logging.getLogger(__name__)
 SIDECAR_NAME = ".row-names.sqlite"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 #: Stands in the file in place of `SCHEMA_VERSION` once damage was met: the read engine sees no mark of this process.
 DAMAGED_VERSION = -1
 COLLECTION_ROWS = 200_000
@@ -31,6 +31,8 @@ _DAMAGED: dict[Path, tuple[int, int] | None] = {}
 _SCHEMA = (
     shared.COLLECTION_SCHEMA,
     "ALTER TABLE collections ADD COLUMN upper_rows INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE collections ADD COLUMN title_stems TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE collections ADD COLUMN context_stems TEXT NOT NULL DEFAULT '[]'",
     """CREATE TABLE names (
         key TEXT NOT NULL, collection TEXT NOT NULL, field TEXT NOT NULL, row_id INTEGER NOT NULL,
         spelling TEXT NOT NULL, flags INTEGER NOT NULL,
@@ -160,7 +162,9 @@ def _visit(root, store, db, stops, now, before):
     if changed == []:
         shared.write_state(db, now, None)
         return
-    selected = fields(shared.manifest_at(store, root, now))
+    path, text = shared.manifest_source_at(store, now)
+    manifest = structured_collections.parse_manifest_bytes(root, path, text.encode())
+    selected = fields(manifest)
     # Most edits cost one seek. Count again only when the changed rows could take us past the bound.
     upper = COLLECTION_ROWS + 1
     if changed is not None:
@@ -171,6 +175,13 @@ def _visit(root, store, db, stops, now, before):
     reason = shared.TOO_MANY_ROWS if upper > COLLECTION_ROWS else None
     shared.write_state(db, now, reason)
     db.execute("UPDATE collections SET upper_rows=? WHERE collection=?", (upper, cid))
+    if before is None or before.uncovered or not before.state.defines_as(now):
+        _, summary, _ = vault.parse_frontmatter(text, strict=True)
+        title = row_names.context_stems(manifest.title, stops)
+        words = title.union(row_names.context_stems(summary, stops),
+                            *(row_names.context_stems(name, stops) for name in manifest.schema.fields))
+        db.execute("UPDATE collections SET title_stems=?,context_stems=? WHERE collection=?",
+                   (json.dumps(sorted(title), ensure_ascii=False), json.dumps(sorted(words), ensure_ascii=False), cid))
     if changed is None or reason:
         db.execute("DELETE FROM names WHERE collection=?", (cid,))
     if reason:

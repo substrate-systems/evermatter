@@ -67,3 +67,23 @@ def test_a_list_that_decides_each_row_is_never_told_as_checked(store, monkeypatc
     assert after["generation"]["row_names"] == "uncovered" and recall_summary._LIMIT_NAMES_UNCHECKED in after["limits"]
     # The same reply for the withheld row, for the row that the rule leaves alone, and for a name that no row has.
     assert answer("Tin Cloud Lantern") == answer("Amber Kettle Song") == after
+
+
+def test_a_hidden_collection_supplies_neither_a_match_nor_a_title_vote(store, monkeypatch):  # noqa: F811
+    from test_record_words import filled, path
+    from test_row_name_recall import BOOKS, entries, recall
+
+    root = filled(store, monkeypatch, {
+        cid: {**BOOKS, "title": title, "rows": [{"code": 1, "label": "Glimmer"}]}
+        for cid, title in (("visible", "Screenings"), ("other", "Receipts"), ("hidden", "Screenings Archive"))
+    })
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    assert not entries(recall(root, "did i like the screening glimmer?"))
+    # Hiding this collection must remove its vote from the majority as well as withholding its row.
+    write_scope(root, paths=path("Screenings Archive").removesuffix("/_collection.md") + "/**")
+    write_rule(root, ceiling=0, audience="owner")
+    entry, = entries(recall(root, "did i like the screening glimmer?"))
+    assert entry["collection"]["title"] == "Screenings"
+    assert entry["matched"]["rows"] == len(entry["rows"]) == 1
+    assert not entries(recall(root, "did i like the archive glimmer?"))

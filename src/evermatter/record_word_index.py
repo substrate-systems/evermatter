@@ -234,11 +234,15 @@ def indexable_fields(manifest: structured_collections.CollectionManifest) -> lis
             if spec.type == "string" and spec.references is None]
 
 
-def manifest_at(store: sqlite3.Connection, root: Path, now: State) -> structured_collections.CollectionManifest:
-    path, text = store.execute(
+def manifest_source_at(store: sqlite3.Connection, now: State) -> tuple[str, str]:
+    return store.execute(
         "SELECT c.manifest_path, m.manifest_text FROM collections c JOIN collection_manifests m "
         "ON m.collection_id=c.collection_id WHERE c.collection_id=? AND m.manifest_version=?",
         (now.collection, now.manifest_version)).fetchone()
+
+
+def manifest_at(store: sqlite3.Connection, root: Path, now: State) -> structured_collections.CollectionManifest:
+    path, text = manifest_source_at(store, now)
     return structured_collections.parse_manifest_bytes(root, path, text.encode())
 
 

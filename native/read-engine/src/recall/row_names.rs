@@ -11,7 +11,7 @@ use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
-use crate::search::words::{letter_or_number, mark, run_unit, unspaced};
+use crate::search::words::{letter_or_number, mark, run_unit, units, unspaced};
 use crate::store::Control;
 
 /// `row_names.APOSTROPHES`
@@ -37,6 +37,9 @@ pub(super) struct Rules {
     stops: HashSet<String>,
     profile: String,
     instance: String,
+    // Older engines reject this frame and leave the contextual decision to Python.
+    #[serde(rename = "context")]
+    _context: bool,
 }
 
 pub(super) struct Checked {
@@ -268,6 +271,7 @@ struct Walk<'a> {
     spelling: CachedStatement<'a>,
     /// The first key of the index that is not before a key that was asked for.
     nearest: HashMap<String, String>,
+    db: &'a Connection,
 }
 
 impl<'a> Walk<'a> {
@@ -279,6 +283,7 @@ impl<'a> Walk<'a> {
                 "SELECT spelling FROM names WHERE key=? AND collection=? AND field=? AND spelling>? ORDER BY spelling LIMIT 1",
             )?,
             nearest: HashMap::new(),
+            db,
         })
     }
 
@@ -288,6 +293,33 @@ impl<'a> Walk<'a> {
             self.nearest.insert(key.to_owned(), found);
         }
         Ok(&self.nearest[key])
+    }
+
+    /// The outside stems are a superset of the ones Python considers. Python decides repeated names,
+    /// stopwords, words in most collection titles and the release of the rows.
+    fn contextual(&self, key: &str, before: &str, after: &str) -> Result<bool, Reason> {
+        let mut read = self.db.prepare_cached(
+            "SELECT DISTINCT w.value FROM counts c JOIN collections l ON l.collection=c.collection
+             CROSS JOIN json_each(l.context_stems) w WHERE c.key=?1 AND (c.n<=?2 OR c.flags<>0)",
+        ).map_err(|_| Reason::NotPorted)?;
+        let held: HashSet<String> = read.query_map(params![key, MAX_ROWS], |row| row.get(0))
+            .and_then(Iterator::collect).map_err(|_| Reason::NotPorted)?;
+        if held.is_empty() {
+            return Ok(false);
+        }
+        // Removing a repeated name can leave a single unspaced character that the full run only had in a pair.
+        let single = held.iter().any(|stem| {
+            let mut chars = stem.chars();
+            chars.next().is_some_and(unspaced) && chars.all(mark)
+        });
+        for text in [before, after] {
+            if units(text, true).map_err(|_| Reason::NotPorted)?
+                .iter().any(|unit| unit.run && single || unit.stems.iter().any(|stem| held.contains(stem)))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the index holds a name by this key, and whether the text writes a stored spelling of it at this stretch.
@@ -336,6 +368,7 @@ fn check(
     for text in texts {
         let (parts, short) = pieces(text, &mut left)?;
         seen.cut |= short;
+        let end_of_text = parts.last().map_or(0, |part| part.end);
         for (i, first) in parts.iter().enumerate() {
             if let Some(reason) = control.stop_reason() {
                 return Err(reason);
@@ -394,7 +427,9 @@ fn check(
                         let alone = i == 0 && j + 1 == parts.len() && !seen.cut;
                         let capital = raw.to_lowercase() == raw.to_uppercase()
                             || raw.chars().any(char::is_uppercase) && (!initial || alone);
-                        if real + weight >= 2 || exact && capital {
+                        if real + weight >= 2 || exact && capital
+                            || walk.contextual(&key, &text[..first.start], &text[end..end_of_text])?
+                        {
                             return Err(Reason::NotPorted);
                         }
                         // One common word in small letters is not worth a title lookup (`row_names.Stretch.likely`).
@@ -445,6 +480,7 @@ mod tests {
             stops: HashSet::new(),
             profile: "test".into(),
             instance: "instance".into(),
+            _context: true,
         };
         store
             .execute_batch(
@@ -480,11 +516,13 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE counts(key, collection, field, flags, n);
              CREATE TABLE names(key, collection, field, spelling);
+             CREATE TABLE collections(collection, context_stems);
+             INSERT INTO collections VALUES ('c','[\"screen\",\"青\"]');
              INSERT INTO counts VALUES ('quillmere','c','label',0,1),('silver lake city','c','city',0,40),
                  ('north quay inn','c','place',1,12),('lanterns hour','c','label',0,1),('青空 空文 文庫','c','label',0,1),
-                 ('v','c','label',0,2);
+                 ('v','c','label',0,2),('カ','c','label',0,1);
              INSERT INTO names VALUES ('quillmere','c','label','Quillmere'),('青空 空文 文庫','c','label','青空文庫'),
-                 ('v','c','label','V#'),('v','c','label','V++');"
+                 ('v','c','label','V#'),('v','c','label','V++'),('カ','c','label','ガ');"
         ).unwrap();
         let check = |texts: &[&str]| {
             let until = Instant::now() + Duration::from_secs(60);
@@ -493,10 +531,12 @@ mod tests {
         for turn in [
             "what about North Quay Inn?",
             "have we watched Quillmere?",
+            "what about the screening quillmere?",
             "Quillmere?",
             "what about Quillmere’s?",
             "the lanterns hour",
             "青空文庫です",
+            "カ\u{3099}青カ\u{3099}",
             "please explain V++",
         ] {
             assert_eq!(check(&["", turn]), Err(Reason::NotPorted), "{turn}");
@@ -573,6 +613,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE counts(key, collection, field, flags, n); CREATE TABLE names(key, collection, field, spelling);
+             CREATE TABLE collections(collection, context_stems);
              INSERT INTO counts VALUES ('','c','label',0,1); INSERT INTO names VALUES ('','c','label','');",
         )
         .unwrap();
@@ -620,6 +661,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE counts(key, collection, field, flags, n); CREATE TABLE names(key, collection, field, spelling);
+             CREATE TABLE collections(collection, context_stems);
              INSERT INTO counts VALUES ('quillmere','c','label',0,1);",
         )
         .unwrap();

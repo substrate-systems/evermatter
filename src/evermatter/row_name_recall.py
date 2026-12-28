@@ -6,6 +6,7 @@ import json
 import logging
 import sqlite3
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from itertools import chain
 
@@ -57,12 +58,14 @@ def _find(root, texts, reads, started, seconds) -> Names:
                      record_word_recall.UNCOVERED if index.uncovered else record_word_recall.COMPLETE)
             if not index.current:
                 return Names(record_word_recall.Found(state=state))
-            stretches, cut = row_names.held_stretches(texts, index.stops, _asks(index.db, started + seconds * WALK_SHARE))
+            ends = []
+            stretches, cut = row_names.held_stretches(
+                texts, index.stops, _asks(index.db, started + seconds * WALK_SHARE), ends=ends)
             if cut:
                 state = record_word_recall.INCOMPLETE
             until = started + seconds * SHARE
             index.db.set_progress_handler(lambda: time.monotonic() >= until, 200)
-            names = _choose(root, session, index, texts, stretches, until, state)
+            names = _choose(root, session, index, texts, ends, stretches, until, state)
             if names.found.state == record_word_recall.COMPLETE and _leaves_rows_out(session, index, until):
                 names = replace(names, found=replace(names.found, state=record_word_recall.UNCOVERED))
             return names
@@ -119,7 +122,23 @@ def _in_time(until):
         raise _Late
 
 
-def _choose(root, session, index, texts, stretches, until, state):
+def _collection_words(session, index, admit, until):
+    """Read the current sidecar metadata and count each admitted title stem once per collection."""
+    titles, words = Counter(), {}
+    uniform = session.authorization.permits_records_snapshot()
+    for cid, title, context in index.db.execute("SELECT collection,title_stems,context_stems FROM collections"):
+        _in_time(until)
+        if cid not in index.current:
+            continue
+        if not uniform and (admit(cid) is None or not session.reads_every_field(cid)):
+            continue
+        titles.update(json.loads(title))
+        words[cid] = set(json.loads(context))
+    common = {stem for stem, count in titles.items() if count > len(words) / 2 and count > 1}
+    return {cid: stems - common for cid, stems in words.items()}
+
+
+def _choose(root, session, index, texts, ends, stretches, until, state):
     """The names that the turn means, with their rows. A cut keeps each name that was finished.
 
     The longest stretch goes first, so a cut never serves a name inside a longer one that it did not reach. What the turn
@@ -135,10 +154,32 @@ def _choose(root, session, index, texts, stretches, until, state):
     # By collection and name, the rows shown so far.
     visible = {}
 
-    def serve(place, key, core, text, spellings, *, fresh):
+    context, outside = None, {}
+
+    def admit(cid):
+        nonlocal state
+        if cid not in admitted:
+            admitted[cid] = None
+            try:
+                lookup = session.admit_lookup(cid, visit_rows=False)
+                admitted[cid] = lookup if lookup.uniform else None
+            except QueryError as error:
+                if error.code != "COLLECTION_NOT_FOUND":
+                    state = record_word_recall.INCOMPLETE
+        return admitted[cid]
+
+    def spellings_for(key):
+        if key not in stored:
+            stored[key] = {(cid, name): _spellings(index.db, key, cid, name, until)
+                           for cid, held in hits[key].items() for name, *_ in held}
+        return stored[key]
+
+    def serve(place, key, core, text, spellings, *, fresh, allowed=None):
         """Keep the rows that hold one of these spellings, without those of a name before it. Only a `fresh` name has
         `MAX_ROWS` rows of its own. Any other shares them with the names before it that differ only in signs."""
         for cid, held in hits[key].items():
+            if allowed is not None and cid not in allowed:
+                continue
             before = placed.setdefault(cid, {})
             found = {name: [one for one in stored[key][cid, name] if one in spellings and (name, one) not in before]
                      for name, *_ in held}
@@ -173,15 +214,8 @@ def _choose(root, session, index, texts, stretches, until, state):
                 break
             if cid not in index.current:
                 continue
-            if cid not in admitted:
-                admitted[cid] = None
-                try:
-                    lookup = session.admit_lookup(cid, visit_rows=False)
-                    admitted[cid] = lookup if lookup.uniform else None
-                except QueryError as error:
-                    if error.code != "COLLECTION_NOT_FOUND":
-                        state = record_word_recall.INCOMPLETE
-            if admitted[cid] is None or name not in admitted[cid].plan.whole_fields:
+            lookup = admit(cid)
+            if lookup is None or name not in lookup.plan.whole_fields:
                 continue
             hits.setdefault(key, {}).setdefault(cid, []).append((name, flags, n))
             if any(span.real == 2 for span in stretches[key]):
@@ -198,25 +232,38 @@ def _choose(root, session, index, texts, stretches, until, state):
                 continue
             _in_time(until)
             strong = span.real >= 3 or span.real == 2 and bool(stems[key].intersection(rare or ()))
-            told = []
-            if strong or span.weak:
-                if key not in stored:
-                    stored[key] = {(cid, name): _spellings(index.db, key, cid, name, until)
-                                   for cid, held in hits[key].items() for name, *_ in held}
-                told = row_names.meant(texts[span.source], span, key, set().union(*stored[key].values()), strong=strong)
-            if not told:
-                if span.likely:
-                    unproven.append(span)
-                continue
+            text = texts[span.source]
+            embedded = not strong and row_names.inside_short_run(text, span)
             # A strong name is the same without its leading stopwords, so the rows stored without them count too.
             core = row_names.keys(span.text, index.stops)[-1] if strong else key
-            if not around:
-                taken.append((span, core if core != key else None))
-            serve((not strong, span.source, span.start), key, core, *told[0], fresh=not around)
-            later += [((2, span.source, span.start), key, core, *name) for name in told[1:]]
+            place = (not strong, span.source, span.start)
+            told = (row_names.meant(text, span, key, set().union(*spellings_for(key).values()), strong=strong)
+                    if strong or span.weak and not embedded else [])
+            if told:
+                serve(place, key, core, *told[0], fresh=not around)
+                later += [((2, span.source, span.start), key, core, *name, None) for name in told[1:]]
+            supported = set()
+            if not strong:
+                at = span.source, key
+                if at not in outside:
+                    outside[at] = row_names.outside_names(text[:ends[span.source]], stretches[key], span.source, index.stops)
+                if outside[at]:
+                    if context is None:
+                        context = _collection_words(session, index, admit, until)
+                    supported = {cid for cid in hits[key] if not outside[at].isdisjoint(context.get(cid, ()))}
+            if supported:
+                spellings = {one for (cid, _), each in spellings_for(key).items() if cid in supported for one in each}
+                variants = row_names.meant(text, span, key, spellings, strong=True)
+                serve(place, key, core, *variants[0], fresh=False, allowed=supported)
+                later += [((2, span.source, span.start), key, core, *name, supported) for name in variants[1:]]
+            if told or supported:
+                if not around:
+                    taken.append((span, core if core != key else None))
+            elif span.likely and not embedded:
+                unproven.append(span)
         # No spelling that the turn does not write takes the time or the place of one that it does.
-        for name in later:
-            serve(*name, fresh=False)
+        for place, key, core, text, spellings, allowed in later:
+            serve(place, key, core, text, spellings, fresh=False, allowed=allowed)
     except _Late:
         state = record_word_recall.INCOMPLETE
     except sqlite3.OperationalError as error:

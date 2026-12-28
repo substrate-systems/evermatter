@@ -44,9 +44,9 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 - **WHEN** the current value of the row no longer holds the name
 - **THEN** recall does not serve the row for it
 
-### Requirement: A weak name counts only as it is written
+### Requirement: A weak name needs its spelling or collection evidence
 
-A name is strong when it has three words that are no stopwords, or two of which one is uncommon in the vault. Every other name is weak, and SHALL find its row only when the turn writes it exactly as the row does, with a capital letter, and not at the start of a sentence. A turn or focus that is only the name SHALL pass at its start. Neither is tested in a script without capitals. A strong name SHALL also bring the rows of its other spellings, after those of the written one.
+A name is strong with three non-stopwords, or two with one uncommon word. A strong name SHALL also find its other spellings after the written one. A weak name SHALL need collection evidence or the stored spelling with a capital inside a sentence. A turn or focus containing only the name SHALL accept that spelling at its start. Scripts without capitals waive the capital and position tests. A name of up to three characters inside a longer unspaced run SHALL need collection evidence.
 
 #### Scenario: A title that is also a verb
 
@@ -77,6 +77,25 @@ A name is strong when it has three words that are no stopwords, or two of which 
 
 - **WHEN** a row is titled "Two Weeks" and the turn says "back in two weeks"
 - **THEN** the name brings no row
+
+### Requirement: A collection word can support a weak row name
+
+A weak name SHALL match any spelling when the same text has a separate stem from the admitted collection's title, summary or field names. Stopword stems and stems in more than half of eligible titles, with at least two title occurrences, SHALL give no evidence. Repeated occurrences of the name SHALL give no evidence and count its rows once. Each qualifying collection SHALL use the normal checks, count, order and bounds. A withheld collection SHALL supply neither evidence nor rows.
+
+#### Scenario: Another word identifies the kind of item
+
+- **WHEN** a collection titled Screenings holds a row named Glimmer and the turn says "did i like the screening glimmer?"
+- **THEN** recall serves that row, with the same count and next step as a row found by its written name
+
+#### Scenario: A short name is inside a longer unspaced run
+
+- **WHEN** a one-to-three-character name appears inside that run
+- **THEN** recall serves it only when another word of the same text supports the name in its collection
+
+#### Scenario: More than one collection can supply a word
+
+- **WHEN** a turn says a weak name twice and contains a word of each of two eligible collections holding that name
+- **THEN** each collection counts each of its matching rows once, within the normal recall bounds
 
 ### Requirement: A likely weak name points at the title lookup
 

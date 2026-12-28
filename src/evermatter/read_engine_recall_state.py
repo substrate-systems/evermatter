@@ -388,7 +388,7 @@ def _row_names(root: Path):
     from .collection_store import schema
 
     stops = row_names.stopwords(root)
-    return {"version": row_name_index.SCHEMA_VERSION, "rules": row_name_index.rules(stops),
+    return {"version": row_name_index.SCHEMA_VERSION, "rules": row_name_index.rules(stops), "context": True,
             "stops": sorted(stops), "profile": collection_profiles.RECORDS_PROFILE.name,
             "instance": schema.META_INSTANCE_ID}
 

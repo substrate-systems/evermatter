@@ -44,6 +44,44 @@ def fold(text: str) -> str:
         c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)))
 
 
+@lru_cache(maxsize=16)
+def _stop_stems(stops: frozenset[str]) -> frozenset[str]:
+    return frozenset(stem for stop in stops for stem in bm25.tokenize(stop))
+
+
+def context_stems(text: str, stops: frozenset[str], *, query: bool = False) -> set[str]:
+    """The project's word stems and content pairs, excluding the stems of vault stopwords."""
+    return {stem for unit in bm25.token_units(text, query=query)
+            for stem in (bm25.run_content_stems(unit.stems) if unit.run else unit.stems)
+            if not stem.isdecimal()} - _stop_stems(stops)
+
+
+def inside_short_run(text: str, span: Stretch) -> bool:
+    """A name of at most three characters with an unspaced letter touching it."""
+    chars = [c for c in span.text if not unicodedata.category(c).startswith("M")]
+    if len(chars) > RUN_CHARACTERS_PER_WORD or not all(text_scripts.is_scriptio_continua(c) for c in chars):
+        return False
+    before = span.start - 1
+    while before >= 0 and unicodedata.category(text[before]).startswith("M"):
+        before -= 1
+    return any(0 <= at < len(text) and text_scripts.is_scriptio_continua(text[at]) and text[at].isalnum()
+               for at in (before, span.end))
+
+
+def outside_names(text: str, spans: Sequence[Stretch], source: int, stops: frozenset[str]) -> set[str]:
+    """Read the words between occurrences of this name, never joining their two edges."""
+    outside = set()
+    end = 0
+    for span in spans:
+        if span.source != source:
+            continue
+        if span.start > end:
+            outside.update(context_stems(text[end:span.start], stops, query=True))
+        end = max(end, span.end)
+    outside.update(context_stems(text[end:], stops, query=True))
+    return outside
+
+
 def keys(text: str, stops: Collection[str]) -> tuple[str, ...]:
     if len(text) > MAX_CHARS:
         return ()
@@ -151,12 +189,13 @@ def _pieces(text: str, left: int) -> tuple[list[_Piece], int, bool]:
 
 
 def held_stretches(texts: Sequence[str], stops: Collection[str], ask: Callable[[list[str], dict[str, str]], bool],
-                   ) -> tuple[dict[str, list[Stretch]], bool]:
+                   *, ends: list[int] | None = None) -> tuple[dict[str, list[Stretch]], bool]:
     """The stretches of `texts` whose key an index holds, by key in the order of the text, and whether that is not all.
 
     `ask` writes for each key the first key of the index that is not before it, and says whether it could answer all. The
     walk takes a further word only while some key of the index begins with the words so far, so a long text costs few
-    questions. It never joins the end of one text to the start of the next.
+    questions. It never joins the end of one text to the start of the next. If given, `ends` receives the last
+    offset read in each text so that evidence for the stretches can be read under the same bound.
     """
     read, whole, left, cut = [], [], TURN_WORDS, False
     for text in texts:
@@ -164,6 +203,8 @@ def held_stretches(texts: Sequence[str], stops: Collection[str], ask: Callable[[
         cut = cut or short
         read.append(pieces)
         whole.append(not cut)
+        if ends is not None:
+            ends.append(pieces[-1].end if pieces else 0)
     held: list[tuple[int, int, int, int, int, str]] = []
     nearest: dict[str, str] = {}
     # Each open stretch: its text, its first and last piece, its key, its size in words, the pieces of its last run, and
