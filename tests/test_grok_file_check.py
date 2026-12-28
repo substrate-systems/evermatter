@@ -12,6 +12,8 @@ Every record has the fields of the struct that the client writes, at Grok Build 
   820-874: its variant's name stands beside the tag.
 
 Times are written as `chrono` writes them: up to nanoseconds, with a `Z`.
+
+The Stop payload has the keys of one that a released client sent, in both spellings, with invented values.
 """
 
 import hashlib
@@ -101,12 +103,17 @@ class Session:
 
     def stop(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
              **payload: object) -> str:
+        moment = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f") + "789+00:00"
         event = {
-            "hookEventName": "stop", "hook_event_name": "Stop", "sessionId": SESSION,
-            "cwd": str(self.work), "transcriptPath": str(self.transcript),
-            "reason": "end_turn", "stopHookActive": False, "lastAssistantMessage": "Done.",
-            "backgroundTasks": [], **payload,
+            "hookEventName": "stop", "sessionId": SESSION, "cwd": str(self.work), "workspaceRoot": str(self.work),
+            "timestamp": moment, "transcriptPath": str(self.transcript), "promptId": "00000000-0000-4000-8000-0000000000aa",
+            "permissionMode": "default", "reason": "end_turn", "stopHookActive": False, "lastAssistantMessage": "Done.",
+            "backgroundTasks": [], "sessionCrons": [], **payload,
         }
+        # A released client repeats these in the other spelling.
+        event.update(hook_event_name="Stop", session_id=event["sessionId"], transcript_path=event["transcriptPath"],
+                     permission_mode=event["permissionMode"], stop_hook_active=event["stopHookActive"],
+                     last_assistant_message=event["lastAssistantMessage"])
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(event)))
         monkeypatch.setattr(capture, "_STARTED", time.monotonic())
         assert capture.main(["--client", "grok"]) == 0

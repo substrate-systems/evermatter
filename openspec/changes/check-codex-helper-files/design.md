@@ -145,6 +145,29 @@ Saves from inside a cell are the normal case. In a `legacy` log the check
 usually cannot tell whether such a save worked, and it stays silent about that
 file, also when the save failed. A `paginated` log settles most of them.
 
+The largest gap is the git working tree. A file anywhere under a folder with a
+`.git` entry is left out, because the check cannot tell a report from the code
+beside it and the repository's own history keeps what is committed. A helper
+that writes its report into the repository it works in, which is the usual
+place, gets no reminder for it.
+
+A file counts only with a known creation time after the session began. Where the
+platform or the file system reports no creation time, no file counts: the check
+is silent for the whole session, and the hook's log does not say so.
+
+The design does not establish which `history_mode` a released client writes for
+a new session. The tests write both, and task 1.5 records the mode of its run.
+
+A file that was sent while no log shows the answer is dropped from the reminder
+without a word. That sets this check against the rule that an unknown outcome
+stays visible. The reminder is the check's only way to the person, and it holds
+a turn: to name a file that is probably kept makes the assistant send it again or
+report it as unsaved, and in a `legacy` log that would happen at most saves. A
+check that is wrong in the normal case is turned off, and then it protects no
+file. Silence was chosen for that reason. Its price: when such a send failed,
+nobody is told. The file stays in the private list with its `unsure` mark, and is
+named once its bytes change. The hook's log does not count these files.
+
 Some kept files can still be named. A receipt in a skipped row, or one that the
 client cut, stays unknown. So does a send by a script of the assistant's own that
 does not show the address, a send that still runs at the Stop, and a save that

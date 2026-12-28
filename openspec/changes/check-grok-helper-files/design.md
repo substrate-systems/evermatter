@@ -71,4 +71,23 @@ on-disk format are open until then.
 
 A receipt that no result shows stays unknown, and its file can be named: one in
 a skipped row, one that the client cut, or one of a background command whose
-output nobody asked for.
+output nobody asked for. Four more cases:
+
+- The client marks a command that ran out of time or was ended by a signal as
+  failed. The check reads no result of a failed call, so a receipt that such a
+  command printed before it ended is not counted.
+- A save can take its arguments from a file (`tool_input_file`, or `file`) and
+  not from the call. The check then does not learn which file the ticket is for,
+  and the answer to that ticket proves nothing. A receipt with the file's digest
+  still counts.
+- A row in an envelope that the check does not know, such as one without
+  `method`, is passed over. A receipt in it is not counted.
+- A helper that died can leave its last row unfinished. The check waits ten
+  minutes for it and then goes on without that row.
+
+A file anywhere under a folder with a `.git` entry is left out, so a helper that
+writes its report into the repository it works in gets no reminder for it. A
+file counts only with a known creation time after the session began: where the
+platform or the file system reports none, the check is silent for the whole
+session, and the hook's log does not say so. A log that became shorter than the
+part already read stops the check for that session.
