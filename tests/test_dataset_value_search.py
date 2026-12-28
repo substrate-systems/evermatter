@@ -5,13 +5,14 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sys
 import time
 from pathlib import Path
 
 import pytest
 from test_context_task_context import _clock_at
 
-from evermatter import commands, dataset_values, find, freshness, lexstore, preserve, request_budget
+from evermatter import commands, dataset_values, find, find_results, freshness, lexstore, preserve, request_budget
 from evermatter.governance import egress, membership, policy
 from evermatter.governance.principal import RequestPrincipal, local_owner_principal, request_scope
 
@@ -108,6 +109,31 @@ def test_dataset_preview_keeps_the_label_of_a_link_that_it_cuts(vault, owner_sco
     assert hits and "stoneware" in hits[0]["excerpt"]
     assert hits[0]["excerpt"] == f"item: stoneware {filler} …workshop…"
     assert reference in hits[0]["passage"]["text"]
+
+
+def test_a_search_asks_once_whose_previews_it_makes(vault, owner_scope, monkeypatch):
+    """Who reads is a fact of the request, so the lane asks it once, however many datasets it shows."""
+    for number in range(3):
+        _preserve(vault, f"workshop-{number}.json", json.dumps({"item": f"stoneware bowl {number}"}).encode())
+    asked, searches = [], []
+    ask, search = find_results.whole_links_for_caller, dataset_values._search
+
+    def counted_ask(root):
+        # Other lanes of the search ask too, and may run beside this one.
+        if Path(sys._getframe(1).f_code.co_filename).name == "dataset_values.py":
+            asked.append(root)
+        return ask(root)
+
+    def counted_search(*given, **named):
+        del asked[:]
+        lane = search(*given, **named)
+        searches.append((len(lane.hits), len(asked)))
+        return lane
+
+    monkeypatch.setattr(find_results, "whole_links_for_caller", counted_ask)
+    monkeypatch.setattr(dataset_values, "_search", counted_search)
+    assert len([hit for hit in _find(vault, "stoneware") if "workshop-" in hit["path"]]) == 3
+    assert (3, 1) in searches and all(asks <= 1 for _, asks in searches), searches
 
 
 def test_governed_reader_at_full_level_finds_the_value(vault):
