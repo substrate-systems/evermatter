@@ -157,6 +157,24 @@ Rich semantic unit.
     }
 
 
+def test_the_census_counts_no_file_of_the_memorys_own_log(tmp_path: Path) -> None:
+    """The log grows with each save, also one in a closed folder, so its size and its archives would give that folder away."""
+    vault = _legacy_vault(tmp_path, kb=True)
+    quiet = semantic_census.scan(vault)["coverage"]
+    kb = vault / "Knowledge Base"
+    (kb / "log.md").write_text(
+        "# Log\n\n---\n\n## [2026-12-24] note | Notes/Closed/harbour\n\n> Saved.\n", encoding="utf-8", newline="\n")
+    (kb / "_archive" / "logs").mkdir(parents=True)
+    (kb / "_archive" / "logs" / "log-0123456789abcdef.md").write_text(
+        "# Log\n\n---\n\n## [2026-12-23] note | Notes/Closed/tide\n\n> Saved.\n", encoding="utf-8", newline="\n")
+
+    busy = semantic_census.scan(vault)["coverage"]
+
+    assert busy == quiet
+    # The three pages of the folder and the two indexes: the log is none of them.
+    assert quiet["markdown_files_seen"] == 5
+
+
 def test_hierarchy_migration_census_counts_current_units_without_source_write(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

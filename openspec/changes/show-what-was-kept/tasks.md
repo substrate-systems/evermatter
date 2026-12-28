@@ -37,6 +37,7 @@
 - [x] 3.27 Read, look up and decide nothing for a Source of another day, and build the names of the listed items only, with a test that counts what a reply asks about pages in both storage kinds.
 - [x] 3.28 Log each revision of a Source, also two of one second, and a repeated write of one revision once.
 - [x] 3.29 Date an import by the owner's day, as record entries are.
+- [x] 3.30 Leave the memory's own log and its archives out of the scan of an adoption, so that its counts do not grow with saves in a closed folder.
 
 ## 4. Delivery
 

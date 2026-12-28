@@ -626,10 +626,20 @@ def scan(
     lies, base = scan_root.resolve(), root_path.resolve()
     starts = {scan_root.relative_to(root_path)} | ({lies.relative_to(base)} if lies.is_relative_to(base) else set())
 
+    # The memory's own log and its archives are a record of the saves, not pages to take in. They also grow with
+    # every save in a closed folder, so their size and their number would tell a closed folder from none.
+    own_log = {vault.relative_posix(log, root_path) for log in vault._operation_log_paths(root_path)}
+
     def closed(entry: os.DirEntry[str] | store_directory.Entry) -> bool:
-        """A page or a folder that `_access.yaml` excludes is absent for every caller: no count, no example."""
+        """A page or a folder that `_access.yaml` excludes is absent for every caller: no count, no example.
+
+        So is a file of the memory's own log.
+        """
         below = Path(entry.path).relative_to(scan_root)
-        return indexable is not None and not all(indexable((start / below).as_posix()) for start in starts)
+        places = [(start / below).as_posix() for start in starts]
+        if not own_log.isdisjoint(places):
+            return True
+        return indexable is not None and not all(indexable(place) for place in places)
 
     pending_directories = (
         [(scan_root, initial_ancestors)] if initial_ancestors or source is not None else []
