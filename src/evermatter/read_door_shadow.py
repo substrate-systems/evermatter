@@ -48,7 +48,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -578,15 +578,16 @@ def _besides_notices(mine: Any, its: Any, *, proved_fit: bool) -> tuple[Any, Any
     return *({name: value for name, value in reply.items() if name not in (NOTICE_KEY, _SAVES)} for reply in (mine, its)), notice, excused
 
 
+def _without(reply: dict[str, Any], names: Collection[str]) -> dict[str, Any]:
+    """A recall without the fields ``names``, also where it tells of its own budget and of its diagnostics."""
+    return {name: _without(value, names) if name in ("budget", "diagnostics") and isinstance(value, dict) else value
+            for name, value in reply.items() if name not in names}
+
+
 def _without_vocabulary(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Both recalls without their new vocabulary, and without their counts of characters when only one of them had it."""
-    uneven = (_VOCABULARY in mine) != (_VOCABULARY in its)
-
-    def bare(reply: dict[str, Any]) -> dict[str, Any]:
-        return {name: bare(value) if name in ("budget", "diagnostics") and isinstance(value, dict) else value
-                for name, value in reply.items() if name != _VOCABULARY and not (uneven and name in read_door.SIZES)}
-
-    return bare(mine), bare(its)
+    names = (_VOCABULARY, *(read_door.SIZES if (_VOCABULARY in mine) != (_VOCABULARY in its) else ()))
+    return _without(mine, names), _without(its, names)
 
 
 def told_of_saves(worker: bytes, door: bytes | None, *, rest: bool = False) -> str | None:
@@ -664,6 +665,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             from . import served_context
 
             mine, its = map(served_context.without_receipt, (mine, its))
+            if receipts[1]:  # only the engine's counts of characters hold a receipt
+                mine, its = _without(mine, read_door.SIZES), _without(its, read_door.SIZES)
             receipts[1] = False
     if _uncounted(mine, its):
         warming.append("$.reply.cited_by")

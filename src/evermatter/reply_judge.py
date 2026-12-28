@@ -35,7 +35,7 @@ from dataclasses import dataclass, fields
 from decimal import Decimal
 from typing import Any
 
-from . import page_ids
+from . import context_refs, page_ids
 from .read_door import COMPUTED_SCORES, SCORE_PLACE
 from .reply_volatile import Window, align_warnings, normalise
 
@@ -301,15 +301,15 @@ def governance(
 
     A reply can name a page by its reference or a link and leave out its path, and the engine's records name it by the
     path. ``refs`` holds the values by which Python names each of those paths: Python's reply carries the page when one
-    of its values is among them. Such a value can be a reference, which names a unit of the page as one of its parts,
-    so the reply carries that unit too.
+    of its values is among them. A value that is a reference names a unit of the page as one of its parts, so the reply
+    carries that unit too. A text that only links the page names no unit.
     """
     named = set(_strings(python_reply))
     carried = named
     found = list(_identifiers(engine_reply))
     for record in engine_records:
         if known := named.intersection((refs or {}).get(record.get("path", "")) or ()):
-            parts = {part for value in known for part in value.split("/")}
+            parts = {part for value in known if context_refs.parse_ref(value) is not None for part in value.split("/")}
             # A record without a unit of its own repeats the path there.
             record = {field: value for field, value in record.items() if value != record["path"] and value not in parts}
         found += [(f"$.records[].{field}", str(record[field])) for field in ("path", "unit") if record.get(field)]

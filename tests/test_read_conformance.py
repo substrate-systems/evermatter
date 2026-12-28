@@ -184,6 +184,11 @@ def test_a_record_may_name_a_unit_that_a_reply_names_inside_a_reference_of_its_p
     assert score.score(row).outcome == "diff:governance"
     answer["records"], answer["refs"] = records, {"Records/Other/_collection.md": [ref]}
     assert score.score(row).outcome == "diff:governance"
+    # A text that links the page names no unit, whatever stands between its slashes.
+    text = f"[[Harbor charts]] 1/{unit}/3"
+    answer["records"] = records[1:]
+    answer["refs"], answer["reply"]["record_ref"], row["python"]["reply"]["record_ref"] = {path: [text]}, text, text
+    assert score.score(row).outcome == "diff:governance"
 
 
 @pytest.mark.parametrize(

@@ -722,8 +722,7 @@ def test_a_receipt_that_the_worker_could_not_write_is_no_fault_of_the_engine(tmp
             owed.release(packet)
             with meanwhile:
                 owed.record(packet)
-        # The queue counts the size of what it changed. A real reply gets that count from its fit, in both readers.
-        packet["budget"].pop("serialized_chars", None)
+        assert "serialized_chars" in packet["budget"], "the queue counts the reply again without the receipt"
         return packet, marks
 
     def judged(worker, left, engine):
