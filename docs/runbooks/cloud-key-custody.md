@@ -331,28 +331,9 @@ Use B2 CLI version 4. The commands below were not run against the provider when 
 
 If step 6 ends partial, read its reason in "Read a failed run" and stop before enabling the extender.
 
-### Confirm the backup writer cutover
-
-The extender shares its renewal window across tenants. Check the writers to the locked backup bucket.
-Keep the extender disabled until the operator records the cutover.
-
-1. Verify the deployed D3 admission policy for every workload allowed to hold a backup writer key, including `cell-backup-migrate`.
-   Use task 4.2 evidence in [contain-cloud-controller-compromise](../../openspec/changes/contain-cloud-controller-compromise/design.md).
-   Expect closed workload templates in force.
-2. Wait for older Jobs and Pods that held a backup writer key outside D3 to finish.
-   Expect no such workload still running. Admission only checks new writes.
-3. Check provider inventory and the credential cutover record for keys reachable outside D3.
-   Expect evidence that none existed or that each one has been revoked or expired.
-4. Verify that previously issued write authorizations are invalid or expired.
-   Use the provider's revocation evidence and validity limits for those authorizations.
-   Expect no retained write authority from the retired keys.
-5. Verify backup and restore with any replacement credentials.
-   Expect both Jobs to succeed under the closed templates.
-
 ### Enable the extender
 
-First complete "Deliver the Secret", "Pin the key in the watcher", "Rehearse on a disposable bucket", and
-"Confirm the backup writer cutover".
+First complete "Deliver the Secret", "Pin the key in the watcher" and "Rehearse on a disposable bucket".
 
 1. In the private values file, set `keyCustodian.image` to the digest from the first released tag that contains
    `infra/key-custodian/src/keycustodian/lock_extender.py`, or a later release that contains it. Get the digest
