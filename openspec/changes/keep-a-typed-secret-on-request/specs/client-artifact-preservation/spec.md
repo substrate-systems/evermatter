@@ -1,0 +1,133 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: Kept text never holds a card number`
+- TO: `### Requirement: Kept text holds a card number only on request`
+- FROM: `### Requirement: Kept text never holds a labelled credential`
+- TO: `### Requirement: Kept text holds a labelled credential only on request`
+
+## ADDED Requirements
+
+### Requirement: A keep-secret save is one defined kind of call
+
+A keep-secret save SHALL be a `save_source` call with `keep_secret: true`, or a correction of a marked page that does not send `keep_secret: false`. No other call SHALL be one. Every rule on what is cut, refused or marked SHALL use this definition.
+
+#### Scenario: A correction leaves the option out
+
+- **WHEN** an agent corrects a marked page and leaves the option out
+- **THEN** the call is a keep-secret save
+
+### Requirement: A typed secret is kept whole when the person asked
+
+`save_source` SHALL take `keep_secret` in `options` for its typed `content`. A keep-secret save SHALL store that text whole, except an authorization-session bearer, and mark the page with `kept_on_request: true`. The reply SHALL name the kinds that it kept and say who can read them. Every other field of the call SHALL be cut as before.
+
+#### Scenario: A card number is kept on request
+
+- **WHEN** a person asks to keep a typed card number and the agent saves it with `keep_secret`
+- **THEN** the page holds the whole number, and the reply names one card number and who can read it
+
+#### Scenario: The secret stands in the title too
+
+- **WHEN** the same call carries the number in its title or its reason
+- **THEN** it is cut there
+
+#### Scenario: The option is absent
+
+- **WHEN** the same text is saved without the option
+- **THEN** the number is cut, and the warning says so
+
+#### Scenario: A digest-bound text with the option
+
+- **WHEN** a caller saves Source text that holds a secret, with its digest and the option
+- **THEN** the stored bytes match the digest
+
+#### Scenario: A digest-bound text holds a sign-in token of Evermatter
+
+- **WHEN** such a text holds an authorization-session bearer
+- **THEN** the save is refused, also with the option
+
+### Requirement: Only the owner's read of the page shows a kept secret
+
+Every command except `read_page` SHALL show a marked page by its title and reference, and no text from it. A `read_page` by a restricted caller SHALL do the same.
+
+#### Scenario: A search finds the page
+
+- **WHEN** a search or a recall returns a page with a kept card number, a short password or a login code
+- **THEN** the result leads to the page and holds no text from it
+
+#### Scenario: Another command takes text from pages
+
+- **WHEN** a fetch or a proposal for a compilation covers the page
+- **THEN** the reply names the page and holds no text from it
+
+#### Scenario: A caller with restricted access reads the page
+
+- **WHEN** a restricted caller may read the page
+- **THEN** the reply holds the title and the reference, and no body
+
+### Requirement: The mark stays with the text
+
+A correction of a marked page SHALL carry the mark to its successor and keep the new text whole, unless the call sends `keep_secret: false`. With that value the correction SHALL cut the known shapes, leave the mark out, and say that a short password or a login code is not cut. A save with the option SHALL make a page of its own, also when the same text is stored already.
+
+#### Scenario: A marked page is corrected
+
+- **WHEN** an agent corrects the title of a marked page that holds a login code, and leaves the option out
+- **THEN** the successor holds the text whole and carries the mark, and a search shows its title only
+
+#### Scenario: The owner drops the mark
+
+- **WHEN** a correction sends `keep_secret: false`
+- **THEN** the card numbers and credentials are cut, the mark is gone, and the reply says what the server does not know
+
+#### Scenario: The text is stored already
+
+- **WHEN** the same text is stored without the mark and the person now asks to keep it
+- **THEN** a marked page is made, and the stored page stays as it was
+
+### Requirement: ChatGPT keeps and reads no typed secret
+
+A keep-secret save from a client that names itself as ChatGPT SHALL be refused before it can wait in a queue, also when it is a correction. The refusal SHALL say that OpenAI does not allow it and that another app can keep it, and nothing SHALL be stored. A read of a marked page by such a client SHALL hold the title and no body.
+
+#### Scenario: The option arrives from ChatGPT
+
+- **WHEN** such a client sends the option, or corrects a marked page
+- **THEN** the call is refused with that reason, and no page and no waiting save exists
+
+## MODIFIED Requirements
+
+### Requirement: Kept text holds a card number only on request
+
+Except in the typed text of a keep-secret save, these captures SHALL remove each payment card number before the text is hashed or written: Evidence text, captions, transcriptions, Source text and observation text. A card number has 14 to 19 digits, unbroken or in a grouping that card schemes print. Its issuer prefix and length belong to a card scheme, and its Luhn check digit holds. The kept text SHALL show where the number was, keeping its last four digits.
+
+#### Scenario: A card number in a text original is removed
+
+- **WHEN** an agent saves a text original and a caption that each contain a card number
+- **THEN** neither the stored text nor the page holds the number
+- **AND** the result's warnings say a card number was removed
+
+#### Scenario: Punctuation after the number does not hide it
+
+- **WHEN** a kept text ends a sentence with a card number followed by a full stop
+- **THEN** the number is removed
+
+#### Scenario: Identifiers are kept
+
+- **WHEN** a kept text contains an IMEI, an EAN-13 barcode, a grouped order number and a SHA-256 digest
+- **THEN** all are stored unchanged
+
+### Requirement: Digest-bound Source text with a secret is refused
+
+Source text sent with `expected_sha256` promises those exact bytes. When it holds a card number or a credential and the call is no keep-secret save, the capture SHALL refuse with a code that names the secret, and SHALL NOT store altered bytes.
+
+#### Scenario: A digest-bound Source text holds a card number
+
+- **WHEN** a caller saves Source text holding a card number, with the digest of that text
+- **THEN** the capture is refused, the refusal names the card number or credential, and nothing is stored
+
+### Requirement: Kept text holds a labelled credential only on request
+
+Except in the typed text of a keep-secret save, the same captures SHALL remove each credential shape that the egress scrubber names explicitly, without the scrubber's high-entropy heuristic. The result SHALL carry a warning that names the field and what was removed. A short human password, PIN or security code has no such shape and stays the agent's judgement.
+
+#### Scenario: A labelled key in a caption is removed
+
+- **WHEN** a caption contains a labelled API key
+- **THEN** the page holds a removal marker in its place, and the result's warnings say so
