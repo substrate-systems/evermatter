@@ -1088,10 +1088,16 @@ jobs:
         with: *setup-uv-inputs
       - name: Lint the engine with the Rust version that its manifest declares
         run: bash native/lint.sh
-      # Only here: a notice that appears later must not stop a release. GitHub's own dependency alerts name it.
+      # Only when their list changes: a notice that appears later must not stop other work. GitHub's own dependency
+      # alerts name it.
       - name: Check the crates that the engine is built from
         if: github.event_name == 'pull_request'
-        run: bash native/dependencies.sh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --quiet --depth=1 origin "$BASE"
+          git diff --quiet "$BASE" HEAD -- native/read-engine/Cargo.toml native/read-engine/Cargo.lock \
+              native/deny.toml native/dependencies.sh || bash native/dependencies.sh
       - name: Run the engine's own tests
         run: cargo test --locked --manifest-path native/read-engine/Cargo.toml
       - name: Build and check the wheel

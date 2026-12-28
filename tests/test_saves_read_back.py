@@ -1,6 +1,6 @@
 """What a save writes reads back, whatever text a person gives it.
 
-Hypothesis draws the values: the same ones on every CI run, new ones on each local run. It prints the smallest value that
+Hypothesis draws the values: the same ones on every CI run, new ones on each local run. It prints a value that
 fails. Add that value as an `@example` beside the repair.
 """
 
@@ -10,8 +10,7 @@ import datetime as dt
 import itertools
 from pathlib import Path
 
-import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis import strategies as st
 
 from evermatter import add as add_module
@@ -21,8 +20,6 @@ from evermatter import set_frontmatter_field as set_module
 from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 8, 17)
-#: A failure is saved again many times while Hypothesis looks for its smallest value.
-pytestmark = pytest.mark.timeout(300)
 #: Every character that a file can hold, and more often those that YAML or a file name gives a meaning.
 ANY_TEXT = st.text(
     st.characters(exclude_categories=["Cs"]) | st.sampled_from("ab1 -:#?&*!|>'\"%@`~,[]{}\\/.=+_\t\n\x7f\x85\x92\u2028\ufeff"),
@@ -33,9 +30,13 @@ TITLES = ANY_TEXT.map(lambda text: f"Tide{text}table".strip())
 TAGS = st.lists(st.from_regex(r"[a-z][a-z0-9-]{0,8}", fullmatch=True), max_size=3, unique=True)
 CLASSES = st.sampled_from([["health"], ["financial"], []])
 
-#: A save costs far more than a value, so it gets fewer examples. They share one vault, each with its own text.
-VALUE = settings(max_examples=500, deadline=None)
-SAVE = settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+#: A save costs far more than a value, so it gets fewer examples and no search for the smallest one that fails, which can
+#: outlast the time limit of a test. The examples share one vault, each with its own text.
+VALUE = settings(max_examples=5000, deadline=None)
+SAVE = settings(
+    max_examples=25, deadline=None, report_multiple_bugs=False, phases=[Phase.explicit, Phase.reuse, Phase.generate],
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
 _serial = itertools.count()
 
 
