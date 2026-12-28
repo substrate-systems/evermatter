@@ -9,6 +9,7 @@
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
 mod behind;
+mod browse;
 mod dataset;
 mod excerpt;
 mod filters;
@@ -16,17 +17,24 @@ mod frames;
 pub mod graph;
 mod images;
 pub mod lexical;
+mod long_rank;
 pub mod links;
 mod listing;
 pub mod pages;
+mod pagination;
 mod paging;
 mod parents;
+mod people;
 mod passage;
 mod pointers;
 pub mod query;
+mod question_text;
+pub use question_text::prove as prove_text;
 pub mod rank;
 mod referents;
+mod rest;
 pub mod semantic;
+mod unit_search;
 mod stem;
 pub mod ties;
 mod timed;
@@ -56,6 +64,7 @@ use crate::resident::pictures::Pictures;
 use crate::resident::{matrix, Resident};
 use crate::store::{Control, Window, STORE_FILE};
 
+use browse::Listed;
 use filters::{Eligible, Filters};
 use frames::Scene;
 use pages::{Page, Pages, Stored};
@@ -81,6 +90,8 @@ const CITATION: [&str; 4] = ["ref", "label", "collection_title", "field"];
 pub struct State {
     /// The version of the stemmer that wrote the text index.
     stemmer: String,
+    #[serde(default)]
+    unicode: String,
     /// The files that the vocabulary below was read from.
     overlays: Vec<Overlay>,
     derived: Derived,
@@ -99,6 +110,7 @@ pub struct State {
     pub ranking: rank::Config,
     pub graph: graph::Config,
     units: units::Vocabulary,
+    unit_search: unit_search::Vocabulary,
     /// The worker's day, `YYYY-MM-DD`.
     pub today: String,
     /// The types of a captured Source (`note_types.captured_source`).
@@ -212,6 +224,11 @@ impl State {
         &self.units
     }
 
+    /// Whether the engine can rank by the vectors that the worker ranks by, if any.
+    pub fn ranks_alike(&self) -> Result<(), Reason> {
+        if self.embeddings == self.vectors.is_some() { Ok(()) } else { Err(Reason::VectorLane) }
+    }
+
     /// The day of the request.
     pub fn day(&self) -> Result<(u32, u32, u32), Reason> {
         calendar_day(&self.today).ok_or(Reason::BadFrame)
@@ -315,14 +332,17 @@ pub struct Listed {
 pub struct Ranked {
     read: read::State,
     search: State,
-    query: Query,
-    page: paging::Page,
+    query: Option<Query>,
+    /// The page that the reply is cut to. None where Python says nothing of a next page: over REST and with people.
+    page: Option<paging::Page>,
+    units: Option<unit_search::Asked>,
     /// The person or the thing that the query asks for by a noun.
     cue: Option<referents::Cue>,
     /// The query's vector; none while the encoder loads.
     vector: Option<Vec<f32>>,
     /// The same query among pictures; none until a search met one.
     pictured: Option<Vec<f32>>,
+    people: Option<people::Restriction>,
 }
 
 /// The owner's request, at one of these `doors`, over a vault whose vocabularies the engine reads as the worker does.
@@ -356,9 +376,6 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
         return Err(Reason::RegistrySkew);
     }
     read::governance_inert(vault)?;
-    if search.embeddings != search.vectors.is_some() {
-        return Err(Reason::VectorLane);
-    }
     for overlay in search.overlays.iter().filter(|overlay| overlay.sha256.is_none()) {
         if read::present(&root.join(&overlay.path))? {
             return Err(Reason::RegistrySkew);
@@ -369,33 +386,90 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
 
 /// The decisions that read no store. They run before the window opens.
 pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
-    let (read, search) = open(request, &["mcp"])?;
-    // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
-    if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
-        return Err(Reason::VectorLane);
+    let (read, mut search) = open(request, &["mcp", "rest"])?;
+    let rest = read.surface.kind == "rest";
+    let words = request.args.get("query").and_then(Value::as_str).is_some_and(|text| !text.trim_matches(query::space).is_empty());
+    let units = if words && !rest { unit_search::arguments(&request.args, &search)? } else { None };
+    if let Some(units) = units {
+        search.ranks_alike()?;
+        let page = Some(search.paging.page(&request.args, units.limit(), false)?);
+        return Ok(Admitted::Ranked(Box::new(Ranked { read, search, query: None, page, units: Some(units), cue: None, vector: None, pictured: None, people: None })));
     }
-    if let Some(asked) = search.listing.asked(&request.args, search.default_limit, &search.paging)? {
+    // Without words Python lists every unit of the asked categories and kinds.
+    let listed = if words || rest { None } else { search.listing.asked(&request.args, search.default_limit, &search.paging)? };
+    if let Some(asked) = listed {
         // Python words what a gate keeps back from a list.
         if search.release_gate.is_some() {
             return Err(Reason::ArgsUnported);
         }
         return Ok(Admitted::Listed(Box::new(Listed { read, search, asked })));
     }
-    let asked = arguments(&request.args, search.default_limit)?;
-    let page = search.paging.page(&request.args, asked.limit, search.release_gate.is_some())?;
+    let people = if rest { None } else { people::restriction(request)? };
+    let specific = |reason| {
+        let argument = matches!(reason, Reason::ArgsUnported | Reason::Unported(_));
+        if people.is_some() && argument { Reason::PeopleUnported } else { reason }
+    };
+    let asked = if rest {
+        rest::arguments(&request.args, search.default_limit)?
+    } else {
+        let mut args = request.args.clone();
+        if let Some(args) = args.as_object_mut() {
+            args.remove("people");
+        }
+        arguments(&args, search.default_limit).map_err(specific)?
+    };
+    if !asked.query.is_ascii() && crate::fold::Unicode::named(&search.unicode).is_none() {
+        return Err(Reason::QuestionUnicodeVersion);
+    }
+    let browse = asked.query.trim_matches(query::space).is_empty();
+    // A browse shows what it prepared, and at a limit below one that is a page the worker's slice drops.
+    if people.is_some() && (asked.filters.any() || asked.limit < 1) {
+        return Err(Reason::PeopleUnported);
+    }
+    let continued = request.args.get("more").is_some_and(|more| !more.is_null());
+    let page = if rest || people.is_some() {
+        // No reply of either gave a value to continue by, and Python words the refusal of any other.
+        pagination::check_more(&request.args)?;
+        None
+    } else if continued && asked.limit < 1 {
+        return Err(Reason::SearchMoreUnported);
+    } else {
+        Some(search.paging.page(&request.args, asked.limit, search.release_gate.is_some())?)
+    };
+    let spare = search.release_gate.unwrap_or(0);
     // A continued page is cut from the deepest ranking, and the log still names the caller's own limit.
-    let ranked = if page.cursor.is_some() { search.paging.depth } else { asked.limit };
-    let mut query = Query::parse(&asked.query, ranked, search.release_gate.unwrap_or(0))?;
+    let deepest = page.as_ref().is_some_and(|page| page.cursor.is_some());
+    let ranked = if deepest { search.paging.depth } else { asked.limit };
+    let mut query = Query::parse(&asked.query, ranked, spare).map_err(specific)?;
     query.asked = asked.limit;
     query.never_rerank = asked.never_rerank;
     query.full = asked.full;
     query.vault = asked.vault;
     query.filters = asked.filters;
+    if browse && people.is_none() {
+        // The worker prepares a page at a limit below one and shows none.
+        if query.asked < 1 {
+            return Err(Reason::SearchLimitUnported);
+        }
+        (search.vectors, search.images) = (None, None);
+        return Ok(Admitted::Ranked(Box::new(Ranked { read, search, query: Some(query), page, units: None, cue: None, vector: None, pictured: None, people })));
+    }
+    search.ranks_alike()?;
+    // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
+    if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
+        return Err(Reason::VectorLane);
+    }
     // A shorter question is reranked when its word and vector ranks disagree, so vectors make each one a case.
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
     }
-    let cue = referents::Cue::of(&query.text, &search.referents).map_err(|_| Reason::ArgsUnported)?;
+    let cue = referents::Cue::of(&query.text, &search.referents).map_err(specific)?;
+    if browse && people.is_some() {
+        return Ok(Admitted::Ranked(Box::new(Ranked { read, search, query: Some(query), page, units: None, cue, vector: None, pictured: None, people })));
+    }
+    if people.as_ref().is_some_and(|people| people.picture_words) {
+        return Err(Reason::PeopleUnported);
+    }
     // Encoding takes most of a search's time, so it happens before the window opens.
     let encoded = |settings: Option<&Settings>, lane: Reason| match settings.map(|settings| resident.encoder(settings)) {
         None | Some(Err(Reason::Warming)) => Ok(None),
@@ -404,7 +478,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     let vector = encoded(search.vectors.as_ref().map(|vectors| &vectors.encoder), Reason::VectorLane)?;
     let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
     let pictured = encoded(pictures.filter(|_| resident.pictured()), Reason::ImageLane)?;
-    Ok(Admitted::Ranked(Box::new(Ranked { read, search, query, page, cue, vector, pictured })))
+    Ok(Admitted::Ranked(Box::new(Ranked { read, search, query: Some(query), page, units: None, cue, vector, pictured, people })))
 }
 
 /// `search_memory`'s arguments (`public_tools.SearchMemory`) that the port applies.
@@ -426,13 +500,12 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
     for (key, value) in args.as_object().ok_or(Reason::ArgsUnported)? {
         match key.as_str() {
             // Python takes a null for an argument that was not given, and refuses one under a name that it does not know.
-            "query" | "types" | "projects" | "tags" | "file_types" | "filters" | "options" | "limit" | "detail"
+            "query" | "types" | "projects" | "tags" | "file_types" | "filters" | "options" | "limit" | "detail" | "more"
                 if value.is_null() => {}
-            "query" => query = value.as_str(),
+            "query" => query = Some(value.as_str().ok_or(Reason::ArgsUnported)?),
             // `Paging::page` reads it.
             "more" if value.is_string() => {}
-            // Zero asks for nothing and a negative limit for one hit: both are rare, and Python answers them.
-            "limit" => asked.limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
+            "limit" => asked.limit = pagination::asked_limit(value)?,
             "detail" => match value.as_str() {
                 Some("full") => asked.full = true,
                 Some("compact") => {}
@@ -444,7 +517,8 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
                 for (option, value) in value.as_object().ok_or(Reason::ArgsUnported)? {
                     match (option.as_str(), value) {
                         // It refuses a null for `scope`, and one for `file_types` beside the argument of that name.
-                        ("rerank" | "exclude_file_types", Value::Null) => {}
+                        ("rerank" | "exclude_file_types" | "categories" | "kinds", Value::Null) => {}
+                        ("categories" | "kinds", Value::Array(values)) if values.is_empty() => {}
                         ("rerank", Value::Bool(false)) => asked.never_rerank = true,
                         ("rerank", Value::Bool(true)) => return Err(Reason::Reranker),
                         ("scope", Value::String(scope)) if scope == "vault" => asked.vault = true,
@@ -458,7 +532,7 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
             _ => return Err(unported(key)),
         }
     }
-    asked.query = query.ok_or(Reason::ArgsUnported)?.to_owned();
+    asked.query = query.unwrap_or_default().to_owned();
     if asked.filters.of_projects() && !asked.query.trim_matches(query::space).is_empty() {
         // Python also says how many matches the filter left out because they belong to no project
         // (`commands._unfiled_matches_notice`), which takes a second search.
@@ -502,6 +576,7 @@ struct Lent {
 }
 
 /// The lanes that ranked, each page by its place from 1.
+#[derive(Default)]
 struct Ranks {
     bm25: HashMap<String, i64>,
     keyword: HashMap<String, i64>,
@@ -520,8 +595,19 @@ pub fn serve(
         Admitted::Listed(listed) => return list(request, listed, window),
         Admitted::Ranked(ranked) => &**ranked,
     };
-    let Ranked { read: state, search, query, page, cue, vector, pictured } = admitted;
+    let Ranked { read: state, search, query, page, units, cue, vector, pictured, people } = admitted;
+    if let (Some(units), Some(page)) = (units, page) {
+        return unit_search::serve(request, state, search, units, page, window);
+    }
+    let query = query.as_ref().ok_or(Reason::BadFrame)?;
     let control = window.control();
+    let membership = people.as_ref().map(|people| people.paths(window, query.shown)).transpose()?;
+    if let Some(paths) = membership.as_ref().filter(|_| query.norm.is_empty()) {
+        return people::browse(request, admitted, query, window, paths);
+    }
+    if people.is_some() {
+        people::words_fit(window, search, query.shown)?;
+    }
     // Whatever is missing loads beside the rest, so that one refusal warms all of it.
     let mut cold = false;
     let pictures = match &search.images {
@@ -552,8 +638,8 @@ pub fn serve(
         window.read(sidecar)?;
     }
     let values = Path::new(&search.values.file);
-    // Python looks for the values of small datasets only when nothing filters the pages.
-    let valued = !query.filters.any();
+    // Python looks for the values of small datasets only for words, and when nothing filters the pages.
+    let valued = !query.lists() && !query.filters.any();
     let kept = valued && window.granted(values);
     if kept {
         window.read(values)?;
@@ -568,8 +654,29 @@ pub fn serve(
     let reader = Reader { conn, control: &control, state };
     current(&reader, search)?;
     let pages = search.pages(&reader);
-    let eligible = query.filters.pages(&reader, &pages, query.scope())?;
-    let only_visual = query.filters.only(&search.visual_kinds)?;
+    if query.lists() {
+        let run = Run {
+            reader: &reader,
+            search,
+            query,
+            page: page.as_ref(),
+            cue: None,
+            pages: &pages,
+            eligible: None,
+            only_visual: false,
+            by_person: false,
+            depth: 0,
+            meaning: None,
+            pictures: None,
+            found: &[],
+        };
+        return run.render(request, run.listed()?, &Ranks::default(), revision);
+    }
+    let eligible = match membership {
+        Some(paths) => Some(people::eligible(&reader, &pages, &search.visual_kinds, query, paths)?),
+        None => query.filters.pages(&reader, &pages, query.scope())?,
+    };
+    let only_visual = people.is_some() || query.filters.only(&search.visual_kinds)?;
     let held = |path: &str| -> Result<bool, Reason> {
         Ok(eligible.as_ref().is_none_or(|eligible| eligible.holds(path)) && pages.recalled(path)?)
     };
@@ -604,6 +711,10 @@ pub fn serve(
     } else {
         Vec::new()
     };
+    // The worker still looks for dataset values with people alone. Let it answer if that lane adds any.
+    if people.is_some() && !found.is_empty() {
+        return Err(Reason::DatasetValues);
+    }
     let clip = match (&pictures, pictured) {
         (Some(pictures), Some(vector)) => images::lane(pictures, vector, &search.ranking, only_visual, depth, |path| {
             // Python looks for the page's file, and drops the picture of a page that has none yet. A search for
@@ -625,11 +736,12 @@ pub fn serve(
         reader: &reader,
         search,
         query,
-        page,
+        page: page.as_ref(),
         cue: cue.as_ref(),
         pages: &pages,
         eligible: eligible.as_ref(),
         only_visual,
+        by_person: people.is_some(),
         depth,
         meaning: meaning.as_ref().map(|(meaning, _)| meaning),
         pictures: pictures.as_deref(),
@@ -849,13 +961,14 @@ struct Run<'a> {
     reader: &'a Reader<'a>,
     search: &'a State,
     query: &'a Query,
-    page: &'a paging::Page,
+    page: Option<&'a paging::Page>,
     cue: Option<&'a referents::Cue>,
     pages: &'a Pages<'a>,
     /// The pages that pass the caller's filters; none without one.
     eligible: Option<&'a Eligible>,
     /// Whether the filters let only pictures and videos pass.
     only_visual: bool,
+    by_person: bool,
     /// How many pages each lane is read to.
     depth: usize,
     meaning: Option<&'a Meaning<'a>>,
@@ -887,6 +1000,29 @@ fn quoted(path: &str) -> Option<String> {
 }
 
 impl Run<'_> {
+    /// The hits of a search without words.
+    fn listed(&self) -> Result<Vec<Selected>, Reason> {
+        let Run { reader, query, pages, .. } = *self;
+        let mut selected = Vec::new();
+        for Listed { path, newest, frame } in browse::newest(reader, pages, query)? {
+            let page = pages.page(&path)?;
+            let stored = pages.stored(&path, &page)?;
+            let lent = if newest == path { None } else { Some(pages.lending(&newest, &*pages.page(&newest)?)?) };
+            let excerpt = excerpt::leading(&lent.as_ref().unwrap_or(&stored).text.body);
+            let scene = match frame {
+                None => None,
+                Some(frame) => {
+                    let held = pages.page(&frame)?;
+                    Some(Scene { file: held.media_file.clone().unwrap_or_default(), time: held.frame_ts, page: frame })
+                }
+            };
+            let lender = lent.map(|lent| (newest, lent.revision));
+            let shown = Shown { excerpt, passage: None, said: None, quoted: false };
+            selected.push(Selected { path, page, stored, shown, seen: None, scene, lender });
+        }
+        Ok(selected)
+    }
+
     /// The lanes and the graph's edges at the best pages (`find_candidates.collect_candidates`).
     fn field(
         &self,
@@ -1411,7 +1547,7 @@ impl Run<'_> {
             })
         };
         let ranking: Vec<String> = order.iter().map(digest).collect();
-        let cut = self.page.cut(&ranking, selected.len() >= depth, depth);
+        let cut = self.page.and_then(|page| page.cut(&ranking, selected.len() >= depth, depth));
         let places = cut.as_ref().map_or_else(|| (0..order.len()).collect(), |cut| cut.shown.clone());
         let mut held: Vec<Option<Selected>> = selected.into_iter().map(Some).collect();
         let mut pages = Vec::new();
@@ -1438,13 +1574,18 @@ impl Run<'_> {
         let Run { reader, search, query, pages, .. } = *self;
         // Python cuts the pages and the datasets together at the caller's own limit, which can be more than a lane gives.
         // It cuts a continued page from all of them.
-        let most = if self.page.cursor.is_some() { usize::MAX } else { usize::try_from(query.asked).unwrap_or(query.shown) };
+        let continued = self.page.is_some_and(|page| page.cursor.is_some());
+        let most = if continued { usize::MAX } else { pagination::release_limit(query.asked) };
         let order = fused(selected.len(), self.found.len(), most);
         let (cut, order, selected) = self.cut(order, selected);
         // A vault without collections says nothing of citations.
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
         let citations = if kept { Some(Citations::open(reader.conn, reader.control)?) } else { None };
         let mut links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages).with_files();
+        let rest = reader.state.surface.kind == "rest";
+        if rest {
+            rest::check_links(reader.control, &selected)?;
+        }
         let linking: Vec<_> =
             selected.iter().map(|held| (held.path.as_str(), &*held.page, held.stored.attributed)).collect();
         let pointed = search.pictures.attach(reader, pages, &links, &linking)?;
@@ -1455,6 +1596,7 @@ impl Run<'_> {
         let (mut own, mut linked) = (None, None);
         let mut pointed = pointed.into_iter();
         for (at, place) in order.iter().enumerate() {
+            reader.control.stop_reason().map_or(Ok(()), Err)?;
             let held = match place {
                 Place::Page(page) => &selected[*page],
                 Place::Dataset(found) => {
@@ -1476,22 +1618,29 @@ impl Run<'_> {
             let pointed = pointed.next().ok_or(Reason::StoreError)?;
             let Selected { path, page, stored, shown: Shown { excerpt, passage, said, .. }, seen, scene, lender } = held;
             let id = identity(reader, path)?;
-            let (written, file) = match stored.file.clone().map_or_else(|| projected(reader, path), Ok) {
-                Err(Reason::ProjectionBehind) => pages.file_version(path)?,
-                stored => (id.clone(), stored?),
+            let named = if rest {
+                J::str(path)
+            } else {
+                let (written, file) = match stored.file.clone().map_or_else(|| projected(reader, path), Ok) {
+                    Err(Reason::ProjectionBehind) => pages.file_version(path)?,
+                    stored => (id.clone(), stored?),
+                };
+                J::Str(read::page_id(written.as_deref(), path, &file))
             };
             let memory_ref = id.as_ref().map(|id| format!("{}{id}", reader.state.names.ref_prefix));
             let page_type = pages.listed_type(path, page)?.map_or(J::Null, J::str);
             let facts = pages.facts(path)?;
-            let named = J::Str(read::page_id(written.as_deref(), path, &file));
             let signals = J::Obj(signals(path, ranks, *seen));
             let mut hit = vec![
-                if query.full { ("path".to_owned(), J::str(path)) } else { ("id".to_owned(), named.clone()) },
+                if query.full || rest { ("path".to_owned(), J::str(path)) } else { ("id".to_owned(), named.clone()) },
                 ("type".to_owned(), page_type.clone()),
                 ("title".to_owned(), J::str(&page.title)),
                 ("updated".to_owned(), J::str(&page.updated)),
             ];
             if let Some(shown) = self.excerpt(excerpt, &mut links)? {
+                if self.by_person {
+                    people::named(&mut links, &shown)?;
+                }
                 hit.push(("excerpt".to_owned(), J::Str(shown)));
             }
             if let Some(provenance) = ranks.expansion.provenance.get(path) {
@@ -1551,6 +1700,9 @@ impl Run<'_> {
                 }
             }
             if let Some(Passage { text, part, offset, length, .. }) = passage {
+                if self.by_person {
+                    people::named(&mut links, text)?;
+                }
                 hit.push(("matched_part".to_owned(), J::Int(*part)));
                 let passage = [
                     ("text", J::str(text)),
@@ -1640,10 +1792,11 @@ impl Run<'_> {
             _ => format!("Found {count} matches."),
         };
         let mut reply = vec![("user_summary".to_owned(), J::Str(summary)), ("hits".to_owned(), J::Arr(hits))];
-        reply.extend(cut.iter().flat_map(|cut| cut.fields(&self.page.request)));
+        reply.extend(cut.iter().zip(self.page).flat_map(|(cut, page)| cut.fields(&page.request)));
         if let Some((block, named)) = self.referents(&order, &selected, ranks)? {
             reply.push(("referents".to_owned(), block));
             for entity in named {
+                reader.control.stop_reason().map_or(Ok(()), Err)?;
                 records.push(Record {
                     revision: pages.revision(&entity.path)?,
                     fragment: serde_json::to_string(&entity.shown).map_err(|_| Reason::StoreError)?,
@@ -1669,6 +1822,7 @@ impl Run<'_> {
         if let Some(step) = step {
             reply.push(("next_action".to_owned(), step));
         }
+        reader.control.stop_reason().map_or(Ok(()), Err)?;
         Ok(Reply {
             id: Some(request.id.clone()),
             status: Status::Served,
@@ -1941,6 +2095,8 @@ mod tests {
         assert_eq!(arguments(&json!({"query": "tide", "limit": 500, "types": null, "options": null}), 15), tide(500, false));
         assert_eq!(arguments(&json!({"query": "tide", "options": {"rerank": null}}), 15), tide(15, false));
         assert_eq!(arguments(&json!({"query": "tide"}), 15), tide(15, false));
+        assert_eq!(arguments(&json!({"query": "tide", "limit": 0, "more": null}), 15), tide(0, false));
+        assert_eq!(arguments(&json!({"query": "tide", "limit": -2}), 15), tide(-2, false));
         assert_eq!(arguments(&json!({"query": "tide", "options": {"rerank": false}}), 15), tide(15, true));
         assert_eq!(arguments(&json!({"query": "tide", "filters": {}, "detail": "compact"}), 15), tide(15, false));
         for args in [
@@ -1954,11 +2110,14 @@ mod tests {
         // A list of a project's pages asks for no match, so Python has nothing to say of the ones left out.
         assert!(arguments(&json!({"query": " ", "projects": ["alpha"]}), 15).is_ok());
         assert!(arguments(&json!({"query": "tide", "projects": []}), 15).is_ok());
+        // Without a query, or with a null one, Python lists the newest pages.
+        for args in [json!({"limit": 3}), json!({"limit": 3, "query": null}), json!({"limit": 3, "query": ""})] {
+            assert_eq!(arguments(&args, 15).unwrap(), Asked { query: String::new(), ..tide(3, false).unwrap() }, "{args}");
+        }
         for args in [
             json!({"query": "tide", "types": "alpha"}),
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
             json!({"query": "tide", "detail": "whole"}),
-            json!({"query": "tide", "limit": 0}),
             json!({"query": "tide", "limit": true}),
             json!({"query": "tide", "deep": false}),
             json!({"query": "tide", "options": {"scope": "kb-only"}}),
@@ -1966,7 +2125,7 @@ mod tests {
             json!({"query": "tide", "options": {"nope": null}}),
             json!({"query": "tide", "options": {"scope": null}}),
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": null}}),
-            json!({"limit": 3}),
+            json!({"query": 3}),
         ] {
             assert_eq!(arguments(&args, 15), Err(Reason::ArgsUnported), "{args}");
         }
