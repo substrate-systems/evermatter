@@ -209,7 +209,7 @@ def test_a_search_that_the_engine_never_answers_does_not_wait(ask, search, monke
     monkeypatch.setattr(read_door_serve, "_slot", lambda *_: pytest.fail("it took a slot"))
     answered = lambda **more: ask("ask_memory", {**QUERY, **more}, served[1])[0]  # noqa: E731
     assert answered(deep=True, graph_enrich=True) == "graph_enrich_unported" and answered(rerank=True) == "reranker"
-    assert answered(projects=["harbor"]) == "projects_unported"
+    assert answered(projects=["harbor"], deep=True) == "projects_unported"
     monkeypatch.setattr(find, "auto_rerank_allowed_by_policy", lambda: True)
     monkeypatch.delenv("EVERMATTER_DISABLE_RANKING", raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
@@ -513,3 +513,20 @@ def test_a_unit_is_logged_by_the_page_that_it_names():
     for unnamed in (answer({"title": "Tide"}, logged=[None]), answer(unit, logged=[]),
                     answer({"result_type": "semantic_unit"}, logged=[PAGE])):
         assert read_door_search.logged_paths(unnamed) is None
+
+
+@pytest.mark.parametrize(("mcp", "rest"), [("off", "off"), ("on", "off"), ("off", "on"),
+                                           ("on", "shadow"), ("shadow", "on"), ("shadow", "shadow")])
+def test_rest_search_switch_routes_and_counts_only_its_own_path(monkeypatch, mcp, rest):
+    if mcp != "off":
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY", mcp)
+    if rest != "off":
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", rest)
+    tool = {"search_memory": "ask_memory"}
+    path = {"/api/search_memory": "ask_memory_rest"}
+    assert read_door_serve.routes() == read_door.Routes(tool if mcp == "on" else {}, path if rest == "on" else {})
+    copied = {"/api/ask_memory": "ask_memory"} if mcp == "shadow" else {}
+    assert read_door_serve.shadowed() == read_door.Routes(
+        tool if mcp == "shadow" else {}, copied | (path if rest == "shadow" else {}))
+    if rest == "on":
+        assert read_door_serve.shadowed(["ask_memory_rest"]).paths == copied | path

@@ -28,6 +28,7 @@ from evermatter import (
     face_scan,
     face_store,
     media_models,
+    read_engine_client,
     writer_lease,
 )
 from evermatter import find as find_module
@@ -347,6 +348,19 @@ def test_delete_removes_every_face_store_file_reports_what_it_held_and_turns_sea
     with library_scope(), pytest.raises(cli_ops.OpError) as refusal:
         find_module.find(vault, query="", people=["Ada Fixture"], mode="keyword")
     assert refusal.value.code == "FACES_OFF"
+
+
+def test_off_and_delete_make_the_read_engine_let_go_of_the_face_files_while_they_still_exist(vault, monkeypatch) -> None:
+    """Catches a delete that reports the files gone while the read engine still holds them open and unlinked."""
+    seed_two_people_and_strangers(vault)
+    there = []
+    monkeypatch.setattr(read_engine_client, "close_store", lambda: there.append(face_store.index_path(vault).is_file()))
+
+    assert face_operations.turn_off(vault)["changed"] is True
+    assert there == [True]
+    there.clear()
+    assert face_operations.delete(vault)["deletion"] == "deleted"
+    assert there == [True]
 
 
 def test_a_delete_that_cannot_remove_a_file_reports_partial_and_a_repeat_finishes_it(

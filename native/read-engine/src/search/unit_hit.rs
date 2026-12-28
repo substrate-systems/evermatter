@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use rusqlite::functions::FunctionFlags;
+use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, Row};
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,6 +18,7 @@ use crate::read::Reader;
 use crate::sha256;
 
 use super::excerpt::collapse;
+use super::filters::Filters;
 use super::listing::{Asked, Key, Vocabulary};
 use super::pages::{self, Pages, UnitDisplay};
 use super::query::space;
@@ -131,7 +133,7 @@ pub(super) struct Found {
     pub key: Key,
     /// The place of the unit on its page.
     at: usize,
-    reference: String,
+    pub reference: String,
     kind: String,
     /// The main one first.
     categories: Vec<String>,
@@ -153,6 +155,8 @@ struct Parent {
     carried: HashSet<String>,
     ranking: Result<Option<String>, Reason>,
     status: Result<Option<String>, Reason>,
+    /// Whether the page has an id of its own that no other page holds.
+    named_once: bool,
     display: OnceCell<UnitDisplay>,
 }
 
@@ -274,9 +278,73 @@ impl<'a> Units<'a> {
     /// The units after `after`, in the list's order, and whether the list ends with them (`find._find_semantic_units`).
     /// Python reads a prefix of the matching units and doubles it until enough of them can be shown.
     pub fn read(&self, scope: &str, after: Option<&Key>) -> Result<(Vec<Found>, bool), Reason> {
-        let lost = |error| self.reader.fail(Reason::StoreError)(error);
         let wanted = self.asked.size + 1;
         let (ordered, values) = self.asked.labels.rows(scope, after);
+        let (mut found, mut matched, mut prefix) = (Vec::new(), 0, wanted.max(LEAST));
+        let ended = self.each(&ordered, values, |unit, _| {
+            matched += 1;
+            if self.shown(&unit) {
+                found.push(unit);
+            }
+            if matched < prefix {
+                return true;
+            }
+            prefix *= 2;
+            found.len() < wanted
+        })?;
+        Ok((found, ended))
+    }
+
+    /// Every unit of the list, for one that Python reads whole.
+    pub fn whole(&self, scope: &str) -> Result<Vec<Found>, Reason> {
+        let (ordered, values) = self.asked.labels.rows(scope, None);
+        let mut found = Vec::new();
+        self.each(&ordered, values, |unit, _| {
+            if self.shown(&unit) {
+                found.push(unit);
+            }
+            true
+        })?;
+        // Python orders the copies of one unit by the key of the last, wherever the page's filters leave the other.
+        if found.iter().any(|unit| !unit.page.named_once) {
+            return Err(Reason::PageUnported);
+        }
+        Ok(found)
+    }
+
+    /// The best `window` units for `terms` by the word index alone, each with its score, and whether more match
+    /// (`lexstore._semantic_unit_query` with words). Of these the units on a page that passes `filters`.
+    pub fn best(&self, scope: &str, terms: String, window: usize, filters: &Filters) -> Result<(Vec<(Found, f64)>, bool), Reason> {
+        let ordered = format!(
+            "SELECT u.rowid, -bm25(unit_fts) AS score FROM unit_fts CROSS JOIN semantic_units u ON u.rowid = unit_fts.rowid \
+             WHERE unit_fts MATCH ? AND u.{scope} = 1 ORDER BY bm25(unit_fts), u.parent_path, u.source_order LIMIT -1 OFFSET 0"
+        );
+        let (mut found, mut matched) = (Vec::new(), 0);
+        let ended = self.each(&ordered, vec![Sql::Text(terms)], |unit, score| {
+            matched += 1;
+            if matched <= window && self.shown(&unit) {
+                found.push((unit, score.unwrap_or_default()));
+            }
+            matched <= window
+        })?;
+        // Python bounds the window before it reads what the pages state.
+        let mut passing = HashMap::new();
+        if filters.any() {
+            for (unit, _) in &found {
+                let path = &unit.key.parent_path;
+                if !passing.contains_key(path) {
+                    passing.insert(path.clone(), filters.parent(self.reader, path, false)?);
+                }
+            }
+        }
+        found.retain(|(unit, _)| passing.get(&unit.key.parent_path) != Some(&false));
+        Ok((found, !ended))
+    }
+
+    /// Hands `take` each unit that the rows of `ordered` propose and that is what the caller asks for, until it says
+    /// that it has enough. Whether the rows ended first.
+    fn each(&self, ordered: &str, values: Vec<Sql>, mut take: impl FnMut(Found, Option<f64>) -> bool) -> Result<bool, Reason> {
+        let lost = |error| self.reader.fail(Reason::StoreError)(error);
         let conn = self.reader.conn;
         let structures = Arc::new(Structures {
             vocabulary: self.units.clone(),
@@ -306,34 +374,25 @@ impl<'a> Units<'a> {
             )
             .map_err(lost)?;
         }
-        let sql = page_sql(&ordered, &self.schema);
+        let sql = page_sql(ordered, &self.schema);
         let mut statement = conn.prepare(&sql).map_err(lost)?;
         let mut rows = statement.query(rusqlite::params_from_iter(values)).map_err(lost)?;
-        let (mut found, mut matched, mut prefix) = (Vec::new(), 0, wanted.max(LEAST));
         // Python keeps one hit for each unit reference (`records` in find.py), and two copies of a page under one id
         // give their units the same reference. Python then keeps the later one; the engine leaves such a list to it.
         let mut references = HashSet::new();
-        loop {
-            while matched < prefix {
-                let Some(row) = rows.next().map_err(lost)? else {
-                    return Ok((found, true));
-                };
-                let Some(unit) = self.matching(row, &structures)? else {
-                    continue;
-                };
-                if !references.insert(unit.reference.clone()) {
-                    return Err(Reason::PageUnported);
-                }
-                matched += 1;
-                if self.shown(&unit) {
-                    found.push(unit);
-                }
+        while let Some(row) = rows.next().map_err(lost)? {
+            self.reader.control.stop_reason().map_or(Ok(()), Err)?;
+            let Some(unit) = self.matching(row, &structures)? else {
+                continue;
+            };
+            if !references.insert(unit.reference.clone()) {
+                return Err(Reason::PageUnported);
             }
-            if found.len() >= wanted {
-                return Ok((found, false));
+            if !take(unit, row.get("score").map_err(lost)?) {
+                return Ok(false);
             }
-            prefix *= 2;
         }
+        Ok(true)
     }
 
     /// The unit that a row proposes, when its page means by its labels what the list asks for.
@@ -344,7 +403,8 @@ impl<'a> Units<'a> {
         };
         let (occurrence, path, order, updated, category, content, hash) =
             read().map_err(self.reader.fail(Reason::StoreError))?;
-        if !self.pages.recalled_by_count(&path)? {
+        // The count of a list has asked this of every page that the rows propose.
+        if !self.pages.recalled(&path)? {
             return Ok(None);
         }
         let parent = self.parent(&path, row, structures)?;
@@ -492,6 +552,7 @@ impl<'a> Units<'a> {
                 .get("ranking_json")
                 .map_err(self.reader.fail(Reason::StoreError)),
             status,
+            named_once: row.get("named_once").map_err(self.reader.fail(Reason::StoreError))?,
             display: OnceCell::new(),
         });
         self.parents.borrow_mut().insert(path.to_owned(), Rc::clone(&parent));
@@ -511,6 +572,10 @@ impl<'a> Units<'a> {
         let page = match parent.display.get() {
             Some(page) => page,
             None => {
+                // The door cannot tell which page a unit belongs to when another page holds the same id.
+                if !parent.named_once {
+                    return Err(Reason::PageUnported);
+                }
                 let ranking = parent
                     .ranking
                     .as_ref()
@@ -599,7 +664,11 @@ fn page_sql(ordered: &str, schema: &Schema) -> String {
     };
     format!(
         "SELECT u.unit_ref, u.parent_path, u.source_order, u.updated, u.category, u.content, u.parent_source_hash,
+                candidates.score AS score,
                 {further} AS categories, {alias} AS alias, {superseded} AS superseded,
+                EXISTS(SELECT 1 FROM identities i WHERE i.path = u.parent_path AND i.status = 'valid' AND
+                       (SELECT count(*) FROM identities o WHERE o.status = 'valid' AND o.exomem_id = i.exomem_id) = 1)
+                    AS named_once,
                 p.structure_json, p.ranking_json, s.sha256, s.revision, s.body, s.frontmatter_json,
                 CASE WHEN s.frontmatter_json IS NULL THEN '[]'
                      WHEN json_valid(s.frontmatter_json, 2) THEN
@@ -724,6 +793,7 @@ mod tests {
              CREATE TABLE semantic_units(unit_ref, parent_path, source_order, updated, category, kind, content,
                                          parent_source_hash, form, in_kb, in_vault);
              CREATE TABLE unit_categories(parent_path, occurrence_key, position, category_key);
+             CREATE TABLE identities(path TEXT PRIMARY KEY, status, exomem_id);
              CREATE TABLE store_canonicity(path TEXT PRIMARY KEY, superseded_revision);",
         ).unwrap();
         for n in 0..40 {
@@ -757,6 +827,7 @@ mod tests {
                                                     'At the quay', 'hash', 'compact', 1, 1)",
                 [&path],
             ).unwrap();
+            conn.execute("INSERT INTO identities VALUES (?, 'valid', ?)", [&path, &parent]).unwrap();
             conn.execute(
                 "INSERT INTO unit_categories VALUES (?, 'line', 1, 'tide')",
                 [&path],
@@ -813,19 +884,11 @@ mod tests {
         let page = |size| {
             let pages = Pages::new(&reader, &config, &passages);
             let asked = Asked {
-                request: String::new(),
-                query: String::new(),
                 limit: size as i64,
-                never_rerank: false,
-                vault: false,
                 size,
-                cursor: None,
                 categories: Some(["tide".to_owned()].into()),
-                kinds: None,
-                labels: Labels {
-                    categories: Some((vec!["tide".to_owned()], vec![])),
-                    kinds: None,
-                },
+                labels: Labels { categories: Some((vec!["tide".to_owned()], vec![])), ..Labels::default() },
+                ..Asked::default()
             };
             statements.store(0, Ordering::Relaxed);
             let list = Units::new(&reader, &pages, &units, &vocabulary, &asked).unwrap();
