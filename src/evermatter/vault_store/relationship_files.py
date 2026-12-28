@@ -15,22 +15,25 @@ from dataclasses import asdict, dataclass, replace
 from io import BytesIO
 from itertools import chain, groupby
 from operator import itemgetter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from sqlite3 import Connection, IntegrityError
 
 from .. import relation_registry
 from ..cli_ops import OpError
-from ..held_fs import Chunks
+from ..held_fs import Chunks, vault_name_key
 from ..reserved_paths import RELATIONS_FILE_SUFFIX
 from . import relationships as store
 from .relationships import BoundRelationship, Relationship, UnitIdentity
 
 FORMAT = "evermatter-relations"
 VERSION = 1
-_MARKER = b"<!-- evermatter:relations"
-_OPEN = _MARKER + b" sha256="
+#: The start of both marker lines of a block, in lower case as the word index keeps it.
+BLOCK_MARKER = b"<!-- evermatter:relations"
+_OPEN = BLOCK_MARKER + b" sha256="
 _CLOSE = b"<!-- evermatter:relations-end -->"
 _END = b" -->"
+_HEADING = "### Stored relationships"
+_MORE_GROUPS = "- The relations file carries more relationship groups."
 # These tokens delimit the locator rows emitted by projection_lines.
 _LOCATOR_SEPARATOR = " · "
 _LOCATOR_DIRECTIONS = ("to", "from")
@@ -70,7 +73,7 @@ def strip_block(source: bytes, *, keep_mine: bool = False) -> bytes:
 
 def _split_block(source: bytes, *, keep_mine: bool) -> tuple[bytes, bytes, bytes]:
     """Return the authored body, exact projection block and its rendered lines."""
-    if _MARKER not in source:
+    if BLOCK_MARKER not in source:
         return source, b"", b""
     opens = []
     closes = []
@@ -80,7 +83,7 @@ def _split_block(source: bytes, *, keep_mine: bool) -> tuple[bytes, bytes, bytes
         end = offset + len(line)
         if marker == _CLOSE:
             closes.append((offset, end))
-        elif marker.startswith(_MARKER):
+        elif marker.startswith(BLOCK_MARKER):
             opens.append((offset, end, marker))
         offset = end
     if not opens and not closes:
@@ -102,6 +105,111 @@ def _split_block(source: bytes, *, keep_mine: bool) -> tuple[bytes, bytes, bytes
         raise OpError("RELATIONS_BLOCK_EDITED", "the managed relations block was edited")
     cut = start - len(separator)
     return source[:cut] + source[end:], source[cut:end], source[inner_start:inner_end]
+
+
+def authored_page(page: str, source: bytes) -> tuple[bytes, bytes]:
+    """The page's own bytes and the lines of its block, for a move that stores the file without the block.
+
+    ``strip_block`` serves a save, where a store page still holds the authored bytes. A move has only
+    this file, so it refuses text that no longer stands apart once the block is gone.
+    """
+    try:
+        body, block, rendered = _split_block(source, keep_mine=False)
+    except OpError as error:
+        raise OpError(
+            error.code, f"{json.dumps(page)}: {error.message}",
+            "Restore the page from a copy with an unchanged block, or remove the block, "
+            f"from its {BLOCK_MARKER.decode()} line to its {_CLOSE.decode()} line. Then run the move again.",
+        ) from error
+    if block:
+        at = source.index(block)
+        head, tail = source[:at], source[at + len(block):]
+        if head and tail and not head.endswith((b"\n", b"\r")) and not tail.startswith((b"\n", b"\r")):
+            raise OpError(
+                "VAULT_STORE_RELATIONS_BLOCK_JOINS",
+                f"{json.dumps(page)} has text below its relations block, and without the block that text "
+                "would join the last line above it; no page was moved and the vault stays in files",
+                f"Add an empty line directly after the {_CLOSE.decode()} line of that page, "
+                "then run the move again.",
+            )
+    return body, rendered
+
+
+def require_accounted(
+    blocks: dict[str, bytes], edges: Iterable[BoundRelationship], is_page: Callable[[str], bool],
+) -> list[str]:
+    """Refuse a move that would drop a relationship that a block counts, and name the blocks that are out of date.
+
+    ``blocks`` holds the lines of each stripped block by page, and ``edges`` every relationship that the
+    vault's relations files recover. The page's own relationships must cover each count, which may be lower.
+    The store projects both ends again when a relationship starts or ends, but not when the other end is
+    renamed, so a row can name an other end that the page no longer has. That loses nothing, and neither does
+    the block of a copy that lies beside its page (``_is_copy``). A page that a person renamed or deleted took
+    its block along, and the store holds its relationships at the old path: there no page is left, its
+    relationships cover each count, and they have an other end that the block names. All these are returned.
+    """
+    if not blocks:
+        return []
+    named = {row for rendered in blocks.values() for row in rendered.splitlines() if _locator(row) is not None}
+    samples: dict[str, set[bytes]] = {}
+    recovered: dict[str, Counter[bytes]] = {}
+    for bound in edges:
+        kind, source, target = bound.relationship.relation_type, bound.source, bound.target
+        far = None if target is None else target.anchor
+        for page, anchor, incoming, path, fragment in (
+            (source.parent_path, source.anchor, 0, bound.target_path, far),
+            (bound.target_path, far, 1, source.parent_path, source.anchor),
+        ):
+            recovered.setdefault(page, Counter())[_group_line(anchor, kind, incoming, 0).encode()[:-1]] += 1
+            sample = _sample_line(anchor, kind, incoming, path, fragment).encode()
+            if sample in named:
+                samples.setdefault(page, set()).add(sample)
+    missing, stale = [], []
+    for page, rendered in sorted(blocks.items()):
+        rows = set(rendered.splitlines()) - {_HEADING.encode(), _MORE_GROUPS.encode()}
+        ends, counts = rows & named, rows - named
+        if _covers(recovered.get(page, Counter()), counts):
+            if ends - samples.get(page, set()):
+                stale.append(page)
+        elif any(_covers(held, counts) and (
+                _is_copy(page, other) if is_page(other) else not ends.isdisjoint(samples.get(other, ())))
+                 for other, held in recovered.items()):
+            stale.append(page)
+        else:
+            missing.append(page)
+    if missing:
+        more = f" and {len(missing) - 1} more page(s)" if len(missing) > 1 else ""
+        raise OpError(
+            "VAULT_STORE_RELATIONS_MISSING",
+            f"the relationships that the relations block of {json.dumps(missing[0])}{more} counts are not in this "
+            "vault's relations files for the same page, so a move would lose them; no page was moved and the vault "
+            "stays in files",
+            "Bring back the relations files that belong to it from the copy or backup that the page came from: "
+            f"{json.dumps(path_for(missing[0]))} and the one beside each page that the block names. If you do "
+            f"not need these relationships, remove the block instead, from its {BLOCK_MARKER.decode()} line to its "
+            f"{_CLOSE.decode()} line. A copy of another page loses nothing by that. Then run the move again.",
+            details={"pages": missing[:20], "count": len(missing)},
+        )
+    return stale
+
+
+def _covers(held: Counter[bytes], rows: Iterable[bytes]) -> bool:
+    for row in rows:
+        at = row.rfind(b" ") + 1
+        count = row[at:]
+        if not count.isdigit() or int(count) > held[row[:at]]:
+            return False
+    return True
+
+
+def _is_copy(path: str, other: str) -> bool:
+    """Whether ``path`` lies beside ``other`` and its name extends that page's name, as the name of a copy does.
+
+    A letter or a digit right after the shared part makes another word or number: Alphabet is no copy of Alpha.
+    """
+    copy, page = (PurePosixPath(vault_name_key(name)) for name in (path, other))
+    extension = copy.stem.removeprefix(page.stem)
+    return copy.parent == page.parent and extension not in ("", copy.stem) and not extension[0].isalnum()
 
 
 def _damaged_markers() -> OpError:
@@ -336,11 +444,11 @@ def projection_blocks(tx: Connection, frontmatter: dict[str, str | None]) -> dic
     blocks: dict[str, list[str]] = {}
     groups = 40
     for path, anchor, kind, incoming, count in store.projection_groups(tx, pages, groups + 1):
-        lines = blocks.setdefault(path, ["### Stored relationships"])
+        lines = blocks.setdefault(path, [_HEADING])
         if len(lines) - 1 < groups:
             lines.append(_group_line(anchor, kind, incoming, count))
         else:
-            lines.append("- The relations file carries more relationship groups.")
+            lines.append(_MORE_GROUPS)
     if blocks:
         grouped = {path: pages[path] for path in blocks}
         for path, anchor, kind, incoming, target, fragment in store.projection_samples(tx, grouped, 12):
