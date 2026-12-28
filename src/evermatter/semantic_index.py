@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import sqlite3
@@ -664,6 +665,13 @@ class SelectedParent:
         return str(self.frontmatter.get("type") or "") or None
 
 
+def _configuration_read(outcome: dict[str, Any] | ValueError | OSError | None) -> dict[str, Any] | None:
+    """The binding configuration that was read, or the refusal of that read."""
+    if isinstance(outcome, (ValueError, OSError)):
+        instances.raise_refusal(outcome)
+    return outcome
+
+
 class Interpretations:
     """One operation's admitted page interpretations, keyed by stored source.
 
@@ -680,11 +688,14 @@ class Interpretations:
         self.root = Path(vault_root)
         self._prepare_scope = prepare_scope
         try:
-            self._configuration = instances.configuration(self.root)
+            configuration = instances.configuration(self.root)
         except (ValueError, OSError) as error:
-            self._configuration = error
+            configuration = instances.kept_refusal(error)
+        # One binding read per interpretation; other definition selections keep their live reads. The selection
+        # takes the outcome and not a method of this reading: a reading in a cycle with itself stays after its
+        # request until a collection frees it.
         self.selection = instances.DefinitionsSelection(
-            self.root, INTERPRETATION_SUBJECTS, configured=self.configuration,
+            self.root, INTERPRETATION_SUBJECTS, configured=functools.partial(_configuration_read, configuration),
         )
         self._snapshots: dict[str | None, Mapping[str, Any] | None] = {}
         self._parents: dict[tuple[str, str], SelectedParent] = {}
@@ -709,12 +720,6 @@ class Interpretations:
             }))
         self._page_versions.update(dict.fromkeys(unknown))
         self._page_versions.update({path: (meta.sha256, meta.revision) for path, meta in metas.items()})
-
-    def configuration(self) -> dict[str, Any] | None:
-        """One binding read per interpretation; other definition selections keep their live reads."""
-        if isinstance(self._configuration, (ValueError, OSError)):
-            raise self._configuration.with_traceback(None)
-        return self._configuration
 
     def snapshots(self, scope: str | None) -> Mapping[str, Any] | None:
         """One instance's admitted snapshots, or None when this caller cannot use it."""
@@ -834,6 +839,11 @@ class AdmittedParents:
     the running parser (`parser_pass`), a page whose complete summary predates
     that parser answers only as a page hit. Leave it out of both the
     interpreted parents and the incomplete pages.
+
+    An owner that keeps this object passes callables that hold the owner weakly,
+    so both go when the operation ends. A callable that reads its owner raises
+    `ReferenceError` once the owner is gone, which never admits a page. A
+    callable that holds no owner, as the lexical store's admission, still answers.
     """
 
     def __init__(

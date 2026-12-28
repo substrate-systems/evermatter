@@ -152,7 +152,7 @@ Two platform alerts name the cell and no content:
   `exomem-cloud-media-list` holds the key that Terraform created, and that the provider is up. cellctl logs
   each failed listing with the error type.
 
-Each alert resolves on the next listing that shows its cause gone, or when the cell is deleted or leaves the
+Each of the two resolves on the next listing that shows its cause gone, or when the cell is deleted or leaves the
 store. A restart of cellctl forgets that an alert fired: it fires again at the next listing, but it does not
 resolve one that was fixed during the restart. Resolve that one at the receiver.
 
@@ -162,6 +162,37 @@ it, so resolve an open one at the receiver.
 Without the list key, cellctl still starts. It logs once at startup that the media list key is missing, and it
 meters no cell. Each try counts as a failed listing, so `media-meter-unknown` fires for each media cell after
 three tries. Create the Secret and restart cellctl as in "Upgrade a release that has the edge on".
+
+### The cell cannot count its media
+
+`media-count-unknown-<cell_id>` fires when a served cell with an allowance has tried and failed to count its
+stored originals for more than 24 hours, and at least two of its backups reported the failure. It concerns the
+cell's own count, not the bucket listing above.
+
+While the count fails, the cell uploads no original to the media store, because it cannot check the allowance.
+The owner's files stay on the cell's volume and use its space. The alert itself changes nothing.
+
+Home also shows the figure as unknown in cases that raise no alert, because nothing in them proves a failed count:
+
+- the cell has never offloaded an original, so it has never counted;
+- the cell is still counting;
+- the backup Job found no storage record, or one that is too old;
+- the cell image is from before the report could name a failed count.
+
+To find the cause:
+
+1. Read the cell's name in cellctl's log:
+   `kubectl -n exomem-cloud logs deployment/cellctl | grep "has failed for more than a day"`
+2. On your own cell, read the media status. On a customer's cell, ask the owner to open the media status through
+   their assistant and to repair the notes that it names. In `offload_refusals`, each original with the code
+   `MEDIA_ALLOWANCE_UNKNOWN` can carry `blocked_by`. It names up to five notes that stop the count, each
+   with its reason. The names are the owner's content: do not copy them out of the cell.
+3. If no original carries `blocked_by`, the cell could not read its media ledger or its notes. Read the cell's log.
+
+To resolve it, have the owner repair the named notes. If a repaired note is still named with "an extant companion
+lost its original binding" and never had an original, have the owner move it to another name. The alert resolves after the next backup that reports a count. It also resolves when the cell stops, is deleted or leaves the store, or when the policy sets no allowance.
+The cell's row keeps the times of the first and the newest failure, so a restart of cellctl neither resets the
+24 hours nor leaves this alert open: the new cellctl sends an open alert again, and resolves it when a count is known.
 
 ## Upgrade a release that has the edge on
 

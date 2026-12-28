@@ -75,6 +75,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from array import array
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
@@ -2149,8 +2150,9 @@ class _SelectedUnits:
         #: Units that a statistics build interpreted and this query reads next, by parent and occurrence.
         self.kept_units: dict[tuple[str, str], Any] = {}
         self.interpretations = semantic_index.Interpretations(vault_root)
+        view = weakref.proxy(self)  # `parents` never keeps its view: see `AdmittedParents`.
         self.parents = semantic_index.AdmittedParents(
-            self._summaries, allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
+            lambda paths: view._summaries(paths), allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
             interpretations=self.interpretations, parser_pass=store_read.parser_pass_serving(conn),
         )
 

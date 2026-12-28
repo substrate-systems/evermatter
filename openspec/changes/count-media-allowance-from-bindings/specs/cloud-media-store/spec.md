@@ -74,9 +74,35 @@ In store mode, when the binding projection is not current, offload SHALL return 
 
 #### Scenario: An unrelated save does not clear a named note
 
-- **WHEN** a companion that does not parse makes the total unknown, and the owner then saves a note that holds no stored reference
+- **WHEN** a companion that binds an original and does not parse makes the total unknown, and the owner then saves a note that holds no stored reference
 - **THEN** the total stays unknown and names that companion, and no rebuild starts
 - **AND** after the owner fixes the companion, the follow makes the total known without a rebuild
+
+### Requirement: A broken note that can name no original is not counted
+
+In both modes, a note whose front matter does not parse SHALL be left out of the total, and SHALL NOT stop eviction, when neither its front matter, nor the media ledger, nor an earlier binding of the note names an original for it. A field name or an escape that could spell one is enough to name one. Every other note that cannot be read or does not parse SHALL make the total unknown and be named.
+
+#### Scenario: A broken note that can name no original leaves the total known
+
+- **WHEN** a note, live or in Trash, has front matter that does not parse, and neither its front matter nor the media ledger names an original for it
+- **THEN** the total stays known, offload stores an original within the allowance, and eviction goes on
+- **AND** in store mode, neither breaking nor repairing the note starts a rebuild
+
+#### Scenario: A broken note that may name an original keeps the total unknown
+
+- **WHEN** the front matter of a note does not parse and holds such a field, plain or behind an escape
+- **THEN** offload refuses with `MEDIA_ALLOWANCE_UNKNOWN` and names that note
+
+#### Scenario: A companion that lost its fields still counts as unknown
+
+- **WHEN** damage removes every such field from a companion whose original is stored, and the companion is then moved or deleted under its file name
+- **THEN** the total is unknown and names that companion, for as long as the media ledger records its original
+- **AND** an eviction pass does not remove that record while the broken companion lies beside its original
+
+#### Scenario: An export still treats a broken note as unread
+
+- **WHEN** a companion's broken front matter names no original, and the original behind it is evicted
+- **THEN** the archive still includes that original, from the version that the media ledger records
 
 ### Requirement: A follow stuck on one audit row names what stops it
 
@@ -144,3 +170,23 @@ In store mode, every vault with a valid allowance SHALL keep the binding project
 
 - **WHEN** saves land on pages that the store owns while the store sweep reads the pages that it does not own
 - **THEN** the check completes and the projection stays published
+
+### Requirement: A count that keeps failing reaches the operator
+
+`cellctl` SHALL raise one alert, with the cell's name and no content, when a served cell with an allowance has reported a failed media count for more than 24 hours, in at least two backups with no known count between them. A cell that has never counted, or still counts, has not failed. A restart of `cellctl` SHALL NOT reset the start time. A known count SHALL resolve the alert, and so SHALL a cell that is no longer served.
+
+#### Scenario: A count that keeps failing raises one alert
+
+- **WHEN** a served cell's backups report a failed media count for more than 24 hours, and `cellctl` restarts in between
+- **THEN** one alert names that cell
+- **AND** the next backup that reports a known count resolves it
+
+#### Scenario: A single failed report raises none
+
+- **WHEN** one backup reports a failed media count, the next one reports a known count, and `cellctl` restarts in between
+- **THEN** no alert is raised
+
+#### Scenario: A cell that has never stored an original raises none
+
+- **WHEN** a served cell has never counted its media, and its backups report no count for days
+- **THEN** no alert is raised

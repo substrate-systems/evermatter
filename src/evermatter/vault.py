@@ -594,6 +594,7 @@ _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 # An empty YAML block shares the opening fence's newline with the closing fence.
 _FM_CLOSE = r"(?:\r?\n|(?<=\n))---(?:\r?\n|\Z)"
 _FM_PATTERN = re.compile(r"^" + _FM_OPEN + r"(.*?)" + _FM_CLOSE + r"(.*)", re.DOTALL)
+_FM_OPEN_TEXT = re.compile(r"^" + _FM_OPEN)
 
 
 @functools.lru_cache(maxsize=1)
@@ -9615,6 +9616,14 @@ class FrontmatterError(ValueError):
         ValueError.__init__(self, f"{self.code}: {self.reason}")
 
 
+class UnterminatedFrontmatter(FrontmatterError):
+    """A header that opens and never closes. `header` is everything the reader read: the whole file, never a part."""
+
+    def __init__(self, header: bytes) -> None:
+        super().__init__("INVALID_FRONTMATTER", "frontmatter block is not terminated")
+        self.header = header
+
+
 # PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
 MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError, OverflowError)
 # Catch the loader's index error for an empty tagged integer or recursion error for deeply nested construction here.
@@ -9714,7 +9723,7 @@ def read_frontmatter_header(
         if closing is not None and (not chunk or header.endswith(b"\n")):
             return bytes(header[:closing.end()])
         if not chunk:
-            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter block is not terminated")
+            raise UnterminatedFrontmatter(bytes(header))
 
 
 def frontmatter_line_break(text: str, match: re.Match[str]) -> str:
@@ -9812,6 +9821,17 @@ def parse_frontmatter(
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
         fm = {}
     return fm, body, fm_text
+
+
+def refused_header(text: str) -> str | None:
+    """The header text of a page that the custody parser refused, or None when its fence leaves no certain extent.
+
+    A header that never closes is the whole text. A fence behind repeated byte-order marks or with an unsupported line
+    ending gives None, because no reader of this format can say where that header ends.
+    """
+    if closed := _FM_PATTERN.match(text):
+        return closed.group(1)
+    return text if _FM_OPEN_TEXT.match(text) else None
 
 
 def _frontmatter_line(mark: yaml.Mark | None) -> str:
