@@ -8373,6 +8373,7 @@ _SEARCH_NOTICE_RECENT = (
     "Some saved pages are still being indexed and may be missing from these results."
 )
 _SEARCH_NOTICE_WARMING = "Search is still starting up, so these results may miss related pages."
+_SEARCH_NOTICE_PICTURES_SKIPPED = "Pictures were not searched by what they show."
 _SEARCH_NOTICE_DEGRADED = "One search method failed, so these results may miss related pages."
 _SEARCH_NOTICE_BUDGET = (
     "Part of this search was skipped to stay within its time limit, so results may be incomplete."
@@ -8410,8 +8411,8 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
         return _SEARCH_NOTICE_BUDGET
     if components:
         return _SEARCH_NOTICE_WARMING
-    # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
-    if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
+    # A parser pass and a skipped picture search each have their own notice.
+    if any(lane != PARSER_PASS_LANE and lane != "clip" for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
     partial = envelope.get("partial_coverage") or ()
     if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
@@ -8627,10 +8628,16 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
         if groups := envelope.get("dimension_groups"):
             envelope["dimension_groups"] = [dimension_display_module.recounted(group, released) for group in groups]
     partial = _search_notice(envelope)
-    if partial in (_SEARCH_NOTICE_WARMING, _SEARCH_NOTICE_BUDGET, _SEARCH_NOTICE_DEGRADED, _SEARCH_NOTICE_RECENT):
+    warming = envelope.get("warming")
+    components = warming.get("components") if isinstance(warming, Mapping) else None
+    pictures_skipped = "clip" in (envelope.get("degraded") or ()) or "clip" in (components or ())
+    picture_notice = _SEARCH_NOTICE_PICTURES_SKIPPED if pictures_skipped else None
+    if picture_notice or partial in (_SEARCH_NOTICE_WARMING, _SEARCH_NOTICE_BUDGET, _SEARCH_NOTICE_DEGRADED, _SEARCH_NOTICE_RECENT):
         read_door_module.left_to_record(read_door_module.CUT_SEARCH)
-    # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
-    notice = " ".join(sentence for sentence in (partial, envelope.pop("notice", None)) if sentence) or None
+    # Keep the registry notice from ``op_find`` alongside the search notices.
+    notice = " ".join(
+        sentence for sentence in (picture_notice, partial, envelope.pop("notice", None)) if sentence
+    ) or None
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
