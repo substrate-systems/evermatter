@@ -1625,14 +1625,18 @@ def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
     if has_ref_prefix(raw):
         if memory_id is None:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
-        stored = _store_identity_owners(Path(vault_root), [memory_id])
-        if stored is not None:
-            return _one_owner(Path(vault_root), memory_id, list(stored[memory_id]))
+        return _one_owner(Path(vault_root), memory_id, owners_read_only(Path(vault_root), memory_id))
+    return _path_of_reference(raw)
+
+
+def owners_read_only(vault_root: Path, memory_id: str) -> list[str]:
+    """Every page that holds `memory_id`, for a caller that decides itself which of them count."""
+    stored = _store_identity_owners(vault_root, [memory_id])
+    if stored is None:
         # The identity projection answers when it is current, and the scan only when it is not. Both
         # apply one membership rule, and pending custody applies to either answer.
-        rows = paths_for_ids_read_only(Path(vault_root), [memory_id]).get(memory_id, ())
-        return _one_owner(Path(vault_root), memory_id, list(rows))
-    return _path_of_reference(raw)
+        stored = paths_for_ids_read_only(vault_root, [memory_id])
+    return [rel for rel in stored.get(memory_id, ()) if not access.refuse_if_excluded(vault_root, rel)]
 
 
 def identifier_resolver_read_only(
