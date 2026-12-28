@@ -511,6 +511,8 @@ impl<'a> Units<'a> {
         let page = match parent.display.get() {
             Some(page) => page,
             None => {
+                // The door cannot tell which page a unit belongs to when another page holds the same id.
+                super::identity(self.reader, path)?.ok_or(Reason::PageUnported)?;
                 let ranking = parent
                     .ranking
                     .as_ref()
