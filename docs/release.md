@@ -609,9 +609,10 @@ The engine runs only once the service's owner has switched it on. That takes two
   EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
   EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
   EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST=shadow
+  EVERMATTER_READ_DOOR_RECORD_MEMORY_REST=shadow
   ```
 
-  The last five are for page reads, records queries, searches, recalls and recalls over REST. A command without its line is off. The launcher
+  The last six are for page reads, records queries, searches, recalls, recalls over REST and records queries over REST. A command without its line is off. The launcher
   and the worker must both be of a release that has the command's setting.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
@@ -701,7 +702,7 @@ It does not know of the replay. The door serves the command all the same.
    ```
 
    `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
-   are `record_memory`, `ask_memory`, `activate_context` and `activate_context_rest`. The answer lists the command under `withdrawn`. This holds
+   are `record_memory`, `ask_memory`, `activate_context`, `activate_context_rest` and `record_memory_rest`. The answer lists the command under `withdrawn`. This holds
    after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
    wrong reply.
 
