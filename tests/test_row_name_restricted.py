@@ -8,7 +8,7 @@ from test_records_digest import packet_of
 from test_records_title_lookup import add, create, lookup  # noqa: F401
 from test_records_title_lookup import owner as owner
 
-from evermatter import recall_summary, records_digest, row_name_index
+from evermatter import access, recall_summary, records_digest, row_name_index
 from evermatter import structured_collections as collections
 from evermatter.collection_store import connection, runtime
 from evermatter.governance.principal import request_scope
@@ -67,3 +67,24 @@ def test_a_list_that_decides_each_row_is_never_told_as_checked(store, monkeypatc
     assert after["generation"]["row_names"] == "uncovered" and recall_summary._LIMIT_NAMES_UNCHECKED in after["limits"]
     # The same reply for the withheld row, for the row that the rule leaves alone, and for a name that no row has.
     assert answer("Tin Cloud Lantern") == answer("Amber Kettle Song") == after
+
+
+def test_unreadable_access_rules_are_never_told_as_checked(store, monkeypatch):  # noqa: F811
+    """The rules of the store cannot be read and none stood before, so no list is open to the lookup."""
+    monkeypatch.setattr(connection, "store_path", lambda _: store.handle.path)
+    monkeypatch.setattr(runtime, "admitted", lambda _: True)
+    settings = records_digest.settings_for
+    monkeypatch.setattr(records_digest, "settings_for", lambda root: replace(settings(root), deadline_s=60.0))
+    create(store, CID, "Volumes", title_lookup=False, indexed=False)
+    add(store, CID, "First", "Tin Cloud Lantern")
+    assert row_name_index.run_pass(store.root)
+    packet = packet_of()
+    records_digest.for_packet(store.root, packet, turn="Tin Cloud Lantern")
+    assert packet["generation"]["row_names"] == "complete" and packet["records"]
+
+    monkeypatch.setattr(access, "_policy_state", lambda root: ("unread", access._empty_policy(), True))
+    packet = packet_of()
+    records_digest.for_packet(store.root, packet, turn="Tin Cloud Lantern")
+    recall_summary.attach(packet)
+    assert not packet.get("records") and packet["generation"]["row_names"] != "complete"
+    assert recall_summary._LIMIT_NAMES_UNCHECKED in packet["limits"]

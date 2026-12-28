@@ -117,7 +117,7 @@ impl Vocabulary {
 }
 
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
-fn label(written: &str) -> Result<String, Reason> {
+pub(crate) fn label(written: &str) -> Result<String, Reason> {
     let label = written.trim_matches(is_space).trim_end_matches(':').trim_matches(is_space);
     let folded = fold::label_key(label).ok_or(Reason::PageUnported)?;
     let parts: Vec<&str> =
@@ -203,9 +203,9 @@ enum Form {
 }
 
 /// One unit, as the parser's rows and the vocabulary make it.
-struct Unit {
+pub(crate) struct Unit {
     /// The key of its occurrence on the page.
-    key: String,
+    pub key: String,
     form: Form,
     kind: String,
     /// Its heading as written, with the heading's level. None for an observation in one line.
@@ -350,9 +350,15 @@ pub fn vault_ref(path: &str) -> String {
     format!("{}vault/{}", SCHEMES[1], path.split('/').map(quoted).collect::<Vec<_>>().join("/"))
 }
 
+/// The anonymous address belongs to the revision that issued it.
+pub(crate) fn source_bound(fingerprint: &str, hash: &str, revision: i64) -> String {
+    let image = format!("{fingerprint}\0{hash}\0{revision}");
+    format!("unit-{}", sha256::hex_digest(image.as_bytes()))
+}
+
 /// A unit with its author's words.
-struct Shown<'a> {
-    unit: Unit,
+pub(crate) struct Shown<'a> {
+    pub unit: Unit,
     /// Its lines, as the page has them.
     text: &'a str,
     /// Where they start and end in the page's text, in bytes.
@@ -384,13 +390,13 @@ pub struct Units<'a> {
     vocabulary: &'a Vocabulary,
     /// Where each line of the page's text ends, in bytes.
     breaks: Vec<usize>,
-    units: Vec<Shown<'a>>,
-    addresses: Addresses,
+    pub(crate) units: Vec<Shown<'a>>,
+    pub(crate) addresses: Addresses,
 }
 
 /// The units that each address and each name of a page gives. A page can hold thousands of units that name each other.
 #[derive(Default)]
-struct Addresses {
+pub(crate) struct Addresses {
     /// By the address that a read shows, as stored.
     current: HashMap<String, Vec<usize>>,
     /// Those without a name by the address that an earlier release gave them: the fingerprint itself.
@@ -398,7 +404,7 @@ struct Addresses {
     /// By the address that the name makes, also when it is not the unit's own.
     named: HashMap<String, Vec<usize>>,
     /// By name and by the name of each block inside.
-    blocks: HashMap<String, Vec<usize>>,
+    pub blocks: HashMap<String, Vec<usize>>,
 }
 
 impl Addresses {
@@ -459,8 +465,7 @@ impl<'a> Units<'a> {
                     (sharing[&address] == 1 && !shadowed.contains(&stored(&address))).then_some(address)
                 }
                 None => {
-                    let image = format!("{}\0{}\0{}", unit.fingerprint, source.sha256, source.revision);
-                    Some(format!("{}#unit-{}", source.parent, sha256::hex_digest(image.as_bytes())))
+                    Some(format!("{}#{}", source.parent, source_bound(&unit.fingerprint, source.sha256, source.revision)))
                 }
             };
             let unit = Shown {
@@ -576,7 +581,7 @@ impl<'a> Units<'a> {
     }
 
     /// `semantic_units._resolve_exact_unit`.
-    fn found(&self, asked: &str) -> Found {
+    pub(crate) fn found(&self, asked: &str) -> Found {
         let asked = stored(asked);
         let parent = stored(&self.source.parent);
         let one = |found: Option<&Vec<usize>>| match found?.as_slice() {
@@ -687,7 +692,7 @@ impl<'a> Units<'a> {
 }
 
 /// What an address names on the page.
-enum Found {
+pub(crate) enum Found {
     Unit(usize),
     /// Two units that share it.
     Several,
@@ -748,7 +753,7 @@ impl Shown<'_> {
     }
 
     /// `SemanticUnit.to_dict`.
-    fn whole(&self, page: &Units) -> Result<J, Reason> {
+    pub fn whole(&self, page: &Units) -> Result<J, Reason> {
         let unit = &self.unit;
         let (title, level, text) = match &unit.heading {
             Some((title, level)) => (J::str(title), J::Int(*level), J::str(&self.content)),
@@ -1089,7 +1094,7 @@ fn moved(reader: &Reader, addresses: &[String]) -> Result<Moved, Reason> {
 }
 
 /// The addresses of this page that belong to a unit which left it, as stored (`unit_anchors.shadowed_refs`).
-fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet<String>, Reason> {
+pub(crate) fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet<String>, Reason> {
     let moved = moved(reader, addresses)?.into_iter().filter(|(address, (page, name, parent))| {
         let parent = parent.clone().unwrap_or_else(|| vault_ref(page));
         page != path || *address != stored(&format!("{parent}#{}", quoted(name)))

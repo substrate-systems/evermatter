@@ -2,7 +2,7 @@
 
 ### Requirement: Exact-title lookup returns matching Records rows
 
-`query_records` SHALL accept a title, with optional collection, limit and continuation. It SHALL use a declared title index, or, for the unrestricted owner, the derived index of row names. The latter SHALL ignore letter case, spacing, accents and apostrophes. A match SHALL carry its title, fully released scalar identifying details, and released collection and row provenance. Distinct matching rows SHALL remain distinct.
+`query_records` SHALL accept a title, with optional collection, limit and continuation. It SHALL use a declared title index or, for the unrestricted owner, the name index. The latter SHALL ignore letter case, spacing, accents and apostrophes. A match SHALL carry its title, fully released identifying details and released collection and row provenance. The owner's name lookup SHALL include natural-key fields, including lists and objects. Distinct matching rows SHALL remain distinct.
 
 #### Scenario: Two collections hold the same title
 
@@ -37,12 +37,27 @@
 #### Scenario: A title whose form without the article is shared
 
 - **WHEN** six rows hold "Long Night", one row holds "The Long Night", and the owner looks up "The Long Night"
-- **THEN** the reply returns that one row
+- **THEN** the reply returns that one row, and names the shared value with a count of seven, which includes it, and the filter that lists the seven
+
+#### Scenario: Some rows hold the title without its article
+
+- **WHEN** one row holds "The Lantern's Hour", another holds "Lantern's Hour", and the owner looks up "the lanterns hour"
+- **THEN** the reply returns both, the row with the whole title first
+
+#### Scenario: The exact spelling fills the page
+
+- **WHEN** exact matches fill the page
+- **THEN** the lookup seeks other forms of the title only if needed to establish that there is a continuation, and stops at the first other match
 
 #### Scenario: Many rows hold the value
 
 - **WHEN** more than five rows hold the value in a field that is neither key nor declared title
 - **THEN** the reply names the collection, the field and the count, and the filter that lists the rows
+
+#### Scenario: Two rows differ only in a list in their natural key
+
+- **WHEN** two matching rows have the same title and scalar key values, and one key lists a different set of markings
+- **THEN** the matches show their stored lists as distinct identifying details
 
 #### Scenario: The caller lists or queries Records without an exact title
 
@@ -72,6 +87,16 @@ The lookup SHALL prove collection-wide row admission before seeking titles, inde
 
 - **WHEN** the unrestricted owner looks up "the lanterns hour", the declared index holds "The Lantern's Hour", and the index of names has not read the last commit
 - **THEN** the reply reports partial coverage, says that the title can still be stored, and advises to try again
+
+#### Scenario: A collection cannot supply its matches
+
+- **WHEN** a match cannot be verified, or a matching row or shared-value filter exceeds the reply bound
+- **THEN** the lookup answers from other collections, names up to three affected collections with the direct search that can still find the row and counts the others, and carries the omission through its continuation
+
+#### Scenario: A collection has a damaged projection
+
+- **WHEN** the store cannot read the projection of one collection
+- **THEN** the lookup answers from other collections and counts it as not fully checked, and when it found nothing names it for a direct search, which gives the error of the store
 
 #### Scenario: The index of names is damaged
 

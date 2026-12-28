@@ -25,7 +25,7 @@ mod parts;
 pub(crate) mod pyjson;
 mod reach;
 mod resolve;
-mod row_names;
+pub(crate) mod row_names;
 mod short_name;
 mod slice;
 mod state;
@@ -346,6 +346,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     let sent = request.state.get("recall").ok_or(Reason::BadFrame)?;
     // The hook of a coding agent fetches its session's context over REST.
     let (read, search) = search::open(request, &["mcp", "rest"])?;
+    search.ranks_alike()?;
     let frame: Frame = Frame::deserialize(sent).map_err(|_| Reason::BadFrame)?;
     if frame.left_by.is_some() {
         return Err(Reason::Surface);

@@ -531,6 +531,23 @@ def test_a_pass_that_fails_leaves_the_next_start_working(starts, monkeypatch):
     assert index.request_pass(starts.root) and ended(starts) and len(starts.begun) == 2
 
 
+@pytest.mark.parametrize("lasting", (False, True))
+def test_a_pass_that_failed_is_tried_once_more_by_itself(starts, monkeypatch, lasting):
+    """The read engine asks for no pass, so without a commit the index would stay behind for good."""
+    def run(_root, *, stop):
+        starts.begun.append(1)
+        return len(starts.begun) == 2 and not lasting
+
+    monkeypatch.setattr(index, "RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(index, "run_pass", run)
+    index.start(starts.root)
+    until = time.monotonic() + 10
+    while len(starts.begun) < 2 and time.monotonic() < until:
+        time.sleep(0.02)
+    time.sleep(1.0)
+    assert len(starts.begun) == 2
+
+
 def test_a_thread_that_cannot_start_does_not_end_the_passes(starts, monkeypatch):
     def refused(_thread):
         raise RuntimeError("can't start new thread")
