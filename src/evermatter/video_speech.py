@@ -24,6 +24,8 @@ from .vault import markdown_lf, parse_frontmatter, read_guarded_text
 MOST_CHARS = 2_000
 #: The most of it for the end of the line before the window, so that a long one leaves room for the window itself.
 _EARLIER_CHARS = 500
+#: A longer line before the window is text under a chapter mark, and its time says nothing about the window.
+_LONGEST_EARLIER = 4_000
 #: A sound that starts this much after the file puts the words visibly out of step with the pictures.
 _CLOCK_GAP_SECONDS = 0.5
 
@@ -33,7 +35,8 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
     """`spoken`, or `spoken_unavailable` with the reason, for a reader with full release of the video's page.
 
     Both come when a part of the transcript that the window needs is missing: the lines before it, and the reason.
-    A transcript counts from the first sound, so `sound_starts` seconds into the file its times get a note. Every other reader gets neither, so the answer does not show whether there is a transcript.
+    A transcript counts from the first sound, so `sound_starts` seconds into the file its times get a note. Every
+    other reader gets neither, so the answer does not show whether there is a transcript.
     """
     page = originals.sidecar_key(video)
     if egress.release_level_for(vault_root, page, record=False) != egress.LEVEL_FULL:
@@ -43,7 +46,7 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
         at, timed = _position(vault_root, page, stored, start or 0.0)
         if not timed:
             return {"spoken_unavailable": _why_not(stored)}
-        if preserve.extracted_text(stored).strip() == extract.NO_SPEECH_DETECTED:
+        if at is None or preserve.extracted_text(stored).strip() == extract.NO_SPEECH_DETECTED:
             return {"spoken": []}
         text, whole = _released(vault_root, page, at, end)
         lines = semantic_segments.parse_timed_lines(text)
@@ -62,8 +65,9 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
     return shown
 
 
-def _position(vault_root: Path, page: str, stored: str, start: float) -> tuple[int, bool]:
-    """Where the last line before `start` begins, else the first line, in the text that the page reader counts, and whether any line has a time."""
+def _position(vault_root: Path, page: str, stored: str, start: float) -> tuple[int | None, bool]:
+    """Where the words for a window from `start` begin in the text that the page reader counts, and whether any line has
+    a time. They begin at the line before the window or at its own first line; None when neither comes."""
     frontmatter, body, _ = parse_frontmatter(stored)
     texts = extraction_parts.iter_texts(vault_root, Path(vault_root) / page, stored)
     if extraction_parts.count_of(frontmatter) == 1:
@@ -73,15 +77,17 @@ def _position(vault_root: Path, page: str, stored: str, start: float) -> tuple[i
             texts = iter([one])
         elif len(whole) <= extraction_parts.WINDOW_CHARS:  # The page reader opens this page only as a whole.
             return 0, bool(transcript_passages.timed_lines(whole))
-    before, first, position = 0, None, None
+    before, earlier = 0, None
     for text in texts:
         for low, _high, timestamp in transcript_passages.timed_lines(text):
-            first = before + low if first is None else first
             if timestamp >= start:
-                return first if position is None else position, True
-            position = before + low
+                own = before + low
+                return own if earlier is None or own - earlier > _LONGEST_EARLIER else earlier, True
+            earlier = before + low
         before += len(text)
-    return position or 0, position is not None
+    if earlier is None:
+        return None, False
+    return None if before - earlier > _LONGEST_EARLIER else earlier, True
 
 
 def _released(vault_root: Path, page: str, at: int, end: float | None) -> tuple[str, bool]:
@@ -102,7 +108,7 @@ def _released(vault_root: Path, page: str, at: int, end: float | None) -> tuple[
         text += body if window else preserve.extracted_text(body)
         offset = window["next_offset"] if window else None
         # Withheld text can empty a part, so the length decides only over what is left.
-        if offset is None or len(text) > 2 * MOST_CHARS or (
+        if offset is None or len(text) > _LONGEST_EARLIER + 2 * MOST_CHARS or (
                 end is not None and any(time >= end for _low, _high, time in transcript_passages.timed_lines(text))):
             return text, True
 
@@ -115,6 +121,8 @@ def _shown(lines: list[semantic_segments.TimedLine], start: float) -> dict[str, 
         if text and left <= 0:
             return {"spoken": spoken, "spoken_truncated": True}
         earlier = line.ts < start
+        if earlier and len(text) > _LONGEST_EARLIER:
+            continue
         if earlier and len(text) > _EARLIER_CHARS:
             text = "…" + text[1 - _EARLIER_CHARS:]
         if text:

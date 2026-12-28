@@ -72,10 +72,17 @@ def test_two_lines_of_the_second_at_which_a_window_starts_are_both_in_it(vault: 
 
 
 def test_a_long_line_before_the_window_leaves_room_for_the_window(vault: Path) -> None:
-    _saved(vault, "[0:00] " + "early " * 900 + "end.\n[1:00] The words of the window.")
+    _saved(vault, "[0:00] " + "early " * 600 + "end.\n[1:00] The words of the window.")
     earlier, inside = video_speech.in_window(vault, VIDEO, 60.0, 70.0)["spoken"]
     assert earlier["text"].startswith("…") and earlier["text"].endswith("early end.") and len(earlier["text"]) == 500
     assert inside["text"] == "The words of the window."
+
+
+def test_long_text_under_an_earlier_mark_neither_hides_the_window_nor_answers_for_it(vault: Path) -> None:
+    """Defect: the read ended inside the earlier text, so the window looked silent."""
+    _saved(vault, "[0:00] " + "chapter " * 5_000 + "\n[1:00] The words of the window.\n[2:00] " + "chapter " * 5_000)
+    assert _said(video_speech.in_window(vault, VIDEO, 60.0, 70.0)) == [(60.0, "The words of the window.")]
+    assert video_speech.in_window(vault, VIDEO, 600.0, 630.0) == {"spoken": []}
 
 
 def test_a_window_before_the_first_word_is_empty_and_not_unavailable(vault: Path) -> None:

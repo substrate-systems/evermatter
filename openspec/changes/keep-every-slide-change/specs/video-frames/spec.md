@@ -42,7 +42,7 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 
 ### Requirement: Spoken Lines Say What They Cannot Show
 
-The lines of a windowed read SHALL include the last line that starts before the window, marked as earlier. They SHALL NOT include the text that stands for a recording without speech. When the file's sound starts half a second or more after the file, the answer SHALL state the gap between the lines' times and the frames' times.
+The lines of a windowed read SHALL include the last line that starts before the window, marked as earlier. They SHALL NOT include the text that stands for a recording without speech. When the read could open the video and its sound starts half a second or more after the file, the answer SHALL state the gap between the lines' times and the frames' times.
 
 #### Scenario: A line began before the window
 
@@ -61,17 +61,22 @@ The lines of a windowed read SHALL include the last line that starts before the 
 
 ### Requirement: Words Do Not Depend On A Picture
 
-Outside a Cloud cell, when the pictures of a window cannot be read but its spoken lines can, the answer SHALL hold the lines and say what failed, unless the read ran out of time. When the picture on screen at the first sample started before the window, the answer SHALL name the read that shows it.
+Outside a Cloud cell, when the pictures of a window cannot be read but its spoken lines can, the answer SHALL hold the lines and say what failed. A call with a wrong argument or path and a read that ran out of time SHALL fail whole. Any other failure without lines SHALL state why no line is returned. When the window holds no picture for its first sample, the answer SHALL say when its pictures start and name the read that shows its start.
 
 #### Scenario: A slide is held for the whole window
 
 - **WHEN** no frame of the video starts inside the window and the transcript holds lines there
-- **THEN** the answer holds those lines and no frame, and names the read that shows the picture on screen
+- **THEN** the answer holds those lines and no frame, and names the read that shows what was on screen at the window's start
 
 #### Scenario: A new slide appears inside the window
 
 - **WHEN** a slide has been on screen since before the window and the next one appears near its end
-- **THEN** the answer holds the next slide, says until when the earlier one stayed on screen, and names the read that shows it
+- **THEN** the answer holds the next slide with its time, says that its pictures start there, and names the read that shows the window's start
+
+#### Scenario: The original of a video cannot be reached
+
+- **WHEN** the store that holds a video's original is away and the video's page holds lines in the window
+- **THEN** the answer holds those lines and says that the original could not be read
 
 ### Requirement: A Video Hit Opens At Its Moment
 
@@ -96,3 +101,25 @@ When a video hit carries a matched time, its next action's `read_media` call SHA
 
 - **WHEN** a video hit carries no matched time
 - **THEN** the next action calls `read_media` for that video without a window
+
+## MODIFIED Requirements
+
+### Requirement: Windowed Sampling
+
+The tool SHALL accept optional `start_sec` and `end_sec` to confine sampling to a window. Returned timestamps SHALL fall inside the clamped window. An invalid window (`start_sec < 0`, `end_sec ≤ start_sec`, or `start_sec` at or past the video's end) SHALL fail with `BAD_RANGE`. When the duration is unknown, a call without a window SHALL sample the first frames in order, and a windowed call SHALL return no frame and name the `at_sec` read.
+
+#### Scenario: Drill-down around a search hit
+
+- **WHEN** a client re-calls the tool with `start_sec`/`end_sec` bracketing a timestamp
+  surfaced by `search_memory` (`scene_match_at` or `clip_match_at`)
+- **THEN** all returned frames' timestamps lie within that window
+
+#### Scenario: Window past the end of the video
+
+- **WHEN** `start_sec` is at or beyond the video's duration
+- **THEN** the call fails with `BAD_RANGE` naming the video's duration
+
+#### Scenario: A window on a video of unknown length
+
+- **WHEN** a client reads a window of a video whose duration is unknown
+- **THEN** no frame comes back, and the message names a read with `at_sec`
