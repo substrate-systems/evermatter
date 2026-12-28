@@ -309,7 +309,8 @@ def governance(
     found = list(_identifiers(engine_reply))
     for record in engine_records:
         if known := named.intersection((refs or {}).get(record.get("path", "")) or ()):
-            parts = {part for value in known if context_refs.parse_ref(value) is not None for part in value.split("/")}
+            parts = {part for value in known
+                     if context_refs.parse_ref(value) is not None and " " not in value for part in value.split("/")}
             # A record without a unit of its own repeats the path there.
             record = {field: value for field, value in record.items() if value != record["path"] and value not in parts}
         found += [(f"$.records[].{field}", str(record[field])) for field in ("path", "unit") if record.get(field)]

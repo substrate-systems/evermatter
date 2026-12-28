@@ -665,8 +665,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             from . import served_context
 
             mine, its = map(served_context.without_receipt, (mine, its))
-            if receipts[1]:  # only the engine's counts of characters hold a receipt
-                mine, its = _without(mine, read_door.SIZES), _without(its, read_door.SIZES)
+            if receipts[1]:  # only the engine's count of the whole reply holds a receipt
+                mine, its = (_without(reply, ("serialized_chars",)) for reply in (mine, its))
             receipts[1] = False
     if _uncounted(mine, its):
         warming.append("$.reply.cited_by")

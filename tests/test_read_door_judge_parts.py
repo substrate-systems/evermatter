@@ -740,6 +740,8 @@ def test_a_receipt_that_the_worker_could_not_write_is_no_fault_of_the_engine(tmp
     unwritten = read_door_shadow.Compared("same", ("not_compared:served_context",))
     assert judged(*recall(written_by_another(root)), engine) == unwritten
     assert judged(*recall(written_by_another(root), cut=True), engine) == unwritten
+    other = {**engine, "budget": {**engine["budget"], "used_chars": engine["budget"]["used_chars"] + 1}}
+    assert judged(*recall(written_by_another(root), cut=True), other).verdict == "differs", "a receipt changes no other count"
     # The engine's own receipt keeps its proof, and so does the rest of the reply.
     worker, left = recall(written_by_another(root))
     bare = {name: value for name, value in engine.items() if name != "served_context_id"}
