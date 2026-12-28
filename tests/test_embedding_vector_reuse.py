@@ -436,6 +436,22 @@ def test_service_refuses_title_expansion_before_encoding_or_publication(live, mo
     assert runtime_resources.status()["semantic_preparation"]["reserved_bytes"] == 0
 
 
+def test_service_reports_a_timed_transcript_over_the_budget_as_such(live, monkeypatch) -> None:
+    # Any other code is tried again on the same text, so the page would never come to rest.
+    vault, target, encoder = live
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    source = _source([]).replace("status: active", "status: active\nmedia_type: audio")
+    target.write_text(source + "\n## Extracted text\n\n" + "[00:04] Hello.\n" * 6000, encoding="utf-8")
+
+    status = embeddings.upsert_after_write_status(vault, [target])
+
+    assert status.code == "embedding_preparation_budget_exceeded"
+    assert encoder.calls == []
+    assert runtime_resources.status()["semantic_preparation"]["reserved_bytes"] == 0
+
+
 @pytest.mark.parametrize("claims_enabled", [False, True])
 def test_service_snapshot_parse_stays_bounded_during_cache_reload_race(live, monkeypatch, claims_enabled) -> None:
     from evermatter import find_corpus
