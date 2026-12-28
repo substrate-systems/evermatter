@@ -430,7 +430,9 @@ def test_recalls_over_both_surfaces_beside_saves_say_and_record_what_the_worker_
                     return way == "served" and alone[-1][0] == alone[-1][1]
 
                 try:
-                    service.until(agree, 60)
+                    # The worker starts a job's next build only a gap after its last one ended (`WARM_COALESCE_SECONDS`),
+                    # and serves the build before meanwhile. The engine reads the rows as they stand.
+                    service.until(agree, 120)
                 except AssertionError as error:
                     ours, its = alone[-1]
                     raise AssertionError({name: (ours.get(name), its.get(name)) for name in {*ours, *its}
