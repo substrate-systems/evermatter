@@ -358,23 +358,49 @@ def _ordinary(root: Path, turn: str) -> dict[str, Any]:
     return _activate(root, turn, who=_external(), max_chars=working_set.DEFAULT_BUDGET_CHARS)["domain_profiles"]
 
 
-def test_a_caller_with_limited_access_gets_the_ordinary_profiles(profiles_vault: Path, connector) -> None:
+def _released(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The profiles of each packet that a compact connector recall fits, as the release rules left them."""
+    blocks: list[dict[str, Any]] = []
+    fit = recall_fit.fit
+    monkeypatch.setattr(recall_fit, "fit", lambda packet, *args, **more: (
+        blocks.append(packet["domain_profiles"]) or fit(packet, *args, **more)))
+    return blocks
+
+
+def _chosen_and_served(block: dict[str, Any]) -> dict[str, Any]:
+    """What a profiles block chose and serves, without the form of a reference, which follows the surface."""
+    return {
+        "selection": block["selection"],
+        "profiles": [
+            {**{key: entry.get(key) for key in ("domain", "basis", "generation", "state", "omitted", "expired")},
+             "lines": [line["text"] for line in entry["lines"]]}
+            for entry in block["profiles"]
+        ],
+        "omitted": [(entry["domain"], entry["basis"]) for entry in block["omitted"]],
+        "omitted_more": block.get("omitted_more"),
+    }
+
+
+def test_a_caller_with_limited_access_gets_the_ordinary_profiles(
+    profiles_vault: Path, connector, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Catches a whole form, a larger budget or an authored line in the reply of such a caller."""
     goal = "Use cooperative games on Fridays (except during a tournament)"
     _profile(profiles_vault, "games", ["games"], f"- [goal] {goal} ^friday\n" + _goals("games"))
     _set_budgets(profiles_vault)
     _refresh(profiles_vault)
     ordinary = _ordinary(profiles_vault, GAMES_TURN)
+    released = _released(monkeypatch)
 
-    full = connector(GAMES_TURN, who=_external(), response_detail="full")
     compact = connector(GAMES_TURN, who=_external())
 
-    assert full["domain_profiles"] == ordinary
-    assert _entry(full)["omitted"] and _texts(full)[0] == goal.split(" (")[0] and DECIDES not in json.dumps(full)
+    assert _chosen_and_served(released[0]) == _chosen_and_served(ordinary)
+    games = _entry({"domain_profiles": released[0]})
+    assert games["omitted"] and games["lines"][0]["text"] == goal.split(" (")[0]
+    assert DECIDES not in json.dumps(released[0])
     # Its profiles count in the size that it asked for, and the fit cuts them like every other block.
     assert recall_fit.text_chars(compact) <= working_set.DEFAULT_BUDGET_CHARS
     assert [*compact][-1] != "domain_profiles" and "lines_shown" not in json.dumps(compact)
-    assert _texts(compact) == _texts(full)[:len(_texts(compact))]
     # The owner's same recall holds the goal that decides.
     assert DECIDES in json.dumps(connector(GAMES_TURN))
 
@@ -397,11 +423,12 @@ def test_a_caller_with_limited_access_gets_its_profiles_by_meaning(
 ) -> None:
     """Catches a choice by keywords alone for such a caller: the turn shares no word with the profile it is about."""
     ordinary = _ordinary(semantic_vault, PARAPHRASE_TURN)
+    released = _released(monkeypatch)
 
-    reply = _connector(semantic_vault, monkeypatch)(PARAPHRASE_TURN, who=_external(), response_detail="full")
+    _connector(semantic_vault, monkeypatch)(PARAPHRASE_TURN, who=_external())
 
     assert ordinary["selection"] == "semantic" and "games" in {entry["domain"] for entry in ordinary["profiles"]}
-    assert reply["domain_profiles"] == ordinary
+    assert _chosen_and_served(released[0]) == _chosen_and_served(ordinary)
 
 
 def test_a_caller_with_limited_access_has_no_profile_page_read_beyond_the_chosen_ones(
