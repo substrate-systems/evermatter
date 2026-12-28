@@ -37,7 +37,9 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 2.20 In the same file, remove the linked line by an edit of the target page alone, and ask for the graph before the store derives that page.
 - [x] 2.21 In `tests/test_read_door_serve.py`, follow a request that the engine hands back to the reply of the worker, and assert its `stored_links`.
 - [x] 2.22 In `tests/test_vault_store_relationships.py`, let a visible page wait behind more withheld ones than one decision takes. Assert that each reader tells a restricted caller so, as in a vault without the withheld pages. Withhold one page and delete another, and assert that nothing is said.
-- [x] 2.23 In the same file, rename the successor of a linked Source and add a Source that cannot be classified. Assert the sentence on both pages, on the line alone and on the inbound read. Assert that a restricted caller gets none.
+- [x] 2.23 In the same file, rename the successor of a linked Source and add a Source that cannot be classified. Assert the sentence on both pages, on the line alone and on the inbound read. Assert that a restricted caller gets none. Withhold that Source instead of the successor, and assert that the link does not show and that the read of the replaced Source is refused.
+- [x] 2.24 In the same file, move a line away from a page without an id. Give a new line of the page the same name and a link. Assert the sentence on both pages, on the inbound read and on the delete of the linked page.
+- [x] 2.25 In the same file, count how often one request looks through the waiting pages. Assert one look, with a page that its tag withholds and with one that its class withholds. Let a second caller ask in the same request, and assert that it gets its own answer.
 
 ## 3. Code for the readers
 
@@ -59,6 +61,8 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 3.16 Choose the page of a name once, among the pages that the caller may see (design D6).
 - [x] 3.17 Leave a stored link that needs a full release out of the row bound of a graph read when the caller does not get its page whole (design D7).
 - [x] 3.18 Say that a direction could not be checked when an incomplete search of the Sources hides the page that answers (design D11).
+- [x] 3.19 Say that a direction could not be checked when the address of its line names a line that left the page (design D1).
+- [x] 3.20 Decide the waiting pages of a restricted caller once in a request, and keep the answer with the snapshot (design D7).
 
 ## 4. A link by a title that ends in `.md`
 

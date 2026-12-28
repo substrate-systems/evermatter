@@ -59,7 +59,7 @@ One rule holds for every reader. A link shows exactly when both of its ends stan
 
 A stored link outlives its line: "Removing a unit keeps its stored relationships" in `make-vault-store-canonical` promises that. A line keeps its links as long as its anchor stands, whatever its words. `require_kept` already refuses an edit that drops a linked anchor, unless the edit retires that unit by name. A link can therefore lose its line through such an edit, an edit outside Evermatter or a delete.
 
-The links come from the rows, but the check of an end reads the parser's row of that page, as the unit read does (`_current_parent`). When that row lags behind the page, the direction is unchecked.
+The links come from the rows, but the check of an end reads the parser's row of that page, as the unit read does (`_current_parent`). When that row lags behind the page, the direction is unchecked. It is unchecked too when a line on a page without an id takes the name of a line that was moved away. The address of that name still leads to the moved line, so nothing tells how to name the new one.
 
 Alternatives that lost:
 
@@ -107,6 +107,7 @@ A restricted caller gets no such look, because its result would show in the repl
 - **The time that a reply takes.** A lookup reads the withheld rows at the page before it leaves them out, so a page with many of them takes longer to answer. Padding every lookup to one fixed time would slow each read of each page, and it would still fail for a page with more rows than that time allows.
 - **A page with withheld links beyond `PAUSED_SECONDS`.** The reply then says "unchecked" (D2), and without the withheld pages it would not. Without that limit, one read could hold a worker without end.
 - **A replaced Source whose successor is withheld.** Its links do not show, and in a vault without the successor they would (D11). The read of that Source is refused today, for the same reason.
+- **A withheld Source that cannot be classified, beside a renamed successor.** The search for the page that answers then proves nothing (D11), so a link that the caller may see does not show. The read of the replaced Source is refused today in the same case, so the missing link tells the caller nothing new.
 
 ### D6. The inbound read lists and continues
 
@@ -131,7 +132,7 @@ The source page alone is not enough. An edit of the target page can remove the l
 
 **The release.** `GraphView.keep` admits a page of which the caller gets an excerpt only. The page read lists a link of a line only when the page that has the line is released in full. `_interpreted` applies that rule to stored edges, through the same `full_release_among`. A page that is itself the end of a link needs no more than the view's own check, as in the page read.
 
-**The notice.** A reply can say that recent saves still wait. That count covers the whole memory, so a withheld page alone could cause the sentence. A restricted caller therefore gets it only when a stored page that it may see is among the waiting ones (`_a_visible_page_waits` in `vault_store/read.py`). The release decision that every reader uses decides about each waiting page, as the page stands now. A page that was deleted has no label left to judge, so it does not count, and such a caller is not told that the deletion still waits. The caller gets the sentence and no figure. The inbound read, graph context, search, the brief, the map, recall and the settings all use that rule. It costs a decision about the waiting pages, in groups, until one visible page is found.
+**The notice.** A reply can say that recent saves still wait. That count covers the whole memory, so a withheld page alone could cause the sentence. A restricted caller therefore gets it only when a stored page that it may see is among the waiting ones (`_a_visible_page_waits` in `vault_store/read.py`). The release decision that every reader uses decides about each waiting page, as the page stands now. A page that was deleted has no label left to judge, so it does not count, and such a caller is not told that the deletion still waits. The caller gets the sentence and no figure. The inbound read, graph context, search, the brief, the map, recall and the settings all use that rule. It costs a decision about the waiting pages, in groups, until one visible page is found. Several parts of one reply can ask for it. The answer therefore stays with the store snapshot of the request, for the same caller under the same rules, and the pages are decided once.
 
 **The second derivation.** When a withheld page could change where a written link leads, `GraphView._derive` resolves the linking page's written links again. It also brings back the linking page's indexed name mentions. Each graph reader keeps stored links in the indexed rows it already reads and replaces the written links that the view resolved again. This lets the reader use its existing endpoint checks and limits. A withheld link spends no place in a limit, and the links that show still pass `GraphView.edge`.
 
@@ -184,9 +185,9 @@ Both ways between the versions are bounded:
 - **From the line to the page that answers.** `speaking_path` follows the corrections. It fails when the caller may not see a page on the way, and the link then does not show.
 - **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one.
 
-A caller who sees a replaced Source but not its successor therefore gets no link to it and no link from a line of it. A vault without the successor would show those links. This is the last exception that D5 lists. Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
+A caller who sees a replaced Source but not its successor therefore gets no link to it and no link from a line of it. A vault without the successor would show those links. D5 lists this exception. Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
 
-`speaking_path` finds a successor by the path in the correction. After a rename of the successor it reads every Source to find that page by its reference. When one Source cannot be classified, this search proves nothing. It then raises `SourceCorrectionUnchecked`, and the direction says that it could not be checked. It still raises for each other fault in a correction as before, and that link does not show, because then no page answers for the Source. A restricted caller hears of neither, because the notice would tell of a link whose successor may be withheld.
+`speaking_path` finds a successor by the path in the correction. After a rename of the successor it reads every Source to find that page by its reference. When one Source cannot be classified, this search proves nothing. It then raises `SourceCorrectionUnchecked`, and the direction says that it could not be checked. It still raises for each other fault in a correction as before, and that link does not show, because then no page answers for the Source. A restricted caller hears of neither, because the notice would tell of a link whose successor may be withheld. When the Source that cannot be classified is itself withheld, this is the last exception that D5 lists.
 
 The promise allows no word, title or path of a replaced Source, so `linked_version` holds its reference. An anchor can be a word that a person wrote in the replaced Source, and the successor may not hold it. The item therefore shows none. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look"), so its links keep their anchors.
 
@@ -207,7 +208,7 @@ A refusal `INBOUND_LINKS` protects the text of other pages, which a delete would
 
 - **The check of the source end is new code that decides what a caller may see.** Each way to fail has a scenario, and a blind review with a privacy lens reads that code.
 - **A Source with a long line of corrections costs one page read for each step back.** The steps share the read budget, and `source_coverage` pays the same cost today.
-- **A page that very many lines link can cost the whole read budget on each read.** The reply then says that one direction could not be checked. For a restricted caller, the lookup can take longer than the budget, because the budget does not count the withheld rows (D2). The test for a page with very many links measures this.
+- **A page that very many lines link can cost the whole read budget on each read.** Where Python answers, the reply then says that one direction, or the page, could not be checked. The engine reads the same rows sooner and still answers such a page exactly. The two then differ in what they could check, and never in a total that both give. For a restricted caller, the lookup can take longer than the budget, because the budget does not count the withheld rows (D2). The test for a page with very many links measures this.
 - **One linked page whose parser row lags makes its whole direction unchecked.** The unit read has the same rule today, because a partial total would be a wrong number. A read after the row has followed is complete.
 - **An agent may repeat the outcome too often.** The sentence stands in the field and not at the top of the page read.
 
@@ -265,10 +266,11 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | Links from a page that the caller reads in part | 2.19 |
 | | Every linking page is withheld | 2.5 |
 | | A withheld linking page is behind | 2.5 |
-| | The successor of a linked Source is withheld | 2.5 |
+| G: Three exceptions to the rule on withheld links | The successor of a linked Source is withheld | 2.5 |
+| | A withheld Source hides which page answers | 2.23 |
 | G: The work on withheld pages does not show in a reply | More withheld links than the read can check in its time | 2.15 |
 | G: A restricted caller hears of the waiting saves that it may see | A withheld page has a save that waits | 2.17 |
-| | A page that the caller may see waits beside withheld ones | 2.22 |
+| | A page that the caller may see waits beside withheld ones | 2.22, 2.25 |
 | | A waiting page is withheld now or gone | 2.22 |
 | G: An unchecked reply does not tell which pages have links | The store is behind for a restricted caller | 2.8 |
 | | Only withheld pages are left in a parser pass | 2.16 |
