@@ -17,7 +17,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -272,7 +272,9 @@ class ReadEngineSupervisor:
             except RuntimeError:  # no thread is left, and nobody else would ever end this engine
                 process.kill()
                 process.stdin.close()
-                process.wait()
+                # A killed process ends at once, unless the system holds it in a call. The loop waits no longer for that.
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=STOP_SECONDS)
                 raise
             self.process, self._exited = process, exited
         return exited
