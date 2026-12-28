@@ -83,8 +83,9 @@ _HOOK_CADENCE = (
     "episode record even when nothing landed."
 )
 _GROK_HOOK_CADENCE = (
-    "From `balanced` on, the Stop hook asks about files that finished helpers report and nothing proves kept. "
-    "It keeps a private file list beside the transcript. A continued turn can record new proof quietly. "
+    "Below `maximal`, saving rests on the Evermatter skill and the server's instructions. From `balanced` on, the "
+    "Stop hook also has a check for files that finished helpers report and nothing proves kept. That check has not "
+    "run on a real Grok Build yet, so do not count on it. It keeps a private file list beside the transcript. "
     "At `maximal` the capture hook counts the "
     "turns that you typed. After a few of them without an episode record it asks the assistant to save "
     "one. Each ask that you leave without a record doubles the turns needed before the next ask, and an "

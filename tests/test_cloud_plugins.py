@@ -399,7 +399,8 @@ def test_grok_edition_carries_the_server_the_skills_and_the_hooks(codex_build: P
     ) in readme
     assert "/hooks-trust" in readme  # an untrusted folder runs no plugin hooks, and the client says nothing
     hook_guide = readme.split("## Grok Build hooks", 1)[1]
-    assert "From `balanced` on, the Stop hook asks about files that finished helpers report" in hook_guide
+    assert "Below `maximal`, saving rests on" in hook_guide
+    assert "has not run on a real Grok Build yet" in hook_guide  # until it has, no text counts on the file check
     assert "At `maximal` the capture hook counts the turns that you typed" in hook_guide
     # Grok Build also runs the hooks of Claude Code, so a local install would ask twice.
     steps = readme.split("## Getting started")[1].split("\n## ")[0]

@@ -130,7 +130,8 @@ file, also when the save failed. A `paginated` log settles most of them.
 
 Some kept files can still be named. A receipt in a skipped row, or one that the
 client cut, stays unknown. So does a send by a script of the assistant's own that
-does not show the address, and a send that still runs at the Stop.
+does not show the address, a send that still runs at the Stop, and a save that
+another session made, because the check reads only its own session's logs.
 
 Workers of the third agent protocol are not covered: they report through
 messages, which the check does not read. Archived, compressed and remotely

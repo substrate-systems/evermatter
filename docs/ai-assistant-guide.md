@@ -371,7 +371,7 @@ content-read smoke-tested before their new digest is marked verified.
 | Claude Code | Local MCP via setup or manual config | Evermatter skill, optional hooks |
 | Codex CLI | `codex mcp add ...` | `AGENTS.md`, optional hooks, `read_instructions()` fallback |
 | Antigravity | The `antigravity` plugin for Evermatter Cloud, `evermatter install-hook --client antigravity` for your own server | An always-on rule, skills and hooks that ask for saves |
-| Grok Build with Evermatter Cloud | The `grok` plugin | Skills and server instructions, with a check for helper files from `balanced` on |
+| Grok Build with Evermatter Cloud | The `grok` plugin | Skills and server instructions; at `maximal`, hooks that ask for saves |
 | ChatGPT or hosted chat clients | Remote MCP/connector when supported | Custom instructions plus `read_instructions()` |
 | claude.ai web/mobile | Remote connector | Custom instructions plus `read_instructions()` |
 | Cursor, Windsurf, Gemini, generic MCP clients | Stdio or remote MCP config | `read_instructions()` at session start |
@@ -621,10 +621,12 @@ grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/genera
 ```
 
 A prompt hook notes that you typed a turn. A tool-result hook learns your saved level and records which
-saves landed. At a normal Stop, from `balanced` on, the file check asks about files that finished helpers
-report and nothing proves kept. At `maximal` the hook also asks for a missing save after a substantial
-reply or for an episode record after a few turns without one. A Stop that continues a held turn can
-record a save quietly. To update, run the same command with the newest release.
+saves landed. At `maximal`, a Stop hook asks for a missing save after a substantial reply, or for an episode
+record after a few turns without one. Below `maximal`, saving rests on the skill and the server's
+instructions. From `balanced` on, the hook also has a check for files that finished helpers report and
+nothing proves kept. That check has not run on a real Grok Build yet, so do not count on it. The hooks keep
+bounded state in the plugin's data folder and a private file list beside the session transcript. To update,
+run the same command with the newest release.
 
 ## Generic stdio MCP clients
 

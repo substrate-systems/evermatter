@@ -173,8 +173,10 @@ connection, the skills and the installed release, and gives the folder to `agy p
 also add the session context and the whole profile. It has the same plugin name, so it replaces the Cloud edition and
 is replaced by it. The template holds no key, and the command refuses a connection that needs one.
 
-Grok Build runs the helper file check from `balanced` on. It asks for a missing save after a
-substantial reply or for an episode record at `maximal`.
+At `maximal`, the Grok Build hooks ask for a missing save after a substantial reply or for an episode
+record. Below `maximal`, saving rests on the skill and the server's instructions. The helper file check runs
+from `balanced` on. It has not run on a released client yet, and no user note announces it until task 2.1 of
+`check-grok-helper-files` passes.
 
 Every hook of an edition that holds the Cloud address, and of the connector edition, runs with
 `--account-level`. Such a hook takes the level from the environment or from an Evermatter tool result of the

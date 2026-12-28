@@ -111,8 +111,8 @@ proves kept, are named in one reminder, at most twice each, whatever else the tu
 session does not count, nor does a path in a code block of the reply or a file beside one that only the reply names.
 Files that only the reply names continue a turn at most once per capture-reminder cooldown, and those that wait come
 together. In Claude Code a document that the conversation's own calls name and create counts without a report and
-keeps that pace. The check runs after the two others are decided and only until a fixed time, and the next Stop goes
-on where it ended.
+keeps that pace. In Codex a file that the log shows as sent, but without the answer, is not named. The check runs
+after the two others are decided and only until a fixed time, and the next Stop goes on where it ended.
 
 Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
@@ -130,26 +130,25 @@ hook crash must not break the session.
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import importlib.util
 import json
 import os
+import queue
 import re
 import shlex
 import stat
 import struct
 import sys
-import tempfile
 import threading
 import time
-from collections.abc import Iterable, Iterator, MutableMapping
+from collections.abc import Callable, Iterable, Iterator, MutableMapping
 from contextlib import suppress
 from datetime import datetime
 from functools import lru_cache
 from itertools import islice
 from pathlib import Path, PureWindowsPath
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 from urllib.parse import quote
 
 #: When this process started, as near as every system tells: the processor time that it used so far lies before now.
@@ -1804,6 +1803,8 @@ _OWN_LOOK_ENDS, _OWN_LOOK_RESTS = 2.0, 600.0
 _LOOK_NAMES, _FILE_MAX_BYTES, _REPORT_BYTES = 2_000, 32 * 1024 * 1024, 1024 * 1024
 #: Seconds without a write after which a Codex log with no whole first row counts as abandoned.
 _LEFT_ALONE = 600
+#: A call in an `exec` cell of Codex to one of the client's own tools, of which one is the shell.
+_CLIENT_TOOL = re.compile(r"\btools\W+(?!mcp__)\w")
 
 
 def _path_words(text: str) -> Iterator[str]:
@@ -1866,6 +1867,10 @@ def _ends(words: Iterable[str], limit: int) -> list[str]:
 def _temporary_folders() -> list[str]:
     """Where scratch files go. A client can use `/tmp` while `TMPDIR` names another folder."""
     return [os.path.realpath(each) for each in ("/tmp", os.environ.get("TMPDIR"), os.environ.get("TEMP")) if each]
+
+
+def _is_temporary(real: Path) -> bool:
+    return any(map(real.is_relative_to, _temporary_folders()))
 
 
 def _without_fences(text: str) -> str:
@@ -1933,6 +1938,35 @@ class _OutOfTime(BaseException):
     """Ends a look. No `Exception`, because the look goes on after one of those."""
 
 
+class _Drive:
+    """Asks the file system on a thread of its own, so that a drive can fail to answer without holding the check.
+
+    That thread only answers. A late answer changes nothing, because one thread owns the check and its list.
+    """
+
+    def __init__(self) -> None:
+        self.questions, self.answers = queue.SimpleQueue(), queue.SimpleQueue()
+        threading.Thread(target=self._answer, daemon=True).start()
+
+    def _answer(self) -> None:
+        for question, given in iter(self.questions.get, None):
+            try:
+                self.answers.put((question(*given), None))
+            except Exception as fault:  # noqa: BLE001 - it belongs to the one that asked
+                self.answers.put((None, fault))
+
+    def ask(self, budget: float, question: Callable, *given: object) -> object:
+        """Its answer or its exception, or `queue.Empty` after `budget` seconds. Ask nothing more after that."""
+        self.questions.put((question, given))
+        answer, fault = self.answers.get(timeout=max(0.0, budget))
+        if fault is not None:
+            raise fault
+        return answer
+
+    def close(self) -> None:
+        self.questions.put(None)
+
+
 class _FileCheck:
     """The files that one session's reports name. The list beside the transcript, where the client reads without a
     permission question, is also this check's memory: a row per file, then one row with the proofs and what waits.
@@ -1948,6 +1982,7 @@ class _FileCheck:
         self.place = place or self.session / "evermatter-files.json"
         self.saved_at, self.stored, rows = 0.0, b"", []
         self.apart, self.trees, self.left_out, self.found = {}, {}, {}, {}  # what this look asked the file system
+        self.drive: _Drive | None = None
         self.memory = {"read": {}, "reports": [], "folders": {}, "calls": {}, "tickets": {}, "proofs": {}}
         with suppress(FileNotFoundError):
             self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
@@ -1976,27 +2011,31 @@ class _FileCheck:
         self.listed = listed
         return listed and not waits
 
-    def with_own(self) -> _FileCheck:
-        """This check with the conversation's own documents looked up.
+    def look_own(self) -> None:
+        """Look up the conversation's own documents.
 
-        The look runs on a copy. A drive that does not answer in time costs that copy, and no file that a report names.
+        A drive that does not answer in time ends this look. It costs no file that a report names, and no step that ended.
         """
         rests = 0 <= time.time() - self.memory.get("own_given_up", 0.0) < _OWN_LOOK_RESTS
         if not (self._own_calls and self.listed) or rests or time.monotonic() - _STARTED > _LOOK_ENDS:
-            return self
-        later = copy.deepcopy(self)
-        if _bounded(later._look_own, _STARTED + _OWN_LOOK_ENDS - time.monotonic()):
-            return later
-        self.memory["own_given_up"] = time.time()
-        return self
-
-    def _look_own(self) -> bool:
+            return
+        self.drive = _Drive()
         with suppress(_OutOfTime):
             self._read_own()
             self._list_own()
             self._digest(own=True)
+        self.drive.close()
         self._mark_kept()
-        return True
+
+    def _ask(self, question: Callable, *given: object) -> object:
+        """What the file system answers. Only the look for own documents stops waiting for it."""
+        if self.drive is None:
+            return question(*given)
+        try:
+            return self.drive.ask(_STARTED + _OWN_LOOK_ENDS - time.monotonic(), question, *given)
+        except queue.Empty:
+            self.memory["own_given_up"] = time.time()
+            raise _OutOfTime from None
 
     def _mark_kept(self) -> None:
         proofs = self.memory["proofs"]
@@ -2081,6 +2120,20 @@ class _FileCheck:
                     self.memory["tickets"].update(dict.fromkeys(_issued_tickets(block.get("content")), path))
                 self.memory["proofs"].update(dict.fromkeys(_proofs(block.get("content")), _row_time(row)))
 
+    def _finished_rows(self, log: BinaryIO, most: int) -> Iterator[dict]:
+        """Each row that the client has finished, from where `log` stands. A last one that it still writes ends them, and
+        `log` then stands past the row before it.
+
+        A row above `most` bytes and one that is no JSON are `{}`. To wait for one would silence the check for good.
+        """
+        while line := log.readline(most):
+            row = next(_rows([line]), {})
+            while line and not line.endswith(b"\n"):
+                self._tick()
+                line, row = log.readline(most), {}
+            if line:
+                yield row
+
     def _read_own(self) -> None:
         """Take in the documents that the conversation's own calls name, from a position of its own.
 
@@ -2155,14 +2208,17 @@ class _FileCheck:
 
     def _is_folder(self, path: str) -> bool:
         if path not in self.found:
-            self.found[path] = os.path.isdir(path)
+            self.found[path] = self._ask(os.path.isdir, path)
         return self.found[path]
 
     def _is_left_out(self, folder: str) -> bool:
         if folder not in self.left_out:
-            real = Path(os.path.realpath(folder))
-            self.left_out[folder] = any(map(real.is_relative_to, _temporary_folders())) or self._is_apart(real)
+            self.left_out[folder] = self._ask(self._lies_apart, folder)
         return self.left_out[folder]
+
+    def _lies_apart(self, folder: str) -> bool:
+        real = Path(os.path.realpath(folder))
+        return _is_temporary(real) or self._is_apart(real)
 
     def _list(self) -> None:
         """List the files that the reports name, then the files of their type beside those that a helper names."""
@@ -2209,13 +2265,13 @@ class _FileCheck:
             self._tick()
             if path not in self.files:
                 try:
-                    info, created = os.lstat(path), 0.0
+                    info, created = self._ask(os.lstat, path), 0.0
                 except (OSError, ValueError):
                     continue
                 with suppress(Exception):
-                    created = _created(path, info)
+                    created = self._ask(_created, path, info)
                 if (created or info.st_mtime) >= since:
-                    if not self._changed(path, 0.0):
+                    if not self._ask(self._changed, path, 0.0):
                         continue  # such as an empty file, which a command still fills
                     self._add(path, 0.0, main=True)
                     self.files[path]["own"] = True
@@ -2271,12 +2327,12 @@ class _FileCheck:
             if row["named"] > (2 if row.get("own") else 1) and not reported:
                 continue  # never named again
             self._tick()
-            if (changed := self._changed(path, row["since"])) and changed == row["changed"]:
+            if (changed := self._ask(self._changed, path, row["since"])) and changed == row["changed"]:
                 continue
             row["changed"] = 0.0
             if changed:
                 with suppress(OSError):  # one that cannot be read now is tried again
-                    row.update(sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest(), changed=changed)
+                    row.update(sha256=hashlib.sha256(self._ask(Path(path).read_bytes)).hexdigest(), changed=changed)
             elif not row["sha256"]:
                 del self.files[path]
 
@@ -2300,7 +2356,7 @@ class _FileCheck:
         for path, row in self.files.items():
             left = times[self._began_own(row)].get(row["sha256"], 0) < 2 and row["named"] < (3 if self._is_new(row) else 2)
             waits = said or own if row.get("own") else said and row.get("main")
-            if row["changed"] and not row["kept"] and left and not waits:
+            if row["changed"] and not (row["kept"] or row.get("unsure")) and left and not waits:
                 due.append(path)
         due = self._arranged(due)
         for path in due:
@@ -2535,19 +2591,27 @@ class _AntigravityFileCheck(_FileCheck):
 
 
 class _CodexFileCheck(_FileCheck):
-    """Use local rollout metadata to find helpers and terminal events to read their final text."""
+    """The file check on Codex's rollouts. Their first rows tell which are this session's helpers, and the row that ends
+    a helper's turn holds its report.
+
+    Most saves run inside an `exec` cell. A `paginated` log has a row for each call in it. A `legacy` one has none for
+    a command, so a file that a cell may have sent is `unsure` until the log shows an answer, and is not named.
+    """
 
     _neighbours = _own_calls = False
 
     def __init__(self, transcript: Path, data: dict) -> None:
         self.root = self._metadata(transcript)
         super().__init__(transcript)
-        self.temps = Path(tempfile.gettempdir()).resolve()
         self.sessions = transcript.parents[3]
         self.day = transcript.parent.relative_to(self.sessions).parts
         if self.root["id"] != data["session_id"] or self.sessions.name != "sessions":
             raise ValueError("unrecognised Codex rollout")
         self.turns = self.memory.setdefault("turns", {})
+        self.others = self.memory.setdefault("others", {})  # logs that are no helper's: a first row never changes
+        self.unsure = self.memory.setdefault("unsure", {})  # path, or "" for each file, to time
+        self.urls = self.memory.setdefault("urls", {})  # where the tickets of this session send files
+        self.scripts: dict[str, str] = {}
 
     def _session_start(self) -> float:
         return _row_time(self.root)
@@ -2555,7 +2619,7 @@ class _CodexFileCheck(_FileCheck):
     @staticmethod
     def _metadata(path: Path) -> dict:
         with path.open("rb") as stream:
-            first = stream.readline(_REPORT_BYTES)
+            first = stream.readline(_FILE_MAX_BYTES)
         if not first.endswith(b"\n") or (row := json.loads(first))["type"] != "session_meta":
             raise ValueError("unreadable Codex rollout header")
         return row["payload"]
@@ -2571,10 +2635,17 @@ class _CodexFileCheck(_FileCheck):
                 elif entry.name.startswith("rollout-") and entry.name.endswith(".jsonl") and entry.is_file(follow_symlinks=False):
                     yield Path(entry.path)
 
+    def _key(self, path: Path) -> str:
+        return str(path.relative_to(self.sessions))
+
     def _take_in(self, data: dict) -> bool:
-        waits = self._follow(self.transcript, self.root, helper=False)
+        """Read the known logs first, then search for new helpers. A search goes on where the last one ended."""
+        waits = self._follow(self.transcript, self.root)
+        for path in [self.sessions / key for key in self.turns if key != self._key(self.transcript)]:
+            with suppress(FileNotFoundError):  # the client moves a log that a person archives
+                waits = self._follow(path, self._metadata(path)) or waits
         for path in self._rollouts(self.sessions):
-            if path == self.transcript:
+            if (key := self._key(path)) in self.turns or key in self.others:
                 continue
             try:
                 meta = self._metadata(path)
@@ -2583,36 +2654,51 @@ class _CodexFileCheck(_FileCheck):
                     continue  # a session that ended before its first row was whole
                 raise
             source = meta.get("source")
-            if not isinstance(source, dict) or not isinstance(subagent := source.get("subagent"), dict):
-                continue
-            if (spawn := subagent.get("thread_spawn")) and (
-                spawn["parent_thread_id"] == self.root["id"] or meta.get("session_id") == self.root["id"]
-            ):
-                waits = self._follow(path, meta, helper=True) or waits
+            subagent = source.get("subagent") if isinstance(source, dict) else None
+            spawn = subagent.get("thread_spawn") if isinstance(subagent, dict) else None
+            if spawn and (spawn["parent_thread_id"] == self.root["id"] or meta.get("session_id") == self.root["id"]):
+                waits = self._follow(path, meta) or waits
+            else:
+                self.others[key] = 1
         return waits
 
-    def _follow(self, path: Path, meta: dict, *, helper: bool) -> bool:
-        key = str(path.relative_to(self.sessions))
+    def _follow(self, path: Path, meta: dict) -> bool:
+        """Note what one log gained. True while its helper runs or the client writes its last row."""
+        key, read = self._key(path), self.memory["read"]
         turn = self.turns.setdefault(key, {"cwd": meta["cwd"], "running": None})
-        read = self.memory["read"]
+        own = meta.get("subagent_history_start_ordinal") or 0
         with path.open("rb") as stream:
             at = stream.seek(read.get(key, 0))
-            while line := stream.readline(_REPORT_BYTES):
+            for row in self._finished_rows(stream, _REPORT_BYTES):
                 self._tick()
-                if not line.endswith(b"\n"):
-                    return True  # a partial or oversized row could hold a save
-                row = json.loads(line)
-                payload = row["payload"]
-                if row["type"] == "turn_context":
-                    turn["cwd"] = payload["cwd"]
-                elif row["type"] == "response_item":
-                    self._codex_proofs(row, turn["cwd"], key)
-                elif helper and row["type"] == "event_msg":
-                    self._helper_event(payload, turn)
-                at = read[key] = at + len(line)
-        return turn["running"] is not None
+                # A fork's log starts with a copy of its parent's rows, and the copy has a new time.
+                if row and not (own and row.get("ordinal", 0) < own):
+                    self._note_row(row, turn, meta, key)
+                at = read[key] = stream.tell()
+            return stream.tell() != at or turn["running"] is not None
 
-    def _helper_event(self, event: dict, turn: dict) -> None:
+    def _note_row(self, row: dict, turn: dict, meta: dict, key: str) -> None:
+        payload, when = row["payload"], _row_time(row)
+        if row["type"] == "turn_context":
+            turn["cwd"] = payload["cwd"]
+        elif row["type"] == "response_item":
+            self._note_item(payload, turn["cwd"], key, when, typed=meta.get("history_mode") == "paginated")
+        elif row["type"] == "event_msg" and payload["type"] == "item_completed":
+            item = payload["item"]
+            if item["type"] == "McpToolCall":
+                self._note_answer(item.get("result"), when, self._upload(item["arguments"], turn["cwd"]))
+            elif item["type"] == "CommandExecution":
+                command, printed = " ".join(item["command"]), item.get("aggregated_output") or ""
+                self._note_answer(printed, when)
+                if item["status"] == "completed" and self._sends(command):
+                    self._note_doubt(command, printed, turn["cwd"], when)
+        elif row["type"] == "event_msg" and payload["type"] == "mcp_tool_call_end":
+            self._note_answer(payload["result"], when, self._upload(payload["invocation"].get("arguments"), turn["cwd"]))
+        elif row["type"] == "event_msg" and key != self._key(self.transcript):
+            self._note_turn(payload, turn, meta)
+
+    def _note_turn(self, event: dict, turn: dict, meta: dict) -> None:
+        """When a helper runs, and what it reports at the end."""
         kind = event["type"]
         if kind == "task_started":
             turn["running"] = event["turn_id"]
@@ -2621,34 +2707,71 @@ class _CodexFileCheck(_FileCheck):
         elif kind == "task_complete":
             turn["running"] = None
             report = event.get("last_agent_message")
-            if isinstance(report, str) and report and not event.get("error"):
+            # An older client marks no inherited rows, but the turn that one ends was over before the fork.
+            inherited = meta.get("forked_from_id") and (event.get("completed_at") or 0) < _row_time(meta)
+            if isinstance(report, str) and report and not event.get("error") and not inherited:
                 self._note_report([_FILE_LINK.sub(_linked_path, report)], turn["cwd"], self.root, main=False)
 
-    def _codex_proofs(self, row: dict, cwd: str, key: str) -> None:
-        payload = row["payload"]
+    def _note_item(self, payload: dict, cwd: str, key: str, when: float, *, typed: bool) -> None:
+        """Note a call that the model made and its answer. `typed` says that the log has a row for each call in a cell too."""
         kind, call = payload["type"], f"{key}:{payload.get('call_id')}"
         calls = self.memory["calls"]
-        if kind == "function_call":
-            arguments = None
+        if kind in ("function_call", "custom_tool_call"):
+            script, cell = payload.get("arguments") or payload.get("input") or "", kind == "custom_tool_call"
             with suppress(ValueError):  # a model can write a call that is no JSON; the call then failed
-                arguments = json.loads(payload["arguments"])
-            upload = arguments.get("upload") if isinstance(arguments, dict) else None
-            if isinstance(upload, dict) and isinstance(path := upload.get("path"), str):
-                calls[call] = _local_path(cwd, path)
+                if not cell and (path := self._upload(json.loads(script), cwd)):
+                    calls[call] = path
+            # A cell can ask for its ticket itself, so when it starts no address needs to be known.
+            asks = cell and "upload" in script and _CLIENT_TOOL.search(script)
+            if not typed and call not in calls and (asks or self._sends(script)):
+                calls[call], self.scripts[call] = "", script
         elif kind in ("function_call_output", "custom_tool_call_output"):
-            output = payload.get("output")
-            path = calls.pop(call, "")
-            if _exit_code_failed(output):
-                return
-            if path:
-                self.memory["tickets"].update(dict.fromkeys(_issued_tickets(output), path))
-            proofs = self.memory["proofs"]
-            for proof in _proofs(output):
-                proofs[proof] = max(proofs.get(proof, 0.0), _row_time(row))
+            output, may_send = payload.get("output"), calls.get(call) == ""
+            self._note_answer(output, when, calls.pop(call, ""))
+            # What a cell shows of a failure can belong to another of its calls.
+            if may_send and self.urls and (kind == "custom_tool_call_output" or not _exit_code_failed(output)):
+                self._note_doubt(self.scripts.pop(call, ""), output, cwd, when)
+
+    @staticmethod
+    def _upload(arguments: object, cwd: str) -> str:
+        """The file that a save names."""
+        upload = arguments.get("upload") if isinstance(arguments, dict) else None
+        path = upload.get("path") if isinstance(upload, dict) else None
+        return _local_path(cwd, path) if isinstance(path, str) else ""
+
+    def _note_answer(self, answer: object, when: float, path: str = "") -> None:
+        """Note the tickets for the file at `path`, and what the answer proves saved, whatever failed after it."""
+        if path:
+            self.memory["tickets"].update(dict.fromkeys(_issued_tickets(answer), path))
+        issued = [found for found in _reply_objects(answer) if found.get("handoff_status") == "handoff_prepared"]
+        sends = [row["send"] for row in _nested(issued) if isinstance(row, dict) and isinstance(row.get("send"), dict)]
+        self.urls.update(dict.fromkeys((url for send in sends if isinstance(url := send.get("url"), str) and url), 1))
+        proofs = self.memory["proofs"]
+        for proof in _proofs(answer):
+            proofs[proof] = max(proofs.get(proof, 0.0), when)
+
+    def _sends(self, script: str) -> bool:
+        return any(url in script for url in self.urls)
+
+    def _note_doubt(self, script: str, answer: object, cwd: str, when: float) -> None:
+        """Note the files that `script` may have sent, unless `answer` has an answer of the server for each of them."""
+        for written, meant in (("\\\\", "\\"), ('\\"', '"'), ("\\'", "'")):  # a command in a script's own quotes
+            script = script.replace(written, meant)
+        words = islice(dict.fromkeys(_path_words(re.sub("[';=]", '"', script))), _LOOK_NAMES)
+        files = {path for word in words if os.path.isfile(path := _local_path(cwd, word))}
+        answers = [found for found in _reply_objects(answer) if "send" not in found]
+        settled = max(len({row["hash"] for row in answers if row.get("stored_path") and row.get("hash")}),
+                      len({row["status"] for row in answers if str(row.get("status")).startswith("upload-")}))
+        if settled < max(1, len(files)):
+            self.unsure.update(dict.fromkeys(files or [""], when))
+
+    def _mark_kept(self) -> None:
+        super()._mark_kept()
+        for path, row in self.files.items():  # one that changed after it was sent is not kept
+            row["unsure"] = row["changed"] <= max(self.unsure.get(path, -1), self.unsure.get("", -1))
 
     def _is_apart(self, real: Path) -> bool:
-        parents = (real, *real.parents)
-        return self.temps in parents or self.sessions.parent in parents or super()._is_apart(real)
+        return _is_temporary(real) or real.is_relative_to(self.sessions.parent) or super()._is_apart(real)
 
     def _new_in_session(self, path: str, info: os.stat_result) -> bool:
         return _created(path, info) > self.began
@@ -2664,8 +2787,7 @@ class _GrokFileCheck(_FileCheck):
             raise ValueError("unexpected Grok transcript path")
         if transcript.parents[2].name != "sessions":
             raise ValueError("unexpected Grok session directory")
-        self.info = self._json(transcript.with_name("summary.json"))["info"]
-        self.temp = Path(tempfile.gettempdir()).resolve()
+        self.summary = self._json(transcript.with_name("summary.json"))
         super().__init__(transcript, transcript.with_name("evermatter-files.json"))
 
     @staticmethod
@@ -2673,16 +2795,16 @@ class _GrokFileCheck(_FileCheck):
         return json.loads(_state_core().read_nudge_file(path, _REPORT_BYTES))
 
     def _session_start(self) -> float:
-        return _row_time({"timestamp": self.info["created_at"]})
+        return _row_time({"timestamp": self.summary["created_at"]})
 
     def _new_in_session(self, path: str, info: os.stat_result) -> bool:
         return 0 < self.began < _created(path, info)
 
     def _is_apart(self, real: Path) -> bool:
-        return real.is_relative_to(self.temp) or super()._is_apart(real)
+        return _is_temporary(real) or super()._is_apart(real)
 
     def _take_in(self, data: dict) -> bool:
-        complete = self._follow(self.transcript, self.info["cwd"])
+        complete = self._follow(self.transcript, self.summary["info"]["cwd"])
         return not complete or any(
             task.get("type") == "subagent" and task.get("status") == "running"
             for task in data.get("backgroundTasks") or ()
@@ -2713,7 +2835,7 @@ class _GrokFileCheck(_FileCheck):
                     report = self._json(output_path)
                     if report["schema_version"] != 1 or not isinstance(report["output"], str):
                         return False
-                    self._note_report([report["output"]], child_cwd, {"timestamp": self.info["created_at"]}, main=False)
+                    self._note_report([report["output"]], child_cwd, {"timestamp": self.summary["created_at"]}, main=False)
                     reports[child] = meta["completed_at"]
         return True
 
@@ -2733,23 +2855,20 @@ class _GrokFileCheck(_FileCheck):
         raise FileNotFoundError(child)
 
     def _read_updates(self, path: Path, cwd: str) -> bool:
-        """Checkpoint only complete rows. Any unread result might hold a receipt."""
+        """Note each finished row. False while the client writes one, because it can hold a receipt."""
         session, positions = path.parent.name, self.memory["read"]
         if not stat.S_ISREG(path.lstat().st_mode):
             return False
         with path.open("rb") as stream:
             if os.fstat(stream.fileno()).st_size < positions.get(session, 0):
                 return False
-            stream.seek(positions.get(session, 0))
-            while line := stream.readline(_FILE_MAX_BYTES):
-                if not line.endswith(b"\n"):
-                    return False
-                row = json.loads(line)
-                if row["method"] == "session/update":
+            at = stream.seek(positions.get(session, 0))
+            for row in self._finished_rows(stream, _FILE_MAX_BYTES):
+                if row and row["method"] == "session/update":
                     self._read_tool(row["params"]["update"], session, cwd, row["timestamp"])
-                positions[session] = stream.tell()
+                at = positions[session] = stream.tell()
                 self._tick()
-        return True
+            return stream.tell() == at
 
     def _read_tool(self, update: dict, session: str, cwd: str, timestamp: int) -> None:
         if update["sessionUpdate"] not in ("tool_call", "tool_call_update"):
@@ -2772,8 +2891,11 @@ class _GrokFileCheck(_FileCheck):
             result = output["output"].get("OkayOutput")
             if path:
                 self.memory["tickets"].update(dict.fromkeys(_issued_tickets(result), path))
-        elif output.get("type") == "Bash" and output.get("exit_code") == 0:
+        elif output.get("type") == "Bash":  # a receipt counts, whatever failed after it
             result = output.get("output_for_prompt")
+        elif output.get("type") == "TaskOutput":  # what commands in the background printed
+            tasks = (output.get("Result"), *(output.get("MultiResult") or {}).get("results", ()))
+            result = [task["output"] for task in tasks if task]
         else:
             return
         # The persisted timestamp has whole seconds, so a save later in that second still counts.
@@ -2781,7 +2903,8 @@ class _GrokFileCheck(_FileCheck):
 
 
 def _row_time(row: dict) -> float:
-    return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+    # Before Python 3.11 a time with a `Z` or with more digits than microseconds is refused. Grok writes nanoseconds.
+    return datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", row["timestamp"]).replace("Z", "+00:00")).timestamp()
 
 
 def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, joins: bool = False) -> str:
@@ -2811,7 +2934,7 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
         else:
             files = _FileCheck(path)
         ready = files.look(data)
-        files = files.with_own()
+        files.look_own()
         if client == "codex" and time.monotonic() >= _STARTED + _LOOK_ENDS:
             ready = False
         due = files.due(pace, joins=joins) if ready and not continuing else []
@@ -2826,7 +2949,8 @@ def _continue_turn(reason: str, transcript: str | None, *, file_check: bool = Fa
 
     Claude Code shows a block as a problem with the hook, and `additionalContext` as plain
     feedback. An older client may ignore the second without a sign, so an unknown version blocks.
-    Antigravity continues on `{"decision": "continue"}`. Grok Build uses feedback for file reminders.
+    Antigravity continues on `{"decision": "continue"}`. Grok Build shows a block as a stop that a hook blocked, so
+    a file reminder goes as feedback there. It cuts both texts at the same length.
     """
     global _replied
     _replied = True
