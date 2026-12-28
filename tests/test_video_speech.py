@@ -71,23 +71,28 @@ def test_two_lines_of_the_second_at_which_a_window_starts_are_both_in_it(vault: 
         (720.0, "Is it green?"), (735.0, "Yes."), (735.0, "It is.")]
 
 
-def test_a_long_line_before_the_window_leaves_room_for_the_window(vault: Path) -> None:
-    _saved(vault, "[0:00] " + "early " * 600 + "end.\n[1:00] The words of the window.")
-    earlier, inside = video_speech.in_window(vault, VIDEO, 60.0, 70.0)["spoken"]
-    assert earlier["text"].startswith("…") and earlier["text"].endswith("early end.") and len(earlier["text"]) == 500
-    assert inside["text"] == "The words of the window."
+@pytest.mark.parametrize("words", [600, 8_000], ids=["in one read of the page", "longer than one read"])
+def test_a_long_line_before_the_window_comes_as_the_call_that_reads_it(vault: Path, words: int) -> None:
+    """Defect: the read ended inside the earlier line, or gave its end as if it were said at the window's start."""
+    page = _saved(vault, "[0:00] " + "early " * words + "\n[1:00] The words of the window.\n[2:00] " + "later " * 8_000)
+    long, inside = video_speech.in_window(vault, VIDEO, 60.0, 70.0)["spoken"]
+    assert (long["timestamp_sec"], long["before_window"]) == (0.0, True) and "text" not in long
+    assert page.name in long["read_with"] and "offset" not in long["read_with"]
+    assert inside == {"timestamp_sec": 60.0, "text": "The words of the window."}
+    # A window inside one long turn names the turn, and does not look silent.
+    (turn,) = video_speech.in_window(vault, VIDEO, 600.0, 630.0)["spoken"]
+    assert turn["timestamp_sec"] == 120.0 and "text" not in turn and "offset=" in turn["read_with"]
 
 
-def test_long_text_under_an_earlier_mark_neither_hides_the_window_nor_answers_for_it(vault: Path) -> None:
-    """Defect: the read ended inside the earlier text, so the window looked silent."""
-    _saved(vault, "[0:00] " + "chapter " * 5_000 + "\n[1:00] The words of the window.\n[2:00] " + "chapter " * 5_000)
-    assert _said(video_speech.in_window(vault, VIDEO, 60.0, 70.0)) == [(60.0, "The words of the window.")]
-    assert video_speech.in_window(vault, VIDEO, 600.0, 630.0) == {"spoken": []}
-
-
-def test_a_window_before_the_first_word_is_empty_and_not_unavailable(vault: Path) -> None:
-    _saved(vault, "[2:00] First.\n[2:10] Second.")
-    assert video_speech.in_window(vault, VIDEO, 0.0, 60.0) == {"spoken": []}
+def test_without_a_line_the_answer_claims_nothing(vault: Path) -> None:
+    """Defect: a recording with one time per speaker turn was reported as one in which nobody speaks."""
+    _pending(vault)
+    assert video_speech.in_window(vault, VIDEO, 0.0, 30.0) == {}
+    for text in ("[2:00] First.\n[2:10] Second.", "Words without any time.", "",
+                 f"[0:00] {extract.NO_SPEECH_DETECTED}",
+                 extract.ExtractResult(text="", media_type="video", engine="no-audio").sidecar_text):
+        _saved(vault, text)
+        assert video_speech.in_window(vault, VIDEO, 0.0, 30.0) == {}
 
 
 def test_a_long_window_is_cut_and_says_so(vault: Path) -> None:
@@ -108,12 +113,6 @@ def test_a_moment_late_in_a_transcript_with_part_pages_is_found(vault: Path) -> 
         assert said[-2][1].startswith(f"line {int(start)} ")
 
 
-def test_a_recording_in_which_nobody_speaks_has_no_words_and_not_its_own_marker(vault: Path) -> None:
-    """Defect: the text that stands for silence is given as words that somebody said."""
-    _saved(vault, extract.NO_SPEECH_DETECTED)
-    assert video_speech.in_window(vault, VIDEO, 600.0, 630.0) == {"spoken": []}
-
-
 def test_times_that_count_from_a_late_sound_say_so(vault: Path) -> None:
     _saved(vault, TALK)
     assert "spoken_note" not in video_speech.in_window(vault, VIDEO, 735.0, 765.0, sound_starts=0.02)
@@ -121,30 +120,15 @@ def test_times_that_count_from_a_late_sound_say_so(vault: Path) -> None:
     assert note.startswith("The sound starts 4 s into the file")
 
 
-@pytest.mark.parametrize(("text", "why"), [
-    ("Words without any time.", "untimed"), ("", "no_transcript"),
-    (extract.ExtractResult(text="", media_type="video", engine="no-audio").sidecar_text, "no_transcript"),
-])
-def test_a_finished_video_without_timed_words_says_why(vault: Path, text: str, why: str) -> None:
-    _saved(vault, text)
-    assert video_speech.in_window(vault, VIDEO, 0.0, 30.0) == {"spoken_unavailable": why}
-
-
-def test_a_video_that_is_still_being_read_does_not_look_silent(vault: Path) -> None:
-    _pending(vault)
-    assert video_speech.in_window(vault, VIDEO, 0.0, 30.0) == {"spoken_unavailable": "pending"}
-
-
-def test_a_missing_part_is_named(vault: Path) -> None:
-    page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 200 for n in range(0, 3_000, 5)))
+def test_a_missing_part_leaves_no_old_line_and_marks_a_cut(vault: Path) -> None:
+    page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 80 for n in range(0, 3_000, 5)))
     extraction_parts.part_path(page, 2).unlink()
-    assert video_speech.in_window(vault, VIDEO, 2_900.0, 2_930.0) == {"spoken_unavailable": "unreadable"}
-    # A window that the missing part does not reach keeps its words, and one across the gap gives those before it.
+    assert video_speech.in_window(vault, VIDEO, 2_900.0, 2_930.0) == {}
     assert [at for at, _text in _said(video_speech.in_window(vault, VIDEO, 10.0, 12.0))] == [5.0, 10.0]
     lines = semantic_segments.parse_timed_lines(preserve.extracted_text(page.read_text(encoding="utf-8")))
     across = video_speech.in_window(vault, VIDEO, lines[-1].ts, 2_930.0)
     assert [line["timestamp_sec"] for line in across["spoken"]] == [lines[-2].ts, lines[-1].ts]
-    assert across["spoken_unavailable"] == "unreadable"
+    assert across["spoken_truncated"] is True
 
 
 @pytest.mark.parametrize("text", [TALK, ""], ids=["with a transcript", "without one"])

@@ -70,8 +70,6 @@ class FramesResult:
     requested_sec: float | None = None
     # How long after the file's start its sound starts, in a local window read.
     sound_starts_sec: float = 0.0
-    # Set when a local window holds no picture for its first sample: the time of its first picture.
-    first_picture_late_sec: float | None = None
 
 
 def _tool_frames_cap() -> int:
@@ -346,7 +344,6 @@ def sample_stream(
             if timeline is None:
                 raise VideoFramesError("NO_DECODABLE_FRAMES", f"no decodable video frames in {rel_path}")
             sound_starts = round(timeline.sound_starts_sec(), 3)
-            first_sample = None
             duration = timeline.duration_sec
             if duration is not None and duration > 0:
                 lo = start_sec if start_sec is not None else 0.0
@@ -358,14 +355,12 @@ def sample_stream(
                 hi = min(end_sec, duration) if end_sec is not None else duration
                 n = CANDIDATE_MULTIPLIER * effective
                 times = [lo + (hi - lo) * (k + 0.5) / n for k in range(n)]
-                first_sample = times[0]
                 read = frame_decode.window_frames(timeline, lo, hi, times, convert=convert)
             elif windowed:
                 raise VideoFramesError(
                     "NO_DECODABLE_FRAMES",
                     f"duration of {rel_path} is unknown; windowed sampling is "
-                    "unavailable — read one moment with at_sec, or the start of the video without start_sec/end_sec",
-                    sound_starts_sec=sound_starts,
+                    "unavailable — retry without start_sec/end_sec",
                 )
             else:
                 duration = None
@@ -373,12 +368,12 @@ def sample_stream(
     candidates = [(seconds, image) for seconds, (image, _hash) in read.taken]
     if not candidates:
         if read.stopped is not None:
-            raise _window_stopped(read, rel_path, sound_starts)
+            raise _window_stopped(read, rel_path)
         if duration is not None and windowed:
             raise VideoFramesError(
                 "NO_FRAME_IN_WINDOW",
-                f"this read of {rel_path} found no picture that starts inside the window. "
-                f"See what was on screen at its start with {_call(rel_path, at_sec=start_sec or 0.0)}.",
+                f"no frame of {rel_path} starts inside this window: the frame on screen there started before it. "
+                f"Read it with {_call(rel_path, at_sec=start_sec or 0.0)}.",
                 sound_starts_sec=sound_starts,
             )
         raise VideoFramesError(
@@ -411,8 +406,6 @@ def sample_stream(
         not_shown_reason=stopped,
         read_until_sec=None if last is None else round(last, 3),
         sound_starts_sec=sound_starts,
-        first_picture_late_sec=(
-            frames[0].timestamp_sec if windowed and first_sample is not None and candidates[0][0] > first_sample else None),
     )
 
 
@@ -421,7 +414,7 @@ def _first_frames_count() -> int:
     return embeddings.fallback_frame_count(embeddings._max_video_keyframes())
 
 
-def _window_stopped(read: frame_decode.WindowRead, rel_path: str, sound_starts: float) -> VideoFramesError:
+def _window_stopped(read: frame_decode.WindowRead, rel_path: str) -> VideoFramesError:
     reached = ("before any frame" if read.last_sec is None
                else f"after decoding up to {read.last_sec:.3f}s, before the first frame inside the window")
     if read.stopped == frame_decode.STOPPED_BY_CAP:
@@ -429,7 +422,6 @@ def _window_stopped(read: frame_decode.WindowRead, rel_path: str, sound_starts: 
             "FRAME_DECODE_CAP",
             f"the forward-decode cap stopped the read of {rel_path} {reached}: this video has no keyframe close "
             "enough before the window. Read a window that starts later.",
-            sound_starts_sec=sound_starts,
         )
     return VideoFramesError("VIDEO_TIMEOUT", f"the read of {rel_path} reached the request deadline {reached}; "
                                              "retry, or read a shorter window")
@@ -456,7 +448,6 @@ def _within_call_bytes(result: FramesResult) -> FramesResult:
                     "FRAME_TOO_LARGE",
                     "one frame at this size is larger than a call can carry; ask for a smaller max_side, "
                     "or raise the image_view_max_call_bytes setting",
-                    sound_starts_sec=result.sound_starts_sec,
                 )
             return dataclasses.replace(result, frames=list(result.frames[:index]),
                                        not_shown=tuple(left.timestamp_sec for left in result.frames[index:]))

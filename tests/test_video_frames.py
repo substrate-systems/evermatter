@@ -281,66 +281,7 @@ def test_a_slide_held_for_the_whole_window_still_gives_what_was_said_over_it(vid
     assert [line["text"] for line in held["spoken"]] == ["Before.", "Over the slide."]
 
     preserve.update_sidecar_extraction(video_vault, page, text="Words without a time.", engine="invented")
-    with pytest.raises(ValueError, match=r"NO_FRAME_IN_WINDOW: .*No words come either: untimed\."):
-        read()
-
-
-@codecs
-def test_a_video_of_unknown_length_still_gives_the_words_of_a_window(video_vault) -> None:
-    """Defect: the pictures of the window cannot be sampled, and the words are lost with them."""
-    path = _unknown_duration(video_vault, clips.constant("c", 1, 4))
-    media_processing.reconcile_media(video_vault, video_vault / path, explicit=False)
-    page = originals.sidecar_path(video_vault / path)
-
-    def read():
-        return commands_module._video_frames_result(
-            video_vault, path, max_frames=2, start_sec=1.0, end_sec=3.0, max_side=None).structured_content
-
-    with pytest.raises(ValueError, match="NO_DECODABLE_FRAMES"):
-        read()
-    preserve.update_sidecar_extraction(video_vault, page, text="[0:00] First.\n[0:02] Second.", engine="invented")
-    said = read()
-    assert [line["text"] for line in said["spoken"]] == ["First.", "Second."] and "at_sec" in said["outcome"]
-
-
-@codecs
-def test_a_window_that_a_new_slide_falls_into_names_the_one_before_it(video_vault) -> None:
-    """Defect: only the new slide is shown, beside words that were said over the old one."""
-    clip = clips.screen_recording("v")
-    path = _write(video_vault, clip)
-    before, change = max(zip(clip.times, clip.times[1:], strict=False), key=lambda pair: pair[1] - pair[0])
-
-    def read(start: float) -> dict:
-        return commands_module._video_frames_result(
-            video_vault, path, max_frames=2, start_sec=start, end_sec=change + 0.5, max_side=None).structured_content
-
-    held = read(round((before + change) / 2, 1))
-    assert held["frames"][0]["timestamp_sec"] >= change - 0.01
-    assert "at_sec" in held["pictures_start_late"]
-    assert "pictures_start_late" not in read(round(before - 0.05, 2))
-
-
-@codecs
-def test_a_failure_of_the_pictures_leaves_the_words_and_a_wrong_call_does_not(video_vault, monkeypatch) -> None:
-    path = _write(video_vault, clips.constant("c", 1, 4))
-    media_processing.reconcile_media(video_vault, video_vault / path, explicit=False)
-    page = originals.sidecar_path(video_vault / path)
-    preserve.update_sidecar_extraction(video_vault, page, text="[0:00] First.\n[0:02] Second.", engine="invented")
-
-    def read():
-        return commands_module._video_frames_result(
-            video_vault, path, max_frames=2, start_sec=1.0, end_sec=3.0, max_side=None).structured_content
-
-    def fails(code: str):
-        def get_frames(*_args, **_kwargs):
-            raise video_frames.VideoFramesError(code, "invented", sound_starts_sec=3.0)
-        monkeypatch.setattr(video_frames, "get_frames", get_frames)
-
-    fails("MEDIA_STORE_UNAVAILABLE")
-    said = read()
-    assert [line["text"] for line in said["spoken"]] == ["First.", "Second."] and "3 s" in said["spoken_note"]
-    fails("VIDEO_TIMEOUT")
-    with pytest.raises(ValueError, match="VIDEO_TIMEOUT"):
+    with pytest.raises(ValueError, match="NO_FRAME_IN_WINDOW"):
         read()
 
 
