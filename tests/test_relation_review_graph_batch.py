@@ -1135,3 +1135,123 @@ def test_relation_review_batch_identity_source_keeps_placeholder_path_and_filter
         if edge["origin"] == "frontmatter" and edge["source_anchor"] == "sources"
     )
     assert placeholder_edge["dst_key"] == f"file:{ghost}"
+
+
+def test_a_second_list_measures_only_the_pages_that_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each read of the list measures every page again, or keeps a measurement that no longer holds."""
+    from evermatter import activation, relation_list_measures
+
+    root = tmp_path / "vault"
+    head = "---\ntype: insight\nstatus: active\n---\n"
+    pages = [f"{KB}/page-{number}.md" for number in range(6)]
+    for number, rel in enumerate(pages):
+        _write(root, rel, f"{head}# Page {number}\n\nSee [[{pages[(number + 1) % 6].removesuffix('.md')}]].\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    measured = []
+    measure = activation.measure_document
+
+    def counting(*args, **kwargs):
+        measured.append(1)
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(activation, "measure_document", counting)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+
+    def read() -> tuple[dict[str, Any], int]:
+        """The list, checked against one that kept nothing, and how many pages it measured."""
+        measured.clear()
+        answer = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+        count = len(measured)
+        assert answer["status"] == "available"
+        kept = dict(relation_list_measures._KEPT[str(root)][1])
+        relation_list_measures.clear()
+        assert index.relation_review_batch(limit_pages=50, limit_per_page=50) == answer
+        assert relation_list_measures._KEPT[str(root)][1] == kept
+        return answer, count
+
+    _warm_identity_authority(root, monkeypatch)
+    first, count = read()
+    assert count == first["coverage"]["eligible_pages"] == 6
+    assert read()[1] == 0
+
+    _write(root, pages[0], f"{head}# Page 0\n\nIt names no other page now.\n")
+    index.refresh_paths([root / pages[0]])
+    changed, count = read()
+    assert count == 1 and changed["coverage"]["disconnected_pages"] == 1
+
+    # A page that leaves the list by its status or its folder, and one that is gone, count no more.
+    _write(root, pages[1], f"{head.replace('active', 'superseded')}# Page 1\n")
+    (root / pages[2]).unlink()
+    index.refresh_paths([root / pages[1], root / pages[2]])
+    assert read()[0]["coverage"]["eligible_pages"] == 4
+    assert set(relation_list_measures._KEPT[str(root)][1]) == set(pages) - {pages[2]}
+
+    # A kept measurement never stands in for the reader's own admission of the page.
+    admits = epistemic_graph._recall_path_allowed
+    with monkeypatch.context() as closed:
+        closed.setattr(epistemic_graph, "_recall_path_allowed", lambda *args: args[1] != pages[3] and admits(*args))
+        assert pages[3] in relation_list_measures._KEPT[str(root)][1]
+        withheld = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+        relation_list_measures.clear()
+        assert withheld == index.relation_review_batch(limit_pages=50, limit_per_page=50)
+    assert withheld["coverage"]["eligible_pages"] < 4
+    (root / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Notes/Insights/page-3.md\n", encoding="utf-8")
+    _warm_identity_authority(root, monkeypatch)
+    assert read()[0]["coverage"]["eligible_pages"] == 3
+
+    # A changed definition can change the meaning of any page, so nothing is kept over it.
+    (root / "Knowledge Base/_access.yaml").unlink()
+    _write(root, "Knowledge Base/_Schema/relation-registry.yaml", (
+        "schema_version: 1\nextensions:\n  vault.cites:\n    parent: relates_to\n"
+        "    description: Cites a specific statement.\n    direction: directed\n"
+    ))
+    _warm_identity_authority(root, monkeypatch)
+    answer, count = read()
+    assert count == answer["coverage"]["eligible_pages"] == 4
+
+
+def test_a_list_that_ran_out_of_time_goes_on_from_the_pages_it_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a list that its budget cuts starts at the first page again, so a large vault never gets a whole one."""
+    from evermatter import activation
+
+    root = tmp_path / "vault"
+    pages = [f"{KB}/page-{number:02d}.md" for number in range(12)]
+    for rel in pages:
+        _write(root, rel, "---\ntype: insight\nstatus: active\n---\n# Page\n\nPlain text.\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    whole = {}
+    allowed = [0]
+    measure = activation.measure_document
+
+    def limited(*args, **kwargs):
+        allowed[0] -= 1
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(activation, "measure_document", limited)
+
+    class Budget:
+        """Affords the candidates until this read measured five pages."""
+
+        def remaining(self):
+            return 100.0
+
+        def can_afford(self, seconds):
+            return seconds < 50 or allowed[0] > 0
+
+        def note_truncated(self, stage):
+            assert stage == "relation_list"
+
+    monkeypatch.setattr(epistemic_graph.request_budget, "current", lambda: Budget())
+    not_reached = []
+    for _ in range(3):
+        allowed[0] = 5
+        whole = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+        not_reached.append(whole["coverage"].get("pages_not_reached", 0))
+    assert not_reached == [7, 2, 0]
+    assert whole["coverage"]["eligible_pages"] == 12
