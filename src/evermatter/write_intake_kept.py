@@ -1033,6 +1033,20 @@ def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator
         _WIRE_CALL.reset(reset)
 
 
+@contextmanager
+def wire_call_with(command: Any, values: Mapping[str, Any]) -> Iterator[None]:
+    """Carry new `values` of the grouped command's arguments in this request's typed call, if one spelled it."""
+    from .public_tools import TOOLS
+
+    wire = _WIRE_CALL.get()
+    if not values or wire is None or wire[1] != command.name:
+        yield
+        return
+    tool, name, arguments = wire
+    with wire_call(tool, name, {**arguments, **{TOOLS[tool].wire_field(leaf): value for leaf, value in values.items()}}):
+        yield
+
+
 #: Stands where the agent writes the row's current id: an edit kept by a key alone stated no version to redeem on.
 ROW_ID_SLOT = "<the row's current id>"
 #: The argument of edit_note that names its page. A new body for a page that the call named by its title leaves it to

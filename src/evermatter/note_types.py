@@ -22,8 +22,8 @@ code fixed before the registry existed:
 - L, a collection's manifest page, a relation target only where the relation names collections:
   `collection_manifest`.
 
-The lookup is exact. Each call site keeps its own normalisation of the
-authored value before the lookup, and the lookup adds none.
+Typed inputs accept aliases from the shipped pack. Stored frontmatter uses
+type keys, with no reinterpretation of older values.
 """
 
 from __future__ import annotations
@@ -359,6 +359,7 @@ class NoteTypeRegistry:
     folders: Mapping[str, str] = field(default_factory=dict)
     #: The casefolded name of each area that a source, evidence or entity type declares.
     held: frozenset[str] = frozenset()
+    aliases: Mapping[str, str] = field(default_factory=dict)
 
 
 def _folder_name(folder: object, key: str) -> str:
@@ -541,6 +542,7 @@ def _registry(
         MappingProxyType(types),
         MappingProxyType(folders),
         held,
+        MappingProxyType({alias.casefold(): entry.key for entry in entries.values() for alias in entry.aliases}),
     )
 
 
@@ -905,6 +907,15 @@ class Basis:
             return self._withheld()
         note_type = extension.types.get(key)
         return Resolution(note_type) if note_type is not None else _UNREGISTERED
+
+    def resolve_input(self, value: object) -> Resolution:
+        """Resolve an input alias, once the vault's own types are known to hold no such key."""
+        resolution = self.resolve(value)
+        if resolution.unregistered and isinstance(value, str):
+            shipped = shipped_registry()
+            if alias := shipped.aliases.get(value.strip().casefold()):
+                return Resolution(shipped.types[alias])
+        return resolution
 
     def selects(self, value: object, predicate: Predicate) -> bool:
         return self.resolve(value).selects(predicate)
