@@ -15,7 +15,9 @@ helper's final text and the tool results that can prove the report was kept.
 - Announce the check to users once a run on a real client has shown it. Until
   then it is unverified end to end: the format was read in the client's source,
   the tests write invented logs, and no released client has run it with real
-  helpers. The guides say that it exists and that nobody should count on it.
+  helpers. It is active all the same for everyone at `balanced` or `maximal`,
+  and a wrong firing costs one held turn with a reminder that names a file. The
+  guides say that it exists and that nobody should count on it.
 
 ## Impact
 
