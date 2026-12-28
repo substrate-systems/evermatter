@@ -164,7 +164,7 @@ def test_the_id_a_reply_gives_opens_the_page_also_when_written_as_a_reference(bu
 
     page, again, unknown = _session(build(), scenario)
 
-    assert [reply.get("ref") for reply in again] == [page["ref"]] * 3, again
+    assert [reply.get("id") for reply in again] == [page["id"]] * 3, again
     assert unknown["error"]["code"] == "INVALID_REFERENCE"
 
 
