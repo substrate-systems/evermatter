@@ -677,7 +677,8 @@ def _prepare(
             )
     except runtime_resources.PreparationBudgetExceeded:
         # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.
-        # The page stays owed, so the failure stays visible, but parked: tried again when it changes.
+        # The page stays owed, so the failure stays visible, but parked: tried again when it changes, or
+        # once under a build that parks by newer rules (`embedding_index.PARKING_RULES`).
         log.warning("store-mode vectors for %s fail until it changes: it exceeds the preparation budget", rel)
         return stamp._replace(owed=True, parked=True), None
     except Exception as error:  # noqa: BLE001 - a page that fails is owed, not skipped
