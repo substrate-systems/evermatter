@@ -532,7 +532,7 @@ def test_the_same_released_packet_can_prove_two_different_fits():
 def test_a_reply_that_only_the_short_words_made_fit_is_told_apart_from_the_whole_one(monkeypatch):
     """Catches a right engine that counts as wrong because its save notices left another room: the short words name nothing
     as omitted, so without a mark of their own the two replies looked like two answers."""
-    lines = [{"ref": A_REF, "text": f"Wish {number}: no exclamation marks in letters."} for number in range(4)]
+    lines = [{"ref": f"{A_REF}#wish-{number}", "text": f"Wish {number}: no exclamation marks in letters."} for number in range(4)]
     packet = {"user_summary": "One lead.", "stance": {"items": lines},
               "task_context": {"candidates": [{"ref": B_REF, "title": "Agate"}]}}
     size = recall_fit.text_chars(recall_summary.project(packet))

@@ -543,7 +543,7 @@ def test_a_cut_reply_leaves_a_mark_for_each_page_that_it_no_longer_names(vault: 
 
     gone = reply_judge.only_named(whole, reply)
     assert gone
-    pages = reply_judge.only_named({"ref": [name.partition("#")[0] for name in gone]}, reply)
+    pages = reply_judge.only_named({"ref": [name.partition("#")[0] for name in reply_judge.only_named(whole, {})]}, reply)
     assert {mark for mark in marks if mark.startswith(f"{read_door.CUT_OUT}:")} == {
         read_door.mark({"kind": read_door.CUT_OUT, "name": name}) for name in {*gone, *pages}}
 
