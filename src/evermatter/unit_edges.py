@@ -709,7 +709,9 @@ def _page_direction(
                 assert source is not None and source.parent is not None
                 structure = source.parent.structure
                 index = structure.resolve_fragment(edge.source.anchor).index
-                assert index is not None
+                if index is None:
+                    # The address of this line still names a line that left the page.
+                    raise _RelationshipReadUnavailable()
                 insort(first, (place, {
                     "id": edge.relationship.id,
                     "kind": edge.relationship.relation_type,

@@ -1855,6 +1855,50 @@ def test_deleting_a_page_names_its_stored_inbound_links(served, writer, monkeypa
     assert unchecked["inbound_link_count"] == 0
 
 
+def test_a_line_with_the_name_of_a_moved_one_says_that_its_links_are_unchecked(served, writer):  # noqa: F811
+    """Defect (2026-12-28): on a page without an id, the address of a moved line hides a new line of the same name.
+    An inbound read and a delete of a page that the new line links then ended in a bare assertion."""
+    berth, harbour = "Knowledge Base/Notes/Observations/Berth.md", "Knowledge Base/Notes/Observations/Harbour.md"
+    pier, chart = "Knowledge Base/Notes/Observations/Pier.md", "Knowledge Base/Notes/Observations/Chart.md"
+    earlier, later = (relationships.UnitIdentity(name, berth, "lines") for name in ("earlier-line", "later-line"))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the berth rules.",
+        puts=(
+            write.PagePut(berth, b"---\ntitle: Berth\n---\n\n# Berth\n\n- [rule] Keep the lines dry. ^lines\n"),
+            write.PagePut(harbour, b"---\ntitle: Harbour\n---\n\n# Harbour\n\n- [rule] Watch the tide. ^tide\n"),
+            write.PagePut(pier, b"# Pier\n"), write.PagePut(chart, b"# Chart\n"),
+        ),
+        relationship_change=relationships.Change(
+            actor="owner", identities=(earlier,),
+            added=(relationships.Relationship("pier-link", earlier.id, "supports", target_page_path=pier),),
+        ),
+    ))
+    with library_scope():
+        commands.op_observe_memory(
+            served, harbour, operation="move", unit_ref=context_refs.vault_ref(berth) + "#lines",
+            reason="Keep the harbour rules together.",
+        )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record another berth rule.",
+        puts=(write.PagePut(berth, b"---\ntitle: Berth\n---\n\n# Berth\n\n- [rule] Coil the lines. ^lines\n"),),
+        relationship_change=relationships.Change(
+            actor="owner", identities=(later,),
+            added=(relationships.Relationship("chart-link", later.id, "supports", target_page_path=chart),),
+        ),
+    ))
+    with library_scope():
+        assert commands.op_read_memory(served, path=pier)["stored_links"]["incoming"]["total"] == 1
+        replies = {
+            "the linked page": commands.op_read_memory(served, path=chart),
+            "the page of the line": commands.op_read_memory(served, path=berth),
+            "inbound": commands.op_list_inbound_links(served, target=chart),
+            "delete": commands.op_delete(served, path=chart, confirm=True),
+        }
+    for name, reply in replies.items():
+        assert reply.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED, name
+        assert "stored_links" not in reply, name
+
+
 @pytest.fixture
 def linked_picture(served, writer):  # noqa: F811
     from test_attachment_source_ingestion import _PNG
@@ -2176,9 +2220,10 @@ def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(
         [unit] = page["units"]
         assert _unit_read(served, unit["unit_ref"])["stored_relationships"]["total"] == 1
 
+    unclassified = "Knowledge Base/Sources/Tide table page.md"
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Keep the page of a file that is gone.", puts=(write.PagePut(
-            "Knowledge Base/Sources/Tide table page.md",
+            unclassified,
             b"---\ntype: source\nevidence_file: Knowledge Base/Sources/Tide table.md\n---\n\n# Tide table\n",
         ),),
     ))
@@ -2200,6 +2245,18 @@ def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(
             commands.op_read_memory(served, path=SIGNAL), commands.op_list_inbound_links(served, target=old.path),
         ):
             assert not {"stored_links", "stored_links_unchecked"} & reply.keys()
+
+    # Without the notice, a withheld Source that cannot be classified hides the link from a caller who may see both
+    # ends. The read of the replaced Source is refused in the same case.
+    scope = policy.governance_root(served) / "scopes" / "secret.yaml"
+    scope.write_text(scope.read_text().replace(renamed, unclassified))
+    with request_scope(EXTERNAL):
+        assert commands.op_read_memory(served, path=renamed)["path"] == renamed
+        with pytest.raises(ValueError, match="NOT_FOUND"):
+            commands.op_read_memory(served, path=unclassified)
+        assert not {"stored_links", "stored_links_unchecked"} & commands.op_read_memory(served, path=SIGNAL).keys()
+        with pytest.raises(ValueError, match="NOT_FOUND"):
+            commands.op_read_memory(served, path=old.path)
 
 
 def test_a_link_to_a_corrected_source_requires_both_versions(
@@ -2897,6 +2954,50 @@ def test_a_waiting_save_that_the_caller_may_see_is_told_with_no_trace_of_a_withh
         assert "lag" not in reply, f"{name}: the figures count withheld pages"
         if name in {"graph", "links"}:
             assert reply_bytes(reply) == reply_bytes(other), name
+
+
+@pytest.mark.parametrize("label", ["tags: [secret]", "sensitivity: [health]"])
+def test_one_request_looks_through_the_waiting_pages_once_for_each_caller(
+    served, writer, monkeypatch, label,  # noqa: F811
+):
+    """Catches a reply that decides about every waiting page again for each of its parts, and a caller that gets the
+    answer of another one."""
+    restrict_external(served, label)
+    _claim_with_stored_links(served, writer, 1)
+    with monkeypatch.context() as parked:
+        parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record a place.",
+            puts=(write.PagePut("Knowledge Base/Notes/Observations/Quay.md", f"---\n{label}\n---\n\n# Quay\n".encode()),),
+        ))
+    looks = []
+    waiting_pages = derivation.waiting_pages
+
+    def counted(conn, *, after, limit):
+        if not after:
+            looks.append(limit)
+        return waiting_pages(conn, after=after, limit=limit)
+
+    monkeypatch.setattr(derivation, "waiting_pages", counted)
+
+    def told():
+        return store_read.request_registry_notice(served, restricted=True)
+
+    with request_scope(EXTERNAL), store_read.request_snapshot(served):
+        for reply in (
+            commands.op_activate_context(served, turn="When do I light the lamp?"),
+            commands.op_ask_memory(served, query="lamp", mode="keyword", graph=False),
+        ):
+            assert "recently saved" not in str(reply.get("notice"))
+        assert told() is None
+        assert len(looks) == 1
+        with library_scope():
+            assert "recently saved" in told()["notice"], "the owner may see the page that waits"
+        assert told() is None
+        assert len(looks) == 2
+    with request_scope(EXTERNAL), store_read.request_snapshot(served):
+        assert told() is None
+    assert len(looks) == 3, "no answer outlives its request"
 
 
 def test_a_page_that_became_withheld_or_went_away_is_no_waiting_page_of_the_caller(

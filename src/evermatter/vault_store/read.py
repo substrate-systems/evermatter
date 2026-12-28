@@ -1244,17 +1244,25 @@ def _a_visible_page_waits(root: Path) -> bool:
 
     Only the pages that the caller may see are asked for, so a waiting page that is withheld from it
     changes nothing in its reply. A page that is gone has no label left to judge, so it never counts.
+
+    Several parts of one reply can ask this. The snapshot fixes the queue and the pages, so an answer
+    stays for the rest of the request while the caller and its rules are the same.
     """
     from ..governance import egress
     from . import derivation
 
     with snapshot(root) as view:
-        after = ""
-        while paths := derivation.waiting_pages(view.connection, after=after, limit=_WAITING_PAGES):
-            if egress.release_among(root, paths, level=egress.RELEASE_FLOOR):
-                return True
+        rules = egress.release_identity(root)
+        key = ("a_visible_page_waits", rules)
+        if rules is not None and key in view.memo:
+            return view.memo[key]
+        after, found = "", False
+        while not found and (paths := derivation.waiting_pages(view.connection, after=after, limit=_WAITING_PAGES)):
+            found = bool(egress.release_among(root, paths, level=egress.RELEASE_FLOOR))
             after = paths[-1]
-    return False
+        if rules is not None:
+            view.memo[key] = found
+    return found
 
 
 def request_registry_notice(vault_root: Path, *, restricted: bool = False) -> dict | None:
