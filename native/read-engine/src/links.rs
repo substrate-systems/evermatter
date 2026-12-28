@@ -217,7 +217,9 @@ fn page_key(text: &str) -> Option<&str> {
         None if text.contains(['[', ']', '#', '|']) => return None,
         None => text,
     };
-    let key = target.strip_suffix(".md").unwrap_or(target);
+    // Prove only the ordinary exact path. A title ending in .md that needs the final title
+    // lookup stays with the worker, like all other titles this path proof cannot settle.
+    let key = crate::shown::explicit_markdown_stem(target).unwrap_or(target);
     let sure = |part: &str| !part.is_empty() && part.trim_matches(is_space) == part && !part.ends_with('.');
     let plain = !key.contains(['%', '\\']) && !key.contains(char::is_control);
     (key.contains('/') && plain && key.split('/').all(sure)).then_some(key)

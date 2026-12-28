@@ -43,6 +43,8 @@ pub enum Reason {
     ArgsUnported,
     /// The same with the argument's own name, which [`unported`] gives.
     Unported(&'static str),
+    /// The history log or a retained snapshot needs the worker's admission.
+    HistoryUnported,
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -125,8 +127,16 @@ pub enum Reason {
     DueStateBehind,
     /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
-    /// Python shows stored links for this page or unit, or reports that it could not check the unit.
+    /// Python shows the stored links of this unit, or reports that it could not check them.
     UnitLinks,
+    /// The page has stored links, and the vocabulary that says what they are cannot be read.
+    LinkVocabulary,
+    /// A stored link of the page ends at a place that is none of the store's plainly named pages.
+    LinkPlace,
+    /// The units at an end of a stored link have a form that the port does not read.
+    LinkPage,
+    /// A stored link leads through a replaced Source, and the way to the page that speaks now is not a plain one.
+    LinkCorrection,
     /// More pages link the page than the door decides within one read.
     LinkingPages,
 }
@@ -138,7 +148,7 @@ macro_rules! named {
 /// What the tools' descriptions offer and the port does not serve, so that the shadow counts each by itself. A name
 /// that is not here comes from the caller, and no count may carry it.
 const NAMED: &[(&str, &str)] = named!(
-    "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters" "history"
+    "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters"
     "include_agent_history" "item_key" "kinds" "links" "mode" "more" "options" "output_format" "pending_write_refs"
     "people" "projects" "query" "relations" "relationship_after" "relationship_limit" "result_level" "timeline" "view"
 );
@@ -174,6 +184,7 @@ impl Reason {
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
             Reason::Unported(token) => token,
+            Reason::HistoryUnported => "history_unported",
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",
@@ -216,6 +227,10 @@ impl Reason {
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
             Reason::UnitLinks => "unit_links",
+            Reason::LinkVocabulary => "link_vocabulary",
+            Reason::LinkPlace => "link_place",
+            Reason::LinkPage => "link_page",
+            Reason::LinkCorrection => "link_correction",
             Reason::LinkingPages => "linking_pages",
         }
     }

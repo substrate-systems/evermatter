@@ -143,7 +143,7 @@ While a page's derivation intent is pending or failed, every store-mode read of 
 - **THEN** a memory reference to the page resolves to its new path
 
 ### Requirement: Derivation lag is visible and bounded
-One intent SHALL stand for each path, keeping its oldest queue time. A failed derivation SHALL keep its intent and retry with backoff, then be marked failed with a reason code, and SHALL NOT hold back other intents. Status SHALL report the derived state as `current`, `behind`, `failed` or `unknown`, with counts and the oldest age. A reader whose snapshot holds unfinished intents SHALL say so, naming no path. A clean stop or handoff SHALL derive due intents within its bound.
+Each path SHALL have one intent with its oldest queue time. A failed derivation SHALL keep its intent, retry with backoff, then be marked failed with a reason code, and SHALL NOT hold back others. Status SHALL report `current`, `behind`, `failed` or `unknown`, with counts and the oldest age. A reader with unfinished intents in its snapshot SHALL tell a caller that may see one of their pages, naming no path. A clean stop or handoff SHALL derive due intents within its bound.
 
 #### Scenario: A failed derivation keeps the page and says so
 - **WHEN** the derivation of a committed page fails
@@ -182,7 +182,7 @@ One intent SHALL stand for each path, keeping its oldest queue time. A failed de
 - **THEN** its reply carries the not-exact warning and the content stays tombstoned until reconcile
 
 ### Requirement: A read reflects the writes acknowledged before it, or says what lags
-While a store thread in its process derives rows, a store-mode read request SHALL wait at its door, holding no store connection, for at most one second and half its remaining budget, until no intent at or below the revision it first read is pending. If intents stay pending, a ranked read SHALL answer with the derived-behind notice, and an unrestricted caller's direct page read that finds no page SHALL refuse with `VAULT_STORE_DERIVED_BEHIND`.
+While a store thread in its process derives rows, a store-mode read SHALL wait at its door, holding no store connection, for at most one second and half its budget, until no intent at or below the revision it first read is pending. If intents stay pending, a ranked read SHALL answer with the derived-behind notice (for a restricted caller, only when a page that it may see waits), and an unrestricted caller's direct page read that finds no page SHALL refuse with `VAULT_STORE_DERIVED_BEHIND`.
 
 #### Scenario: Search and graph see the write after acknowledgement
 - **WHEN** a governed write that adds a page and a link returns success and a lexical search for a term in the page starts after that

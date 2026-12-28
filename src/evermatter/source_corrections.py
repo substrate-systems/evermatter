@@ -62,6 +62,10 @@ def validate_correction(value: object) -> SourceCorrection:
     return correction
 
 
+class SourceCorrectionUnchecked(SourceCorrectionUnavailable):
+    """The scan of the Sources for the page that answers was incomplete, so none is known and none is ruled out."""
+
+
 def receipt_root(root: Path) -> Path:
     return vault.kb_root(root) / "_Sources" / "corrections"
 
@@ -710,6 +714,8 @@ def resolve_current(
             except reserved_paths.ReservedPathLeafError:
                 selected = _canonical_reference_path(root, expected_ref)
         raise SourceCorrectionUnavailable
+    except source_capture.SourceCaptureError:
+        raise SourceCorrectionUnchecked from None
     except (OSError, ValueError, TypeError, KeyError, memory_refs.ReferenceError, reserved_paths.ReservedPathLeafError):
         raise SourceCorrectionUnavailable from None
 

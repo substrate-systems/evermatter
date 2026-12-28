@@ -150,13 +150,14 @@ def locate(
     root: Path,
     supplied: str,
     *,
-    resolver: vault.WikilinkResolver,
+    resolver: vault.WikilinkResolver | None,
     visible: Callable[[str], bool] | None = None,
 ) -> str | None:
     """The vault-relative Markdown path a reference names, or None when it names none.
 
     Apply `visible` while selecting a candidate, so a withheld match cannot add ambiguity.
     A caller that has already admitted every candidate can omit the filter.
+    With no resolver, only a canonical reference can name a page.
     """
     target = _target(supplied)
     if not target:
@@ -167,7 +168,7 @@ def locate(
             if visible is not None and not visible(relative):
                 return None
         else:
-            if _EXTERNAL_LOCATOR.match(target):
+            if resolver is None or _EXTERNAL_LOCATOR.match(target):
                 return None
             canonical = ""
             try:

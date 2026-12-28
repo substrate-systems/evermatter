@@ -12,7 +12,7 @@ use crate::fold;
 use crate::loose::{self, key_of, stem_of, Files};
 use crate::protocol::Reason;
 use crate::read::Reader;
-use crate::shown::without_suffix;
+use crate::shown::{explicit_markdown_stem, without_suffix};
 use crate::silence::Silence;
 
 use super::behind::Behind;
@@ -197,7 +197,7 @@ impl<'a> Links<'a> {
     /// `vault._normalize_wikilink`: the one page that a link's page part names, by path, stem, then title.
     pub fn resolve(&self, page: &str) -> Result<Found, Reason> {
         let page = page.trim_end_matches(space);
-        let key = page.strip_suffix(".md").unwrap_or(page).trim_matches(space).trim_matches('/');
+        let key = explicit_markdown_stem(page).unwrap_or(page).trim_matches(space).trim_matches('/');
         if key.is_empty() {
             return Ok(Found::Nothing);
         }
@@ -250,21 +250,33 @@ impl<'a> Links<'a> {
         let mut near = self.alike(&leaf)?;
         let stored = near.len();
         near.extend(loose.map_or_else(Vec::new, |loose| loose.alike(&leaf)));
-        if near.is_empty() {
-            return Ok(if slashed { Found::Unsure(near) } else { Found::Nothing });
-        }
         // Python asks before this rule whether a row of a collection had this path.
-        if slashed && self.retired(key)? {
+        if slashed && (near.is_empty() || self.retired(key)?) {
             return Ok(Found::Unsure(near));
         }
         let named = ending(&near, name).map(|named| named.into_iter().cloned().collect::<Vec<_>>());
-        Ok(match named.as_deref() {
+        let found = match named.as_deref() {
             Some(named) if !named.iter().any(|path| near[stored..].contains(path)) => match named {
                 [path] => Found::One(self.titled(path.clone())?),
                 _ => Found::Nothing,
             },
             _ => Found::Unsure(near),
-        })
+        };
+        if matches!(found, Found::Nothing) && explicit_markdown_stem(page).is_some() {
+            if self.behind.named(self.reader, page)? {
+                return Err(Reason::DerivationBehind);
+            }
+            let key = fold::title_key(page).ok_or(Reason::PageUnported)?;
+            let mut titled = self.pages("title_key", &key)?;
+            let files = loose.map_or_else(Vec::new, |loose| loose.at("title_key", &key));
+            if titled.len() < 2 && !files.is_empty() {
+                return Ok(Found::Unsure(titled.into_iter().map(|page| page.path).chain(files).collect()));
+            }
+            if titled.len() == 1 {
+                return Ok(Found::One(titled.pop().expect("one page")));
+            }
+        }
+        Ok(found)
     }
 
     /// Whether a row of a collection left this path, by which a link still names it (`aliases.retired_spellings`).
