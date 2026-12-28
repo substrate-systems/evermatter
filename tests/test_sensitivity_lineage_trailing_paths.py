@@ -347,8 +347,9 @@ def test_a_store_of_an_earlier_release_gets_the_names_of_this_release(
         withheld_from_external(stored, pages)
     assert classes(stored, SPRING) == ("health",)
 
-    # The new naming rule starts no registry pass. A pass that was left half done ends once.
-    assert finish_upgrade(stored, writer) == int(pass_left_half_done)
+    # The new naming rule starts no registry pass. A pass that was left half done ends, and its cursor names no
+    # category limit, so the pages that it had derived may miss categories: the short pass of the limit follows.
+    assert finish_upgrade(stored, writer) == 2 * int(pass_left_half_done)
     # The earlier release also gave the full path in `route` a key that the longer path of a health page fits. The page
     # stays withheld until it is derived again.
     assert withheld_from_external(stored, pages) == {*citers, TWIN, route}
