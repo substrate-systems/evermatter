@@ -761,6 +761,15 @@
           "required": ["enabled"],
           "properties": {"enabled": {"type": "boolean"}}
         },
+        "soundiiz": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The cells for which the gateway signs a playlist for Soundiiz while the person has it on in Home.",
+          "properties": {
+            "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+            "allCells": {"type": "boolean", "description": "Select every cell, also one enrolled later."}
+          }
+        },
         "uploadAllCells": {"type": "boolean", "description": "Select every cell for uploads and downloads; the uploadCellIds list is then ignored."},
         "uploadCellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
         "uploadSessions": {
