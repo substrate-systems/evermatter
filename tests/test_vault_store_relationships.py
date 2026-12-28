@@ -2224,11 +2224,11 @@ def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_s
     with request_scope(EXTERNAL):
         alone = replies()
         assert alone[0]["stored_links"]["incoming"]["total"] == 1
+    with store_read.snapshot(served) as view:
+        bodies = {copy: view.page(old.path).body, plain_copy: view.page(plain.path).body}
     write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "Keep a copy of the survey.", puts=(
-            write.PagePut(copy, (served / old.path).read_bytes()),
-            write.PagePut(plain_copy, (served / plain.path).read_bytes()),
-        ),
+        write.Origin.GOVERNED, "Keep a copy of the survey.",
+        puts=tuple(write.PagePut(path, body) for path, body in bodies.items()),
     ))
     derivation.drain(served, writer)
     with library_scope():
