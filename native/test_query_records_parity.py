@@ -445,6 +445,10 @@ def test_a_filtered_page_of_one_collection_is_pythons_page(ask):
         }
         for shape, args in shapes.items():
             await asker.compare({"collection": "Harbor works", **args}, shape)
+        # Four of the seven vessels have no build date, and Fulmar's note is empty.
+        for column, op, value, count in (("built", "lte", "2026-12-31", 2), ("built", "gt", "1990-01-01", 3), ("note", "lt", "zz", 6)):
+            found = await asker.compare({"collection": CID, "filters": [{"column": column, "op": op, "value": value}]}, column)
+            assert found["total_matched"] == count, (column, op)
         for named in (CID, f"evermatter://memory/{CID}", WORKS, "  HARBOR works "):
             await asker.compare({"collection": named, "limit": 1}, named)
 

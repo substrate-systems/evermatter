@@ -154,6 +154,20 @@ def _vault_text(vault: Path, title: str) -> str:
     return ""
 
 
+def test_the_id_a_reply_gives_opens_the_page_also_when_written_as_a_reference(build) -> None:
+    async def scenario(client):
+        page = await _call(client, "read_page", {"page": "Retry with a fixed interval"})
+        return page, [
+            await _call(client, "read_page", {"page": prefix + page["id"]})
+            for prefix in ("", "evermatter://memory/", "exomem://memory/")
+        ], await _call(client, "read_page", {"page": "evermatter://memory/no-such-page"})
+
+    page, again, unknown = _session(build(), scenario)
+
+    assert [reply.get("ref") for reply in again] == [page["ref"]] * 3, again
+    assert unknown["error"]["code"] == "INVALID_REFERENCE"
+
+
 def test_an_agent_reads_creates_and_edits_notes_by_title(build, vault) -> None:
     async def scenario(client):
         found = await _call(client, "search_memory", {"query": "retry fixed interval"})
