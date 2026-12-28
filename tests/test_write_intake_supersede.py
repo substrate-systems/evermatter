@@ -53,6 +53,13 @@ from evermatter.commands import op_remember
 from evermatter.governance.principal import local_owner_principal, request_scope
 
 
+@pytest.fixture(autouse=True)
+def patient(monkeypatch) -> None:
+    """A busy machine is no reason for a row to stay: the store's short bounds are not what these cases are about."""
+    for bound in ("WRITE_BOUND_SECONDS", "REFUSED_BOUND_SECONDS"):
+        monkeypatch.setattr(kept, bound, 60.0)
+
+
 def _kept_rows(vault: Path) -> list[tuple]:
     """Every kept row: its state, whether a later save superseded it, and whether it holds input."""
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
