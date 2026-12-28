@@ -23,6 +23,7 @@ from evermatter import (
     row_names,
 )
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine.errors import QueryError
 
 SECONDS = row_name_recall.SECONDS
 BOOKS = {"title": "Shelf", "key": ["code"], "fields": {"code": "integer", "label": "string", "city": "string"},
@@ -220,16 +221,22 @@ def test_a_time_that_ends_before_the_reader_closes_loses_no_finished_name(librar
     assert [group.text for held in names.groups.values() for group in held] == ["The Lantern's Hour"]
 
 
-def test_a_recall_short_of_time_names_the_collection_of_a_name_it_found(library, monkeypatch):
-    """Defect: with no time left for the rows, the reply said nothing of the collection either."""
+@pytest.mark.parametrize("unread", ["skipped", "refused"])
+def test_a_recall_without_time_for_the_rows_gives_the_call_that_finds_them(library, monkeypatch, unread):
+    """Defect: with no time left for the rows, the reply said nothing of the collection, or gave a call that lists it."""
     turn = "which shelf holds The Lantern's Hour now?"
     with request_scope(owner_principal(surface="mcp")):
         names = records_digest.lookup_names(library, packet_of(), turn, "")
-        monkeypatch.setattr(records_digest, "_window", lambda *_: 0.0)
+        if unread == "skipped":
+            monkeypatch.setattr(records_digest, "_window", lambda *_: 0.0)
+        else:
+            monkeypatch.setattr(records_digest, "_read_held", lambda *_, **__: (_ for _ in ()).throw(QueryError("QUERY_TIMEOUT")))
         packet = packet_of()
-        records_digest.for_packet(library, packet, None, turn=turn, names=names)
+        cuts = records_digest.for_packet(library, packet, None, turn=turn, names=names)
     [entry] = entries(packet)
-    assert entry["state"] == "header" and "Shelf" in json.dumps(entry) and "rows" not in entry
+    assert entry["state"] == ("header" if unread == "skipped" else "unavailable") and "rows" not in entry
+    assert entry["collection"]["title"] == "Shelf" and "The Lantern's Hour" in entry["summary"]
+    assert [(cut.arguments["action"], cut.arguments["title"]) for cut in cuts] == [("find_title", "The Lantern's Hour")]
 
 
 @pytest.mark.parametrize("left, lookup", [(9.0, 1.0), (1.9, 0.5), (1.2, 0.06)])

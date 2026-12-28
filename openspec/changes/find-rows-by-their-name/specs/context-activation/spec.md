@@ -153,7 +153,7 @@ When the lookup of names was cut by time or left out, or its index has not read 
 #### Scenario: No time is left for the rows
 
 - **WHEN** a recall found a row by its name and has no time left to read it
-- **THEN** the reply names the collection and the call that reads the row
+- **THEN** the reply names the collection and gives the title lookup of that name
 
 #### Scenario: The name stands in a long message
 

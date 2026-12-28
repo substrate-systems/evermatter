@@ -137,6 +137,8 @@ class Reach:
     entity: bool = False
     #: For a collection that words reached, the weak reach it stands for.
     instead: Reach | None = None
+    #: The first name of the turn that the lookup of names found in it, for the call when its rows could not be read.
+    name: str = ""
 
     @property
     def strong(self) -> bool:
@@ -597,7 +599,8 @@ def _add(found: list[Reach], new: Reach) -> None:
         if _same(old, new):
             keep, other = (new, old) if new.rank < old.rank else (old, new)
             found[position] = replace(keep, ref=keep.ref or other.ref, path=keep.path or other.path,
-                                      title=keep.title or other.title, via=keep.via or other.via)
+                                      title=keep.title or other.title, via=keep.via or other.via,
+                                      name=keep.name or other.name)
             return
     found.append(new)
 
@@ -666,14 +669,14 @@ def _by_name(reached: list[Reach], names: row_name_recall.Names) -> list[Reach]:
     explicit = [job for job in reached if job.route in (EXACT_ALIAS, RESOLVED)]
     rest = [job for job in reached if job not in explicit]
     for cid, (title, path) in names.collections.items():
-        new = Reach(ROW_NAME, title, ref=memory_refs.memory_ref(cid), path=path)
+        new = Reach(ROW_NAME, title, ref=memory_refs.memory_ref(cid), path=path, name=names.groups[cid][0].text)
         if any(_same(job, new) for job in explicit):
             _add(explicit, new)
             continue
         same = next((job for job in rest if _same(job, new)), None)
         if same:
             rest.remove(same)
-        explicit.append(replace(same, ref=new.ref) if same and same.named else new)
+        explicit.append(replace(same, ref=new.ref, name=new.name) if same and same.named else new)
     return explicit + rest
 
 
@@ -944,6 +947,14 @@ def _plural(count: int) -> str:
     return f"{count} row" if count == 1 else f"{count} rows"
 
 
+def _found_name(item: _Item) -> str:
+    """The name of the turn whose rows the entry's call looks up. Without a read, it is the one that the lookup found."""
+    read = item.read
+    if read is not None and read.matched:
+        return read.matched.title
+    return item.reach.name if read is None or read.state in (records_rows.HEADER, records_rows.UNAVAILABLE) else ""
+
+
 def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     """The Records query arguments that read the collection; with ``columns``, also the read's columns.
 
@@ -952,8 +963,8 @@ def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     No call names a page size: one the size of the block returns only the rows the caller was already shown.
     """
     read, arguments = item.read, {"action": "query", "collection": item.reach.selector}
-    if read is not None and read.matched and read.matched.title:
-        return {"action": "find_title", "collection": item.reach.ref or item.reach.selector, "title": read.matched.title}
+    if name := _found_name(item):
+        return {"action": "find_title", "collection": item.reach.ref or item.reach.selector, "title": name}
     if item.reach.route == WORDS and read is not None and read.matched is not None:
         order, where = read.matched.order, read.matched.where
         return arguments | ({"filters": list(where)} if where else {}) | ({"sort_by": order, "descending": True} if order else {})
@@ -1001,7 +1012,7 @@ def _header(item: _Item, reason: str, state: str = records_rows.HEADER, *,
     matched = item.read.matched if item.read is not None else None
     if matched is not None and reason in (_NO_ROOM_ROWS, _NO_ROOM):
         reason = _NO_ROOM_MATCHED
-    call = "Read it with" if matched is None and item.reach.route != WORDS else _how_to_read(item, matched)
+    call = "Read it with" if not _found_name(item) and matched is None and item.reach.route != WORDS else _how_to_read(item, matched)
     summary = " ".join(part for part in (f"{item.title}: {reason} {call}: {_call(item)}.", sentence) if part)
     return _entry(item, summary, state, **_counted(matched), **members)
 
@@ -1017,7 +1028,7 @@ def _counted(matched: records_rows.Matched | None) -> dict[str, Any]:
 
 def _how_to_read(item: _Item, matched: records_rows.Matched | None) -> str:
     """What the entry's call returns of the rows that hold words of the turn, and whether one page holds it."""
-    if matched and matched.title:
+    if _found_name(item):
         return "Read the matches page by page with"
     if item.reach.route != WORDS or matched is None or not matched.where:
         return "Read the collection page by page with"
@@ -1236,8 +1247,9 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
         kept.append((item, fitted))
     for item in listed:
         fitted = next((entry for each, entry in kept if each is item), None)
-        named = item.read and item.read.matched and item.read.matched.title
-        if named and len((fitted or {}).get("rows", ())) < item.read.matched.rows:
+        matched = item.read.matched if item.read is not None else None
+        # A name whose rows were not read has at least one.
+        if _found_name(item) and len((fitted or {}).get("rows", ())) < (matched.rows if matched else 1):
             cuts.append(_cut(item))
         elif item.reach.named and _was_cut(item, fitted):
             cuts.append(_cut(item))
