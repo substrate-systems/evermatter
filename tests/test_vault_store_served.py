@@ -6766,3 +6766,104 @@ def test_a_save_that_outlasts_its_caller_settles_its_receipt_with_the_save_outco
     assert outcome["path"] == page
     assert outcome["after_hash"] and outcome["unit_ref"].startswith("evermatter://")
     assert "_WorkerTerminal" not in json.dumps(outcome)
+
+
+#: A page of a live type and status, so its save takes the full review of a new page.
+REVIEWED_CENSUS = {
+    "title": "Quokka recount", "status": "active", "note_type": "insight",
+    "content": "# Quokka recount\n\n## Claim\n\nThe quokka population grew.\n",
+    "relation_disposition": "reviewed_none", "relation_review_reason": "a finding that stands alone",
+}
+
+
+@contextmanager
+def unknown_commit_of_the_new_page(monkeypatch, before=lambda: None):
+    """The commit of the next page saves its rows and then says that nobody can tell, as after a failed sync whose
+    rows the next start can find. It yields the refusals that leave the full review of the page."""
+    from evermatter import relation_review
+
+    commit, review, left = write.commit, relation_review.commit_prepared_creation_draft, []
+
+    def unknown(writer, change, **options):
+        before()
+        commit(writer, change, **{**options, "committed": None})
+        raise writer_lease.CommitUnconfirmed()
+
+    def reviewed(*args, **options):
+        try:
+            return review(*args, **options)
+        except Exception as error:
+            left.append(type(error).__name__)
+            raise
+
+    with monkeypatch.context() as patched:
+        patched.setattr(write, "commit", unknown)
+        patched.setattr(relation_review, "commit_prepared_creation_draft", reviewed)
+        yield left
+
+
+def recounts(root):
+    return [path for path, in store_rows(root, "SELECT path FROM store_pages WHERE path LIKE ?", "%Quokka recount%")]
+
+
+def test_a_resend_of_a_new_page_with_an_unknown_commit_names_the_possible_second_copy(stored, monkeypatch):
+    """Defect: the review of a new page turned the unknown outcome of its commit into an ordinary refusal. That freed
+    the save's claim, so the same call sent again made a second page and said nothing of the first."""
+    from evermatter.write_intake_settle import second_copy
+
+    worker_writes(monkeypatch)
+
+    def save():
+        return call(stored, "remember", **REVIEWED_CENSUS, idempotency_key="one-recount")
+
+    with store_thread(stored):
+        with unknown_commit_of_the_new_page(monkeypatch) as left, pytest.raises(OpError) as refused:
+            save()
+        first = recounts(stored)
+        again = save()
+    assert left == ["CommitUnconfirmed"]
+    assert (refused.value.code, refused.value.details["committed"]) == ("MUTATION_OUTCOME_UNKNOWN", None)
+    assert len(first) == 1, "the page is there although nobody could tell"
+    # A person who sends it again accepts the risk of a second copy, and the reply has to name that risk.
+    assert second_copy(REVIEWED_CENSUS["title"]) in again["user_summary"], again
+
+
+def test_a_queued_new_page_with_an_unknown_commit_is_never_called_unsaved(stored, monkeypatch):
+    """Defect: the queue stored the same outcome as a refusal that wrote nothing, for a page that can be there."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import request_budget, write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "300")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
+    release = threading.Event()
+
+    def held():
+        assert release.wait(30)
+
+    with store_thread(stored), unknown_commit_of_the_new_page(monkeypatch, held) as left:
+        write_intake.start(stored)
+        try:
+            token = request_budget.set_current(
+                request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
+            try:
+                receipt = call(stored, "remember", **REVIEWED_CENSUS, idempotency_key="queued-recount")
+            finally:
+                request_budget.reset_current(token)
+            release.set()
+            ref = receipt["queued_write"]["ref"]
+
+            def settled():
+                return write_intake.read(stored, ref=ref)["queued_write"]
+
+            _until(lambda: settled()["state"] in ("applied", "failed"), seconds=60)
+            queued = settled()
+        finally:
+            release.set()
+            write_intake.stop(stored)
+    assert left[:1] == ["CommitUnconfirmed"]
+    assert len(recounts(stored)) == 1
+    assert '"committed": false' not in json.dumps(queued), queued
+    assert queued["state"] == "applied" or "UNKNOWN" in json.dumps(queued), queued
