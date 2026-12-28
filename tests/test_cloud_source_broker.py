@@ -146,6 +146,26 @@ def test_the_count_and_the_newest_page_have_no_lower_bound(start, origin):
     assert origin.requests == [f"/1/user/{ACCOUNT}/listens?count=3"]
 
 
+@pytest.mark.parametrize("reads", [True, False])
+def test_a_long_page_goes_out_in_blocks_and_a_reader_that_stops_ends_it(start, monkeypatch, reads):
+    monkeypatch.setattr(source_broker, "_SEND_SECONDS", 30.0 if reads else 0.05)
+    sources, page, sent = start().sources, bytes(range(256)) * 1024, []
+
+    async def send(event: dict) -> None:
+        sent.append(event)
+        if not reads and len(sent) == 4:  # the head, its line and one block went out
+            await asyncio.Event().wait()
+
+    asyncio.run(sources._answer(send, source_broker.Ask.read(request()), {"result": "answered"}, page))
+
+    bodies = [event["body"] for event in sent[2:]]
+    assert max(map(len, bodies)) == source_broker._BLOCK_BYTES
+    if reads:
+        assert b"".join(bodies) == page and [event["more_body"] for event in sent[1:]] == [True] * 4 + [False]
+    else:
+        assert len(bodies) == 2 and sources.counts["listenbrainz", "unread"] == 1
+
+
 def test_the_connection_itself_is_told_without_a_request_to_the_provider(start, origin, substrate):
     substrate.connections[LIVE_ID] = known = live(ACCOUNT, CELL, earlier_account="stream-listener")
 

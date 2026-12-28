@@ -42,6 +42,7 @@ from test_source_schedule import PROVIDER, due, scheduled
 
 from evermatter import (
     automatic_collection,
+    client_artifacts,
     cloud_artifact_transport,
     cloud_source_transport,
     connected_sources,
@@ -617,6 +618,23 @@ def test_a_provider_that_asks_to_wait_says_so_through_the_broker(service, cloud,
     assert "asked to wait 9 seconds" in reply["message"]
 
 
+def test_the_providers_count_comes_through_the_broker(service, cloud, origin, silent):
+    connected_with(cloud, origin, service.root, listen(T0, "seed"))
+    origin.count, asked = 7, len(origin.counts)
+
+    reply = refresh(service.root, provider=PROVIDER)
+
+    assert len(origin.counts) == asked + 1
+    assert reply["coverage"]["provider_count"] == 7, reply
+
+
+def test_a_run_without_time_for_another_page_says_so_and_blames_no_queue():
+    with pytest.raises(client_artifacts.SafeFetchError) as raised:
+        cloud_source_transport.fetch(PROVIDER, LIVE_ID, cloud_source_transport.ASK_PAGE, None,
+                                     seconds=cloud_source_transport.GRACE_SECONDS + 0.5, most=1)
+    assert raised.value.cause == "timeout"
+
+
 def test_a_cell_leaves_the_pace_between_pages_to_the_broker(service, cloud, origin, silent, monkeypatch):
     collection = connected_with(cloud, origin, service.root, listen(T0, "seed"))
     origin.listens += [listen(T0 + 10 * n, f"n{n}") for n in range(1, 5)]
@@ -638,6 +656,7 @@ def test_a_cell_leaves_the_pace_between_pages_to_the_broker(service, cloud, orig
     ({"outcome": "refreshed", "diagnostics": {"stopped": "cap", "pages": 5}}, 60, 0),
     # A failed import would fail again a minute later, so it is a failure whatever ended its fetch.
     ({"outcome": "import_failed", "diagnostics": {"stopped": "time", "pages": 2}}, 4 * 3600, 2),
+    ({"outcome": "import_failed", "retry_after_seconds": 90, "diagnostics": {"stopped": "held", "pages": 2}}, 4 * 3600, 2),
     ({"outcome": "refreshed", "retry_after_seconds": 90, "diagnostics": {"stopped": "held", "pages": 2}}, 90, 0),
     ({"outcome": "retry_later", "retry_after_seconds": 90, "diagnostics": {"stopped": "held"}}, 90, 1),
     ({"outcome": "retry_later", "diagnostics": {"cause": "MUTATION_BUSY"}}, 600, 1),

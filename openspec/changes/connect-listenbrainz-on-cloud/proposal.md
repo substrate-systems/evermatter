@@ -8,6 +8,7 @@ A person on a personal server keeps a listening history: Evermatter fetches thei
 - The newest plays then arrive within minutes, and new ones by schedule, without a word in a chat. `refresh_source` works on Cloud for that account. The platform's broker makes the requests, on the route that `serve-connected-sources-on-cloud` adds.
 - Home shows the connection and ends it. An ended connection stays ended, also when the vault is restored from a backup.
 - One queue for all cells keeps to the provider's limit. Cells take turns.
+- The requirements also state the rule that Home's switch for a list destination follows: nothing is sent until the person turns the service on. The platform enforces it, so this repository has no task for it.
 
 ## Out of scope
 

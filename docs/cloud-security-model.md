@@ -140,7 +140,8 @@ cells may fetch. No public code shows either.
 
 **Limits.** ListenBrainz sees the account name, the time of the oldest listen asked for, and the address of the
 operator's server. Whoever holds a live identifier and can reach the broker can fetch the listens of that one account,
-until the connection ends. The listens stay in your vault after a disconnect.
+until the connection ends. With the identifier alone, the account service also tells the account name, its confirmed
+earlier name, the cell ID and the end date. The listens stay in your vault after a disconnect.
 
 ## Encryption at rest and in transit
 

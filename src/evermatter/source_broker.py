@@ -73,6 +73,9 @@ LEAST_SEND_SECONDS = 1.0
 _REFRESH_REQUESTS = 2
 _BUSY_SECONDS = 60
 _SEND_SECONDS = 15.0
+#: An answer goes out in blocks of this size. The server holds back a block while the reader does not read, so a slow
+#: reader keeps its slot and no whole page waits in memory after the slot is free.
+_BLOCK_BYTES = 64 * 1024
 #: The provider asks each client for its name, its version and a contact.
 USER_AGENT = f"Evermatter/{__version__} (+https://evermatter.ai; founder@substratesystems.io)"
 #: Workers of their own, for sources and for questions to Substrate: neither holds up a list, a file or the other.
@@ -352,14 +355,20 @@ class SourceBroker:
     # ----- the answer and the metrics
 
     async def _answer(self, send, ask: Ask, head: Mapping[str, Any], body: bytes = b"") -> None:
-        self.counts[ask.row.key, head["result"]] += 1
+        outcome = head["result"]
         line = json.dumps(head, separators=(",", ":")).encode("ascii") + HEAD_END
-        async with asyncio.timeout(_SEND_SECONDS):
-            await send({"type": "http.response.start", "status": 200, "headers": [
-                (b"content-type", b"application/octet-stream"),
-                (b"content-length", str(len(line) + len(body)).encode())]})
-            await send({"type": "http.response.body", "body": line, "more_body": True})
-            await send({"type": "http.response.body", "body": body})
+        try:
+            async with asyncio.timeout(_SEND_SECONDS):
+                await send({"type": "http.response.start", "status": 200, "headers": [
+                    (b"content-type", b"application/octet-stream"),
+                    (b"content-length", str(len(line) + len(body)).encode())]})
+                await send({"type": "http.response.body", "body": line, "more_body": bool(body)})
+                for start in range(0, len(body), _BLOCK_BYTES):
+                    more = start + _BLOCK_BYTES < len(body)
+                    await send({"type": "http.response.body", "body": body[start:start + _BLOCK_BYTES], "more_body": more})
+        except TimeoutError:  # the reader stopped reading; the server closes an answer that is cut short
+            outcome = "unread"
+        self.counts[ask.row.key, outcome] += 1
 
     def metrics(self) -> bytes:
         """Prometheus text: how requests ended, how many wait for a turn, and the longest wait that a cell was told."""

@@ -593,7 +593,8 @@ def _read_count(row: connected_sources.Provider, account: str, link: _Link | Non
     """Ask the provider's count before the fetch; a failed read leaves the count unknown and the fetch goes on."""
     if not row.count_url:
         return
-    until = min(deadline, artifacts._monotonic() + COUNT_SECONDS)  # noqa: SLF001 - the clock provider_request reads
+    allowed = COUNT_SECONDS + (0.0 if link is None else cloud_source_transport.GRACE_SECONDS)
+    until = min(deadline, artifacts._monotonic() + allowed)  # noqa: SLF001 - the clock provider_request reads
     if until <= artifacts._monotonic():  # noqa: SLF001
         return  # no time for any request: the fetch sends none either
     fetched.count_read = True

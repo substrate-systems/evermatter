@@ -51,7 +51,7 @@ AWAY_SECONDS = 60
 #: The wait while a live connection names another cell: as long as the broker keeps an answer from before a move.
 MOVING_SECONDS = 5 * 60
 #: What the broker's answer may take beyond the seconds that its request names.
-_GRACE_SECONDS = 5.0
+GRACE_SECONDS = 5.0
 _HEAD_BYTES = 4 * 1024
 
 
@@ -106,7 +106,8 @@ def look_up(provider: str, connection: str, *, seconds: float) -> Live:
     before. Calling it ended would stop the schedule for good while Home shows the connection as live.
     """
     try:
-        head, _body = _ask(provider, connection, ASK_CONNECTION, None, seconds=seconds, most=0)
+        head, _body = _ask(provider, connection, ASK_CONNECTION, None,
+                           named=max(1, min(MAX_SECONDS, int(seconds - GRACE_SECONDS))), most=0)
         if head["result"] != "live":
             raise ValueError
         account, earlier, cell, expires_at = (head[name] for name in ("account", "earlier_account", "cell", "expires_at"))
@@ -126,8 +127,12 @@ def fetch(provider: str, connection: str, ask: str, after: int | None, *, second
     Raises `NotLive`, `SwitchedOff` or `Waits` when nothing was fetched, and a `SafeFetchError` when the request to the
     provider failed or timed out.
     """
+    # The way there and back takes its part of the caller's time, so the broker is given the rest.
+    named = min(MAX_SECONDS, int(seconds - GRACE_SECONDS))
+    if named < 1:  # the caller's own time is over, which is no wait at the source
+        raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "no time is left for this request", cause="timeout")
     try:
-        head, body = _ask(provider, connection, ask, after, seconds=seconds, most=most)
+        head, body = _ask(provider, connection, ask, after, named=named, most=most)
     except artifacts.SafeFetchError:  # the broker is away or hangs: it ends each request in the time that this names
         raise Waits(WAIT_CHECK, AWAY_SECONDS) from None
     try:
@@ -145,17 +150,15 @@ def fetch(provider: str, connection: str, ask: str, after: int | None, *, second
     return provider_request.Answer(status, body, wait)
 
 
-def _ask(provider: str, connection: str, ask: str, after: int | None, *, seconds: float,
+def _ask(provider: str, connection: str, ask: str, after: int | None, *, named: int,
          most: int) -> tuple[Mapping[str, Any], bytes]:
     """One request to the broker: the head and the body of its answer, or the exception that its result stands for."""
     address = os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "")
     if not address:
         raise SwitchedOff
-    # The way there and back takes its part of the caller's time, so the broker is given the rest.
-    named = max(1, min(MAX_SECONDS, int(seconds - _GRACE_SECONDS)))
     body = json.dumps({"provider": provider, "connection": connection, "ask": ask, "after": after, "seconds": named},
                       separators=(",", ":")).encode("ascii")
-    status, raw = cloud_list_transport.exchange(address, SOURCE_PATH, body, headers={}, seconds=named + _GRACE_SECONDS,
+    status, raw = cloud_list_transport.exchange(address, SOURCE_PATH, body, headers={}, seconds=named + GRACE_SECONDS,
                                                 most=_HEAD_BYTES + most)
     if status == 404:  # a broker from before this route
         raise SwitchedOff
