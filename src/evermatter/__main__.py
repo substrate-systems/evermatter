@@ -5701,10 +5701,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
+                # The upgrade shows this text and nothing else, so it carries the remedy, as the plan's refusal does.
+                refusal = " ".join(filter(None, (
+                    str(error) or type(error).__name__, getattr(error, "remediation", None))))
                 if args.json:
-                    print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                    print(json.dumps({"success": False, "error": {"message": refusal}}))
                 else:
-                    print(f"Error: {error}", file=sys.stderr)
+                    print(f"Error: {refusal}", file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:

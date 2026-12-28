@@ -809,14 +809,15 @@ def _replica_digest(root):
 def _adopted_replica(root, path):
     """The vault replica's digest when the live store ``path`` published it or already adopted it, else None.
 
-    Fresh staging that supersedes that store names these bytes for its first publication
-    to keep as evidence.
+    A publication that stopped after the replica took its name counts as published. Fresh staging that
+    supersedes that store names these bytes for its first publication to keep as evidence.
     """
     digest = _replica_digest(root)
     with closing(connection.open_reader(path)) as live:
-        known = dict(live.execute("SELECT key,value FROM store_meta WHERE key IN (?,?)", (
-            schema.META_LAST_PUBLISHED_REPLICA_SHA256, schema.META_ADOPTED_FOREIGN_REPLICA)))
-    return digest if digest is not None and digest in known.values() else None
+        known = {value for (value,) in live.execute("SELECT value FROM store_meta WHERE key IN (?,?)", (
+            schema.META_LAST_PUBLISHED_REPLICA_SHA256, schema.META_ADOPTED_FOREIGN_REPLICA))}
+        known.add(_ready_publication(live)[1])
+    return digest if digest is not None and digest in known else None
 
 
 def _supersedes(root, fence, pending):
@@ -835,8 +836,12 @@ def _supersedes(root, fence, pending):
 
 
 def _newest_superseded(session):
-    """The one superseded store ``takeover.replace_live`` keeps beside the live store, or None."""
-    found = sorted(session.path.parent.glob(session.path.name + takeover.SUPERSEDED + "*"))
+    """The one superseded store ``takeover.replace_live`` keeps beside the live store, or None.
+
+    A swap that stopped after it named the live store a second time superseded nothing.
+    """
+    found = [path for path in session.path.parent.glob(session.path.name + takeover.SUPERSEDED + "*")
+             if not (session.path.exists() and path.samefile(session.path))]
     return found[0] if len(found) == 1 else None
 
 
@@ -892,6 +897,39 @@ def _imports_onto(base, migrated, intent):
         f"OR collection_id NOT IN ({','.join('?' * len(ids))})) LIMIT 1", (head[0], *ids)).fetchone() is None
 
 
+def _ready_publication(migrated):
+    """The replica publication that ``migrated`` recorded as ready, as (its stored text, its digest), or two Nones.
+
+    A stop after the replica took its name and before that was recorded leaves the digest only here. The record
+    counts only when it names this store's own identity and a head that this store holds.
+    """
+    meta = legacy_originals.metadata(migrated)
+    raw = meta.get(schema.META_PENDING_REPLICA_PUBLICATION)
+    try:
+        pending = json.loads(raw or "{}")
+        if (pending.get("phase") == "ready"
+                and (pending["store_id"], pending["instance_id"]) == (
+                    meta[schema.META_STORE_ID], meta[schema.META_INSTANCE_ID])
+                and _contains(migrated, pending["commit_seq"], pending["head_hash"])):
+            return raw, pending["sha256"]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass  # A damaged record proves nothing.
+    return None, None
+
+
+def _put_back_replica(session, token):
+    """Give the vault replica its name back after a stop between the two renames of its swap; returns why not, or None.
+
+    The replica then is the one that the superseded store published, so the restore needs no fork.
+    """
+    if not admission._publication_custody(session, token):
+        return session.custody_reason
+    with session.writer(token) as writer:
+        return replica.put_back_former(
+            session.root, writer.handle, authority_check=admission._publication_authority(session, token),
+            deadline=time.monotonic() + 30)
+
+
 def _restore(session, manager, fence_client, raw, changed=()):
     """Put back the store a migration over an enrolled vault superseded, as this host's tenure (P1b.3c).
 
@@ -928,10 +966,14 @@ def _restore(session, manager, fence_client, raw, changed=()):
             if schema.META_REPLICA_DIVERGENCE in meta or schema.META_VIEW_DIVERGED in meta:
                 raise CollectionStoreError(takeover.DIVERGED, "the store this migration superseded records "
                                            "unresolved divergence; run adopt-local, then migrate")
+            missing = None
+            if restoring is not None and _replica_digest(root) is None and _ready_publication(migrated)[1] is not None:
+                missing = _put_back_replica(session, token)
             lineage = {entry["instance_id"] for entry in json.loads(meta[schema.META_LINEAGE])}
             (published,) = migrated.execute("SELECT value FROM store_meta WHERE key=?", (
                 schema.META_LAST_PUBLISHED_REPLICA_SHA256,)).fetchone() or (None,)
-            known = {published, meta.get(schema.META_LAST_PUBLISHED_REPLICA_SHA256),
+            unfinished, installed = _ready_publication(migrated)
+            known = {published, installed, meta.get(schema.META_LAST_PUBLISHED_REPLICA_SHA256),
                      meta.get(schema.META_ADOPTED_FOREIGN_REPLICA)} - {None}
             if (recorded is not None and (recorded.instance_id not in lineage or not any(
                     _contains(conn, recorded.commit_seq, recorded.head_hash) for conn in (base, migrated)))
@@ -940,7 +982,8 @@ def _restore(session, manager, fence_client, raw, changed=()):
                 # the restored store lacks; a false refusal costs a retry once the replica arrives.
                 raise CollectionStoreError(takeover.SYNC_PENDING, (
                     "the coordinator's recorded head or the vault replica is neither the store this migration "
-                    "superseded nor its import; wait for the vault replica, then migrate again"))
+                    "superseded nor its import; wait for the vault replica, then migrate again"
+                    + (f". The replica is missing here: {missing}" if missing else "")))
         if restoring is not None:
             if not runtime.retire_idle_handle():
                 raise CollectionStoreError(takeover.BUSY, "the live store is still borrowed")
@@ -949,7 +992,11 @@ def _restore(session, manager, fence_client, raw, changed=()):
         sealed = owner.adopt_local_preview(root, recorded=recorded)
         forked = sealed["preview"]["state"] != "in_sync"
         if forked:
-            publication = admission.continue_past(session, runtime, token, sealed["preview"], why=_RESTORE_WHY)[0]
+            preview = sealed["preview"]
+            if preview["abandoned_publication"] is None:
+                # The restored store never began the publication that stopped, so name it: the fork removes its workspace.
+                preview = {**preview, "abandoned_publication": unfinished}
+            publication = admission.continue_past(session, runtime, token, preview, why=_RESTORE_WHY)[0]
         else:
             with session.writer(token) as writer:
                 publication = admission._publish_current_epoch(session, writer, token)
