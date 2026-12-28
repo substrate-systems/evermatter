@@ -41,5 +41,26 @@ rusqlite = { version = "=0.44.0", default-features = false, features = ["trace"]
 [package.metadata.evermatter]
 allowed-linkage = ["sqlite3"]
 
+# A lint is here because it finds a fault, and `deny` makes plain `cargo clippy` fail on it. Clippy's other default lints
+# only warn. `clippy.toml` lets a test unwrap and panic.
+[lints.clippy]
+suspicious = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+# With `panic = "abort"`, each of these ends the engine for every caller. State an invariant with `expect`.
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+# A guard in the head of a `match` or a `for` stays locked to the end of the body.
+significant_drop_in_scrutinee = "deny"
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+redundant_clone = "deny"
+# The tests give a function a list with one range on purpose.
+single_range_in_vec_init = "warn"
+# These found only noise: the constants of a published method, and types that a name would not make clearer.
+excessive_precision = "allow"
+type_complexity = "allow"
+
 [profile.release]
 panic = "abort"

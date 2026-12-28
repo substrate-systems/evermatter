@@ -1460,7 +1460,7 @@ impl Reader<'_> {
     }
 
     // Visit only this page's unit ids. A link to the page itself needs no unit on it.
-    const PAGE_LINKS: &str =
+    const PAGE_LINKS: &'static str =
         "SELECT EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_target_page \
              WHERE target_page_path = ?1 AND retired_revision IS NULL) \
          OR EXISTS(SELECT 1 FROM store_unit_ids AS unit INDEXED BY store_unit_ids_by_locator \
