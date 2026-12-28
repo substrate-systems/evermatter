@@ -164,7 +164,7 @@ def locate(
         return None
     try:
         if memory_refs.has_ref_prefix(target):
-            relative = memory_refs.resolve_identifier_read_only(root, target)
+            relative = memory_refs.identifier_resolver_read_only(root, (target,), keep=visible)(target)
             if visible is not None and not visible(relative):
                 return None
         else:
@@ -200,6 +200,18 @@ def locate(
     ):
         return None
     return relative.replace("\\", "/").lstrip("/")
+
+
+def names_several(root: Path, supplied: object, *, visible: Callable[[str], bool] | None = None) -> bool:
+    """Whether `supplied` is an id that several pages which the caller may see hold, so that `locate` can name none."""
+    target = _target(supplied) if isinstance(supplied, str) else ""
+    if not target or not memory_refs.has_ref_prefix(target):
+        return False
+    try:
+        memory_refs.identifier_resolver_read_only(root, (target,), keep=visible)(target)
+    except memory_refs.ReferenceError as error:
+        return error.code == "AMBIGUOUS_REFERENCE"
+    return False
 
 
 def resolve_reference(

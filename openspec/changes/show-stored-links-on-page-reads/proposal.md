@@ -36,7 +36,7 @@ None.
 
 ## Impact
 
-- **Code:** the store's relationship reads, the page read, the inbound read, the delete reply, link suggestions, the graph view, link name resolution, and the read engine.
+- **Code:** the store's relationship reads, the page read, the inbound read, the delete reply, link suggestions, the graph view, and the read engine.
 - **Replies:** a page read, a graph reply and the reply to a delete keep their bytes in file mode. One thing changes in both modes: the inbound read makes one choice among the visible pages of the same name. A read of a page without stored links keeps its bytes, as long as the store can answer.
 - **Callers with limited access:** they hear that recent saves wait only when a page that they may see is among them. Before, a withheld page alone could cause that sentence in search, recall, the map, the brief, the graph and the settings.
 - **Order:** the engine's part and the Python part ship in one release (see `design.md`, "D8").

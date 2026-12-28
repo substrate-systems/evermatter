@@ -2190,6 +2190,48 @@ def test_replaced_source_links_follow_two_corrections_without_an_old_anchor(
         assert {item["source_anchor"] for item in old_inbound["stored_links"]["incoming"]["items"]} == {"lamp"}
 
 
+def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_schema):  # noqa: F811
+    """Catches links that leave the page that answers without a word, and a reply that tells of a withheld second page."""
+    from evermatter import add
+
+    _claim_with_stored_links(served, writer, 0)
+    with library_scope():
+        old = add.add(served, source_schema, title="Quay survey", source_type="session", content="Use the east quay.")
+        commands.op_observe_memory(
+            served, path=SIGNAL, operation="assess", unit="lamp", reason="Keep the quay survey.",
+            relations=[{"kind": "supports", "target": old.ref}],
+        )
+        before = commands.op_read_memory(served, path=old.path)
+        current = add.add(
+            served, source_schema, title="Revised quay survey", source_type="session", content="Use the west quay.",
+            correction={"supersedes": old.ref, "expected_hash": before["content_hash"], "reason": "The quay changed."},
+        )
+        assert commands.op_read_memory(served, path=current.path)["stored_links"]["incoming"]["total"] == 1
+
+    copy = "Knowledge Base/Sources/Quay survey copy.md"
+    restrict_external(served, f'paths: ["{copy}"]')
+
+    def replies():
+        return (commands.op_read_memory(served, path=current.path), commands.op_read_memory(served, path=SIGNAL),
+                commands.op_list_inbound_links(served, target=current.path))
+
+    with request_scope(EXTERNAL):
+        alone = replies()
+        assert alone[0]["stored_links"]["incoming"]["total"] == 1
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Keep a copy of the survey.", puts=(
+            write.PagePut(copy, (served / old.path).read_bytes()),
+        ),
+    ))
+    derivation.drain(served, writer)
+    with library_scope():
+        for reply in (replies()[0], replies()[2]):
+            assert reply.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED
+            assert "stored_links" not in reply
+    with request_scope(EXTERNAL):
+        assert replies() == alone
+
+
 def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(
     served, writer, source_schema,  # noqa: F811
 ):

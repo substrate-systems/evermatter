@@ -101,13 +101,15 @@ For a caller from whom nothing is withheld, the read first asks the three indexe
 
 The engine (D8) takes the same look before it builds anything. A store without the table `store_relationships` can hold no stored link, so both looks find none.
 
-A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. The reply must tell nothing of withheld pages. These are all the exceptions:
+A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. The reply must tell nothing of withheld pages. "Exceptions to the rule on withheld links" in `get-payload-shape` lists every exception. These are the reasons for them:
 
 - **A parser pass is one state of the whole memory.** While it runs, every reply that could carry stored links says "unchecked", to every caller. The sentence names no page and gives no number. This stays so when only withheld pages are left in the pass. The caller learns that the memory is being read again, and a pass over visible pages looks the same. To leave out withheld pages, each read would have to decide the release of every page that the pass has left.
 - **The time that a reply takes.** A lookup reads the withheld rows at the page before it leaves them out, so a page with many of them takes longer to answer. Padding every lookup to one fixed time would slow each read of each page, and it would still fail for a page with more rows than that time allows.
 - **A page with withheld links beyond `PAUSED_SECONDS`.** The reply then says "unchecked" (D2), and without the withheld pages it would not. Without that limit, one read could hold a worker without end.
 - **A replaced Source whose successor is withheld.** Its links do not show, and in a vault without the successor they would (D11). The read of that Source is refused today, for the same reason.
-- **A withheld Source that keeps the search for a renamed successor from finishing.** The search then proves nothing (D11), so a link that the caller may see does not show. The read of the replaced Source is refused today in the same case, so the missing link tells the caller nothing new.
+- **A withheld page that keeps the search for a renamed successor from finding one page.** It has the same id, or the search could not finish because of it. The search then proves nothing (D11), so a link that the caller may see does not show. The read of the replaced Source is refused today in the same case, so the missing link tells the caller nothing new.
+- **A line with the name of one that was moved to a page now withheld.** The read cannot say which of the two lines a stored link means, and it must not name the other page. It says "unchecked".
+- **The limit of the look for waiting saves.** Withheld saves can fill the 256 that the look takes (D7), so an older visible one goes unnamed. Without a limit, the withheld saves would set the cost of each read.
 
 ### D6. The inbound read lists and continues
 
@@ -159,7 +161,7 @@ The rows, the two ends and the pages whose links a page counts follow the Python
 | `link_vocabulary` | The worker could not read a vocabulary of the vault, or the vault's owner chose which vocabularies apply where | The engine cannot tell which relations and headings count |
 | `link_place` | An end of a link lies outside the folders whose pages the engine serves | The store does not say which rules hold there |
 | `link_page` | A page at an end holds text or frontmatter that the engine does not read as Python does, or its line has a name that an address reads in another way | The engine cannot tell whether the line stands |
-| `link_correction` | The corrections of a Source do not form one plain line of intact receipts | Python then reads all Sources to find the one that speaks |
+| `link_correction` | The corrections of a Source do not form one plain line of intact receipts | Python then finds the one that speaks |
 | `unit_links` | The read of one unit that has stored links | That reply names links in another form, which this change does not alter |
 
 A page at an end that still waits for the parser is no such case. Its direction is unchecked, as in Python.
@@ -181,11 +183,11 @@ The reasons that every engine read has stay as they are. The engine leaves each 
 Both ways between the versions are bounded:
 
 - **From the line to the page that answers.** `speaking_path` follows the corrections. It fails when the caller may not see a page on the way, and the link then does not show.
-- **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one.
+- **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one. A name by id counts only the pages that the caller may see. When two of them have the id, the walk cannot tell which one was replaced, and the direction says that it could not be checked. A second page that is withheld changes nothing.
 
 A caller who sees a replaced Source but not its successor therefore gets no link to it and no link from a line of it. A vault without the successor would show those links. D5 lists this exception. Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
 
-`speaking_path` finds a successor by the path in the correction. After a rename of the successor it looks for that page by its reference. A search that could not finish proves nothing, whether a Source could not be classified, the store could not be read or the index of identities could not answer. It then raises `SourceCorrectionUnchecked`, and the direction says that it could not be checked. It still raises for each other fault in a correction as before, and that link does not show, because then no page answers for the Source. A restricted caller hears of neither, because the notice would tell of a link whose successor may be withheld. When a withheld Source is what keeps the search from finishing, this is the last exception that D5 lists. A search that finishes in spite of a Source that cannot be classified shows the link.
+`speaking_path` finds a successor by the path in the correction. After a rename of the successor it looks for that page by its reference. A search that could not finish proves nothing, whether a Source could not be classified, the store could not be read or the index of identities could not answer. A search that ends at two pages with the id, or at a page whose card does not match its original, proves no more. Each of these raises `SourceCorrectionUnchecked`, and the direction says that it could not be checked. It still raises for each other fault in a correction as before, and that link does not show, because then no page answers for the Source. A restricted caller hears of neither, because the notice would tell of a link whose successor may be withheld. When a withheld page is what keeps the search from finding one page, D5 lists it as an exception. A search that finishes in spite of a Source that cannot be classified shows the link.
 
 The promise allows no word, title or path of a replaced Source, so `linked_version` holds its reference. An anchor can be a word that a person wrote in the replaced Source, and the successor may not hold it. The item therefore shows none. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look"), so its links keep their anchors.
 
@@ -387,14 +389,10 @@ Each name was read at its line. The table holds the names that stood before this
 | `full_release_among`, `reader_view` | `src/evermatter/governance/egress.py` 10088, 13902 | Decide which pages a caller sees, in full or at all |
 | `caller_restricted` | `src/evermatter/governance/egress.py` 13423 | Says whether anything could be withheld from the caller |
 | the refusal and the stored split | `src/evermatter/observe_memory.py` 752, 779 | Refuses other links outside store mode, and keeps them as rows in store mode |
-| `title_key` | `src/evermatter/vault.py` 1196 | Gives the key under which a title is found |
-| `wikilink_key_stages` | `src/evermatter/vault.py` 11395 | Gives the lookups of a link name, in order |
 | `wikilink_page_key` | `src/evermatter/vault.py` 12276 | Removes `.md` and outer slashes from a link name |
-| `_normalize_wikilink` | `src/evermatter/vault.py` 12502 | Resolves a link name to a page for a save |
 | `arguments` | `native/read-engine/src/read.rs` 490 | Names the forms of a read that the engine takes |
 | `units::unlinked` | `native/read-engine/src/units.rs` 1167 | Refuses the read of one linked unit |
 | `corrections::follow` | `native/read-engine/src/read/corrections.rs` 150 | Follows the receipts of a replaced Source to the one that speaks now |
 | `Reason::UnitLinks` | `native/read-engine/src/protocol.rs` 125 | The reason of that refusal, `unit_links` on the wire |
-| the engine's name rule | `native/read-engine/src/shown.rs` 531, `links.rs` 207, `search/links.rs` 146 | The three copies of the link name rule |
 | the parity cases | `native/test_read_units_parity.py` 339, 364, 369 | Compare unit lists of pages that hold stored links |
 | the mixed observation test | `tests/test_vault_store_relationships.py` 1249 | Holds the store behaviour that D9 writes down |

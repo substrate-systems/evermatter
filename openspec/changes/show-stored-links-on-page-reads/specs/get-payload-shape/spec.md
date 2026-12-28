@@ -233,14 +233,35 @@ An earlier version is a Source that a correction replaced, so that the page read
 
 ### Requirement: A link whose answering page cannot be found is not checked
 
-A link to a replaced Source belongs to the page that answers for that Source. When that page cannot be found because a Source could not be classified, the direction of the link SHALL count as not checked. A restricted caller SHALL then get no notice, because the page that answers may be withheld from it.
+A link to a replaced Source belongs to the page that answers for that Source. The direction of the link SHALL count as not checked in each of these cases:
+
+- The search for the page that answers could not finish.
+- The search ended at more than one page with the same id, or at a page whose card does not match its original.
+- A Source names the one that it replaced by an id that more than one page holds. The links of the replaced Source then belong to no known page.
+
+A search that finds the page SHALL show the link, whatever other Source cannot be classified. A restricted caller SHALL get no notice in the first two cases, because the page that answers may be withheld from it. In the third case only the pages that the caller may see SHALL count.
 
 #### Scenario: The page that answers for a linked Source cannot be found
 
-- **WHEN** a line links a Source that a correction replaced, the successor was renamed later, and another Source cannot be classified
-- **THEN** a read of the line's page and a read of the successor each carry `stored_links_unchecked`, and so does the inbound read of the replaced Source
+- **WHEN** a line links a Source that a correction replaced, the successor was renamed later, and the memory cannot say which page has the successor's id now
+- **THEN** a read of the line's page carries `stored_links_unchecked`, and so does the inbound read of the replaced Source
 - **AND** the read of the line alone says that its stored links could not be checked
 - **AND** a restricted caller who may not see the successor gets neither `stored_links` nor `stored_links_unchecked`
+
+#### Scenario: Another Source cannot be classified
+
+- **WHEN** a line links a Source that a correction replaced, the successor was renamed later, and another Source cannot be classified
+- **THEN** a read of the line's page and a read of the successor each show the link
+
+#### Scenario: Two pages have the id of a replaced Source
+
+- **WHEN** a line links a Source that a correction replaced, and a second page that the caller may see has the id of the replaced Source
+- **THEN** a read of the successor and the inbound read of it each carry `stored_links_unchecked`
+
+#### Scenario: A withheld page has the id of a replaced Source
+
+- **WHEN** that second page is withheld from a restricted caller who may see the line's page and both versions
+- **THEN** the read of the successor shows the link, and it equals the read from a vault without the second page
 
 ### Requirement: A kept Markdown file and its page share their stored links
 
@@ -258,7 +279,7 @@ A Markdown file that is kept as an original has a page beside it, and a stored l
 
 ### Requirement: A withheld stored link leaves no trace
 
-A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links. "Exceptions to the rule on withheld links" and "The look for waiting saves has a limit" name the exceptions.
+A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links. "Exceptions to the rule on withheld links" names every exception.
 
 #### Scenario: One of two linking pages is withheld
 
@@ -283,11 +304,14 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 
 ### Requirement: Exceptions to the rule on withheld links
 
-The rule on withheld links SHALL have these exceptions:
+The rule on withheld links SHALL have these exceptions and no other:
 
-- Outside an exact look, a link to or from a replaced Source does not show when its successor is withheld, or was renamed while a withheld Source cannot be classified.
+- Outside an exact look, a link to or from a replaced Source does not show when its successor is withheld. The same holds when the successor was renamed and a withheld page keeps the search for it from finding one page.
+- While the memory reads all its pages again with a new parser, each direction says `unchecked` to every caller, also when only withheld pages are left to read.
 - A direction says `unchecked` when the withheld links reach the limit of "The work on withheld pages does not show in a reply".
 - A direction says `unchecked` when a line has the name of one that was moved to a page now withheld. A page read gives such a line no address.
+- A visible save can go unnamed under "The look for waiting saves has a limit".
+- The time that a reply takes can show the work on withheld pages.
 
 #### Scenario: The successor of a linked Source is withheld
 
@@ -297,7 +321,7 @@ The rule on withheld links SHALL have these exceptions:
 
 #### Scenario: A withheld Source hides which page answers
 
-- **WHEN** a unit links a replaced Source whose successor was renamed, a withheld Source cannot be classified, and a restricted caller may see the page of the unit and both versions
+- **WHEN** a unit links a replaced Source whose successor was renamed, a withheld page has the id of that successor too, and a restricted caller may see the page of the unit and both versions
 - **THEN** the read of the unit's page neither shows nor counts the link, and it carries no `stored_links_unchecked`
 - **AND** the read of the replaced Source is refused, as it is when no link exists
 

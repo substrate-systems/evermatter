@@ -511,6 +511,7 @@ def _counted_paths(root, snapshot, paths, *, follow_corrections):
         note_types,
         originals,
         recall_policy,
+        source_closure,
         source_corrections,
         source_coverage,
     )
@@ -558,12 +559,14 @@ def _counted_paths(root, snapshot, paths, *, follow_corrections):
         if (follow_corrections and replaced and fields[path].get("supersedes")
                 and basis.selects(fields[path].get("type"), note_types.captured_source)
                 and (page := lookup(path)) is not None):
-            result.update(
-                earlier for earlier in source_coverage._corrected_paths(
-                    root, page, lookup=lookup, resolver=None, visible=keep,
-                )
-                if replaced.covers(earlier)
-            )
+            earlier = source_coverage._corrected_paths(root, page, lookup=lookup, resolver=None, visible=keep)
+            first = lookup(earlier[-1]) if earlier else page
+            if first is not None and source_closure.names_several(
+                root, first.frontmatter.get("supersedes"), visible=keep,
+            ):
+                # Each of those pages could be the Source that was replaced, so its links cannot be told.
+                raise _RelationshipReadUnavailable()
+            result.update(path for path in earlier if replaced.covers(path))
     return result
 
 

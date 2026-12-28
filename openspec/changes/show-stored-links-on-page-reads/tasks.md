@@ -37,11 +37,12 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 2.20 In the same file, remove the linked line by an edit of the target page alone, and ask for the graph before the store derives that page.
 - [x] 2.21 In `tests/test_read_door_serve.py`, follow a request that the engine hands back to the reply of the worker, and assert its `stored_links`.
 - [x] 2.22 In `tests/test_vault_store_relationships.py`, let a visible page wait behind newer withheld ones, more than one decision takes. Assert that each reader tells a restricted caller so, as in a vault without the withheld pages. Withhold one page and delete another, and assert that nothing is said.
-- [x] 2.23 In the same file, rename the successor of a linked Source and add a Source that cannot be classified. Assert the sentence on both pages, on the line alone and on the inbound read. Assert that a restricted caller gets none. Withhold that Source instead of the successor, and assert that the link does not show and that the read of the replaced Source is refused.
+- [ ] 2.23 In the same file, rename the successor of a linked Source and let the memory fail to say which page has its id. Assert the sentence on the line's page, on the line alone and on the inbound read, and that a restricted caller gets none. Assert that the link shows beside another Source that cannot be classified. Give a withheld page the successor's id, and assert that the link does not show and that the read of the replaced Source is refused.
 - [x] 2.24 In the same file, move a line away from a page without an id. Give a new line of the page the same name and a link. Assert the sentence on both pages, on the inbound read and on the delete of the linked page.
 - [x] 2.25 In the same file, count how often one request looks through the waiting pages. Assert one look, with a page that its tag withholds and with one that its class withholds. Let a second caller ask in the same request, and assert that it gets its own answer.
 - [x] 2.26 In the same file, let more withheld saves wait than one look takes. Assert that a visible page is named when its save is the newest, and that nothing is said when it is older. Count the pages that are decided. Assert that a caller with full access is told with no look. Read the query plan, and assert that it uses the index and does not sort.
 - [x] 2.27 In the same file, let the time of the request end during the look. Assert that no further page is decided, and that neither the notice nor the budget tells of it.
+- [ ] 2.28 In the same file, give a second page the id of a replaced Source. Assert the sentence on the read of the successor and on its inbound read. Withhold that page, and assert that a restricted caller's read equals the one from a vault without it.
 
 ## 3. Code for the readers
 
@@ -66,6 +67,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 3.19 Say that a direction could not be checked when the address of its line names a line that left the page (design D1).
 - [x] 3.20 Decide the waiting pages of a restricted caller once in a request, and keep the answer with the snapshot (design D7).
 - [x] 3.21 Look at the 256 newest waiting saves at most, and only while the request has time (design D7).
+- [ ] 3.22 Say that a direction could not be checked when the search for the page that answers finds two pages or a card that does not match, and when two pages have the id of a replaced Source. Count only the pages that the caller may see (design D11).
 
 ## 4. A link by a title that ends in `.md`
 
@@ -87,9 +89,9 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 
 ## 7. Review and delivery
 
-- [ ] 7.1 Run `uv run python scripts/test_change.py` for each pull request, and the native parity tests for groups 1 and 4.
+- [ ] 7.1 Run `uv run python scripts/test_change.py` for each pull request, and the native parity tests for groups 1 and 6.
 - [x] 7.2 Get a blind review of the Python part by a reviewer who did not write it.
-- [ ] 7.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it to accept or refuse the two rules of design D5 about a parser pass and about the time of a reply, and the exception of "A withheld stored link leaves no trace" (design D11).
+- [ ] 7.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it to accept or refuse each exception that "Exceptions to the rule on withheld links" lists, and to look for one that the list misses.
 - [ ] 7.4 Confirm that groups 1 and 6 are in the engine that the release ships with the Python part.
 
 ## 8. Counts before and after
