@@ -20,12 +20,12 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [x] 1.14 In `tests/test_tool_surface_contract.py`, test "The save tools ask which pages a file belongs to". Keep the tests of the sentence on linking named identities unchanged.
 - [x] 1.15 In `tests/test_source_corrections.py`, test "A Source correction keeps what the Source belongs to". Cover a correction of details only, one with a new file, one with new text, one through `upload`, one whose only name has no page, and one with both. Compare the restricted caller's reply with that of a second vault without the hidden link.
 - [ ] 1.16 In `native/test_page_links_parity.py`, add a page with a frontmatter link in `belongs_to`, and compare the page's links in both engines.
-- [ ] 1.17 In `tests/test_belongs_to.py`, test "Another save arrives while page titles load" with two callers through the dispatcher, for a file, for Evidence text and for Source text. Keep the title index loading for the whole test. Assert both saves, one sentence per title, and one wait for the index in the call, which a file save spends before it holds the write boundary.
-- [ ] 1.18 Test "A link that would not read back" by title and by path, for a file name with a quotation mark and one that ends in a blank. Assert the reply, the file's page and the inbound read of both pages.
-- [ ] 1.19 In `tests/test_one_step_upload.py`, test "Another page stands at the path of a page without a stored id" for each tool: delete two named pages without ids between issue and arrival, make one again with another title and one with the same title.
-- [ ] 1.20 Test "The same file with a name that has no page" for each tool, for a file and for text, and "The stored link is a path inside the managed folder" with a stored link that is such a path and one that is a bare title.
-- [ ] 1.21 In `tests/test_one_step_upload.py`, test "A picture without named pages" for each tool. In `tests/test_belongs_to.py`, compare the inbound read of a hidden page, by path, title and id, with that of a vault without the page (design D9, third row).
-- [ ] 1.22 Test "A name that is too long": assert the link of the other name, the sentence, and that no lookup runs for the long value.
+- [x] 1.17 In `tests/test_belongs_to.py`, test "Another save arrives while page titles load" with two callers through the dispatcher, for a file, for Evidence text and for Source text. Keep the title index loading for the whole test. Assert both saves, one sentence per title, and one wait for the index in the call, which a file save spends before it holds the write boundary.
+- [x] 1.18 Test "A link that would not read back" by title and by path, for a file name with a quotation mark and one that ends in a blank. Assert the reply, the file's page and the inbound read of both pages.
+- [x] 1.19 In `tests/test_one_step_upload.py`, test "Another page stands at the path of a page without a stored id" for each tool: delete two named pages without ids between issue and arrival, make one again with another title and one with the same title.
+- [x] 1.20 Test "The same file with a name that has no page" for each tool, for a file and for text, and "The stored link is a path inside the managed folder" with a stored link that is such a path and one that is a bare title.
+- [x] 1.21 In `tests/test_one_step_upload.py`, test "A picture without named pages" for each tool. In `tests/test_belongs_to.py`, compare the inbound read of a hidden page, by path, title and id, with that of a vault without the page (design D9, third row).
+- [x] 1.22 Test "A name that is too long": assert the link of the other name, the sentence, and that no lookup runs for the long value.
 
 ## 2. Code
 
@@ -36,7 +36,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [x] 2.5 Resolve the names of an upload before its ticket is issued, for each tool. Carry the refs and the words of the call to the arriving save, and its answer back to the sender (design D5).
 - [x] 2.6 Compare the pages of a repeat, and bound what `kept` names (design D6).
 - [x] 2.7 Add the fixed sentence to the reply of a link fetch (design D10).
-- [ ] 2.8 Ask for the title index once in a call, and look the names of a file save up before its boundary (design D2).
+- [x] 2.8 Ask for the title index once in a call, and look the names of a file save up before its boundary (design D2).
 
 ## 3. Tool texts and contracts
 
