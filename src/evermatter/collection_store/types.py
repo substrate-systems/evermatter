@@ -327,19 +327,33 @@ def reference_fields(manifest: collections.CollectionManifest) -> frozenset[str]
                      for reference in named_validator(name).references() if reference.field in manifest.schema.fields)
 
 
+def stored_contract(declaration: object) -> object:
+    """What a stored collection rests on in its type's declaration: every key but the texts and views.
+
+    A new collection takes its views from the shipped declaration into its own manifest, and nothing reads the
+    titles or descriptions from a store. So a release may change those without a step for the stores that exist.
+    """
+    if not isinstance(declaration, Mapping):
+        return declaration
+    # nosemgrep: ep-word-membership -- keys of the closed declaration shape (_DECLARATION_KEYS), not a vocabulary.
+    return {key: value for key, value in declaration.items() if key not in ("title", "description", "views")}
+
+
 def register_builtins(conn: sqlite3.Connection, *, txn_id: int) -> None:
     """Install shipped declarations inside the caller's mutation transaction.
 
-    Existing versions must match the shipped bytes. Type migrations and
-    declared-type authoring belong to P4; neither is silently performed here.
+    A type that the store holds already must have the shipped version and contract (`stored_contract`). Its row stays
+    as it is, also when the shipped texts or views differ: stored grants name the hash of that row's declaration.
+    Type migrations and declared-type authoring belong to P4; neither is silently performed here.
     """
     if not conn.in_transaction:
         raise RuntimeError("built-in registration requires a transaction")
     for name, declared in builtin_types().items():
         text = declaration_text(name)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        shipped = bounded_yaml.safe_load(text)
         declaration = json.dumps(
-            bounded_yaml.safe_load(text), ensure_ascii=False, sort_keys=True,
+            shipped, ensure_ascii=False, sort_keys=True,
             separators=(",", ":"), allow_nan=False,
         )
         current = conn.execute(
@@ -347,13 +361,13 @@ def register_builtins(conn: sqlite3.Connection, *, txn_id: int) -> None:
         ).fetchone()
         if current is not None:
             stored = conn.execute(
-                "SELECT declaration_json, declaration_hash FROM collection_type_versions "
+                "SELECT declaration_json FROM collection_type_versions "
                 "WHERE name = ? AND version = ?", (name, declared.version)
             ).fetchone()
             if (
                 tuple(current) != (declared.version, 1)
                 or stored is None
-                or tuple(stored) != (declaration, digest)
+                or stored_contract(json.loads(stored[0])) != stored_contract(shipped)
             ):
                 raise CollectionTypeError(
                     "COLLECTION_TYPE_VERSION_MISMATCH", "stored built-in differs from release", name
