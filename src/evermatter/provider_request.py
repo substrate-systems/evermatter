@@ -64,6 +64,9 @@ def send(
     wait_header: str = "",
     timeout: float = TIMEOUT_SECONDS,
     deadline: float | None = None,
+    user_agent: str = acquisition_policy.USER_AGENT,
+    workers: threading.BoundedSemaphore = WORKERS,
+    lookups: threading.BoundedSemaphore = LOOKUPS,
 ) -> Answer:
     """Send one GET, or one POST of `json_body`, to `url` on exactly `host`:`port`, and read at most `max_bytes`.
 
@@ -71,6 +74,8 @@ def send(
 
     `deadline` is an absolute time on the fetcher's clock (`client_artifacts._monotonic`) that bounds the whole
     request: address lookup, connection, response headers and body. A deadline already passed sends nothing.
+
+    A caller whose requests must hold up no other kind brings its own `workers` and `lookups`.
 
     Raises `client_artifacts.SafeFetchError` with a closed `cause` for a URL off the row's host, a redirect
     (`redirects`), an answer over the cap (`too_large`), time running out (`timeout`) and a network fault; any other
@@ -82,7 +87,7 @@ def send(
     now = artifacts._monotonic()  # noqa: SLF001 - the fetcher's own clock, so tests that move it move both
     deadline = min(now + timeout, deadline if deadline is not None else math.inf)
     remaining = artifacts.remaining_retrieval_timeout(deadline)
-    address = artifacts.resolve_public_addresses(host, port, deadline=deadline, slots=LOOKUPS)[0]
+    address = artifacts.resolve_public_addresses(host, port, deadline=deadline, slots=lookups)[0]
     connection = artifacts._PinnedHTTPSConnection(  # noqa: SLF001 - the shared pinned connection, not a second copy
         address, port, server_hostname=host, timeout=remaining)
     cancel = partial(artifacts._cancel_connection, connection)  # noqa: SLF001 - the fetcher's own interrupt
@@ -90,13 +95,13 @@ def send(
     def bounded(operation: Any) -> Any:
         # A socket timeout bounds each read, not the whole body; the bounded call holds one deadline across all of it.
         return artifacts._bounded_retrieval_call(  # noqa: SLF001
-            operation, deadline=deadline, cancel=cancel, slots=WORKERS)
+            operation, deadline=deadline, cancel=cancel, slots=workers)
     target = parsed.path or "/"
     if parsed.query:
         target += "?" + parsed.query
     headers = {
         "Host": parsed.netloc.rsplit("@", 1)[-1],
-        "User-Agent": acquisition_policy.USER_AGENT,
+        "User-Agent": user_agent,
         "Accept": "application/json",
         "Accept-Encoding": "identity",
     }
