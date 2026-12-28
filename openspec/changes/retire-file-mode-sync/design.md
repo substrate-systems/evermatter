@@ -2,7 +2,7 @@
 
 This change makes no new decision. Its source is the design of `make-vault-store-canonical`, which moves under `openspec/changes/archive/` when that change archives:
 
-- **D15, step 2** sets the five conditions under which file mode retires and task 1.6 deletes the D9 modules.
+- **D15, step 2** sets the seven conditions under which file mode retires and task 1.6 deletes the D9 modules.
 - **D17** sets the rules for the removal of the in-vault collection replica (task 1.5).
 - **Open Questions** hold the owner's decisions on durability and moved vaults, which task 1.5 waits for, and the Cloud cell projection question of task 1.2. This design carries two of them below.
 
