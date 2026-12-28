@@ -2937,8 +2937,9 @@ def _finish_failed(
     # Read before the intake's write lock: the key may read a Records collection. A Source with attached files keeps
     # its own next step, so it takes no key. A failure that proves nothing committed keeps the key it gets, and so
     # does one whose effect is unknown, which a later save of its target makes read-first (decision 3).
-    target = None if claim.inputs is not None else write_intake_kept.failure_target(
-        vault_root, claim.command, claim.arguments, claim.principal, page_keys=claim.page_keys)
+    # A save refused because its name moved takes none either: the key would be the page that has the name now.
+    target = None if claim.inputs is not None or code == write_intake_bound_target.MOVED_CODE else (
+        write_intake_kept.failure_target(vault_root, claim.command, claim.arguments, claim.principal))
     # Classified while the call is in memory; the write below stores it only where the row ends unresolved.
     read_first = write_intake_kept.read_first_of(claim.command, claim.arguments)
     with _write(vault_root) as conn:
@@ -3212,6 +3213,10 @@ class Admission:
         """Before an insert opens: the wait for the lookup must hold up no other save."""
         if self.page_lookup is not None:
             self.page_keys = self.page_lookup.keys()
+
+    def _keep_page_keys(self, conn: sqlite3.Connection, intake_id: str) -> None:
+        write_intake_bound_target.keep(
+            conn, intake_id, self.page_keys, self.page_lookup.sent_at if self.page_lookup is not None else None)
 
     def _run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
@@ -3885,6 +3890,7 @@ class Admission:
         landed = self._landed_since_give_up(time.time())
         if landed is not None:
             return landed
+        self._take_page_keys()
 
         # Queueing a save again admits it, so the caller's login passes the same check as a new acceptance.
         # A wrong refusal costs the owner a retryable answer while the failed save stays in view.
@@ -3897,6 +3903,8 @@ class Admission:
 
             with _write(self.drainer.vault_root) as conn:
                 reopened = _requeue_at_tail(conn, intake_id, self.origin, self.origin_ttl, now)
+                if reopened:  # The resend names its page anew.
+                    self._keep_page_keys(conn, intake_id)
                 row = conn.execute(f"SELECT {_retry_binding(conn)}, intake.outcome, intake.error FROM intake "
                                    "WHERE id = ?", (intake_id,)).fetchone()
                 if reopened:
@@ -4306,8 +4314,7 @@ class Admission:
             _add_replay_key(conn)
             conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, replay_runs = 1 WHERE seq = ?",
                          (self.through_claim.key, self.through_claim.digest, seq))
-        write_intake_bound_target.keep(
-            conn, intake_id, self.page_keys, self.page_lookup.sent_at if self.page_lookup is not None else None)
+        self._keep_page_keys(conn, intake_id)
         if title is not None:
             _add_titles(conn)
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, title))
