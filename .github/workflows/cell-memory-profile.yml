@@ -1,49 +1,22 @@
 name: Cell memory profile
-
-# bound-cell-memory D1: the before/after instrument for a cloud cell's resident
-# memory. Its own workflow, not a ci.yml job: releases take their evidence from
-# a dispatched ci.yml run, and a measurement tool must neither lengthen nor
-# block a release. A harness failure turns only this workflow red.
 on:
-  schedule:
-    - cron: "47 2 * * *"
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  cell-memory-profile:
-    name: cell memory profile (5k synthetic vault)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      EVERMATTER_DISABLE_EMBEDDINGS: "1"
+      EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
-      - name: Profile a cloud cell's resident memory at its fixed points
-        # A real cloud cell (EVERMATTER_CLOUD_CELL=1) over a dense synthetic vault,
-        # sampled at import, model load, ready, first hybrid find, first
-        # governed write and a reaper tick. The stub encoder keeps every
-        # vault-proportional structure at bge-m3's width without the model's
-        # download or its CPU-hours of encoding; the model's fixed cost is
-        # measured on demand with --encoder onnx. It fails only when the
-        # harness cannot drive the cell or a vault string reaches the report:
-        # no memory figure is gated until task 1.3 sets baselines. Python 3.12
-        # and MALLOC_ARENA_MAX=2 (the harness default) match the cloud image.
-        # 5,000 notes (~20k chunks, 2.5x the latency lane) ran end to end in
-        # 3m19s on a 20-core laptop; a runner at a 2-3x slower single thread
-        # stays well inside the 15-minute target.
-        run: >-
-          uv run --frozen --python 3.12 --extra embeddings-onnx
-          python scripts/cell_memory_profile.py
-          --notes 5000 --encoder stub --out test-results/cell-memory-profile.json
-      - name: Upload the cell memory report
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: cell-memory-profile
-          path: test-results/cell-memory-profile.json
-          if-no-files-found: ignore
+      - name: Run
+        shell: bash
+        run: bash .github/lane-run.sh
