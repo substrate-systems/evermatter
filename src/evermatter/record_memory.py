@@ -126,7 +126,7 @@ def record_memory(
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
     new_fields: list[str] | None = None,
-    references: dict[str, str] | None = None,
+    references: dict[str, Any] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
@@ -216,7 +216,8 @@ def record_memory(
             the view unasked: outside silent proactive_capture the server refuses AUTOMATIC_VIEW_REFUSED
             with the proposed view, and the save without `automatic` is the one to send once the user confirms.
         new_collection: append only, `{"natural_key": [<item fields that identify a row>], "references":
-            {<field>: <collection title or ref>}}` (references optional): when
+            {<field>: <collection title or ref>}}` (references optional; a target whose natural key has several
+            fields takes `{"collection": <title or ref>, "key": {<its key field>: <field of the row>}}`): when
             `collection` is a title that names no collection, create a minimal one from `item` through
             the same automatic create (so its bounds hold) and append the row, in one call with one
             receipt. A title that names a collection is a plain append. A refusal creates nothing and
@@ -226,8 +227,8 @@ def record_memory(
             from the values, then writes the row, in one call; the reply names them in `added_fields`.
             Under advisory or off, or past the field bound, it refuses AUTOMATIC_FIELDS_REFUSED with the
             proposal. A declared field is never retyped, renamed or removed this way.
-        references: with new_fields only, `{<added field>: <collection title or ref>}`: the added field
-            declares a reference to that existing collection. A target the caller cannot read is refused
+        references: with new_fields only, `{<added field>: <target>}`, with a target as in `new_collection`: the
+            added field declares a reference to that existing collection. A target the caller cannot read is refused
             exactly as a missing one.
         effective_at: append, update or bulk_upsert, store-routed collections only: when the written
             values took effect, as a date (2026-03-07) or an RFC 3339 instant with its offset, no later
@@ -285,8 +286,12 @@ def record_memory(
         item_id = collection_refs.row_reference(item_id, profile="records")
         # A reader guards no write, so the id names its row at any version. The store holds an update to the version
         # that a stale id names (`record_inputs.named_row`).
-        bound = preview.bind_row(
-            vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+        try:
+            bound = preview.bind_row(
+                vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+        except CollectionError as error:
+            raise OpError(error.code, error.reason, collection_remediation(error),
+                          details=_json_safe_details(error.details)) from error
         if bound is not None and action == "update":
             named_row = record_inputs.named_row(bound["item_key"], item_id)
         bound = bound or collection_refs.bind_item(
@@ -782,7 +787,7 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         and all(isinstance(name, str) and name for name in natural_key)
     ):
         _invalid_arguments('new_collection is {"natural_key": [one or more distinct fields of item], '
-                           '"references": {<field>: <collection title or ref>} (optional)}')
+                           '"references": {<field>: ' + _REFERENCE_TARGET + "} (optional)}")
     root = Path(vault_root)
     title = str(values["collection"]).strip()
     item, body = values["item"], values["body"]
@@ -840,6 +845,9 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     except OpError as refusal:
         if refusal.code != "AUTOMATIC_CREATION_REFUSED":
             raise
+        if targets is not None:
+            # A link that the create would refuse is refused now, before the person is asked to confirm that create.
+            record_memory(vault_root, "validate", manifest_path=draft.manifest_path, manifest_text=draft.manifest_text)
         # The confirmed create is the call that can succeed: it carries the manifest this call would have created.
         retry_call = {
             "action": "create", "manifest_path": draft.manifest_path, "manifest_text": draft.manifest_text,
@@ -911,18 +919,39 @@ def _as_row_call(
     return {**values, carried_key: carried}, conversions
 
 
-def _reference_targets(vault_root: Path, named: Any, carried: Mapping[str, Any], where: str) -> dict[str, str]:
-    """The collection id of each reference target that `named` gives a field, by title, ref or id.
+#: The two shapes of a reference target in a row's own call, as a refusal shows them.
+_REFERENCE_TARGET = ('<collection title or ref>, or {"collection": <title or ref>, "key": {<its key field>: <field of '
+                     'the row>}} for a collection whose natural key has several fields')
+
+
+def _named_target(target: Any) -> tuple[str, dict[str, str]] | None:
+    """The collection that a reference target names and the key it maps, or None for a target of another shape."""
+    mapped = isinstance(target, Mapping)
+    title, key = (target.get("collection"), target.get("key")) if mapped else (target, None)
+    if (mapped and not set(target) <= {"collection", "key"}) or not (isinstance(title, str) and title.strip()):
+        return None
+    if key is None:
+        return title, {}
+    if not (isinstance(key, Mapping) and key and all(
+            isinstance(text, str) and text for pair in key.items() for text in pair)):
+        return None
+    return title, dict(key)
+
+
+def _reference_targets(vault_root: Path, named: Any, carried: Mapping[str, Any], where: str) -> dict[str, dict[str, Any]]:
+    """The reference that `named` declares for each field: its target's collection id, found by title, ref or id, and
+    the key that it maps when the target's natural key has several fields.
 
     A target that names no collection the caller can read is refused exactly as the create's own reference check
-    refuses a withheld one, so the refusal tells nothing about a collection the caller cannot read.
+    refuses a withheld one, so the refusal tells nothing about a collection the caller cannot read. Whether the key
+    fits the target is that check's to judge, once it knows that the caller can read the target.
     """
-    if not (isinstance(named, Mapping) and named and all(
-            isinstance(field, str) and field and isinstance(target, str) and target.strip()
-            for field, target in named.items())):
-        _invalid_arguments(f"{where} maps a field of the row to the title or ref of an existing collection")
-    if any(field not in carried for field in named):
+    targets = {field: _named_target(target) for field, target in named.items()} if isinstance(named, Mapping) else {}
+    if not targets or None in targets.values() or not all(isinstance(field, str) and field for field in targets):
+        _invalid_arguments(f"{where} maps a field of the row to {_REFERENCE_TARGET}")
+    if any(field not in carried for field in targets):
         _invalid_arguments(f"{where} names a field that the row does not carry")
+
     def unserved() -> str:
         # Whether the title names a collection in a store this process does not serve is unknown here, so the reply
         # says so instead of reading as missing, and names nothing.
@@ -939,10 +968,10 @@ def _reference_targets(vault_root: Path, named: Any, carried: Mapping[str, Any],
         preview.selected_writer(vault_root, path)
         return path
 
-    found: dict[str, str] = {}
-    for field, target in named.items():
+    found: dict[str, dict[str, Any]] = {}
+    for field, (title, key) in targets.items():
         selector = collection_refs.resolve_collection(
-            vault_root, target.strip(), profile="records", unserved=unserved, unfinished=unfinished)
+            vault_root, title.strip(), profile="records", unserved=unserved, unfinished=unfinished)
         cid = collection_refs.selected_collection_id(vault_root, selector)
         if cid is None:
             raise CollectionError(
@@ -950,7 +979,7 @@ def _reference_targets(vault_root: Path, named: Any, carried: Mapping[str, Any],
                 "the target must be the identity of a collection in this vault that you can read",
                 {"field": f"{where}.{field}", "expected": "the title, ref or identity of a collection you can read"},
             )
-        found[field] = cid
+        found[field] = {"collection": cid, **({"key": key} if key else {})}
     return found
 
 
@@ -1211,6 +1240,16 @@ def _with_new_fields(
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
+            if targets is not None:
+                # As in `_append_creating`: a link that the revise would refuse is refused before the person is asked.
+                # Any other failure of the revise leaves the proposal standing (`_field_refusal_details`).
+                from .collection_store import reference_declarations
+
+                try:
+                    _field_revision(vault_root, manifest, text, added, values["why"])
+                except (OpError, CollectionError) as link:
+                    if link.code in reference_declarations.REFUSALS:
+                        raise
             raise CollectionError(
                 refusal.code, refusal.reason,
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
@@ -1506,7 +1545,9 @@ def _bulk_upsert_contract(*, store_mode: bool = False) -> dict[str, Any]:
         },
         "identity": (
             "a row with a complete declared natural key derives its identity from it, so a "
-            "re-stated row is unchanged or updated. A row without one gets a generated "
+            "re-stated row is unchanged or updated. A row with the former key of an item whose "
+            "key was corrected is rejected RECORD_NATURAL_KEY_CONFLICT with the next step. "
+            "A row without one gets a generated "
             "identity and can only be inserted or rejected: re-running the same rows "
             "duplicates them. A repeated natural key inside one request is rejected "
             "DUPLICATE_ROW_KEY"

@@ -44,7 +44,6 @@ _MAX_WHY_BYTES = 512
 #: six. Validation has no rationale, so it plans the audit event at this size.
 _LARGEST_WHY = "\x01" * _MAX_WHY_BYTES
 _MAX_VALUE_BYTES = 32 * 1024
-_MAX_ITEM_FILES = 2_000
 # One call holds the writer lease for its whole publish, and that hold grows
 # faster than the row count (about 2.4 s for 50 rows into an empty ledger, 4.3 s
 # into one holding 400 items, 54 s for 500). The cap keeps one call near 5 s;
@@ -529,6 +528,8 @@ def append_record(
             raise collections.CollectionError(
                 "RECORD_ID_CONFLICT", "record ID already has different data"
             )
+        if manifest.storage.strategy == "markdown-items":
+            _require_item_room(snapshot, 1)
         audit_correlation = _transition_id()
         after_manifest_text = record_formats.render_manifest_audit_head(
             manifest_text, audit_correlation, semantic_profile=manifest.semantic_profile
@@ -566,6 +567,7 @@ def append_record(
                 resolve_relationship=_presentation_relationship_resolver(root, manifest, snapshot),
             )
             after_text = replacement
+            _require_item_bytes(snapshot, {canonical_path.relative_to(root).as_posix(): after_text})
             item_hash = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
             canonical_guard = vault.PathGuard.capture(
                 root, canonical_path.relative_to(root).as_posix(), leaf_policy="absent"
@@ -1211,6 +1213,12 @@ class ResolvedSource:
     canonical_ref: str | None
 
 
+#: An item keeps its identity when its key fields are corrected, so the former key still derives that identity.
+KEY_MOVED_ON = ("the item that first had this natural key was corrected to another one, so this row would replace it; "
+                "if the row is that same item, leave it out or update the item by this item_key; "
+                "if it is a new item, append it alone with a new UUID as its item_key")
+
+
 def _bulk_reject(index: int, code: str, message: str, **extra: Any) -> dict[str, Any]:
     return {"index": index, "outcome": "rejected", "code": code, "message": message, **extra}
 
@@ -1642,6 +1650,12 @@ def bulk_upsert_records(
                 )
                 continue
             existing = by_key.get(key, [])
+            # A log line loses the spaces at the edges of a value when it is read.
+            sent = {name: value.strip() if is_log and isinstance(value, str) else value for name, value in values.items()}
+            if derived is not None and any(_natural_key_moved(manifest, sent, record.values) for record in existing):
+                outcomes.append(_bulk_reject(index, "RECORD_NATURAL_KEY_CONFLICT", KEY_MOVED_ON,
+                                             **{k: v for k, v in base.items() if k != "index"}))
+                continue
             if len(existing) > 1 or (existing and existing[0].ambiguous):
                 outcomes.append(
                     _bulk_reject(
@@ -1723,12 +1737,8 @@ def bulk_upsert_records(
             return _report(committed=False, after_hash=current_hash)
 
         inserts = sum(1 for plan in plans if plan.kind == "insert")
-        if not is_log and len(snapshot.records) + inserts > _MAX_ITEM_FILES:
-            raise collections.CollectionError(
-                "COLLECTION_ITEM_LIMIT",
-                "the batch would take the collection past its item ceiling",
-                {"items": len(snapshot.records), "adding": inserts, "maximum": _MAX_ITEM_FILES},
-            )
+        if not is_log:
+            _require_item_room(snapshot, inserts)
         used, depth_known = _bulk_used_depth(root, manifest)
         if not depth_known:
             # The history hit a read ceiling or a malformed line: the depth cannot be
@@ -1986,6 +1996,8 @@ def bulk_upsert_records(
             raise collections.CollectionError(
                 "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
             )
+        if not is_log:
+            _require_item_bytes(snapshot, {write.path.relative_to(root).as_posix(): write.content for write in item_writes})
         writes = [
             *(
                 [vault.PlannedWrite(source_path, log_bytes.decode("utf-8"), guard=source_guard)]
@@ -2351,6 +2363,7 @@ def update_record(
             replacement = render(body)
             after_text = replacement
             canonical_path = source_path
+            _require_item_bytes(snapshot, {record.source.path: after_text})
             before_container_hash = snapshot.snapshot
             after_container_hash = _items_container_hash(
                 after_manifest,
@@ -6313,6 +6326,35 @@ def _presentation_relationship_resolver(
     )
 
 
+def _require_item_room(snapshot: record_formats.AdapterSnapshot, adding: int) -> None:
+    """Refuse new item files that the reader would refuse afterwards, and with them every row of the collection.
+
+    The reader counts each file and folder below the item folder, so files that are no rows count too."""
+    entries = len(snapshot.source_inventory) - 1  # without the item folder itself
+    if adding and entries + adding > record_formats._MAX_ITEM_FILES:
+        raise collections.CollectionError(
+            "COLLECTION_ITEM_LIMIT",
+            f"the collection's folder would hold more than {record_formats._MAX_ITEM_FILES} files and folders, and nothing was saved; "
+            "add these rows to a new collection, or take files that are no rows out of the folder",
+            {"items": entries, "adding": adding, "maximum": record_formats._MAX_ITEM_FILES},
+        )
+
+
+def _require_item_bytes(snapshot: record_formats.AdapterSnapshot, written: Mapping[str, str]) -> None:
+    """Refuse item files, by path, that make one file or the whole folder larger than the reader reads."""
+    sizes = {path: len(text.encode("utf-8")) for path, text in written.items()}
+    total = sum(sizes.values()) + sum(len(data) for path, data in snapshot.source_bytes if path not in sizes)
+    for size, maximum, what in ((max(sizes.values(), default=0), record_formats._MAX_ITEM_BYTES, "one row"),
+                                (total, record_formats._MAX_COLLECTION_BYTES, "all rows of the collection together")):
+        if size > maximum:
+            raise collections.CollectionError(
+                "COLLECTION_ITEM_LIMIT",
+                f"{what} would take more than {maximum} bytes, and nothing was saved; shorten the text, "
+                "or add these rows to a new collection",
+                {"bytes": size, "maximum_bytes": maximum},
+            )
+
+
 def _new_item_path(
     root: Path,
     manifest: collections.CollectionManifest,
@@ -6401,7 +6443,7 @@ def _assert_portable_absent(root: Path, target: Path) -> None:
         try:
             with os.scandir(current) as entries:
                 for index, child in enumerate(entries, 1):
-                    if index > _MAX_ITEM_FILES:
+                    if index > record_formats._MAX_ITEM_FILES:
                         raise collections.CollectionError(
                             "INVALID_COLLECTION_PATH", "target parent exceeds the entry limit"
                         )
@@ -6429,7 +6471,7 @@ def _portable_absence_guards(root: Path, *targets: Path) -> tuple[vault.Director
             if directory.is_dir():
                 directories.add(directory.relative_to(root).as_posix())
     return tuple(
-        vault.DirectoryCensusGuard.capture(root, directory, max_entries=_MAX_ITEM_FILES)
+        vault.DirectoryCensusGuard.capture(root, directory, max_entries=record_formats._MAX_ITEM_FILES)
         for directory in sorted(directories)
     )
 

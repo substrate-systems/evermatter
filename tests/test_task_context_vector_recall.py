@@ -194,6 +194,43 @@ def test_a_title_that_the_turn_names_in_distinctive_words_still_leads(
     assert titles[:2] == ["Hillside orchard pruning plan", "Winter jobs list"]
 
 
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_one_possessive_name_does_not_name_a_title(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, apostrophe: str,
+) -> None:
+    """"Marlow's" counted as two words of a title, so any note with the owner's name in its title moved ahead of the
+    note that the turn asks about."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _write(vault, "Knowledge Base/Notes/Research/Streaming history.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: Streaming history and next series\n---\n\n"
+        "# Streaming history and next series\n\n"
+        "Viewing history: Lantern Hour, watched with Robin. Marlow's opinion of Lantern Hour: slow start, strong end.\n"
+    ))
+    _write(vault, "Knowledge Base/Notes/Research/Harbour tolls.md", (
+        "---\ntype: research-note\nstatus: active\ntitle: Marlow's position on harbour tolls\n---\n\n"
+        "# Marlow's position on harbour tolls\n\nMarlow's view is that small boats should pay less than ferries.\n"
+    ))
+    index = working_set_index.WorkingSetIndex(vault)
+    try:
+        index.rebuild()
+    finally:
+        index.close()
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+    def titles(turn: str) -> list[str]:
+        packet = _activate(vault, turn=turn.replace("'", apostrophe), max_chars=8000)
+        return [item["title"] for item in packet["task_context"]["candidates"]]
+
+    asked = "Recall Marlow's viewing history and opinion of Lantern Hour, including whether Robin watched."
+    assert titles(asked)[:2] == ["Streaming history and next series", "Marlow's position on harbour tolls"]
+    # Two words of the title still name it, the possessive among them.
+    assert titles("What was Marlow's position, with the viewing history of Lantern Hour?")[0] == (
+        "Marlow's position on harbour tolls"
+    )
+
+
 def test_a_cold_matrix_in_a_running_service_is_reported_and_reloaded_in_the_background(
     vault: Path, planted: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

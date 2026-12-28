@@ -19,7 +19,15 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, RELEASED, queue_writes, vault  # noqa: F401
 
 from evermatter import __main__ as cli
-from evermatter import cell_init, cell_lease, cell_store, cloud_import, cloud_import_job, lexstore, warmup
+from evermatter import (
+    cell_init,
+    cell_lease,
+    cell_store,
+    cloud_import,
+    cloud_import_job,
+    lexstore,
+    warmup,
+)
 from evermatter.collection_store import capability, custody
 from evermatter.vault_store import availability, mode
 
@@ -109,8 +117,13 @@ def test_a_restored_volume_with_the_same_key_does_not_migrate_again(cell, tmp_pa
     shutil.copytree(backup / "vault", root)
     shutil.copytree(backup / "state", state)
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {"mode": mode.FILE_MODE, "last_outcome": cell_store.MIGRATED}
+    undone = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert undone["mode"] == mode.FILE_MODE and undone["last_outcome"] == cell_store.MIGRATED
+    # The restore undid the move, so the attempt failed: a new restore point alone starts no second one.
+    assert step(root, host, f"migrate:{SECOND}", monkeypatch) == undone
     assert not mode.store_mode_active(root)
+    retried = step(root, host, f"migrate:{undone['retry_after']}:{SECOND}", monkeypatch)
+    assert retried == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
 
 
 def _migrate_and_die(environment: dict, released: frozenset, root: str, host: str) -> None:

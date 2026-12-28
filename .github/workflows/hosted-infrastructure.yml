@@ -7,6 +7,7 @@ on:
       - "docs/runbooks/cloud-*.md"
       - "tests/test_hosted_*.py"
       - "scripts/ci-install-trivy.sh"
+      - "scripts/ci-install-ansible-collections.sh"
       - ".github/workflows/hosted-infrastructure.yml"
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - "docs/runbooks/cloud-*.md"
       - "tests/test_hosted_*.py"
       - "scripts/ci-install-trivy.sh"
+      - "scripts/ci-install-ansible-collections.sh"
       - ".github/workflows/hosted-infrastructure.yml"
   # Re-enable the five-minute schedule only after the hosted deployment exists
   # and all three EXOMEM_BLACKBOX_* repository secrets are configured. The
@@ -120,7 +122,7 @@ jobs:
             ansible-core==${ANSIBLE_CORE_VERSION} ansible-lint==${ANSIBLE_LINT_VERSION} \
             checkov==${CHECKOV_VERSION}
           export PATH="$PWD/.venv-hosted-ci/bin:$PATH"
-          ansible-galaxy collection install -r infra/ansible/collections/requirements.yml
+          scripts/ci-install-ansible-collections.sh
       - name: Expose infrastructure validators
         run: |
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"

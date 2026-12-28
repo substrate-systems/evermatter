@@ -91,6 +91,8 @@ MAX_OPEN_JOBS = 5
 LEASE_HEARTBEAT_SECONDS = 5.0
 #: A lease older than this counts the owner as gone: a few heartbeats' slack for a loaded machine.
 LEASE_STALE_SECONDS = 20.0
+#: How long a repeat save waits for a job that has closed its record to leave the index: a few statements of that job.
+_LEAVE_SECONDS = 5.0
 #: The most characters a `url` may have. On Cloud the gateway signs a grant only for a URL up to this long, so the cell
 #: refuses a longer one with its fix before it looks for a grant.
 MAX_URL_CHARS = 2048
@@ -523,10 +525,14 @@ class Acquirer:
 
     def _finish(self, record: dict[str, Any]) -> None:
         event, token = self._leave_index(record["id"])
-        if record.get("owner") in (None, token) or record["state"] != _OPEN:
-            # The job settled, or this process still owns it: no owner needs the lease any more. A job that
-            # another process adopted keeps the lease its new owner rewrites.
-            _drop_lease(self.vault_root, record["id"])
+        # Only a comments record opens again after it closed, so only its drop is compared under the mutex.
+        comments = record.get("kind") == COMMENTS
+        with _record_mutex(self.vault_root, record["id"]) if comments else contextlib.nullcontext():
+            latest = (_read(self.vault_root, record["id"]) if comments else None) or record
+            if latest.get("owner") in (None, token) or latest["state"] != _OPEN:
+                # The job settled, or this process still owns it: no owner needs the lease any more. A job that
+                # another process adopted, or that a repeat save opened again, keeps the lease of its new owner.
+                _drop_lease(self.vault_root, record["id"])
         if event is not None:
             event.set()
 
@@ -592,12 +598,19 @@ class Acquirer:
             running = job_id in self._open
         if running:
             # The job keeps its own phase.
-            _write_while_open(self.vault_root, job_id, link_comments.facts(fresh, _read(self.vault_root, job_id) or {}))
-            return
+            if _write_while_open(
+                self.vault_root, job_id, link_comments.facts(fresh, _read(self.vault_root, job_id) or {}),
+            ) is not None:
+                return
+            # The job has closed its record and leaves the index next. This save opens it again after that.
+            self.wait(job_id, _LEAVE_SECONDS)
+            if self.running(job_id):
+                return
         with _record_mutex(self.vault_root, job_id):
-            record = link_comments.reopened(read_record(self.vault_root, job_id), fresh)
-            if record["state"] == _OPEN and not _lease_stale(self.vault_root, job_id):
-                return  # another process of this service runs it
+            existing = read_record(self.vault_root, job_id)
+            if existing is not None and existing["state"] == _OPEN and not _lease_stale(self.vault_root, job_id):
+                return  # another process of this service runs it; beside a closed record, a lease says nothing
+            record = link_comments.reopened(existing, fresh)
             with self._lock:
                 if record["state"] == _OPEN and len(self._comments) >= link_comments.MAX_OPEN:
                     record.update(state=_CLOSED, result=link_comments.over_the_limit())
@@ -807,6 +820,8 @@ def _after_open_comments(
     acquirer = acquirer_for(vault_root)
     if egress.caller_restricted(vault_root, principal=principal) or not acquirer.running(job_id):
         return None
+    if (_read(vault_root, job_id) or {}).get("state") != _OPEN:
+        return None  # the job has its result and only leaves the index, so this save asks for the comments again
     if link_only is not None:
         parts = link_comments.parts(vault_root, address.canonical, link_only["path"])
         if parts is None or parts["comments"]["state"] == link_comments.PRESENT:
