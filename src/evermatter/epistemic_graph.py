@@ -11769,7 +11769,9 @@ class EpistemicGraphIndex:
             # Without a re-derived page, the stored rows already are the reader's view.
             rederived = view.changed_sources() if keep is not None else set()
             if rederived:
-                candidates = [row for row in candidates if row[2][0] not in rederived]
+                candidates = [
+                    row for row in candidates if row[2][0] not in rederived or _is_stored_relationship(row[3])
+                ]
                 for page in sorted(rederived):
                     for index, edge in enumerate(view.authored_edges(page) or ()):
                         src_path = view.node_path(str(edge["src_key"]))
@@ -12218,7 +12220,9 @@ class EpistemicGraphIndex:
                                 if keep(source) and view.authored_edges(source) is not None:
                                     rederived.add(source)
                 if rederived:
-                    candidates = [row for row in candidates if row[2][0] not in rederived]
+                    candidates = [
+                        row for row in candidates if row[2][0] not in rederived or _is_stored_relationship(row[3])
+                    ]
                     for page in sorted(rederived):
                         view._check()
                         for index, authored in enumerate(view.authored_edges(page) or ()):
@@ -18377,6 +18381,36 @@ class GraphView:
         self._evidence: dict[str, dict[str, dict[str, Any]]] = {}
         self._node_paths: dict[str, str | None] = {}
         self._family_target_proofs: dict[tuple[str, str], vault_module.WikilinkMatches] = {}
+        self._full: dict[str, bool] = {}
+
+    def _released_in_full(self, paths: Iterable[str]) -> bool:
+        """Whether this view's reader gets these pages whole, as a page read needs it to list a stored link of a line.
+
+        `keep` alone also admits a page of which the reader gets no more than an excerpt.
+        """
+        if self.keep is None:
+            return True
+        from .governance import egress
+        from .governance.principal import declared_purpose_scope
+
+        paths = tuple(paths)
+        if unknown := [path for path in paths if path not in self._full]:
+            with declared_purpose_scope(getattr(self.keep, "purpose", None)):
+                full = (
+                    egress.full_release_among(self.vault_root, unknown)
+                    if egress.caller_restricted(self.vault_root) else unknown
+                )
+            self._full.update((path, path in full) for path in unknown)
+        return all(self._full[path] for path in paths)
+
+    @staticmethod
+    def _pages_of_lines(row: Mapping[str, Any]) -> list[str]:
+        """The pages that have a line of this stored link. The page read's rule: each is released in full."""
+        metadata = row.get("metadata") or {}
+        if not metadata.get("stored_relationship"):
+            return []
+        target = [str(metadata["bound_target_path"])] if metadata.get("target_fragment") else []
+        return [str(row["source_path"]), *target]
 
     def _require_current_parser(self) -> None:
         """Only answers can serve through a pass. Exact views check at construction."""
@@ -18958,6 +18992,8 @@ class GraphView:
             if parent is None:
                 return None
             if metadata.get("stored_relationship"):
+                if not self._released_in_full(self._pages_of_lines(row)):
+                    return None
                 target = self.parent(str(metadata["bound_target_path"]))
                 target_ref = metadata["bound_target_parent"]
                 if (target is None or context_refs.stored(parent.structure.parent_ref)
@@ -18966,9 +19002,15 @@ class GraphView:
                             and context_refs.stored(target.structure.parent_ref)
                             != context_refs.stored(target_ref))):
                     return None
+                # A page that waits for its derivation has no addresses, so a line that an edit removed is gone at once.
                 fragment = metadata.get("target_fragment")
                 if fragment and target.structure.resolve_fragment(fragment).index is None:
                     return None
+                metadata.update(
+                    parent_generation=parent.metadata.get("parent_generation"),
+                    parent_source_hash=parent.metadata.get("parent_source_hash"),
+                    parser_version=parent.metadata.get("parser_version"),
+                )
             occurrence = metadata.get("occurrence_key")
             unit = parent.structure.unit(str(occurrence)) if occurrence else None
             if occurrence and unit is None:
@@ -19395,7 +19437,7 @@ class GraphView:
         return edges
 
     def page_edges(self, rel_path: str) -> list[dict[str, Any]] | None:
-        """`rel_path`'s link edges in the reader's view, or `None` when unchanged."""
+        """The link edges that replace rows in the frontier's indexed graph stream."""
         edges = self.authored_edges(rel_path)
         if edges is None:
             return None
@@ -19479,15 +19521,24 @@ class GraphView:
                         evidence[edge.edge_key] = json.loads(json.dumps(
                             edge.review_evidence or {}, ensure_ascii=False, sort_keys=True,
                         ))
-                    rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
-                # Name mentions come from the vault-wide name index, not from the reader's view of
-                # links, so the page's stored rows carry through, after its written edges as stored.
+                    if in_store:
+                        # The indexed and re-derived forms must serialize alike in a caller's view.
+                        values = tuple(getattr(edge, field) for field in _EDGE_FIELDS[:-1])
+                        metadata = json.dumps(edge.metadata or {}, sort_keys=True)
+                        rows.append(_edge_row_to_dict((*values, metadata)))
+                    else:
+                        rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
+                # Name mentions come from the name index. Stored unit links stay in the indexed
+                # adjacency streams, so re-deriving text links never spends their inspection budget.
                 stored_edges = trusted_source(self.conn, "graph_edges")
-                rows.extend(_edge_row_to_dict(row) for row in self.conn.execute(
-                    f"SELECT {EDGE_COLUMNS} FROM {stored_edges} e WHERE e.source_path = ? "
-                    f"AND {derived_edge_sql('e')} ORDER BY e.rowid",
+                with closing(self.conn.execute(
+                    f"SELECT {EDGE_COLUMNS} FROM {stored_edges} e "
+                    f"WHERE e.source_path = ? AND {derived_edge_sql('e')} ORDER BY e.rowid",
                     (rel_path,),
-                ))
+                )) as mentions:
+                    for row in mentions:
+                        self._check()
+                        rows.append(_edge_row_to_dict(row))
                 if prepared is not None:
                     prepared.guard.recheck(self.vault_root)
                 self._evidence[rel_path] = evidence
@@ -19672,9 +19723,12 @@ class GraphView:
             authors = {str(row["source_path"]) for row in batch}
             paths = {path for key in ends if (path := self._node_paths[key]) is not None}
             self.parents.admit(paths | authors)
+            self._released_in_full({path for row in batch for path in self._pages_of_lines(row)})
             for row in batch:
                 if not self.parents.allowed(str(row["source_path"])):
                     continue
+                if not self._released_in_full(self._pages_of_lines(row)):
+                    continue  # it would leave the reply later, and must not take a place here
                 other = row["dst_key"] if row["src_key"] in frontier else row["src_key"]
                 if other not in frontier:
                     path = self._node_paths[other]
@@ -19852,13 +19906,20 @@ def _merge_rederived(
         while at < len(keys) and keys[at] < key:
             yield added[keys[at]]
             at += 1
-        if row.get("source_path") in affected and row.get("origin") in _RESOLVED_LINK_ORIGINS:
+        if (
+            row.get("source_path") in affected and row.get("origin") in _RESOLVED_LINK_ORIGINS
+            and not _is_stored_relationship(row)
+        ):
             continue
         if at < len(keys) and keys[at] == key:
             at += 1
         yield row
     yield from (added[key] for key in keys[at:])
     return cut
+
+
+def _is_stored_relationship(edge: dict[str, Any]) -> bool:
+    return bool((edge.get("metadata") or {}).get("stored_relationship"))
 
 
 #: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek
@@ -19989,13 +20050,11 @@ def _neighbor_rows(
             affected.update(view.inbound_sources(page))
     positioned: dict[str, list[tuple[Any, ...]]] = {
         direction: [
-            (
-                (source_path, rowid), seed_key, other_path,
-                # The reader takes a core edge's relation, origin and history and none of its text.
-                _edge_row_to_dict(edge_row, served=edge_row[6] == CANDIDATE_STATUS),
-            )
+            ((source_path, rowid), seed_key, other_path, edge)
             for source_path, rowid, seed_key, other_path, *edge_row in batch
-            if source_path not in affected
+            # The reader takes a core edge's relation, origin and history and none of its text.
+            for edge in (_edge_row_to_dict(edge_row, served=edge_row[6] == CANDIDATE_STATUS),)
+            if source_path not in affected or _is_stored_relationship(edge)
         ]
         for direction, batch in batches.items()
     }

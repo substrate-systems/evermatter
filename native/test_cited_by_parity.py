@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 
 import pytest
 from fastmcp import Client
@@ -117,7 +118,19 @@ def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root
                 # Rows that the index has not read may cite the page, so an empty list would be wrong.
                 oracle, served = await both("Quay")
                 assert oracle["cited_by"] == {"state": "warming"}
-                assert (served.status, served.reason) == ("not_served", "citations")
+                same_reply(oracle, served, "warming")
+                assert PILOTS in {record["path"] for record in served.records}
+                seed = 0xC17E
+                print(f"warming citation seed {seed}")
+                rng = random.Random(seed)
+                for _ in range(60):
+                    name = rng.choice(("Quay", "Mole", "Spit"))
+                    args = {"page": rng.choice((f"{INSIGHTS}/{name}.md", ref({"Quay": QUAY, "Mole": MOLE, "Spit": SPIT}[name])))}
+                    oracle = await python_read(client, args)
+                    served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                    same_reply(oracle, served, name)
+                    assert oracle["cited_by"] == {"state": "warming"}
+                    assert PILOTS in {record["path"] for record in served.records}
             await collection(client, TIDE_TABLE, TIDES, [
                 {"hour": 6, "metres": 1.50, "spring": True, "mark": "low", "höhe_quay": ref(SPIT)},
                 {"hour": 7, "metres": 2, "spring": False, "höhe_quay": ref(SPIT)},

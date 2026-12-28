@@ -114,9 +114,8 @@ On Linux, every upgrade also fetches the optional read engine, `evermatter-core`
 until you switch it on. When it cannot be fetched, the upgrade goes on, the service reads through Python, and the
 status names the reason: [The read engine of a service](release.md#the-read-engine-of-a-service).
 
-The engine reads pages only in a vault of the nested layout so far. A new vault has the root layout unless you chose
-the other one, and Python then answers its page reads. The service status counts each of them under `vault_layout`.
-Records queries have no such limit.
+The engine reads pages in a vault of either layout. In the root layout, which a new vault has unless you chose the other
+one, Python still answers for a page that lies in the vault's own folder and is named by its path, and for a skill there.
 
 For status or recovery, read the runtime directory from the rendered unit's
 `--runtime-dir` argument and use the launcher's interpreter:
