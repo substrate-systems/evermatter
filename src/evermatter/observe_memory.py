@@ -19,6 +19,7 @@ from urllib.parse import unquote
 from . import (
     access,
     capabilities,
+    context_refs,
     edit,
     markdown_regions,
     memory_refs,
@@ -28,6 +29,7 @@ from . import (
     project_membership,
     provenance,
     relation_registry,
+    relation_review,
     request_budget,
     semantic_blocks,
     semantic_contract,
@@ -56,7 +58,39 @@ ObserveOperation = Literal[
     "add", "insert", "update", "remove", "validate", "supersede", "assess", "embed", "move"
 ]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
-_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+
+#: The arguments that a refusal of this module is about, for each code that names them. A code that
+#: is not here, such as a busy vault or a version that changed, says nothing about a value.
+# nosemgrep: ep-word-dict -- this module's own closed refusal codes, each with its closed arguments.
+_REFUSED_ARGUMENTS: Mapping[str, str] = {
+    "INVALID_SEMANTIC_CATEGORY": "category",
+    "UNSUPPORTED_SEMANTIC_KIND": "kind",
+    "COMPACT_METADATA_REQUIRES_RICH_KIND": "kind",
+    "COMPACT_RELATIONS_REQUIRE_RICH_KIND": "kind",
+    "INVALID_SEMANTIC_TAG": "tags",
+    "INVALID_SEMANTIC_CONTEXT": "context",
+    "INVALID_SEMANTIC_RELATION": "relations",
+    "RELATIONSHIP_END_NOT_FOUND": "relations",
+    "INVALID_SEMANTIC_VERDICT": "verdict",
+    "INVALID_SEMANTIC_AS_OF": "as_of",
+    "INVALID_SEMANTIC_UNTIL": "until",
+    "INVALID_SEMANTIC_CHECK_BY": "check_by",
+    "INVALID_SEMANTIC_DATE_ORDER": "as_of until",
+    "INVALID_SEMANTIC_ANCHOR": "id",
+    "DUPLICATE_SEMANTIC_ANCHOR": "id",
+    "SUPERSEDE_TARGET_NOT_FOUND": "unit unit_ref span",
+    "SUPERSEDE_TARGET_AMBIGUOUS": "unit unit_ref span",
+    "UNIT_NOT_FOUND": "unit unit_ref span",
+    "STALE_UNIT_REFERENCE": "unit unit_ref span",
+    "AMBIGUOUS_UNIT_REFERENCE": "unit unit_ref span",
+}
+
+
+def refused_arguments(code: str | None) -> frozenset[str]:
+    """The arguments that a refusal with `code` was about; none where the code does not say it."""
+    return frozenset(_REFUSED_ARGUMENTS.get(code or "", "").split())
+
+
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _UPDATED_RE = re.compile(r"^updated:.*$", re.MULTILINE)
 _TAG_RE = re.compile(r"^[^\s#]{1,64}$")
@@ -1000,8 +1034,15 @@ def observe_memory(
     relationship_plan = None
     replace_stored = proposal_mode == "update" and relations is not None
     old_unit = resolved.unit if op == "assess" else current_unit
-    unchanged_unit = bool(
-        store_edges and (stored_arguments or proposal_mode == "update")
+    # The links this call names for one existing unit: an assess adds them,
+    # an update states the full list.
+    requested_links = (
+        len(set(_canonical_relations(relations or [])))
+        if op == "assess" or proposal_mode == "update" else 0
+    )
+    # An origin sent with the text is a change of its own: the page has to take the block.
+    unchanged_unit = origin_block is None and bool(
+        (requested_links or (store_edges and (stored_arguments or proposal_mode == "update")))
         and old_unit is not None and expected_unit is not None
         and _unchanged_unit(old_unit, expected_unit)
     )
@@ -1027,6 +1068,11 @@ def observe_memory(
             )
         except OpError as error:
             raise ObserveMemoryError(error.code, error.message, error.remediation) from error
+    kept_links = relationship_plan.kept if replace_stored and relationship_plan is not None else ()
+    link_warnings.extend(
+        f"The link {kind} -> {target} stays: an edit does not remove it."
+        for kind, target in kept_links
+    )
     after_source = (
         editable.raw_text
         if (relationship_plan is not None or unchanged_unit) and after_body == body
@@ -1166,12 +1212,17 @@ def observe_memory(
                 )
             preflight = replace(preflight, read_dependency_guards=tuple(guards))
 
-        relationship_noop = (
-            relationship_plan is not None and relationship_plan.change is None
-            and not relationship_plan.writes and after_source == editable.raw_text
-            and relation_disposition is None and relation_review_hash is None
+        # A write that changes neither the page nor a stored link has no transition to commit: its
+        # before and after state are equal, which the lifecycle slot refuses. Everything else a call
+        # can ask for shows in the page or the plan, except a review decision, which the reply names
+        # as not recorded. The preflight above still refused a token of other bytes.
+        nothing_changed = preflight.after_source == editable.raw_text and (
+            relationship_plan is None
+            or (relationship_plan.change is None and not relationship_plan.writes)
         )
-        if previewing or relationship_noop:
+        if nothing_changed and not previewing:
+            link_warnings.extend(_unrecorded_review_warnings(preflight))
+        if previewing or nothing_changed:
             unchanged = _result(
                 operation=op,
                 path=editable.rel_path,
@@ -1192,11 +1243,11 @@ def observe_memory(
                 suffix_outcome=suffix_outcome,
                 warnings=link_warnings,
             )
-            if previewing or op != "assess":
-                return unchanged
-            # Every link this call adds is already recorded. No commit wraps a write that changed
-            # nothing, so the reply states that itself and keeps the write's own record apart.
-            return _already_linked_reply(unchanged, links=len(stored_arguments))
+            if previewing:
+                return {**unchanged, "nothing_to_change": True} if nothing_changed else unchanged
+            # No commit wraps a write that changed nothing, so the reply states that itself and
+            # keeps the write's own record apart.
+            return _nothing_changed_reply(unchanged, links=requested_links, kept=bool(kept_links))
 
         if stored_page is not None:
             from .vault_store.write import Expect
@@ -1259,7 +1310,9 @@ def observe_memory(
             else ([], 0)
         )
         try:
-            relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
+            relation_intent = (
+                f"\0{relationship_plan.digest}" if relationship_plan and relationship_plan.digest else ""
+            )
             log_plan = vault.plan_log_writes(
                 vault_root,
                 date_iso=temporal.stamp(today or temporal.now()),
@@ -1428,10 +1481,19 @@ def _unit_id_of_own_reference(document: Any, unit: str) -> str:
     if not memory_refs.names_reference(unit):
         return unit
     parent, separator, fragment = unit.rpartition("#")
-    named = memory_refs.parse_memory_ref(parent) if separator else None
-    if named is None or not document.parent_ref:
+    if not separator or not document.parent_ref:
         return unit
-    if named != memory_refs.parse_memory_ref(document.parent_ref):
+    named = memory_refs.parse_memory_ref(parent)
+    own_id = memory_refs.parse_memory_ref(document.parent_ref)
+    if named is None and own_id is not None:
+        # A path reference to a note that has an id now: leave it to the id or anchor lookup.
+        return unit
+    # A note without an id issues a path reference; compare it in the stored scheme, as ids are.
+    if named is not None:
+        own = named == own_id
+    else:
+        own = context_refs.stored(parent) == context_refs.stored(document.parent_ref)
+    if not own:
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",
             f"unit {unit} belongs to another note ({parent}); "
@@ -3439,9 +3501,9 @@ def _observation_sections(body: str) -> list[_ObservationSection]:
             fence_length = len(marker)
             offset += len(line)
             continue
-        heading = _HEADING_RE.match(text)
+        heading = markdown_regions.heading_line(text, " \t")
         if heading is not None:
-            headings.append((offset, len(heading.group(1)), heading.group(2).strip()))
+            headings.append((offset, heading[0], heading[1].strip()))
         offset += len(line)
     for index, (start, level, title) in enumerate(headings):
         if level != 2 or semantic_language_registry.normalize_label(title) != "observations":
@@ -3690,17 +3752,40 @@ def _dropped_relations_outcome(dropped: tuple[tuple[str, str], ...], *, compact:
 
 #: The fields of an unchanged link reply that the agent's next call may take.
 #: The rest are diagnostics.
-_ALREADY_LINKED_FIELDS = ("path", "mutated", "unit_ref", "unit_id", "warnings")
+#: The release gate binds `unit_ref` to its page by `path` and `after_hash`, so all three stay
+#: together.
+_NOTHING_CHANGED_FIELDS = ("path", "mutated", "after_hash", "unit_ref", "unit_id", "warnings")
 
 
-def _already_linked_reply(result: dict[str, Any], *, links: int) -> dict[str, Any]:
-    """The reply to a link call whose every link the unit already holds: one outcome line first."""
-    summary = ("The link is already recorded" if links == 1 else "The links are already recorded")
+def _unrecorded_review_warnings(preflight: semantic_writes.ExistingPreflight) -> list[str]:
+    """What the reply to a call that changed nothing owes for the link review sent with it."""
+    warnings = relation_review.review_field_warnings(preflight.ignored_review_fields)
+    # Equal reviews before and after: the page's own record already holds this decision.
+    decided = preflight.requested_decision is not None
+    if decided and preflight.after_review != preflight.before_review:
+        spelled = semantic_contract.spells_unlinked_reason()
+        sent = "unlinked reason" if spelled else "relation review"
+        warnings.append(f"Nothing was written, so the {sent} was not recorded.")
+    return warnings
+
+
+def _nothing_changed_reply(result: dict[str, Any], *, links: int, kept: bool) -> dict[str, Any]:
+    """The reply to a call that changed nothing, naming the `links` it asked for: outcome first.
+
+    With `kept`, a stored link is no part of what the call asked for; the reply's warnings name it.
+    """
+    if kept:
+        summary = "The observation keeps a link that this call left out"
+    elif links:
+        summary = "The link is already recorded" if links == 1 else "The links are already recorded"
+    else:
+        summary = "The observation already says this"
     return {
         "user_summary": f"{summary}; nothing changed.",
-        **{key: result[key] for key in _ALREADY_LINKED_FIELDS if key in result},
+        "input_already_present": True,
+        **{key: result[key] for key in _NOTHING_CHANGED_FIELDS if key in result},
         "diagnostics": {
-            key: value for key, value in result.items() if key not in _ALREADY_LINKED_FIELDS
+            key: value for key, value in result.items() if key not in _NOTHING_CHANGED_FIELDS
         },
     }
 

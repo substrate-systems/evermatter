@@ -54,6 +54,7 @@ from evermatter import (
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_steady,
+    recall_delivery,
     record_currency,
     records_digest,
     semantic_contract,
@@ -793,7 +794,7 @@ def test_a_conversation_hears_of_new_vocabulary_once(vault_root, engine, tmp_pat
     block that takes room that the packet does not have."""
     monkeypatch.setenv(prominence._SURFACE_ENV, "claude-ai")
     turns = _Told(vault_root)
-    monkeypatch.setattr(due_state, "conversation_session", lambda session=None: "caller:invented")
+    monkeypatch.setattr(due_state, "conversation_session", lambda session=None, **_: "caller:invented")
     monkeypatch.setattr(due_state, "acknowledged", lambda scope, **_: turns.told)
 
     def claim(scope: str, value: str, *, previous: str | None, **_: Any) -> bool:
@@ -804,8 +805,8 @@ def test_a_conversation_hears_of_new_vocabulary_once(vault_root, engine, tmp_pat
     monkeypatch.setattr(due_state, "claim", claim)
     # The connector claims after it fitted the reply. That step runs in Python for both engines, and
     # ``tests/test_read_door_recall.py`` checks it. Here the packet as it was released counts.
-    held = vocabulary_delta.held
-    monkeypatch.setattr(vocabulary_delta, "held", lambda _active=True: held(False))
+    held = recall_delivery.held
+    monkeypatch.setattr(recall_delivery, "held", lambda _active=True: held(False))
     module = sys.modules["test_recall_parity"]
     ask = module.engine_recall
 

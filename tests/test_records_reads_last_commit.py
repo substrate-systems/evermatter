@@ -160,6 +160,126 @@ def test_authority_that_changes_twice_during_a_read_answers_query_release_change
     assert refused.value.details["status"] == "retryable"
 
 
+def lapse_the_grant(manager, monkeypatch, answer=None):
+    """The coordinator granted a renewal whose reply was lost. From here on the service's own threads do not renew, so
+    no schedule ends this state by chance. ``answer`` replaces the coordinator's. Returns the renewals of this test."""
+    background, renew, renewals = set(threading.enumerate()) - {threading.current_thread()}, manager.client.renew, []
+    renew_store = manager._renew_collection_store
+
+    def renewing(*args, **kwargs):
+        renewals.append(threading.current_thread())
+        return (answer or renew)(*args, **kwargs)
+
+    monkeypatch.setattr(manager.client, "renew", renewing)
+    monkeypatch.setattr(manager, "_renew_collection_store", lambda *args, **kwargs: (
+        None if threading.current_thread() in background else renew_store(*args, **kwargs)))
+    with manager._lock:
+        manager._note_renewal_failed(TimeoutError("timed out"))
+    return renewals
+
+
+def lost_reply(*_args, **_kwargs):
+    raise writer_lease._coordinator_unavailable_error(TimeoutError("timed out"))
+
+
+@pytest.mark.parametrize("read", [
+    QUERY,
+    dict(action="inspect", collection=CID),
+    dict(action="find_title", collection=CID, title="Canonical"),
+], ids=["query", "inspect", "find_title"])
+def test_a_read_answers_after_a_renewal_whose_reply_was_lost(service, monkeypatch, read):
+    """Defect: the service held the lease, but refused every read of a collection until its next scheduled renewal."""
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as outage:
+        token, renewals = manager._fencing_token, lapse_the_grant(manager, outage)
+        call(root, "record_memory", **read)
+        assert (len(renewals), manager._fencing_token) == (1, token), "the read renewed the lease that it held"
+        call(root, "record_memory", **read)
+        assert len(renewals) == 1, "a read under a fresh grant does not renew"
+
+
+def test_reads_add_one_attempt_to_an_outage_and_stay_retryable(service, monkeypatch):
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as outage:
+        renewals = lapse_the_grant(manager, outage, answer=lost_reply)
+
+        def refused(_n):
+            with pytest.raises(OpError) as error:
+                call(root, "record_memory", **QUERY)
+            return error.value.code, error.value.details["status"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert set(pool.map(refused, range(4))) == {("QUERY_RELEASE_CHANGED", "retryable")}
+    assert len(renewals) == 1
+
+
+def test_a_reads_spent_attempt_is_given_back_by_the_next_renewal_and_by_a_grant(service, monkeypatch):
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as outage:
+        token, renew = manager._fencing_token, manager.client.renew
+        answers = [lost_reply, lost_reply, renew, renew]
+        renewals = lapse_the_grant(manager, outage, answer=lambda *args, **kwargs: answers.pop(0)(*args, **kwargs))
+        for _ in range(2):
+            with pytest.raises(OpError):
+                call(root, "record_memory", **QUERY)
+        assert len(renewals) == 1, "the second read makes no attempt"
+
+        with pytest.raises(OpError):
+            manager._renew_collection_store(token)  # as the schedule does; its reply is lost too
+        assert call(root, "record_memory", **QUERY)["rows"], "a renewal of the service gives the attempt back"
+        assert len(renewals) == 3
+
+        with manager._lock:
+            manager._note_renewal_failed(TimeoutError("timed out"))
+        assert call(root, "record_memory", **QUERY)["rows"], "so does a grant"
+        assert len(renewals) == 4 and manager._fencing_token == token
+
+
+def test_a_read_whose_renewal_is_rejected_leaves_the_lease(service, monkeypatch):
+    """Another holder took the lease: the read's renewal must end this one, never answer under it."""
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as moved:
+        moved.setattr(manager, "_mutation_timeout_seconds", 1)
+        token = manager._fencing_token
+        lapse_the_grant(manager, moved, answer=lambda *_args, **_kwargs: SimpleNamespace(
+            granted=False, holder="another-replica", fencing_token=token + 1, expires_at=None,
+            collection_store_head=None))
+        with pytest.raises(OpError) as fenced:
+            manager.renew_lapsed_grant(token, lambda lock: lock)
+        assert fenced.value.code == "WRITER_FENCED"
+        assert manager._fencing_token is None
+        with manager._lock:
+            manager._fencing_token = token  # the coordinator never moved it, so the service can close
+
+
+def test_a_second_try_under_a_fresh_grant_waits_for_no_renewal(service, monkeypatch):
+    """A changed source also gives a read its second try. A create or an import can hold ``_report_lock`` for long."""
+    root, manager = service.root, service.manager
+    fresh, reads = manager._grant_fresh, []
+
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as changing:
+        manager._renew_collection_store(manager._fencing_token)
+        changing.setattr(manager, "renew_lapsed_grant", lambda *args, real=manager.renew_lapsed_grant: (
+            reads.append(fresh()), changing.setattr(manager, "_grant_fresh", fresh), real(*args)))
+        changing.setattr(manager, "_grant_fresh", lambda: False)
+        with ThreadPoolExecutor(max_workers=1) as pool, manager._report_lock:
+            assert pool.submit(call, root, "record_memory", **QUERY).result(timeout=20)["rows"]
+    assert reads == [True]
+
+
+def test_a_read_leaves_at_its_deadline_while_a_renewal_runs(service, monkeypatch):
+    root, manager = service.root, service.manager
+    with store_thread_held(runtime._server(root)), monkeypatch.context() as bounds:
+        lapse_the_grant(manager, bounds)
+        bounds.setattr(manager, "_mutation_timeout_seconds", 0.25)
+        with ThreadPoolExecutor(max_workers=1) as pool, manager._report_lock:
+            answer = pool.submit(call, root, "record_memory", **QUERY)
+            with pytest.raises(OpError) as refused:
+                answer.result(timeout=10)
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert runtime._LEASE_LOCK_BUSY in refused.value.message
+
+
 def test_a_move_of_the_lease_that_outlasts_the_deadline_answers_busy_naming_the_move(service, monkeypatch):
     root, manager = service.root, service.manager
     with monkeypatch.context() as moving:
@@ -365,6 +485,86 @@ def test_store_reads_answer_when_the_governance_folder_outgrows_the_release_poli
     assert call(root, "record_memory", **QUERY)["rows"] == idle["rows"]
 
 
+def test_a_shared_snapshot_reader_keeps_each_callers_release(service, monkeypatch):
+    from test_collection_field_admission import GUEST
+    from test_records_read_routes_agree import a_rule_that_withholds_one_row, normalised
+
+    from evermatter.collection_store import connection, preview
+    from evermatter.vault_store import governed_views
+
+    root = service.root
+    a_rule_that_withholds_one_row(root)
+    preview_store = preview.preview_store
+    readers = []
+    leave_bound = False
+
+    @contextmanager
+    def observe(root, handle, **kwargs):
+        body = (isinstance(handle, connection.SnapshotHandle)
+                and handle.own_reader and handle.query_snapshot is None)
+        if body:
+            readers.append(handle.connection)
+            assert governed_views.bound(handle.connection) is None
+        with preview_store(root, handle, **kwargs) as writer:
+            yield writer
+        if body and leave_bound:
+            governed_views.bind(handle.connection, object())
+
+    monkeypatch.setattr(preview, "preview_store", observe)
+    shapes = ({"action": "inspect"}, {"action": "inspect", "collection": CID}, QUERY)
+
+    def replies():
+        for shape in shapes:
+            for who in (OWNER, GUEST):
+                before = len(readers)
+                yield normalised(read_as(root, who, shape))
+                assert len(readers) > before
+
+    with monkeypatch.context() as fresh:
+        fresh.setattr(connection._ReadReaders, "IDLE_PER_CLASS", 0)
+        expected = list(replies())
+        assert len(set(readers)) == len(readers)
+    assert sorted(row["title"] for row in expected[-2]["rows"]) == ["Canonical", "Private row"]
+    assert [row["title"] for row in expected[-1]["rows"]] == ["Canonical"]
+    readers.clear()
+    assert list(replies()) == expected
+    assert len(set(readers)) == 1
+
+    # A borrower that forgets to release its view must lose the reader.
+    leave_bound = True
+    read_as(root, OWNER, shapes[0])
+    assert readers[-1] is readers[0]
+    with pytest.raises(sqlite3.ProgrammingError):
+        readers[-1].execute("SELECT 1")
+
+
+def test_warm_query_reuses_proof_readers_but_opens_its_own_snapshot(service, monkeypatch):
+    from evermatter.collection_store import connection, ownership
+
+    root = service.root
+    expected = call(root, "record_memory", **QUERY)["rows"]
+    opened, proofs = [], []
+    open_reader = connection._open_read_only
+    declarations = ownership._indexed_declarations
+    caller = threading.current_thread()
+
+    def count_opens(*args, **kwargs):
+        if threading.current_thread() is caller:
+            opened.append(kwargs.get("checkpoint"))
+        return open_reader(*args, **kwargs)
+
+    def count_proofs(*args, **kwargs):
+        if threading.current_thread() is caller:
+            proofs.append(args[1])
+        return declarations(*args, **kwargs)
+
+    monkeypatch.setattr(connection, "_open_read_only", count_opens)
+    monkeypatch.setattr(ownership, "_indexed_declarations", count_proofs)
+    assert call(root, "record_memory", **QUERY)["rows"] == expected
+    assert len(proofs) == 2  # Routing and release both recheck the catalogue.
+    assert opened == [None]  # Only the query's private connection.
+
+
 def test_a_records_read_beside_the_store_thread_records_its_setup_spans(service):
     """The call ledger shows where a Records read spends its setup before the command body: routing, the policy
     proof, the writer admission, the snapshot open and bind, and the ownership scope."""
@@ -379,7 +579,8 @@ def test_a_records_read_beside_the_store_thread_records_its_setup_spans(service)
         recorded = {span["name"] for span in call_spans.pop_call_spans(token)}
 
     assert {"store.route_proof", "store.load_libraries", "store.snapshot_prepare", "store.policy_proof",
-            "store.snapshot_admit", "store.writer_handle", "store.snapshot_open", "store.snapshot_eligible",
+            "store.snapshot_admit", "store.snapshot_capability", "store.writer_handle", "store.snapshot_open",
+            "store.snapshot_eligible",
             "store.snapshot_bind", "store.ownership_scope"} <= recorded
 
 

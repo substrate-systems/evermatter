@@ -151,7 +151,7 @@ def _ready_plan(conn, collection_id, row, *, payloads=None):
 
 
 def ready_native_layouts(
-    conn: sqlite3.Connection, collection_ids: Iterable[str], *, check: Callable[[], None],
+    conn: sqlite3.Connection, collection_ids: Iterable[str], *, check: Callable[[], None], skip_invalid: bool = False,
 ) -> dict[str, tuple[NativeProjectionPlan, NativeLayout]]:
     """Read ready native projections and their current payload layouts in one bounded query."""
     from .native_projections import NativeProjectionPlan
@@ -171,9 +171,14 @@ def ready_native_layouts(
             continue
         projection = (generation, encoded, digest) if generation is not None else None
         payloads = {payload_generation: (layout_json, layout_hash, state)} if payload_generation is not None else {}
-        plan = _ready_plan(conn, cid, projection, payloads=payloads)
-        if not isinstance(plan, NativeProjectionPlan):
-            raise typed_storage.TypedStorageError("native payload has no matching published query relation")
+        try:
+            plan = _ready_plan(conn, cid, projection, payloads=payloads)
+            if not isinstance(plan, NativeProjectionPlan):
+                raise typed_storage.TypedStorageError("native payload has no matching published query relation")
+        except (typed_storage.TypedStorageError, ValueError, TypeError, KeyError):
+            if not skip_invalid:
+                raise
+            continue
         layouts[cid] = plan, replace(plan.layout, current=plan.table_name)
     return layouts
 

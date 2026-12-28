@@ -400,7 +400,7 @@ A decoder that is installed but does not load counts as an older one. A personal
 Its text job waits with the reason `decoder_withheld`, which Runtime status counts in `media.decoder_waiting_count`.
 Each start compares the version once for all waiting jobs. The first start with a newer library returns them, and queues the image vectors, faces and previews that are missing.
 OCR still requires the selected OCR engine; image embeddings keep their existing switch.
-Distributed packages retain upstream notices and corresponding-source links under `exomem/_licenses/pillow-heif-1.9.0/`.
+Distributed packages retain upstream notices and corresponding-source links under `evermatter/_licenses/pillow-heif-1.9.0/`.
 Those software licence terms do not establish patent clearance.
 
 The workflow `source-build-releases.yml` compares libheif and libde265 with their makers' newest releases once a day, and FFmpeg with the newest release of its major version, because PyAV is built for one. It keeps one issue open for each library that can move. It does not report the end of a major version of FFmpeg.
@@ -423,7 +423,7 @@ Only a file whose TIFF directory declares a DNG version reaches LibRaw, which wo
 A raw is refused before it is demosaiced when its output, stretched by its pixel aspect ratio, or its unpacked sensor buffer exceeds the caller's pixel ceiling; a 12 MP phone raw decodes in about a second.
 LibRaw memory exhaustion is reported as memory exhaustion, so the media worker stops instead of failing the artifact.
 The Cloud image gate includes a synthetic portrait DNG with known text.
-Distributed packages retain the upstream notices under `exomem/_licenses/rawpy-0.28.0/`.
+Distributed packages retain the upstream notices under `evermatter/_licenses/rawpy-0.28.0/`.
 The capture time comes from LibRaw's reading of the raw file's EXIF.
 
 ## Notes for a new engine

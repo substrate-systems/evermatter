@@ -9,7 +9,9 @@ real stop and start of the acquirer, with the job's record left open by the phas
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -33,6 +35,7 @@ from test_link_acquisition import (  # noqa: F401 - origin is a fixture
 
 from evermatter import (
     acquisition_policy,
+    call_ledger,
     duplicates,
     link_acquisition,
     link_comments,
@@ -530,7 +533,51 @@ def test_a_repeat_save_that_waits_gives_the_details_and_claims_no_more_than_the_
     # The page of a video that is not public holds its address alone, so no reply says that its details were filed.
     assert ("the link and the details of" in first["user_summary"]) == (availability == "public")
     assert first["details"] and again["details"] == first["details"]
-    assert again["user_summary"].startswith("The earlier save of") and "another title" not in again["user_summary"]
+    assert again["user_summary"].startswith("This link was saved earlier") and "another title" not in again["user_summary"]
+
+
+@pytest.mark.parametrize("read", [True, False])
+@pytest.mark.parametrize("cause", [None, "extractor", "rate_limited"])
+def test_the_words_of_a_video_question_reach_no_log_ledger_row_or_error(saves, monkeypatch, tmp_path, caplog, cause, read):
+    """The extractor names the address that it opened, and a search address holds the person's words."""
+    logs = tmp_path / "ledger-logs"
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(logs))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
+    call_ledger.reset_chain_cache()
+    caplog.set_level(logging.DEBUG)
+    entries = [{"id": "zyxwvutsrqp", "title": "A talk"}]
+
+    def listing(*args, **kwargs):
+        if cause:
+            raise media_text.ReadFailed(cause, "no results page for https://www.youtube.com/results?search_query=vexillology")
+        return {}, entries
+
+    monkeypatch.setattr(media_text, "read_listing", listing)
+
+    reply = saves.call("search_public_transcripts", {"topic": "vexillology", "read": read})
+
+    call_ledger.reset_chain_cache()
+    assert reply["outcome"] == ("not_searched" if cause else "read" if read else "found")
+    # A read tells the asker which of their own words no caption held. Every other reply, each error too, repeats none.
+    assert ("vexillology" in json.dumps(reply)) == (read and not cause) and "vexillology" not in caplog.text
+    row = (logs / "ledger.jsonl").read_text(encoding="utf-8")
+    kept = [path for path in tmp_path.rglob("*") if path.is_file()]
+    # The ledger hashes an argument in its own envelope.
+    held = {b"vexillology", hashlib.sha256(call_ledger.canonical_json({"v": "vexillology"})).hexdigest().encode()}
+    assert '"search_public_transcripts"' in row and not [path for path in kept for words in held if words in path.read_bytes()]
+
+
+def test_a_video_that_the_site_withheld_keeps_its_details_and_is_not_said_to_have_no_captions(saves, video):
+    """The site refused the video now, and the reply said that the video has no captions, which nobody had seen."""
+    video.behave(answers={"text": {**text_answer(with_captions=False), "withheld": True}, "comments": comments_answer(1)})
+
+    first = saves.save()
+
+    assert first["outcome"] == "saved_link_only" and first["details"]["uploader"] == "A Channel"
+    assert "no captions" not in first["reason"] and "again" in first["next_step"]
+    assert "comment 0" in saves.discussion() and saves.parts()["captions"]["reason"] == first["reason"]
+    video.behave(answers=ANSWERS)
+    assert saves.save()["outcome"] == "saved_text_only"
 
 
 def test_a_repeat_save_whose_read_fails_says_that_the_earlier_page_is_unchanged(saves, video):
@@ -541,7 +588,7 @@ def test_a_repeat_save_whose_read_fails_says_that_the_earlier_page_is_unchanged(
 
     again = saves.save()
 
-    assert _same_page(again, first) and again["user_summary"].startswith("The earlier save of")
+    assert _same_page(again, first) and again["user_summary"].startswith("This link was saved earlier")
     assert "Only the link" not in again["user_summary"]
 
 
@@ -848,6 +895,31 @@ def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_sour
     assert repeat["outcome"] == "already_saved" and repeat["parts"]["comments"]["state"] == "present"
     assert "comment 0" in saves.discussion()
     assert len(saves.sources()) == 1 and _steps(video).count("text") == 1
+
+
+@pytest.mark.parametrize("with_captions", [True, False])
+@pytest.mark.parametrize("last_step", ["_leave_index", "_drop_lease"])
+def test_a_repeat_save_right_after_the_job_closed_its_record_opens_it_again(saves, video, monkeypatch, last_step, with_captions):
+    """Defect: the closed job is still in the index or holds its lease, so nothing reads the comments for the repeat save."""
+    video.behave(answers={"text": text_answer(with_captions=with_captions), "comments": failure("extractor")})
+    owner = link_acquisition.Acquirer if last_step == "_leave_index" else link_acquisition
+    finish = getattr(owner, last_step)
+    asked_again = threading.Event()
+
+    def finish_late(self_or_vault, job_id):
+        if job_id == link_comments.record_id(ADDRESS) and asked_again.wait(30):
+            time.sleep(1.5)  # the repeat save has met the closed record by now
+        return finish(self_or_vault, job_id)
+
+    monkeypatch.setattr(owner, last_step, finish_late)
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "failed")
+
+    video.behave(answers={**ANSWERS, "text": text_answer(with_captions=with_captions)})
+    acquire = link_acquisition.acquire
+    monkeypatch.setattr(link_acquisition, "acquire", lambda *args, **kwargs: (asked_again.set(), acquire(*args, **kwargs))[1])
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "present")
 
 
 def test_new_comments_are_filed_beside_an_older_discussion_of_the_same_video(saves, video):

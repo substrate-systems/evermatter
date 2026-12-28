@@ -260,7 +260,8 @@ def record_memory(
 
     retract takes one row out of current state with a required why. Its history stays, and
     appending the same natural key later brings the row back. A store-routed collection
-    without one view file per row takes it; any other refuses RETRACT_UNAVAILABLE.
+    without one view file per row takes it; any other refuses RETRACT_UNAVAILABLE. A
+    collection that keeps its rows as files says so before any check of the other arguments.
     """
     unfinished: list[str] = []
     if action != "find_title":
@@ -273,6 +274,10 @@ def record_memory(
         creating = automatic_collection.creates_from_row(action, collection, new_collection)
         collection = collection_refs.resolve_collection(
             vault_root, collection, profile="records", unfinished=keep_title if creating else None)
+    if refusal := retract_unavailable(vault_root, {
+        "action": action, "collection": collection, "item_key": item_key, "item_id": item_id,
+    }):
+        raise refusal
     named_row: AbstractContextManager[None] = nullcontext()
     if item_id is not None:
         reads_history = action == "history"
@@ -286,8 +291,12 @@ def record_memory(
         item_id = collection_refs.row_reference(item_id, profile="records")
         # A reader guards no write, so the id names its row at any version. The store holds an update to the version
         # that a stale id names (`record_inputs.named_row`).
-        bound = preview.bind_row(
-            vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+        try:
+            bound = preview.bind_row(
+                vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+        except CollectionError as error:
+            raise OpError(error.code, error.reason, collection_remediation(error),
+                          details=_json_safe_details(error.details)) from error
         if bound is not None and action == "update":
             named_row = record_inputs.named_row(bound["item_key"], item_id)
         bound = bound or collection_refs.bind_item(
@@ -398,7 +407,8 @@ def record_memory(
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection, *unfinished)
         values, conversions = _as_row_call(
-            vault_root, action, values, lambda: _current_manifest(vault_root, collection, action)[0])
+            vault_root, action, values,
+            lambda: record_inputs.as_declared(_current_manifest(vault_root, collection, action)[0]))
         # A file collection's row is written from these names below, a store's from `values`.
         item, changes = values["item"], values["changes"]
         with (
@@ -832,8 +842,10 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
 
         first = automatic_collection.FirstRow(manifest.path, CollectionWriter.append_arguments(
             **_plain_append(append)), request_id)
+    # A Markdown create commits before its row, so a failure after that commit lost the row (`_append_after_create`).
+    alone = writer_lease.parts_unconfirmed() if first is None else nullcontext()
     try:
-        with writer_lease.mutation_step("create"), automatic_collection.carrying(first):
+        with alone, writer_lease.mutation_step("create"), automatic_collection.carrying(first):
             created = record_memory(
                 vault_root, "create", manifest_path=draft.manifest_path, manifest_text=draft.manifest_text,
                 why=values["why"], automatic=True,
@@ -1016,6 +1028,7 @@ def _resent_creating(root: Path, request_id: str | None, title: str, append: Map
     return _created_reply(appended, made)
 
 
+@writer_lease.parts_unconfirmed()
 def _append_after_create(vault_root: Path, title: str, append: dict[str, Any], made: dict[str, Any]) -> dict[str, Any]:
     """The plain append of a row whose collection's create committed without it, as a Markdown create does.
 
@@ -1211,12 +1224,18 @@ def _with_new_fields(
 
     The addition is the ordinary `revise` (its guards, its audit event, the store's own writer for a store
     collection), under the bounds of `automatic_collection`. A field the collection already declares adds nothing, and
-    the row's own validation judges its value, so a replay of the call, or a second call with the same row, writes only the row. The fields
-    commit before the row, so the row is checked first under the manifest they make (`_refuse_row_save`): a row that
-    its save refuses declares no field. A refusal that only the row's commit sees leaves them declared, and the save
-    ends as that refusal, not as saved: the fields are a preparatory step (`writer_lease.mutation_step`), and the retry
-    adds nothing twice.
+    the row's own validation judges its value, so a replay of the call, or a second call with the
+    same row, writes only the row.
+
+    The row is checked first under the manifest that the fields make (`_refuse_row_save`), so a row
+    that its save refuses declares no field. In a store collection the row's own transaction then
+    stores the fields before the row (`record_inputs.declaring`), so a refusal that only the commit
+    sees rolls them back too. A file collection has no transaction for both: its fields commit
+    first, as a preparatory step (`writer_lease.mutation_step`). A refusal that only the row's write
+    sees leaves them declared and ends the save as that refusal, and the retry adds nothing twice.
     """
+    from .collection_store import record_inputs, unit_declarations
+
     current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
     carried = _validate_new_fields(
         action, values, names, new_collection, held_values=_held_reader(vault_root, action, values, current)
@@ -1232,7 +1251,8 @@ def _with_new_fields(
         carried_key = "item" if action == "append" else "changes"
         values = {**values, carried_key: {**(values[carried_key] or {}), label: carried[label]}}
     if added:
-        _refuse_row_save(vault_root, action, values, (manifest, text, store_created), added)
+        declared = _declared_with(vault_root, manifest, text, added)
+        _refuse_row_save(vault_root, action, values, (manifest, store_created), declared, added)
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
@@ -1251,6 +1271,13 @@ def _with_new_fields(
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
             ) from refusal
         revision = _field_revision(vault_root, manifest, text, added, values["why"])
+        if store_created is not None and declared is not None:
+            stored = {name: value for name, value in revision.items() if name != "collection"}
+            stored["manifest_text"] = unit_declarations.with_unit_keys(
+                vault_root, revision["manifest_text"])
+            with record_inputs.declaring(declared, stored):
+                reply = record_memory(vault_root, action, **values)
+            return {**reply, "automatic": True, "added_fields": added}
         with writer_lease.mutation_step("fields", preparatory=True):
             revised = record_memory(vault_root, "revise", **revision)
         # The revise moved the container hash. A caller's guard that named the hash it revised from now names the
@@ -1278,22 +1305,21 @@ def _declared_with(
 
 
 def _refuse_row_save(
-    vault_root: Path, action: str, values: Mapping[str, Any], current: tuple[Any, str, bool | None],
-    added: Mapping[str, Any],
+    vault_root: Path, action: str, values: Mapping[str, Any], current: tuple[Any, bool | None],
+    declared: structured_collections.CollectionManifest | None, added: Mapping[str, Any],
 ) -> None:
-    """Refuse, before `added` is declared, whatever the row's own save refuses once it is, writing nothing.
+    """Refuse, before the new fields are declared, what the row's preparation refuses.
 
-    The row is checked as its save checks it, under the manifest with `added` declared, with the values that its call
-    carries (`_as_row_call`) and a held candidate that it resumes: an edit by a stale id that does not apply
+    The row is checked as its save checks it, under `declared`, the manifest with the fields, with
+    the values that its call carries (`_as_row_call`) and a held candidate that it resumes, and
+    nothing is written: an edit by a stale id that does not apply
     (`row_binding.named_version`), a value, or any other refusal of the row's preparation. A store collection is read
     at the store's last commit; a file collection is checked as far as its row values, and refuses a timeline
-    argument that its save refuses. `current` is the manifest, its
-    text and the store-created flag (`_current_manifest`).
+    argument that its save refuses. `current` is the manifest and the store-created flag (`_current_manifest`).
     """
     from .collection_store import preview, record_inputs, timeline
 
-    manifest, text, store_created = current
-    declared = _declared_with(vault_root, manifest, text, added)
+    manifest, store_created = current
     if declared is None:
         return
     # The row's call converts its measured values under the manifest that the fields make, before the store reads them.
@@ -1541,7 +1567,9 @@ def _bulk_upsert_contract(*, store_mode: bool = False) -> dict[str, Any]:
         },
         "identity": (
             "a row with a complete declared natural key derives its identity from it, so a "
-            "re-stated row is unchanged or updated. A row without one gets a generated "
+            "re-stated row is unchanged or updated. A row with the former key of an item whose "
+            "key was corrected is rejected RECORD_NATURAL_KEY_CONFLICT with the next step. "
+            "A row without one gets a generated "
             "identity and can only be inserted or rejected: re-running the same rows "
             "duplicates them. A repeated natural key inside one request is rejected "
             "DUPLICATE_ROW_KEY"
@@ -1702,6 +1730,96 @@ def _require_row_guards(action: object, values: Mapping[str, Any]) -> None:
     if action in {"update", "retract"} and None in (
             values["item_key"], values["expected_container_hash"], values["expected_item_version"]):
         _invalid_arguments(f"{action} requires item_id, or item_key with expected_container_hash and expected_item_version")
+
+
+def retract_unavailable(vault_root: Path, arguments: Mapping[str, Any]) -> OpError | None:
+    """The refusal of a retract on a Records collection that keeps its rows as files, or None.
+
+    It answers before any check of the call's other arguments, since no argument makes such a retract run.
+    The collection resolves under the caller's authority, so an absent and a withheld one get None here and
+    keep the one answer they share. A store collection gets None and keeps its own checks, as does a call
+    that cannot be judged here.
+    """
+    selector = arguments.get("collection")
+    if arguments.get("action") != "retract" or not isinstance(selector, str):
+        return None
+    from .collection_store import ownership
+
+    try:
+        path = collection_refs.resolve_collection(vault_root, selector, profile="records")
+        if ownership.current(vault_root).selected(vault_root, path) is not None:
+            return None
+        manifest = record_governance.resolve_collection(vault_root, path)
+    except Exception:  # noqa: BLE001 - the call's own checks answer what cannot be resolved here
+        return None
+    if manifest.semantic_profile != "records":
+        return None
+    refusal = OpError("RETRACT_UNAVAILABLE", _file_row_removal(vault_root, manifest, arguments))
+    refusal.nothing_to_keep = True  # type: ignore[attr-defined]  # A kept copy could never be saved.
+    return refusal
+
+
+def _file_row_removal(vault_root: Path, manifest: Any, arguments: Mapping[str, Any]) -> str:
+    """Why a file collection takes no retract, and the call that removes a row from it."""
+    source = manifest.storage.source
+    checked = {"collection": manifest.path}
+    # A removal by hand leaves an audit gap that only a rebaseline before the next write can close.
+    afterwards = (
+        f"Then, if {_call_name('record_memory', {'action': 'inspect', **checked})} reports a gap, run "
+        f"{_call_name('record_memory', {'action': 'rebaseline', **checked})} with its gaps and lifecycle_guards "
+        "before the next write here"
+    )
+    if manifest.storage.strategy == structured_collections.MARKDOWN_ITEMS_STORAGE:
+        path = _row_page(vault_root, manifest, arguments) or f"{source}/<row page>.md"
+        delete = capabilities.active_spell_call(
+            "manage_memory_file", {"operation": "delete", "path": path})[1]["operation"]
+        return (
+            "this collection cannot retract a row, but deleting the row's page removes it. It keeps one page per "
+            f"row: call {capabilities.active_tools_text('manage_memory_file', 'write')} {delete} with path "
+            f"{path!r} and confirm=true. {afterwards}"
+        )
+    if manifest.storage.strategy == "markdown-log":
+        return (
+            "this collection cannot retract a row, but cutting the row's entry out of its log removes it. All "
+            f"rows are in {source!r}, so keep that file and cut only the one entry, from its heading to the next "
+            f"heading, with {capabilities.active_tools_text('edit_memory', 'write')}. {afterwards}"
+        )
+    rewrite = capabilities.active_spell_call(
+        "manage_memory_file", {"operation": "create", "path": source})[1]["operation"]
+    return (
+        "this collection cannot remove a single row, because all its rows are one data file. Keep "
+        f"{source!r}: the closest way is to write it again without that row, with "
+        f"{capabilities.active_tools_text('manage_memory_file', 'write')} {rewrite} and overwrite=true, or to "
+        "change it where it comes from"
+    )
+
+
+def _call_name(command: str, arguments: Mapping[str, Any]) -> str:
+    """The tool and operation that the serving surface takes one grouped call by."""
+    tool, spelled = capabilities.active_spell_call(command, arguments)
+    return f"{tool} {spelled.get('operation') or spelled.get('action')}"
+
+
+def _row_page(vault_root: Path, manifest: Any, arguments: Mapping[str, Any]) -> str | None:
+    """The path of the page that holds the row the call names, when the caller may read exactly one such."""
+    named = arguments.get("item_id") or arguments.get("item_key")
+    if not isinstance(named, str):
+        return None
+    from . import record_formats
+
+    try:
+        named = collection_refs.row_reference(named, profile="records")
+        rows = record_formats.load_adapter(
+            vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+        ).read().records
+    except Exception:  # noqa: BLE001 - the refusal then names the path pattern
+        return None
+    head = collection_refs.id_head(named)
+    pages = [
+        row.source.path for row in rows
+        if row.identity.key == named or page_ids.part_head(row.identity.key) == head
+    ]
+    return pages[0] if len(pages) == 1 else None
 
 
 def _sql_requested(query: Any) -> bool:

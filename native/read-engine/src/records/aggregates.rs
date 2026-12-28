@@ -4,7 +4,7 @@
 use serde::Deserialize;
 
 use super::{bounded_json, reply_of, units_of, Collection, Place, Query, Spec};
-use crate::filters::{self, Filter};
+use crate::filters::{self, Filter, Totalled};
 use crate::fold;
 use crate::json::J;
 use crate::protocol::{Reason, Record};
@@ -111,23 +111,34 @@ pub(super) fn serve(
             J::obj([("groups", J::Arr(shown)), ("n", count(groups.len())), ("truncated", truncated)])
         }
         (name, Some(column)) => {
-            let numbers: Vec<Option<f64>> =
-                values.map(filters::number).collect::<Result<_, _>>().map_err(undecided)?;
-            let numbers: Vec<f64> = numbers.into_iter().flatten().collect();
-            if numbers.is_empty() {
-                // Python prints the name as a literal, which adds nothing but quotes to a plain name.
-                if !column.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'\'' | b'\\')) {
-                    return Err(Reason::ArgsUnported);
+            let mut totalled = Totalled::default();
+            for value in values {
+                if matches!(name, "min" | "max") {
+                    totalled.numbers.extend(filters::number(value).map_err(undecided)?);
+                } else {
+                    totalled.add(value).map_err(undecided)?;
                 }
-                let note = J::Str(format!("no numeric values in '{column}'"));
-                J::obj([(name, J::Null), ("n", J::Int(0)), ("note", note)])
-            } else {
-                let value = reduce(name, &numbers, reduction.compensated);
-                if !value.is_finite() {
-                    return Err(Reason::ArgsUnported);
-                }
-                J::obj([(name, J::Float(value)), ("n", count(numbers.len()))])
             }
+            let Totalled { numbers, left_out, in_part } = totalled;
+            let value = if numbers.is_empty() { None } else { Some(reduce(name, &numbers, reduction.compensated)) };
+            if value.is_some_and(|value| !value.is_finite()) {
+                return Err(Reason::ArgsUnported);
+            }
+            let note = match value {
+                None => Some(format!("no numeric values in '{column}'")),
+                Some(_) if left_out + in_part > 0 => Some(format!(
+                    "not every value in '{column}' is a plain number: {left_out} left out, {in_part} read only \
+                     in part, as 5 from '<5', 45 from '45 min' or 1.234 from '1,234'"
+                )),
+                Some(_) => None,
+            };
+            // Python prints the name as a literal, which adds nothing but quotes to a plain name.
+            let plain = column.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'\'' | b'\\'));
+            if note.is_some() && !plain {
+                return Err(Reason::ArgsUnported);
+            }
+            let answer = [(name, value.map_or(J::Null, J::Float)), ("n", count(numbers.len()))];
+            J::obj(answer.into_iter().chain(note.map(|note| ("note", J::Str(note)))))
         }
         (_, None) => J::obj([("count", count(matched))]),
     };

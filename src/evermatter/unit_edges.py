@@ -31,13 +31,15 @@ Edge = tuple[str, str]
 class StoredPlan:
     """One governed unit's relationship intent and any anchors needed by its ends."""
 
-    digest: str
+    digest: str | None
     change: relationships.Change | None = None
     writes: tuple[vault.PlannedWrite, ...] = ()
     guards: tuple[vault.PathGuard, ...] = ()
     target_paths: tuple[str, ...] = ()
     anchor_landings: tuple[AnchorLanding, ...] = ()
     moved_unit_refs: tuple[str, ...] = ()
+    #: Links that the call left out of its full list and that stay, each as its type and target.
+    kept: tuple[tuple[str, str], ...] = ()
 
     @property
     def relocated_units(self) -> dict[str, relationships.UnitIdentity]:
@@ -430,6 +432,7 @@ def plan_change(
     active: set[relationships.RelationshipKey] = set()
     expected: set[str] = set()
     retired: list[relationships.Retirement] = []
+    kept: list[tuple[str, str]] = []
     paths = {end.path for _, end in targets}
     with _preflight_relationships(root) as (snapshot, conn):
         if replacing and current_source is not None:
@@ -442,8 +445,12 @@ def plan_change(
                 active.update(edge.relationship.key for edge in batch)
                 expected.update(edge.relationship.id for edge in batch)
                 for edge in _write_visible_edges(root, snapshot, batch, visible):
-                    if (edge.relationship.relation_type not in preserved_types
-                            and edge.relationship.key not in wanted):
+                    if edge.relationship.key in wanted:
+                        continue
+                    if edge.relationship.relation_type in preserved_types:
+                        anchor = f"#{edge.target.anchor}" if edge.target is not None else ""
+                        kept.append((edge.relationship.relation_type, edge.target_path + anchor))
+                    else:
                         retired.append(relationships.Retirement(edge.relationship.id))
                         paths.add(edge.target_path)
                 if len(batch) < read.KEYS_PER_QUERY:
@@ -469,11 +476,13 @@ def plan_change(
         (source_id, frozenset(expected)) if replacing else None,
         supersession_check=supersession_check, expected_retirement=(source_id, wanted_keys, last_retired),
     )
-    return StoredPlan(digest, change if added or retired else None, writes, guards, tuple(sorted(paths)))
+    return StoredPlan(digest, change if added or retired else None, writes, guards, tuple(sorted(paths)),
+                      kept=tuple(kept))
 
 
 def plan_retire(root: Path, location: relationships.UnitLocator, *, reason: str | None) -> StoredPlan | None:
-    """Retire this unit's own relationships in the commit that removes it."""
+    """Retire all incident edges, binding the preview to the ones the writer can see."""
+    from . import request_budget, vault
     from .governance.principal import effective_principal
     from .vault_store import read
 
@@ -482,9 +491,19 @@ def plan_retire(root: Path, location: relationships.UnitLocator, *, reason: str 
         if identity is None:
             return None
         retired = relationships.active_incident_ids(view.connection, identity.id)
-    if not retired:
-        return None
-    digest = hashlib.sha256(json.dumps(retired, separators=(",", ":")).encode()).hexdigest()
+        if not retired:
+            return None
+        reviewed = retired
+        if (visible := vault.writer_link_visibility(root)) is not None:
+            ids = set(retired)
+            visible_ids = []
+            with closing(relationships.incident(view.connection, identity.parent_path)) as incident:
+                candidates = (edge for edge in incident if edge.relationship.id in ids)
+                while batch := tuple(islice(candidates, read.KEYS_PER_QUERY)):
+                    request_budget.checkpoint()
+                    visible_ids.extend(edge.relationship.id for edge in _write_visible_edges(root, view, batch, visible))
+            reviewed = tuple(sorted(visible_ids))
+    digest = hashlib.sha256(json.dumps(reviewed, separators=(",", ":")).encode()).hexdigest() if reviewed else None
     return StoredPlan(digest, relationships.Change(
         actor=effective_principal().audience_id,
         retired=tuple(relationships.Retirement(identity) for identity in retired),

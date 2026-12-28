@@ -27,6 +27,7 @@ import argparse
 import os
 import re
 import secrets
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -155,22 +156,6 @@ def _env_line_key(line: str) -> tuple[str | None, str]:
     return (key or None), prefix
 
 
-def parse_env(text: str) -> dict[str, str]:
-    """Parse `.env` text into a {KEY: value} dict (last write wins).
-
-    Ignores blank lines, comments, and lines without `=`. A leading `export `
-    is accepted, as python-dotenv accepts it. Values are taken verbatim after
-    the first `=` (no quote stripping — the wizard never quotes).
-    """
-    out: dict[str, str] = {}
-    for line in _lines(text):
-        key, _prefix = _env_line_key(line)
-        if key is None:
-            continue
-        out[key] = line.partition("=")[2].strip()
-    return out
-
-
 def patch_env(existing: str, updates: dict[str, str | None]) -> str:
     """Merge `updates` into `.env` text, preserving every unrelated line.
 
@@ -204,6 +189,143 @@ def patch_env(existing: str, updates: dict[str, str | None]) -> str:
     return text
 
 
+def _without_held(text: str, updates: dict[str, str | None]) -> dict[str, str | None]:
+    """`updates` without each value that `text` already gives under the setting's `EVERMATTER_X` name alone.
+
+    Such a line stays as the person wrote it, with the quotes that its value may need.
+    """
+    held = env_compat.settings_in(text, *updates)
+    spelled = [name for line in _lines(text) if (name := _env_line_key(line)[0]) is not None]
+
+    def stays(key: str, value: str | None) -> bool:
+        written = env_compat.emitted_name(key)
+        own = {name for name in spelled if name.upper() in env_compat.names_for(key)}
+        return value is not None and own == {written} and held.get(written) == value
+
+    return {key: value for key, value in updates.items() if not stays(key, value)}
+
+
+def _misread(before: str, patched: str, updates: dict[str, str | None], text: str) -> list[str]:
+    """What the server's reader does not find in `patched` as `before` with `updates` applied gives it, and what else
+    of the whole old `text`, another program's settings included, has not the same expanded value.
+
+    A name without a value sets nothing, so it counts as absent. Only this product's names and those of `updates` are
+    given: any other can be a piece of a secret whose quotes are broken, so its line in `text` stands for it.
+    """
+    rewritten = {name for key in updates for name in env_compat.names_for(key)}
+    expected = {name: value for name, value in env_compat.settings_in(before, *updates).items()
+                if name not in rewritten}
+    expected |= {env_compat.emitted_name(key): value for key, value in updates.items()}
+    found = env_compat.settings_in(patched, *updates)
+    wrong = {name for name in expected.keys() | found.keys() if expected.get(name) != found.get(name)}
+    old, new = env_compat.expanded_in(text), env_compat.expanded_in(patched)
+    changed = {name for name in old.keys() | new.keys() if name not in rewritten and old.get(name) != new.get(name)}
+    ours = {name for name in changed if name.startswith(env_compat.SETTING_PREFIXES)}
+    lines = env_compat.setting_lines(text)
+    others = sorted({lines[name] for name in changed - ours if name in lines})
+    said = sorted(wrong | ours) + [f"the setting on line {line}" for line in others]
+    return said or sorted(env_compat.emitted_name(key) for key in updates) if changed else said
+
+
+def merged_env(
+    env_path: Path, text: str, updates: dict[str, str | None], *, before: str | None = None,
+    remedy: str = ("Correct the quotes, each # and each second line for a name in that file, or the new value; and give a "
+                   "line that uses ${NAME} its plain value."),
+) -> tuple[str, str | None]:
+    """`text` of the file at `env_path` with `updates` merged; and None, or the sentences that say why it must not be
+    written and what to change. They name settings and never a value.
+
+    The server must read each update back as given, and every other setting as it was. It expands a `${NAME}`, so an
+    update may hold one only when the file held that same text for the setting. `before` is the part of `text` whose
+    settings count; without it, all do.
+    """
+    before = text if before is None else before
+    held = env_compat.rename_settings(env_compat.settings_in(before, *updates))[0]
+    if expanded := [env_compat.emitted_name(key) for key, value in updates.items()
+                    if value is not None and "${" in value and held.get(key) != value]:
+        return text, (f"the value for {' and '.join(expanded)} holds ${{, which the server would replace. "
+                      "Give a value without it.")
+    written = _without_held(before, updates)
+    patched = patch_env(text, written)
+    if misread := _misread(before, patched, updates, text):
+        return text, (f"with the new lines added, {folder_settings.shown(env_path)} would not set "
+                      f"{' and '.join(misread)} as intended. {remedy}")
+    if unread := _unread_lines(text, written):
+        lines = " and ".join(str(number) for number in unread)
+        return text, (f"this command would replace what line {lines} of {folder_settings.shown(env_path)} sets, and the "
+                      "server cannot read it there. Correct the quotes on that line or above it, or remove the line.")
+    return patched, None
+
+
+def _unread_lines(text: str, updates: dict[str, str | None]) -> list[int]:
+    """The lines of `text` that spell a setting of `updates` and that the server's reader does not read as one.
+
+    A broken quote hides its own line and often the next. The setting then looks unset, and `patch_env` would replace a
+    value that nobody saw.
+    """
+    owned = {name for key in updates for name in env_compat.names_for(key)}
+    read = set(env_compat.read_lines(text))
+    return [number for number, line in enumerate(_lines(text), start=1)
+            if (name := _env_line_key(line)[0]) in owned and (name, number) not in read]
+
+
+class NotWrittenError(Exception):
+    """Nothing was written; the message says why and what to do."""
+
+
+def write_env(env_path: Path, text: str) -> str | None:
+    """Write `text`, which holds secrets, for its owner alone from the first byte; or say that others may read it.
+
+    A file of another user would give that user the secrets, so it raises `NotWrittenError` before it writes.
+    """
+    text.encode("utf-8")  # a text that cannot be stored leaves the file as it was
+    foreign = NotWrittenError(f"{folder_settings.shown(env_path)} belongs to another user of this computer, who could "
+                               "read the secrets. Run the command as that user, or make the file your own.")
+    new = not os.path.lexists(env_path)
+    if not new and os.name == "posix" and env_path.exists() and env_path.stat().st_uid != os.geteuid():
+        raise foreign
+    problem = None
+    # A file that appears now is not taken for the new one, and the file that is open is the one that is judged.
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if new else 0)
+    try:
+        opened = os.open(env_path, flags, 0o600)
+    except FileExistsError:
+        raise NotWrittenError(f"{folder_settings.shown(env_path)} appeared while this command ran. Run it again.") from None
+    with os.fdopen(opened, "w", encoding="utf-8") as handle:
+        if not new and os.name == "posix" and os.fstat(handle.fileno()).st_uid != os.geteuid():
+            raise foreign
+        try:
+            if os.name == "posix":
+                # The open file, not its name, which another user of a shared folder could point elsewhere by now.
+                os.fchmod(handle.fileno(), 0o600)
+                shared = bool(os.fstat(handle.fileno()).st_mode & 0o077)
+            else:
+                env_path.chmod(0o600)
+                shared = False
+        except OSError:
+            shared = True
+        if shared:
+            problem = (f"other users of this computer may read {folder_settings.shown(env_path)}, which holds secrets: its "
+                       "rights could not be set. Let only its owner read it")
+        handle.truncate(0)
+        handle.write(text)
+    return problem
+
+
+def set_one(env_path: Path, key: str, value: str) -> None:
+    """Set one setting in the file at `env_path`, for a script; it ends with a message when nothing can be written."""
+    text = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+    patched, refused = merged_env(env_path, text, {key: value})
+    if refused is not None:
+        raise SystemExit(f"refusing: {refused} No changes were written.")
+    try:
+        problem = write_env(env_path, patched)
+    except NotWrittenError as error:
+        raise SystemExit(f"refusing: {error} No changes were written.") from None
+    if problem is not None:
+        print(f"warning: {problem}.", file=sys.stderr)
+
+
 def render_oauth_fields(base_url: str) -> str:
     """The exact GitHub OAuth App fields to create, callback derived from base_url."""
     lines = [
@@ -230,6 +352,8 @@ def _default_env_path() -> Path:
 
 
 def _ask(input_fn, prompt: str, default: str = "") -> str:
+    """The answer, else `default`. A default with a line break took in the lines after it, which can hold a secret."""
+    default = "" if "\n" in default or "\r" in default else default
     suffix = f" [{default}]" if default else ""
     answer = input_fn(f"{prompt}{suffix}: ").strip()
     return answer or default
@@ -264,7 +388,8 @@ def _load_env(env_path: Path) -> None:
 
 def _oauth_app_notice(path: Path, text: str) -> str | None:
     """What to say when a file that is not used here holds another GitHub OAuth App, which this setup would replace."""
-    held = [name for name in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET") if parse_env(text).get(name)]
+    settings = env_compat.settings_in(text)
+    held = [name for name in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET") if settings.get(name)]
     if not held:
         return None
     return (
@@ -277,7 +402,8 @@ def _oauth_app_notice(path: Path, text: str) -> str | None:
 def _print_asking_line(print_fn: Callable[[str], None], before: str, env_path: Path, command: str = "") -> None:
     """Print `before` and the line that makes the file at `env_path` count, with `command` below it when given."""
     line = folder_settings.asking_line(env_path.parent)
-    every = f"{folder_settings.OWN_FOLDER}, because every line of {folder_settings.shown(env_path)} then counts"
+    every = (f"{folder_settings.OWN_FOLDER}, because every line of {folder_settings.shown(env_path)} then counts, and a "
+             "server that is started there takes every line of that file too")
     if line is None:
         print_fn(f"{before} {every}: set {folder_settings.SETTING} to that folder in the environment first.")
         return
@@ -357,11 +483,9 @@ def run_remote_setup(
         return 2
     # This command writes credentials, so a conflict between names refuses it rather than pick.
     env_compat.refuse_process_conflicts(every_setting=True)
-    # The stop above reads the other project's file as the server does, so what the wizard's own reader finds there
-    # beyond that is no setting: no answer may start from it.
-    existing = {} if foreign is not None else env_compat.canonical_settings(
-        parse_env(existing_text), source="the .env file", refuse_all=True
-    )
+    # The stop above leaves no setting in another project's file, so no answer may start from one.
+    before = existing_text if foreign is None else ""
+    existing = env_compat.canonical_settings(env_compat.settings_in(before), source="the .env file", refuse_all=True)
 
     def _existing(key: str) -> str:
         return existing.get(key) or os.environ.get(key, "")
@@ -387,7 +511,8 @@ def run_remote_setup(
     if not vault:
         print_fn("setup --remote: a vault path is required.")
         return 2
-    vault_path = str(Path(vault).expanduser())
+    # A kept `${NAME}` stays as the file has it.
+    vault_path = vault if "${" in vault else str(Path(vault).expanduser())
     if refuse_vault_env(vault_path):
         return 2
     report("vault", f"[done] {vault_path}")
@@ -612,19 +737,19 @@ def run_remote_setup(
         )
     if refuse_vault_env(vault_path):
         return 2
-    patched = patch_env(existing_text, updates)
-    if foreign is not None and env_compat.settings_in(patched) != env_compat.settings_in(patch_env("", updates)):
-        print_fn(
-            f"setup --remote: with this setup's lines added, {folder_settings.shown(env_path)} would set something else "
-            "than this setup writes. Run the command from another folder. No changes were written."
-        )
+    remedy = {} if foreign is None else {"remedy": "Run the command from another folder."}
+    patched, refused = merged_env(env_path, existing_text, updates, before=before, **remedy)
+    if refused is not None:
+        print_fn(f"setup --remote: {refused} No changes were written.")
         return 2
-    env_path.write_text(patched, encoding="utf-8")
     try:
-        env_path.chmod(0o600)  # secrets — owner-only on POSIX; near-no-op on Windows
-    except OSError:
-        pass
+        problem = write_env(env_path, patched)
+    except NotWrittenError as error:
+        print_fn(f"setup --remote: {error} No changes were written.")
+        return 2
     report("env", f"[done] wrote {folder_settings.shown(env_path)}")
+    if problem is not None:
+        print_fn(f"  warning: {problem}.")
 
     # 7. Reload the freshly-written .env, then run doctor as a HARD gate. A key
     # this run removed must not survive in the process environment (inherited
@@ -637,6 +762,9 @@ def run_remote_setup(
     else:
         written = {env_compat.emitted_name(key): value for key, value in updates.items() if value is not None}
         env_compat.apply_settings(written, override=True)
+    # What the server makes of a kept `${NAME}` is in the environment now.
+    vault_path, base_url = (os.environ.get(name, value) if "${" in value else value for name, value in (
+        ("EVERMATTER_VAULT_PATH", vault_path), ("EVERMATTER_BASE_URL", base_url)))
     folder_settings.wrote(env_path)
     # The file just written may lie in a folder that does not count, and then the next run would stop at it.
     asks_first = env_path == _default_env_path() and not folder_settings.is_used(env_path.parent)

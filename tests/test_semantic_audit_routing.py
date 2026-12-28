@@ -281,7 +281,7 @@ def test_public_summary_uses_complete_semantic_category_counts_without_changing_
         "semantic_strict_schema_drift",
     ]
 
-    report = audit_module.audit(tmp_path, categories=categories)
+    report = audit_module.audit(tmp_path, categories=categories, collect_counts=True)
     raw_before = report.as_dict()
     public = report.as_public_dict()
 
@@ -292,6 +292,11 @@ def test_public_summary_uses_complete_semantic_category_counts_without_changing_
         "semantic_strict_schema_drift": 1,
     }
     assert public["legacy_backlog"]["observed_count"] == legacy_count
+    assert public["meta"]["coverage"]["checks"] == {
+        "semantic_contract_drift": {"status": "complete", "count": legacy_count + 1},
+        "semantic_relation_disposition": {"status": "complete", "count": legacy_count},
+        "semantic_strict_schema_drift": {"status": "complete", "count": 1},
+    }
     assert report.as_dict() == raw_before
 
     full_report = audit_module.audit(
@@ -379,7 +384,7 @@ def test_public_audit_routes_reject_invalid_presentation_controls(
 
     with pytest.raises(
         ValueError,
-        match="^INVALID_AUDIT_DETAIL: detail must be 'actionable' or 'full'$",
+        match="^INVALID_AUDIT_DETAIL: detail must be one of actionable, full, counts$",
     ):
         call(detail="verbose")
     for invalid_sample in (-1, 51, True, "2"):
@@ -408,7 +413,7 @@ def test_audit_command_surfaces_advertise_presentation_controls() -> None:
             products["maintain_memory"],
         ):
             params = {item.name: item for item in command.params}
-            assert params["detail"].choices == ("actionable", "full")
+            assert params["detail"].choices == ("actionable", "full", "counts")
             assert params["legacy_sample_limit"].type == "int"
             assert params["legacy_sample_limit"].required is False
 
