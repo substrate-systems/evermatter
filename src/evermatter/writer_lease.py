@@ -11465,6 +11465,36 @@ def _read_only_guard(function: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
+def _pages_bound_on_arrival(
+    function: Callable[..., Any],
+) -> Callable[..., Any]:
+    """Name the page of a `PathRole.bound_on_arrival` argument by its lasting id from here on.
+
+    It stands above the intake, so the queue row, the kept input and the idempotency identity hold the id too, and a
+    title is refused in every state of the store (`page_names.exact_page`). A replay and a redeem keep the value of
+    their row: a path that was not bound when its call arrived could name another page by now, and the operation
+    refuses it (`commands._newer_page`).
+    """
+    @wraps(function)
+    def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
+        roles = [role for role in _command_field(command, "path_roles") if role.bound_on_arrival]
+        if not injected or not roles:
+            return function(command, *injected, **kwargs)
+        from . import page_names, write_intake, write_intake_kept
+
+        if write_intake._REPLAY.get() is not None or write_intake._REDEEM.get() is not None:  # noqa: SLF001
+            for role in roles:
+                page_names.remember_arrival(kwargs.get(role.argument), None)
+            return function(command, *injected, **kwargs)
+        bound = page_names.bind_on_arrival(Path(injected[0]), roles, kwargs)
+        for argument, value in bound.items():
+            page_names.remember_arrival(value, kwargs[argument])
+        with write_intake_kept.wire_call_with(command, bound):
+            return function(command, *injected, **{**kwargs, **bound})
+
+    return wrapped
+
+
 def _busy_write_intake(
     function: Callable[..., Any],
 ) -> Callable[..., Any]:
@@ -12483,6 +12513,7 @@ def _command_field(command: Any, name: str) -> Any:
 @_answers_stopped_reads
 @_invocation_provenance
 @_read_only_guard
+@_pages_bound_on_arrival
 @_busy_write_intake
 @_foreground_command_activity
 @_fixed_projected_command_completion

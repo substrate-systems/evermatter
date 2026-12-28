@@ -991,12 +991,14 @@ def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
 
     async def scenario(client, asker):
         await collection(client, WORKS, HARBOR, [*VESSELS, *(
-            {"vessel": f"Skiff {n}", "tons": 0.1 * n, "rig": "ketch", "note": f"~{n},5 m"} for n in range(8))])
+            {"vessel": f"Skiff {n}", "tons": 0.1 * n, "rig": "ketch", "note": f"~{n},5 m"} for n in range(8)), *(
+            {"vessel": f"Yawl {n}", "note": note} for n, note in enumerate(("1:30:00", "0:45 run", "oak", "5: late", "<5", "1,234", "0,125", "2,5")))])
         by_field = [f"{function}:{field}" for function in ("sum", "avg", "min", "max", "distinct", "group")
                     for field in ("tons", "crew", "note", "vessel", "rig", "afloat", "built")]
         for aggregate in ("count", " count ", " sum : tons ", *by_field):
             found = await asker.compare({"collection": CID, "options": {"aggregate": aggregate}}, aggregate)
             assert found["aggregate"] and not found["rows"], aggregate
+            assert (aggregate in ("sum:note", "avg:note")) == ("left out" in found["aggregate"].get("note", "")), aggregate
         ketch = {"value": "ketch", "op": "eq", "column": "rig"}
         for args in (
             {"filters": [ketch], "options": {"aggregate": "sum:tons"}},
