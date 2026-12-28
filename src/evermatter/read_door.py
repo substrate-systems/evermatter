@@ -626,8 +626,8 @@ def left_out(whole: Any, reply: Any) -> None:
         from .reply_judge import only_named
 
         gone = only_named(whole, reply)
-        marks.extend(mark({"kind": CUT_OUT, "name": name}) for name in dict.fromkeys(
-            [*gone, *(name.partition("#")[0] for name in gone)]))
+        pages = only_named({"ref": [name.partition("#")[0] for name in gone]}, reply)
+        marks.extend(mark({"kind": CUT_OUT, "name": name}) for name in dict.fromkeys([*gone, *pages]))
 
 
 def marks_of(copy: str) -> list[str] | None:

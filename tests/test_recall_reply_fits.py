@@ -531,7 +531,7 @@ def test_a_cut_reply_names_each_cut_block_and_says_so_in_words(vault: Path, repl
 @pytest.mark.parametrize("size", SIZES)
 def test_a_cut_reply_leaves_a_mark_for_each_page_that_it_no_longer_names(vault: Path, reply_text, size: int) -> None:
     """Without the marks the read door's shadow takes a page that only this cut left out for one that the engine shows
-    too much."""
+    too much. The engine can name the page of a line where this reply would have named the line."""
     packet = _packet()
     whole = recall_summary.project(copy.deepcopy(packet))
     marks: list[str] = []
@@ -543,8 +543,9 @@ def test_a_cut_reply_leaves_a_mark_for_each_page_that_it_no_longer_names(vault: 
 
     gone = reply_judge.only_named(whole, reply)
     assert gone
+    pages = reply_judge.only_named({"ref": [name.partition("#")[0] for name in gone]}, reply)
     assert {mark for mark in marks if mark.startswith(f"{read_door.CUT_OUT}:")} == {
-        read_door.mark({"kind": read_door.CUT_OUT, "name": name}) for name in gone}
+        read_door.mark({"kind": read_door.CUT_OUT, "name": name}) for name in {*gone, *pages}}
 
 
 def _policies(vault: Path, reply_text, disposition: str, sizes: range) -> dict[int, tuple[dict[str, Any], dict[str, Any]]]:
