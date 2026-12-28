@@ -1408,30 +1408,6 @@ The page's relations SHALL be judged under the new kind. An inbound relation tha
 - **WHEN** another page links to the moved page with a plain link or a relation whose scope excludes entities
 - **THEN** the move commits, and the response names that page and its relation as debt
 
-### Requirement: A kind-changing move can be undone
-
-A curation plan's move step and its inverse SHALL carry `fields`, and a move preview's digest SHALL cover them.
-The move SHALL behave the same in file mode and store mode.
-
-#### Scenario: A commit with other fields is unpreviewed
-- **WHEN** a move commits with the digest of a preview whose `fields` differ from the commit's
-- **THEN** the commit is refused as unpreviewed
-
-#### Scenario: Store mode moves the same way
-- **WHEN** a vault in store mode runs the profile-to-person move
-- **THEN** the result matches the file-mode move: same path, identity, fields and rewritten links
-
-### Requirement: An edit that changes a page's kind leads to the move
-`edit_note` SHALL refuse a `type` or `entity_type` change whose new kind belongs in another folder, with `KIND_CHANGE_NEEDS_MOVE`, in preview and commit alike and with no review token. The refusal SHALL give the `files.move` call with `fields` for that page. A `type` change within the same folder family SHALL be unchanged.
-
-#### Scenario: A profile note set to an entity type
-- **WHEN** an agent sets `type: entity` or `entity_type: person` on a profile note with `edit_note`
-- **THEN** the preview and the commit refuse it with `KIND_CHANGE_NEEDS_MOVE`, the page is unchanged, and the message gives the move call with `fields`
-
-#### Scenario: One compiled type to another
-- **WHEN** an agent sets `type: insight` on a profile note
-- **THEN** the edit previews and commits as before
-
 ### Requirement: A Unit Write Accepts Several Categories
 `add_observation` and `observe_memory` SHALL accept `category` as one string or as a list of strings, in the order the author wants, primary first. Validation SHALL apply the parser's category-list rules, so that validation rejects every list that commit rejects. An update that names `category` SHALL replace the whole list, and an update that omits it SHALL keep the list. An append to a category SHALL treat a unit that carries that category anywhere in its list as part of that category.
 
@@ -1461,6 +1437,30 @@ When an update changes categories but keeps the text and kind, validation and co
 #### Scenario: Replace links explicitly
 - **WHEN** an author changes the categories of an unchanged claim and sends an empty `relations` list
 - **THEN** the writer removes optional relations under the same rules as any explicit replacement
+
+### Requirement: A kind-changing move can be undone
+
+A curation plan's move step and its inverse SHALL carry `fields`, and a move preview's digest SHALL cover them.
+The move SHALL behave the same in file mode and store mode.
+
+#### Scenario: A commit with other fields is unpreviewed
+- **WHEN** a move commits with the digest of a preview whose `fields` differ from the commit's
+- **THEN** the commit is refused as unpreviewed
+
+#### Scenario: Store mode moves the same way
+- **WHEN** a vault in store mode runs the profile-to-person move
+- **THEN** the result matches the file-mode move: same path, identity, fields and rewritten links
+
+### Requirement: An edit that changes a page's kind leads to the move
+`edit_note` SHALL refuse a `type` or `entity_type` change whose new kind belongs in another folder, with `KIND_CHANGE_NEEDS_MOVE`, in preview and commit alike and with no review token. The refusal SHALL give the `files.move` call with `fields` for that page. A `type` change within the same folder family SHALL be unchanged.
+
+#### Scenario: A profile note set to an entity type
+- **WHEN** an agent sets `type: entity` or `entity_type: person` on a profile note with `edit_note`
+- **THEN** the preview and the commit refuse it with `KIND_CHANGE_NEEDS_MOVE`, the page is unchanged, and the message gives the move call with `fields`
+
+#### Scenario: One compiled type to another
+- **WHEN** an agent sets `type: insight` on a profile note
+- **THEN** the edit previews and commits as before
 
 ### Requirement: A First Page Records The Reviewed-None Decision It Carries
 A creation that would receive the automatic bootstrap disposition and carries a reviewed-none decision SHALL record that decision and its reason in place of the bootstrap record. A decision that lacks a valid reason or, on a named draft, the draft's hash SHALL be reported as ignored and SHALL NOT refuse the creation. Validation and commit SHALL agree. A creation without a decision SHALL keep the bootstrap disposition.
