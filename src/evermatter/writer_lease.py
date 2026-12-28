@@ -7049,6 +7049,10 @@ class _RenewalStop(threading.Event):
 _PUBLICATION_CANCELLED = "the publication step was cancelled"
 
 
+class _LapsedRenewalFailed(Exception):
+    """A read's own renewal reached no granted answer; its cause says why (`LeaseManager.renew_lapsed_grant`)."""
+
+
 class LeaseManager:
     def __init__(
         self,
@@ -7139,6 +7143,8 @@ class LeaseManager:
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
         self._report_lock = threading.Lock()
+        # Whether a read already tried to renew since the last grant or the last renewal that no read asked for.
+        self._lapsed_renewal_tried = False
 
     def _record_coordinator_error(self, code: str) -> None:
         self._last_coordinator_error = (code, time.monotonic())
@@ -7446,9 +7452,14 @@ class LeaseManager:
         """With the lock held: record the expiry that an acquire or renew reported, and when it arrived."""
         self._expires_at = expires_at
         self._granted_monotonic = time.monotonic()
+        self._lapsed_renewal_tried = False
 
-    def _note_renewal_failed(self) -> None:
+    def _note_renewal_failed(self, error: Exception) -> None:
         """With the lock held: a renewal that failed leaves no fresh grant until the next one arrives."""
+        code = getattr(error, "code", type(error).__name__)
+        if self._granted_monotonic is not None and code != "WRITER_FENCED":
+            # Once for each grant that is lost, not for each attempt of an outage. A refusal has its own event.
+            self._log_lease_event("lease_renew_failed", code=code)
         self._granted_monotonic = None
 
     def _publish_door(self) -> None:
@@ -8310,7 +8321,9 @@ class LeaseManager:
             kept_capture = write_intake_kept.capture(receipt_vault_root, command, received_kwargs)
             if kept_capture is not None:
                 kept_capture = replace(kept_capture, resend_claim=_claim_name(digest, key))
-        if store_attempt is not None and kept_capture is not None:
+        # The session of an arrival repeats its save, so a refusal that comes after its attempt's wait keeps no second one.
+        keeps_late = kept_capture is not None and write_intake_kept.arrival_session.get() is None
+        if store_attempt is not None and keeps_late:
             store_attempt.kept = (receipt_vault_root, kept_capture)
         claim_input = None
         if key is not None and kept_capture is not None:
@@ -8321,7 +8334,7 @@ class LeaseManager:
                 claim_input = (encoded_capture, str(receipt_vault_root))
 
         def keep_unsettled_refusal(error: Exception) -> None:
-            if store_attempt is not None and store_attempt.abandoned and kept_capture is not None:
+            if store_attempt is not None and store_attempt.abandoned and keeps_late:
                 from . import write_intake_kept
 
                 write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error)
@@ -8334,6 +8347,9 @@ class LeaseManager:
             # A call that the intake can keep ends its own unknown terminal unless an intake row holds it.
             from . import write_intake_kept
 
+            # Only a person resending can accept the risk of a second copy.
+            if write_intake_kept.arrival_session.get() is not None:
+                return _mutation_outcome_unknown_error()
             captured = kept_capture
             if runs_through_claim:
                 captured = write_intake_kept.capture(receipt_vault_root, command, received_kwargs, settling=True)
@@ -10417,21 +10433,53 @@ class LeaseManager:
 
         return store_admission.recorded_receipt(self._collection_store, request_id)
 
-    def _renew_collection_store(self, token: int, *, due_only=False) -> CollectionStoreHead | None:
+    def renew_lapsed_grant(self, token: int, holding: Callable[[Any], Any]) -> None:
+        """Renew when no grant is fresh, for a read whose first try was refused.
+
+        A status answer does not make a grant fresh, so after one lost renewal reply the release would refuse every
+        read of the held lease until the next scheduled renewal. One read tries between two renewals of others, so an
+        outage gets one more attempt for each scheduled one. A failed attempt changes nothing for the read: its
+        release refuses as before. `holding` bounds the waits for the locks before the coordinator call. After it the
+        grant must be noted, so that wait has no bound of the read.
+        """
+        if not self.config.enabled:
+            return
+        with holding(self._lock):
+            # Before `_report_lock`, which a renewal, a create or an import can hold for long: a read under a fresh
+            # grant, or after another read's failed attempt, need not wait for it.
+            if self._grant_fresh() or self._lapsed_renewal_tried and not self._store_renewing:
+                return
+        try:
+            self._renew_collection_store(token, lapsed_holding=holding)
+        except _LapsedRenewalFailed as failed:
+            if isinstance(failed.__cause__, OpError):  # not a local failure, such as reading the head
+                self._record_coordinator_error(failed.__cause__.code)
+            self._record_lease_op("renew", "error")
+
+    def _renew_collection_store(
+        self, token: int, *, due_only=False, lapsed_holding: Callable[[Any], Any] | None = None,
+    ) -> CollectionStoreHead | None:
         """Report the store's head with a renewal. `due_only` renews only when no store renewal runs and the last one
-        is an interval old; code under the vault boundary checks that way."""
+        is an interval old; code under the vault boundary checks that way. `lapsed_holding` is `renew_lapsed_grant`'s."""
         if not self.config.enabled:
             return
         if due_only and not self._store_renewal_due(token):
             # Checked before `_report_lock`, which a running renewal holds across its coordinator call: that renewal
             # (an early one that a create asked for, say) keeps the lease fresh, so a check need not wait for it.
             return
-        with self._report_lock:
-            with self._lock:
+        holding = lapsed_holding or (lambda lock: lock)
+        with holding(self._report_lock):
+            with holding(self._lock):
                 if self._fencing_token != token:
                     self._raise_fenced(token)
                 if due_only and not self._renewal_interval_passed():
                     return
+                if lapsed_holding is not None:
+                    if self._stop.is_set() or self._store_closed:
+                        self._raise_fenced(token)  # a service that gave up its lease must let it expire
+                    if self._grant_fresh() or self._lapsed_renewal_tried:
+                        return  # the renewal that this read waited for answers for it too
+                self._lapsed_renewal_tried = lapsed_holding is not None
                 self._store_renewing = True
             try:
                 try:
@@ -10440,10 +10488,13 @@ class LeaseManager:
                         token, collection_store_capability=COLLECTION_STORE_CAPABILITY,
                         collection_store_head=head,
                     )
-                except Exception:
+                except Exception as error:
                     with self._lock:
-                        self._note_renewal_failed()
-                        self._store_renewal_failed = True
+                        self._note_renewal_failed(error)
+                        if lapsed_holding is None:
+                            self._store_renewal_failed = True
+                    if lapsed_holding is not None:
+                        raise _LapsedRenewalFailed from error
                     raise
                 with self._lock:
                     if self._fencing_token != token:
@@ -10453,6 +10504,7 @@ class LeaseManager:
                         self._fencing_token = None
                         self._expires_at = None
                         self._publish_door()
+                        self._log_lease_event("lease_renew_rejected")
                         self._raise_fenced(token)
                     self._note_grant(record.expires_at)
                     self._last_renew_monotonic = time.monotonic()
@@ -10853,7 +10905,7 @@ class LeaseManager:
         if not isinstance(stop, _RenewalStop):
             return stop.wait(interval)
         if self._store_renewal_failed:
-            # Through an outage only the schedule retries, so the follow-up that the failed renewal kept is dropped.
+            # Through an outage only the schedule and `renew_lapsed_grant` retry, so the follow-up that the failed renewal kept is dropped.
             stop.renew_requested.clear()
             if stop.is_set():
                 return True  # a stop that the clear raced with
@@ -10870,8 +10922,8 @@ class LeaseManager:
         It never waits, so the store thread and a holder of the vault boundary may call it. A request that arrives
         while a renewal runs is kept: one follow-up renewal starts right after that renewal, and requests coalesce, so
         at most one follow-up is pending. It does nothing while a renewal is due, or after the last store renewal
-        failed: through an outage only the renewer's own schedule retries, so requests add no attempt that holds
-        `_report_lock`.
+        failed: through an outage only the renewer's own schedule retries, and one read between two of its attempts
+        (`renew_lapsed_grant`), so requests add no attempt that holds `_report_lock`.
         """
         due_at, stop = self._renew_due_at, self._stop
         if self._store_renewal_failed or not isinstance(stop, _RenewalStop) or stop.is_set():
@@ -10944,8 +10996,10 @@ class LeaseManager:
                         self._log_lease_event("lease_renew_rejected")
             except OpError as error:
                 # Mutations still revalidate synchronously and fail closed.
-                with self._lock:
-                    self._note_renewal_failed()
+                if fencing_token is not None or self._collection_store is None:
+                    # A store renewal noted its own failure; a second note could end a grant that a read got since.
+                    with self._lock:
+                        self._note_renewal_failed(error)
                 self._record_coordinator_error(error.code)
                 self._record_lease_op("renew", "error")
                 continue
@@ -11458,7 +11512,11 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
-        from . import save_answer, supersession_candidates
+        from . import save_answer, supersession_candidates, write_intake_kept
+
+        if injected and (redeemed := write_intake_kept.redeem_held_resend(
+                injected[0], command, _leaf_arguments(kwargs))) is not None:
+            return redeemed
 
         admission = _answer_admission(command, injected, kwargs)
         scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
