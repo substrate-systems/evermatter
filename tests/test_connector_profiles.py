@@ -22,6 +22,7 @@ from test_domain_profiles import (
     KB,
     TAXONOMY,
     _activate,
+    _cost,
     _profile,
     _refresh,
     _rule,
@@ -188,23 +189,94 @@ def test_a_full_recall_and_the_other_surfaces_name_every_profile_without_room(pr
         assert len(packet["domain_profiles"]["omitted"]) == 18 and "omitted_more" not in packet["domain_profiles"]
 
 
-def test_two_products_then_the_second_alone(profiles_vault: Path, connector) -> None:
+def _two_products(vault: Path, **budgets: int) -> None:
+    """Two products of one message. The larger budget holds the whole profile of one of them."""
     for name in ("games", "music"):
-        _profile(profiles_vault, name, [name], _goals(name, count=6))
-    _set_budgets(profiles_vault, **{SETTING: 2400})
-    _refresh(profiles_vault)
+        _profile(vault, name, [name], _goals(name, count=6))
+    _set_budgets(vault, **{SETTING: 2400, **budgets})
+    _refresh(vault)
+
+
+def _strongest(vault: Path) -> tuple[str, str]:
+    """The two products in the order in which the message selects them."""
+    first, second = [entry["domain"] for entry in _activate(vault, BOTH_TURN)["domain_profiles"]["profiles"]][:2]
+    assert {first, second} == {"games", "music"}
+    return first, second
+
+
+def test_two_products_then_the_second_alone(profiles_vault: Path, connector) -> None:
+    """Catches a second product that is only named: a client without the token then never got one of its goals."""
+    _two_products(profiles_vault)
+    first, second = _strongest(profiles_vault)
 
     both = connector(BOTH_TURN)
-    [first] = [name for name in ("games", "music") if name in {
-        entry["domain"] for entry in both["domain_profiles"]["profiles"]}]
-    [second] = {"games", "music"} - {first}
-    assert _texts(both, first)[-1].endswith(DECIDES)
-    assert second in {entry["domain"] for entry in both["domain_profiles"]["omitted"]}
+
+    assert len(_texts(both, first)) == 8 and _texts(both, first)[-1].endswith(DECIDES)
+    short = _entry(both, second)
+    assert short["lines"] and short["lines_shown"] + short["omitted"] == 8 and short["omitted"]
+    assert second not in {entry["domain"] for entry in both["domain_profiles"]["omitted"]}
 
     turn = {"games": GAMES_TURN, "music": "Pick analogue warm albums"}[second]
     alone = connector(turn, continuity=both["continuity"])
 
     assert len(_texts(alone, second)) == 8 and _texts(alone, second)[-1].endswith(DECIDES)
+
+
+def test_a_first_product_that_fills_the_larger_budget_leaves_the_second_its_short_form(
+    profiles_vault: Path, connector,
+) -> None:
+    """Catches a short form that has only the rest of the larger budget: a longer first profile then left it nothing."""
+    _two_products(profiles_vault)
+    first, second = _strongest(profiles_vault)
+    _set_budgets(profiles_vault, domain_profile_max_chars=600, profiles_max_chars=700, **{SETTING: 1500})
+
+    reply = connector(BOTH_TURN)
+
+    assert _entry(reply, first)["omitted"] and _entry(reply, first)["lines_shown"] > _entry(reply, second)["lines_shown"]
+    assert _texts(reply, second) and _entry(reply, second)["omitted"]
+
+
+def test_a_product_after_one_without_room_whole_gets_the_short_form_too(profiles_vault: Path, connector) -> None:
+    """Catches a wider subject that is served whole after a product that was not: the weaker one then had more lines."""
+    _profile(profiles_vault, "media", ["media"], _goals("media", count=2))
+    _two_products(profiles_vault, domain_profile_max_chars=600, **{SETTING: 9000})
+    first, second = _strongest(profiles_vault)
+    room = connector(BOTH_TURN)
+    assert not any("omitted" in entry for entry in room["domain_profiles"]["profiles"])
+    # One character too few for both products, and enough for the first, a short second and the whole of the third.
+    larger = _cost(room, first, second) - 1
+    assert _cost(room, first, "media") + 600 < larger
+    _set_budgets(profiles_vault, domain_profile_max_chars=600, **{SETTING: larger})
+
+    reply = connector(BOTH_TURN)
+
+    assert "omitted" not in _entry(reply, first)
+    assert _entry(reply, second)["omitted"] and _entry(reply, "media")["omitted"]
+
+
+def test_a_second_product_is_only_named_when_its_short_form_has_no_room(profiles_vault: Path, connector) -> None:
+    _two_products(profiles_vault)
+    first, second = _strongest(profiles_vault)
+    _set_budgets(profiles_vault, profiles_max_chars=100, **{SETTING: 2400})
+
+    reply = connector(BOTH_TURN)
+
+    assert [entry["domain"] for entry in reply["domain_profiles"]["profiles"]] == [first]
+    assert reply["domain_profiles"]["omitted"][0]["domain"] == second
+
+
+def test_a_recall_in_full_detail_brings_the_whole_profile_and_keeps_what_the_conversation_holds(
+    profiles_vault: Path, connector,
+) -> None:
+    """Catches full detail that serves the short form: the next recall then sent the whole profile once more."""
+    _long_games(profiles_vault)
+    first = connector(GAMES_TURN)
+
+    full = connector(GAMES_TURN, response_detail="full", continuity=first["continuity"])
+    after = connector(GAMES_TURN, continuity=full["continuity"])
+
+    assert _entry(full)["state"] == "unchanged" and DECIDES not in json.dumps([full, after])
+    assert DECIDES in _texts(connector(GAMES_TURN, response_detail="full"))[-1]
 
 
 def test_an_edited_last_goal_arrives_with_the_next_recall(profiles_vault: Path, connector) -> None:
@@ -468,8 +540,9 @@ def test_the_other_parts_of_the_packet_do_not_follow_the_budget_of_the_profiles(
     assert _alike(ordinary, *also) == _alike(larger, *also)
 
 
-@pytest.mark.parametrize("arguments", ({"response_detail": "full"}, {"max_chars": working_set.DEFAULT_BUDGET_CHARS - 1}))
-def test_every_other_connector_reply_keeps_its_bytes(profiles_vault: Path, connector, arguments: dict[str, Any]) -> None:
+@pytest.mark.parametrize("detail", ("full", "compact"))
+def test_a_smaller_connector_reply_keeps_its_bytes(profiles_vault: Path, connector, detail: str) -> None:
+    arguments = {"response_detail": detail, "max_chars": working_set.DEFAULT_BUDGET_CHARS - 1}
     _long_games(profiles_vault, **{SETTING: 0})
     before = connector(GAMES_TURN, **arguments)
     _long_games(profiles_vault)

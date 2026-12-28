@@ -207,11 +207,10 @@ def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     )
 
     # By the request, so never among the kept settings: a connector recall has a larger budget than any other.
-    each, total = connector_profiles.budgets(activation_conventions.load_conventions(root).conventions.budget)
+    forms = connector_profiles.forms(activation_conventions.load_conventions(root).conventions.budget)
     return {
         **_domains(root),
-        "each": each,
-        "total": total,
+        "forms": forms,
         "named": connector_profiles.named_most(),
         "authored": connector_profiles.whole(),
         "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001

@@ -1191,11 +1191,11 @@ def bind_vault(
         from . import connector_profiles, vocabulary_delta
 
         # Only a compact recall leaves out what does not fit, so only it holds back the record of a delivery.
-        fits = command is not None and command.name == "activate_context" and (
-            str(kwargs.get("response_detail") or "compact") == "compact")
+        recall = command is not None and command.name == "activate_context"
+        fits = recall and str(kwargs.get("response_detail") or "compact") == "compact"
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
               vocabulary_delta.held(fits) as owed,
-              connector_profiles.scope(compact=fits, whole=fits and connector_profiles.asked(kwargs))):
+              connector_profiles.scope(compact=fits, whole=recall and connector_profiles.asked(kwargs))):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:

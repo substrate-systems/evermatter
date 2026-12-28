@@ -639,7 +639,7 @@ def _own_block(
         full = capabilities.active_call_text("activate_context", {"turn": "<turn>", "response_detail": "full"})
         one = capabilities.active_call_text("search_memory", {"query": "<task>"})
         more = "" if names else "skills and collections "
-        # Full detail keeps the ordinary budget of the profiles, so a reply that holds them whole does not lead there.
+        # Full detail sends the whole profiles again to a client without the token, so a reply that has them names the search.
         note.append(f"{rest} more {more}not listed: {'' if whole else f'{full} lists them, '}{one} finds one.")
     if names:
         note.append(connector_profiles.names_open())

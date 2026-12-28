@@ -149,8 +149,8 @@ resolution:
 # carries at most `method_contract_max_chars` of its body (0..8000). `domain_profile_max_chars` caps one domain's profile lines
 # (0..8000) and `profiles_max_chars` all the profiles that one response serves (0..8000).
 # `connector_profiles_max_chars` takes the place of each of those two that is smaller when an assistant recalls
-# through the connector at the default size or more, so that it sees whole profiles (0..16000; 0 keeps the two
-# above, and a 0 in either of those turns the profiles off here too).
+# through the connector at the default size or more, so that it sees whole profiles. A profile without room whole
+# then gets those two (0..16000; 0 keeps the two above, and a 0 in either of those turns the profiles off here too).
 # `domain_registers_max_chars` caps the registers of those domains: the vocabulary keys tied to them (0..8000).
 # A turn selects a domain's profile page when its best chunk scores at least `profile_semantic_floor`
 # against the turn (0..1). A page with no chunk score (edited since the last embedding pass, or no encoder is

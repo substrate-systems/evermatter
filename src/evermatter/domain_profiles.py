@@ -423,8 +423,9 @@ def compile_block(
     block names the evidence read, so a turn without a vector shows as `lexical`.
 
     A hidden page or unit changes no count, generation or expiry. Each profile fits whole lines within the vault's
-    `budgets.domain_profile_max_chars`, and together they fit `budgets.profiles_max_chars`. The block has its own
-    bound outside the request's `max_chars`. A profile the caller holds at its current generation is
+    `budgets.domain_profile_max_chars`, and together they fit `budgets.profiles_max_chars`. A connector recall has a
+    larger budget for whole profiles, and one that has no room whole falls back to those two (`connector_profiles.forms`).
+    The block has its own bound outside the request's `max_chars`. A profile the caller holds at its current generation is
     `unchanged`: it spends none of the total. A profile that does not fit, or that a domain cap cut, is listed in
     `omitted` by domain, label, page ref and basis, so the agent can read it on demand; the vault holds no limit on
     how many profiles or levels exist. A compact connector recall names the first `connector_profiles.NAMED_MOST` of
@@ -442,7 +443,7 @@ def compile_block(
     for page in pages:
         by_domain.setdefault(page.domain, []).append(page)
     conventions = activation_conventions.load_conventions(root).conventions
-    each, total = connector_profiles.budgets(conventions.budget)
+    forms = connector_profiles.forms(conventions.budget)
     if pages and turn.strip() and reading.evidence == domain_profile_selection.NONE and not reading.subjects:
         # Profiles exist, neither reading could run and no subject is known: the turn's profiles are unknown, not
         # absent. A known subject's profiles are served below with `selection: none`.
@@ -473,39 +474,46 @@ def compile_block(
     block = _empty(selection=reading.evidence)
     pinned: list[dict[str, Any]] = []
     used = 0
-    stopped = False
+    # The fullest form that still has room, and the characters that all profiles have until it has none.
+    fullest, limit = 0, forms[0][1]
     for domain in order:
         request_budget.checkpoint()
-        entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
-        if entry is None:
-            continue
-        pinned.extend(units)
-        # After the entry's generation: a changed score alone never resends a profile the caller already holds.
         basis = reading.basis_of(domain, scored=sees_all)
-        entry["basis"] = basis
-        # A page the caller sees and whose units were admitted: the agent may read it on demand.
-        unfit = {"domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref, "basis": basis}
-        if not entry["lines"]:
-            # Lines were admitted and none fit the profile's own bound: it does not fit.
-            block["omitted"].append(unfit)
-            continue
-        offered = reader.meanings(entry, admitted_by_domain[domain])
-        # A registry edit can change the reading without changing the profile's Markdown.
-        entry["generation"] = _digest([entry["generation"], offered])
-        if entry["generation"] == known.get(domain):
-            block["profiles"].append({**entry, "state": "unchanged", "lines": []})
-            continue
-        cost = sum(len(item_line(entry["label"], line)) + 1 for line in entry["lines"])
-        if stopped or used + cost > total:
-            # A weaker profile never passes over a stronger one that did not fit.
-            stopped = True
-            block["omitted"].append(unfit)
-            continue
-        block["profiles"].append(entry)
-        meanings.extend(offered)
-        used += cost
+        for form, (each, _together) in enumerate(forms):
+            entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
+            if entry is None:
+                break
+            # After the entry's generation: a changed score alone never resends a profile the caller already holds.
+            entry["basis"] = basis
+            if not entry["lines"]:
+                continue  # Lines were admitted and none fit the profile's own bound: it does not fit.
+            offered = reader.meanings(entry, admitted_by_domain[domain])
+            # A registry edit can change the reading without changing the profile's Markdown.
+            entry["generation"] = _digest([entry["generation"], offered])
+            if entry["generation"] == known.get(domain):
+                block["profiles"].append({**entry, "state": "unchanged", "lines": []})
+                break
+            if form < fullest:
+                continue
+            cost = sum(len(item_line(entry["label"], line)) + 1 for line in entry["lines"])
+            if used + cost <= limit:
+                block["profiles"].append(entry)
+                meanings.extend(offered)
+                used += cost
+                break
+            # A weaker profile never passes over a stronger one that did not fit: only the next form is left for both.
+            fullest = form + 1
+            if fullest < len(forms):
+                limit = max(limit, used + forms[fullest][1])
+        else:
+            # A page the caller sees and whose units were admitted: the agent may read it on demand.
+            block["omitted"].append(
+                {"domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref, "basis": basis})
+        if entry is not None:
+            pinned.extend(units)
     for domain in cut:
-        entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, each, today)
+        entry, units = _profile(
+            root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, forms[0][0], today)
         if entry is not None:
             block["omitted"].append({
                 "domain": domain, "label": entry["label"], "ref": by_domain[domain][0].ref,
@@ -517,7 +525,7 @@ def compile_block(
     if most is not None and (more := len(block["omitted"]) - most) > 0:
         del block["omitted"][most:]
         block["omitted_more"] = more
-    _define(block, total - used, meanings)
+    _define(block, limit - used, meanings)
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
     if block["state"] == "empty" and reading.evidence == domain_profile_selection.NONE and reading.subjects and turn.strip():

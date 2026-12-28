@@ -1,9 +1,10 @@
 """The whole profile of a product in a connector recall (OpenSpec show-the-whole-profile-through-the-connector).
 
 An assistant with only the connector learns the person's goals from its recalls alone, where every other client gets
-them at the start of its session. So a compact connector recall of the default size or more serves its profiles with a
-budget of its own. They stand beside the caller's `max_chars`, and last in the text that is sent: a client that cuts a
-long reply then loses the names of the profiles without room, then the end of the profiles, and nothing else.
+them at the start of its session. So a connector recall of the default size or more, in full detail too, serves its
+profiles with a budget of its own. In a compact one they stand beside the caller's `max_chars`, and last in the text that
+is sent: a client that cuts a long reply then loses the names of the profiles without room, then the end of the profiles,
+and nothing else.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-#: The vault setting that takes the place of each smaller budget of the profiles in such a recall.
+#: The vault setting that takes the place of each smaller budget of the profiles while one is served whole.
 SETTING = "connector_profiles_max_chars"
 BLOCK = "domain_profiles"
 #: The most characters of JSON that the names of the skills without a description take in such a recall.
@@ -27,7 +28,7 @@ _WHOLE: ContextVar[bool] = ContextVar("evermatter_connector_profiles", default=F
 
 
 def asked(arguments: Mapping[str, Any]) -> bool:
-    """Whether a compact recall with these arguments leaves room for whole profiles: one of the default size or more."""
+    """Whether a connector recall with these arguments leaves room for whole profiles: one of the default size or more."""
     from . import working_set
 
     return working_set.clamp_budget(arguments.get("max_chars")) >= working_set.DEFAULT_BUDGET_CHARS
@@ -35,7 +36,7 @@ def asked(arguments: Mapping[str, Any]) -> bool:
 
 @contextmanager
 def scope(*, compact: bool, whole: bool) -> Iterator[None]:
-    """Whether this call is a compact connector recall, and whether it serves whole profiles or the ordinary budgets."""
+    """Whether this call is a compact connector recall, and whether it is one of any detail that serves whole profiles."""
     tokens = _COMPACT.set(compact), _WHOLE.set(whole)
     try:
         yield
@@ -49,17 +50,16 @@ def whole() -> bool:
     return _WHOLE.get()
 
 
-def budgets(budget: Callable[[str], int | float | None]) -> tuple[int, int]:
-    """The characters of one profile and of all profiles in this call, by the vault's own settings.
+def forms(budget: Callable[[str], int | float | None]) -> tuple[tuple[int, int], ...]:
+    """The forms in which this call may serve a profile, the fullest first, by the vault's own settings.
 
-    A budget of 0 switches the profiles off for every caller. Otherwise the larger number holds, so the connector's
-    setting never lowers what the owner set.
+    A form is the characters of one profile and of all profiles together. A profile that has no room whole gets the
+    ordinary budgets, as in every other call. A budget of 0 switches the profiles off for every caller. Otherwise the
+    larger number holds, so the connector's setting never lowers what the owner set.
     """
     each, total = (max(0, int(budget(name) or 0)) for name in ("domain_profile_max_chars", "profiles_max_chars"))
-    if not (whole() and each and total):
-        return each, total
-    larger = int(budget(SETTING) or 0)
-    return max(each, larger), max(total, larger)
+    larger = int(budget(SETTING) or 0) if whole() and each and total else 0
+    return tuple(dict.fromkeys(((max(each, larger), max(total, larger)), (each, total))))
 
 
 def named_most() -> int | None:
