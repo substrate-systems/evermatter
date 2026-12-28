@@ -1345,6 +1345,25 @@ that you made after the export can be in that file only. Before you run the roll
 
 Then run the rollback with a new export directory and `--export-held`, and keep the first export.
 
+When the killed rollback had already left store mode, the same command finishes the steps that remained. Run it
+before you start the service or an earlier release: until then the text of the dropped pages can still be in the
+store file, and an earlier release refuses the vault. When nothing remains, the command refuses with
+`VAULT_STORE_NOT_ACTIVE`: start the service.
+
+When the result has a `clean_up` line, the vault is in file mode, but the text of the dropped pages can still be in
+the store file. Do what the line says. A full disk is the usual cause: make room, then run the same command again.
+The store records that this is still to do, so the command also finishes it after you have used the vault. A store
+that an earlier release rolled back with a failed compaction has no such record, so for it the command says that
+there is nothing to do.
+
+Do not delete the store file after a rollback: only the pages went back to files, and the store keeps the Records and
+Planning collections that live in it.
+
+A page that you renamed while the service was stopped comes back under its old name with `--export-held`, and your
+file stays under the new one. `held_deletes` in `export.json` names the old one. To keep one name, remove the file
+that you do not want, or avoid the second file before you roll back: give the file its old name, or start the
+service until it has taken the rename in, then stop it.
+
 Check for `mode=file` before starting the service again.
 
 Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while

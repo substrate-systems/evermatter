@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -24,6 +25,7 @@ from .. import (
     epistemic_graph,
     held_fs,
     lexstore,
+    log_events,
     memory_refs,
     state_migration,
     vault,
@@ -34,6 +36,7 @@ from ..collection_store import admission, connection, custody, schema
 from ..governance import trusted_views
 from . import (
     alias_portability,
+    availability,
     canonicity,
     marker,
     migrate,
@@ -49,6 +52,8 @@ from . import (
     write,
 )
 from .write import Origin
+
+log = logging.getLogger(__name__)
 
 #: The store-mode tables a rollback keeps: the mode row that it sets back to file, and the audit trail, which is append-only history.
 _KEPT_TABLES = ("store_mode", "store_audit")  # nosemgrep: ep-word-set -- Table names that schema 15 fixes.
@@ -305,7 +310,10 @@ def dry_run(vault_root: Path) -> dict:
     admission.require_owner(root, "store-mode rollback")
     current = mode.state(root)
     if current == mode.FILE_MODE:
-        raise _not_active()
+        debt = _owed(root)
+        if debt is None:
+            raise _not_active(root)
+        return {"status": "dry-run", debt: True, "note": _OWED_NOTES[debt]}
     if current == mode.INTERRUPTED_ACTIVATION:
         return {
             "status": "dry-run",
@@ -316,7 +324,8 @@ def dry_run(vault_root: Path) -> dict:
         return {
             "status": "dry-run",
             "interrupted_rollback": True,
-            "note": "the store is already in file mode; the apply step drops the recorded id and rebuilds the sidecars",
+            "note": "the store is already in file mode; the apply step compacts it, drops the recorded id and "
+                    "rebuilds the sidecars",
         }
     path = connection.store_path(root)
     reader, _ = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
@@ -338,8 +347,72 @@ def dry_run(vault_root: Path) -> dict:
     }
 
 
-def _not_active() -> OpError:
-    return OpError("VAULT_STORE_NOT_ACTIVE", "this vault is not in store mode")
+#: What the apply step does about each debt of ``marker.rollback_owes``.
+_OWED_NOTES = {
+    marker.HAND_BACK_OWED: "the store is already in file mode; the apply step publishes that to the vault's replica",
+    marker.CLEAN_UP_OWED: "the vault is in file mode, but an earlier rollback did not finish its clean-up, so the "
+                          "text of the dropped pages can still be in the store file; the apply step compacts it",
+}
+
+
+#: What SQLite answers when the content of a file is broken. No other error shows that.
+_DAMAGE = frozenset({sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB})
+
+
+def _owed(root: Path) -> str | None:
+    """``marker.rollback_owes``, or a refusal that says why the store of this state root cannot tell.
+
+    It names a restore only when SQLite says that the file is damaged: a sound store that this account or this
+    release cannot open holds the only current rows of the collections, and a restore would replace them.
+    """
+    try:
+        return marker.rollback_owes(root)
+    except (connection.CollectionStoreError, sqlite3.Error, OSError) as error:
+        code, _ = admission.failure_reason(error)
+        cause = ", ".join(filter(None, (mode._reason(error), getattr(error, "sqlite_errorname", None))))
+        if code == "COLLECTION_STORE_SCHEMA_NEWER":
+            remedy = ("Run this command with the Evermatter release that wrote the store, or with a later one. The "
+                      "store is not damaged, so do not replace it with a backup.")
+        elif getattr(error, "sqlite_errorcode", 0) & 0xFF in _DAMAGE:
+            remedy = ("SQLite says that the store file is damaged. Stop every program that uses the store and keep a "
+                      "copy of its files: they can hold the only current Records and Planning rows. Then restore the "
+                      "state root from your backup.")
+        else:
+            remedy = ("Run this command as the account that runs the service, with the service's environment. "
+                      "SQLite does not say that the store is damaged, so do not replace it: it can hold the only "
+                      "current Records and Planning rows.")
+        raise OpError(
+            code,
+            f"the store of this state root cannot be read ({cause}), so this command cannot tell "
+            "whether an earlier rollback is unfinished",
+            f"Nothing was changed. {remedy}",
+        ) from error
+
+
+def _not_active(root: Path) -> OpError:
+    """The refusal of a state root that has nothing to roll back. It says nothing of the vault's other state roots
+    unless the replica does: one that says store names the way on of the root that holds the pages."""
+    elsewhere = marker.conflict(root)
+    if elsewhere is not None:
+        return OpError(
+            "VAULT_STORE_NOT_ACTIVE",
+            "this state root is not in store mode, but the vault's replica says that another one holds the pages",
+            f"EVERMATTER_STATE_ROOT names the state root. {availability.elsewhere_remedy(elsewhere.order)}",
+        )
+    right_root = ("If the vault should be in store mode, set EVERMATTER_STATE_ROOT to the directory that holds its "
+                  "store.")
+    if marker.read_replica(root).state == marker.UNREADABLE:
+        return OpError(
+            "VAULT_STORE_NOT_ACTIVE",
+            "this state root is not in store mode, so it has nothing to roll back; the vault's replica cannot be "
+            "read, so this command cannot tell whether another state root holds the pages",
+            f"Let the program that syncs the vault finish, then run this command again. {right_root}",
+        )
+    return OpError(
+        "VAULT_STORE_NOT_ACTIVE",
+        "this state root is not in store mode, so it has nothing to roll back",
+        f"Start the service. {right_root}",
+    )
 
 
 def _named(paths: list[str]) -> dict:
@@ -359,8 +432,12 @@ def apply_route(
         raise ValueError("a store-mode rollback needs a reason")
     root = Path(vault_root).resolve()
     admission.require_owner(root, "store-mode rollback")
+    unfinished = None
     if mode.state(root) == mode.FILE_MODE:
-        raise _not_active()
+        # An earlier run dropped the id, but its hand-back did not end or its clean-up failed.
+        unfinished = _owed(root)
+        if unfinished is None:
+            raise _not_active(root)
     destination = Path(export_to)
     placement = custody.verify_backup_destination(root, destination)
     if not placement.verified:
@@ -373,6 +450,7 @@ def apply_route(
         lambda session, token, writer: _rollback(
             root, session, token, writer, destination=destination, why=why,
             export_held=export_held, export_aliased=export_aliased, rebuild=rebuild,
+            unfinished=unfinished is not None,
         ),
     )
     migrate.refresh_review_advice(root, result)
@@ -382,16 +460,22 @@ def apply_route(
 
 def _rollback(
     root: Path, session, token, writer, *, destination: Path, why: str, export_held: bool, export_aliased: bool = False,
-    rebuild: bool = True,
+    rebuild: bool = True, unfinished: bool = False,
 ) -> dict:
     conn = writer.connection
     authority_check = lambda: session.require(token)  # noqa: E731 - the one closure both id calls share
     migrate.remove_stale_staging(root)
     row = conn.execute("SELECT mode, revision, changed_at FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
-        return _rerun(root, writer, authority_check, committed=row is not None, rebuild=rebuild)
+        return _rerun(
+            root, writer, authority_check, committed=row is not None, unfinished=unfinished, rebuild=rebuild)
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
-        raise OpError("VAULT_STORE_EXPORT_DESTINATION", "the export directory must be new or empty")
+        raise OpError(
+            "VAULT_STORE_EXPORT_DESTINATION",
+            "the export directory must be new or empty",
+            "Give --export-to a new directory and keep the earlier one: when a rollback that stopped wrote it, it "
+            "can hold the only copy of an edit that the rollback replaced.",
+        )
     timings: dict[str, float] = {}
     started = time.perf_counter()
     activation_id = _activation_id(conn, row[2])
@@ -410,11 +494,18 @@ def _rollback(
             {*found.edited, *found.deleted, *found.vacated, *found.edited_relations,
              *found.deleted_relations, *(p for p, _, _ in found.held)}
         )
+        gone = found.deleted or any(body is None for _, _, body in found.held)
+        renamed = (
+            " If you renamed a page, it comes back under its old name, beside your file. To keep one name, give the "
+            "file its old name, or start the service until it has taken the rename in, stop it and run this command "
+            "again."
+        ) if gone else ""
         raise OpError(
             "VAULT_STORE_HELD_ITEMS",
             f"{found.unexported} file(s) hold a person's edit or delete that the store has not taken in, e.g. "
             f"{', '.join(paths[:_PATHS_REPORTED])}",
-            "Run again with --export-held to keep those edits in the export and project the store's version.",
+            "Run again with --export-held to keep those edits in the export and project the store's version."
+            f"{renamed}",
         )
     started = time.perf_counter()
     exported, relation_digests = _export(
@@ -427,7 +518,7 @@ def _rollback(
     with writer.handle.transaction() as tx:
         _drop_store_mode(tx, root, revision=revision + 1, why=why)
     timings["drop_s"] = time.perf_counter() - started
-    result = _finish(root, conn, authority_check, timings, rebuild=rebuild)
+    result = _finish(root, writer, authority_check, timings, rebuild=rebuild)
     return {"status": "rolled-back", "revision": revision + 1, "export": exported,
             "aliased_pages_rewritten": rewritten,
             "migration_loss": vault_portability.MARKDOWN_EXPORT_MIGRATION_LOSS, **result}
@@ -471,23 +562,27 @@ def _activation_id(conn: sqlite3.Connection, fallback: str) -> str:
     return decision.id if decision else fallback
 
 
-def _rerun(root: Path, writer, authority_check, *, committed: bool, rebuild: bool = True) -> dict:
+def _rerun(root: Path, writer, authority_check, *, committed: bool, unfinished: bool, rebuild: bool = True) -> dict:
     """Finish what an earlier run left: the id alone, or a committed rollback that stopped before its last steps.
 
-    ``committed`` says the store's mode row exists, so a rollback committed and only the id, the vacuum or the
+    ``unfinished`` says that ``marker.rollback_owes`` named a debt when this run began, so the id is gone already.
+    The route's admission has published the replica when this step runs; the compaction and the rebuild may remain.
+
+    ``committed`` says the store's mode row exists, so a rollback committed and only the compaction, the id or the
     sidecar rebuild remain. Without a row, an activation died before its commit, the store holds nothing of
     store mode, and only the id remains. Without the id either, the vault is plainly in file mode.
     An activation that died after it claimed the store, but before its commit, leaves the claim:
     this run decides file over it, so the next hand-back publishes that and the other roots start.
     """
-    conn = writer.connection
     recorded = state_migration.recorded_descriptor_ids(root) or ()
-    if state_migration.VAULT_STORE_COMPATIBILITY_ID not in recorded:
-        raise _not_active()
+    if state_migration.VAULT_STORE_COMPATIBILITY_ID not in recorded and not unfinished:
+        raise _not_active(root)
     with writer.handle.transaction() as tx:
         marker.clear(tx, root)
+        if committed:  # a release that records no debt may have made that commit
+            marker.owe_clean_up(tx)
     if committed:
-        return {"status": "rolled-back", **_finish(root, conn, authority_check, {}, rebuild=rebuild)}
+        return {"status": "rolled-back", **_finish(root, writer, authority_check, {}, rebuild=rebuild)}
     _drop_id(root, authority_check)
     return {"status": "interrupted-activation-cleared"}
 
@@ -1113,29 +1208,72 @@ def _drop_store_mode(tx: sqlite3.Connection, root: Path, *, revision: int, why: 
         (mode.FILE_MODE, revision, now),
     )
     marker.clear(tx, root)
+    marker.owe_clean_up(tx)
     rederive.clear(tx)
 
 
+def _compact(writer) -> dict[str, str]:
+    """Return the freed pages to the disk, so that no dropped text stays in the store file or in its log.
+
+    VACUUM commits the compacted store to the log. The file keeps the old pages until all of the log is copied over
+    them, which is why a checkpoint follows. ``marker.CLEAN_UP_KEY`` goes after both. A stop before it goes costs one
+    more compaction.
+    """
+    try:
+        writer.connection.execute("VACUUM")
+        if writer.handle.checkpoint():
+            with writer.handle.transaction() as tx:
+                marker.clean_up_done(tx)
+            return {"vacuum": "done"}
+        code = "LOG_IN_USE"
+        report = {
+            "vacuum": "done",
+            "clean_up": "The store is compacted, but another program reads it, so its log could not be emptied and "
+                        "the text of the dropped pages can still be in its files. Stop every program that reads the "
+                        "store, then run this command again.",
+        }
+    except sqlite3.Error as error:
+        code = type(error).__name__
+        report = {
+            "vacuum": f"failed: {code}",
+            "clean_up": "The vault serves its files, but the clean-up of the store file did not finish, so the text "
+                        "of the dropped pages can still be in it. Make room on the disk of the state root and in the "
+                        "directory for temporary files, then run this command again.",
+        }
+    except (connection.CollectionStoreError, OpError) as error:  # the lease check, before the checkpoint or the key
+        code = error.code
+        report = {
+            "vacuum": f"failed: {code}",
+            "clean_up": "The vault serves its files, but this command lost its right to write to the store before the "
+                        "clean-up ended, so the text of the dropped pages can still be in the store's files. Stop the "
+                        "service and every other program that writes to the vault, then run this command again before "
+                        "you start an earlier release.",
+        }
+    log_events.log_event(log, logging.WARNING, "vault_store_compaction_failed", fields={"code": code})
+    return report
+
+
 def _finish(
-    root: Path, conn: sqlite3.Connection, authority_check, timings: dict[str, float], *, rebuild: bool = True,
+    root: Path, writer, authority_check, timings: dict[str, float], *, rebuild: bool = True,
 ) -> dict:
-    """After the commit: drop the id, return the freed pages to the disk, and bring the sidecars current with their owners.
+    """After the commit: compact the store, drop the id, and bring the sidecars current with their owners.
+
+    The id goes last of the first two. A run that stops before or inside the compaction then leaves
+    ``mode.INTERRUPTED_ROLLBACK``, which this command and a cell's next start finish. A compaction that fails does
+    not keep the id, because an earlier release refuses the vault while it stays: ``marker.CLEAN_UP_KEY`` keeps
+    that debt. A lost writer lease does keep it: only the lease's holder may change the vault state that records
+    the id. The vault then serves its files in ``mode.INTERRUPTED_ROLLBACK`` as well.
 
     Each step's outcome is reported. A failure does not undo the rollback, which already committed; a rerun
-    repeats the id, the vacuum and the rebuilds.
+    repeats the compaction, the id and the rebuilds.
     """
-    report: dict = {}
     started = time.perf_counter()
+    report: dict = _compact(writer)
+    timings["vacuum_s"] = time.perf_counter() - started
     try:
         _drop_id(root, authority_check)
     except OpError as error:
         report["compatibility_id"] = f"retained: {error.code}"
-    try:
-        conn.execute("VACUUM")
-        report["vacuum"] = "done"
-    except sqlite3.Error as error:
-        report["vacuum"] = f"failed: {type(error).__name__}"
-    timings["vacuum_s"] = time.perf_counter() - started
     started = time.perf_counter()
     if not rebuild:
         left = "pending: the service rebuilds it at its first start"
