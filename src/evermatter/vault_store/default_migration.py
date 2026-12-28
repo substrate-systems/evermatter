@@ -19,7 +19,15 @@ from filelock import Timeout as FileLockTimeout
 from .. import cloud_cell, state_paths, vault_backup, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import admission as collection_admission
-from ..collection_store import authority, capability, connection, preflight, served_import, takeover
+from ..collection_store import (
+    authority,
+    capability,
+    connection,
+    handoff_state,
+    preflight,
+    served_import,
+    takeover,
+)
 from ..governance.principal import library_scope
 from . import availability, mode, ownership
 from . import migrate as vault_migrate
@@ -89,7 +97,8 @@ def downtime_estimate(vault_root: Path) -> dict:
     """The page count and expected downtime of a move that can succeed, or the refusal that it would meet.
 
     A managed upgrade asks this while the new worker runs, and stops that worker again only for an answer. So
-    it runs the move's own checks, which change nothing, and raises what they raise. Requests wait meanwhile, so
+    it runs the move's own checks, which change nothing, and raises what they raise. The one that needs each page's
+    text asks the word index here, and reads the pages after the stop, before anything moves. Requests wait, so
     the backup's configuration and record, which are local reads, come before the walk, and the repository, which
     can be remote, comes last. A supervisor of an earlier release calls it by this name too and reads a failed
     call as a refusal.
@@ -101,7 +110,7 @@ def downtime_estimate(vault_root: Path) -> dict:
         # First, so that nobody configures a backup only to learn that the vault stays on files anyway.
         refuse_against_the_owner(root)
         vault_backup.require_recent(root)
-        pages = vault_migrate.preflight(root, creates_store=True)["pages"]
+        pages = vault_migrate.preflight(root, creates_store=True, while_serving=True)["pages"]
         preflight.candidates(root)
         preflight.coordinator_capability()
         vault_backup.require_ready(root)
@@ -110,7 +119,8 @@ def downtime_estimate(vault_root: Path) -> dict:
 
 def in_store(vault_root: Path) -> dict:
     """What the records say lives in the store now: whether the pages do, how many collections do, and whether the
-    step that moves the collections still has to finish, because the vault refuses every collection until then."""
+    step that moves the collections still has to finish, because the vault refuses every collection until then.
+    ``collections_set_aside`` is present only when a stopped swap left no live store beside the one it set aside."""
     root = Path(vault_root).resolve()
     with library_scope():
         marker = authority.read_marker(root)
@@ -118,6 +128,7 @@ def in_store(vault_root: Path) -> dict:
             "pages": mode.store_mode_active(root),
             "collections": 0 if marker is None else len(authority.parse_marker(root, marker)["collections"]),
             "collections_unfinished": collections_unfinished(root),
+            **({"collections_set_aside": True} if handoff_state.left(root)[1] == handoff_state.ASIDE else {}),
         }
 
 
