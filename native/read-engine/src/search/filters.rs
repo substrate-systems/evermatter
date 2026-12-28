@@ -28,7 +28,7 @@ const VALUES: usize = 64;
 const TEXT: usize = 2048;
 
 /// What the caller wrote for each of `FIELDS`.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filters([Option<Vec<String>>; FIELDS.len()]);
 
 /// The pages that pass the filters. A page of a Source passes with it: a lane can rank either.
@@ -39,6 +39,11 @@ pub struct Eligible {
 }
 
 impl Eligible {
+    pub(super) fn keyed(paths: HashSet<String>, rows: Vec<i64>) -> Result<Self, Reason> {
+        let rows = serde_json::to_string(&rows).map_err(|_| Reason::StoreError)?;
+        Ok(Self { paths, rows })
+    }
+
     pub fn holds(&self, path: &str) -> bool {
         self.paths.contains(path)
     }
@@ -104,60 +109,102 @@ impl Filters {
         J::obj([("types", written(0)), ("projects", written(1)), ("tags", written(2))])
     }
 
-    /// The pages that pass, or None without a filter (`find._metadata_eligible_filter_paths`).
-    pub fn pages(&self, reader: &Reader, pages: &Pages, scope: &str) -> Result<Option<Eligible>, Reason> {
-        let tests = self.tests()?;
-        if tests.is_empty() {
-            return Ok(None);
+    /// Unit shortcuts test a unit's own parent, even when a page lane would rank it for a Source.
+    pub fn parent(&self, reader: &Reader, path: &str, unfiled: bool) -> Result<bool, Reason> {
+        let mut sql = String::from("SELECT 1 FROM pages p WHERE p.path = ?");
+        let mut values = vec![Sql::Text(path.to_owned())];
+        if unfiled {
+            sql += " AND p.projects_json IS NULL";
         }
+        for (name, column, held) in self.tests()? {
+            if unfiled && name == "projects" {
+                continue;
+            }
+            let marks = vec!["?"; held.len()].join(",");
+            let drops = if name == "exclude_file_types" { "NOT " } else { "" };
+            sql += &format!(" AND {drops}EXISTS(SELECT 1 FROM json_each(p.{column}) j WHERE j.value IN ({marks}))");
+            values.extend(held.into_iter().map(Sql::Text));
+        }
+        let mut stmt = reader.conn.prepare_cached(&sql).map_err(reader.fail(Reason::StoreError))?;
+        stmt.exists(params_from_iter(values)).map_err(reader.fail(Reason::StoreError))
+    }
+
+    /// What a row `p` of `pages` must hold to pass, as conditions that each start with AND, and their values.
+    pub fn wanted(&self) -> Result<(String, Vec<Sql>), Reason> {
         let mut wanted = String::new();
         let mut values = Vec::new();
-        for (name, column, held) in tests {
+        for (name, column, held) in self.tests()? {
             let marks = vec!["?"; held.len()].join(",");
             let drops = if name == "exclude_file_types" { "NOT " } else { "" };
             wanted += &format!(" AND {drops}EXISTS(SELECT 1 FROM json_each(p.{column}) j WHERE j.value IN ({marks}))");
             values.extend(held.into_iter().map(Sql::Text));
         }
-        // A page that ranks as its Source is judged by that Source, so the pages of each Source that passes join.
-        let sql = format!(
-            "WITH passed AS MATERIALIZED (SELECT p.path FROM pages p WHERE p.{scope} = 1{wanted}) \
-             SELECT p.rowid, p.path, p.path IN (SELECT path FROM passed), \
-             (SELECT s.path FROM pages s WHERE s.path = p.emitted_parent_path AND s.eligibility_view_json IS NOT NULL) \
-             FROM pages p WHERE p.{scope} = 1 AND p.eligibility_view_json IS NOT NULL AND \
-             (p.path IN (SELECT path FROM passed) OR p.emitted_parent_path IN (SELECT path FROM passed))"
-        );
-        type Found = (i64, String, bool, Option<String>);
-        let found: Vec<Found> = reader
-            .conn
-            .prepare(&sql)
-            .and_then(|mut statement| {
-                let rows = statement.query_map(params_from_iter(values), |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })?;
-                rows.collect()
-            })
-            .map_err(reader.fail(Reason::StoreError))?;
-        let passed: HashMap<&str, i64> =
-            found.iter().filter(|(_, _, own, _)| *own).map(|(row, path, ..)| (path.as_str(), *row)).collect();
-        let (mut paths, mut rows) = (HashSet::new(), HashSet::new());
-        for (row, path, _, source) in &found {
-            pages.recalled_in(path, true)?;
-            if !pages.admissible(path)? {
-                continue;
-            }
-            // Python asks the vault's own rules about a Source that this search cannot reach.
-            if source.as_deref().map_or(Ok(false), |source| pages.recalled(source).map(|held| !held))? {
-                return Err(Reason::PageUnported);
-            }
-            let shown = source.as_deref().unwrap_or(path);
-            if let Some(shown_row) = passed.get(shown) {
-                paths.extend([path.clone(), shown.to_owned()]);
-                rows.extend([*row, *shown_row]);
+        Ok((wanted, values))
+    }
+
+    /// The pages that pass, or None without a filter (`find._metadata_eligible_filter_paths`).
+    pub fn pages(&self, reader: &Reader, pages: &Pages, scope: &str) -> Result<Option<Eligible>, Reason> {
+        let (wanted, values) = self.wanted()?;
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        passing(reader, pages, scope, &wanted, values).map(Some)
+    }
+
+    /// The pages that pass every other filter and belong to no project.
+    pub fn unfiled(&self, reader: &Reader, pages: &Pages, scope: &str) -> Result<Eligible, Reason> {
+        let mut others = self.clone();
+        for ((name, _), values) in FIELDS.iter().zip(&mut others.0) {
+            if *name == "projects" {
+                *values = None;
             }
         }
-        let rows = serde_json::to_string(&rows).map_err(|_| Reason::StoreError)?;
-        Ok(Some(Eligible { paths, rows }))
+        let (wanted, values) = others.wanted()?;
+        passing(reader, pages, scope, &format!(" AND p.projects_json IS NULL{wanted}"), values)
     }
+}
+
+/// The pages of which `wanted` holds, each with the pages of its own.
+fn passing(reader: &Reader, pages: &Pages, scope: &str, wanted: &str, values: Vec<Sql>) -> Result<Eligible, Reason> {
+    // A page that ranks as its Source is judged by that Source, so the pages of each Source that passes join.
+    let sql = format!(
+        "WITH passed AS MATERIALIZED (SELECT p.path FROM pages p WHERE p.{scope} = 1{wanted}) \
+         SELECT p.rowid, p.path, p.path IN (SELECT path FROM passed), \
+         (SELECT s.path FROM pages s WHERE s.path = p.emitted_parent_path AND s.eligibility_view_json IS NOT NULL) \
+         FROM pages p WHERE p.{scope} = 1 AND p.eligibility_view_json IS NOT NULL AND \
+         (p.path IN (SELECT path FROM passed) OR p.emitted_parent_path IN (SELECT path FROM passed))"
+    );
+    type Found = (i64, String, bool, Option<String>);
+    let found: Vec<Found> = reader
+        .conn
+        .prepare(&sql)
+        .and_then(|mut statement| {
+            let rows = statement.query_map(params_from_iter(values), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            rows.collect()
+        })
+        .map_err(reader.fail(Reason::StoreError))?;
+    let passed: HashMap<&str, i64> =
+        found.iter().filter(|(_, _, own, _)| *own).map(|(row, path, ..)| (path.as_str(), *row)).collect();
+    let (mut paths, mut rows) = (HashSet::new(), HashSet::new());
+    for (row, path, _, source) in &found {
+        pages.recalled_in(path, true)?;
+        if !pages.admissible(path)? {
+            continue;
+        }
+        // Python asks the vault's own rules about a Source that this search cannot reach.
+        if source.as_deref().map_or(Ok(false), |source| pages.recalled(source).map(|held| !held))? {
+            return Err(Reason::PageUnported);
+        }
+        let shown = source.as_deref().unwrap_or(path);
+        if let Some(shown_row) = passed.get(shown) {
+            paths.extend([path.clone(), shown.to_owned()]);
+            rows.extend([*row, *shown_row]);
+        }
+    }
+    let rows = serde_json::to_string(&rows).map_err(|_| Reason::StoreError)?;
+    Ok(Eligible { paths, rows })
 }
 
 #[cfg(test)]

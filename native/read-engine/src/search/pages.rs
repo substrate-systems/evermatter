@@ -695,6 +695,14 @@ impl<'a> Pages<'a> {
         self.column(path, "SELECT revision FROM store_pages WHERE path = ?")
     }
 
+    /// The same for a page that the reply only counts, which can be the manifest of a collection.
+    pub fn counted(&self, path: &str) -> Result<i64, Reason> {
+        match self.filed(path)? {
+            Some(filed) => Ok(filed.version),
+            None => self.revision(path),
+        }
+    }
+
     fn column<T: rusqlite::types::FromSql>(&self, path: &str, sql: &str) -> Result<T, Reason> {
         self.reader
             .conn

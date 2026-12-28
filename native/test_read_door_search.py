@@ -5,7 +5,10 @@ Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest nativ
 
 from __future__ import annotations
 
+import base64
 import json
+import os
+from pathlib import Path
 
 import pytest
 import test_read_door_service as pages
@@ -82,18 +85,23 @@ def searches(service) -> dict:
         "a value in a table of text": ("dataset_values", search(service, "plover marker")),
         "every detail": ("served", search(service, "policy", detail="full")),
         "a filter": ("served", search(service, "policy", types=["insight"])),
+        "the newest pages": ("served", search(service, "")),
+        "the newest pages of a kind": ("served", search(service, "", types=["insight"], limit=1)),
+        "the newest pages of a project": ("served", search(service, "", projects=["harbor"])),
         "deep": ("served", search(service, "policy", deep=True)),
         "deep, with every detail": ("served", search(service, "policy", detail="full", deep=True)),
         "deep, without a hit": ("served", search(service, "gannet", deep=True)),
         "a list of units": ("served", search(service, "", options={"kinds": ["observation"]})),
         "the first unit of a list": ("served", search(service, "", limit=1, options={"kinds": ["observation"]})),
-        "a list of units, deep": ("deep_paging", search(service, "", options={"kinds": ["observation"]}, deep=True)),
+        "a list of units, deep": ("unit_search_unported", search(service, "", options={"kinds": ["observation"]}, deep=True)),
         "a short list of a category": ("not_ported", search(service, "", options={"categories": ["operating constraint"]})),
         "deep, with its neighbourhood": (
             "graph_enrich_unported", search(service, "policy", deep=True, options={"graph_enrich": True})),
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),
-        "a project": ("projects_unported", search(service, "policy", projects=["harbor"])),
+        "a project": ("served", search(service, "policy", projects=["harbor"])),
+        "a project, deep": ("projects_unported", search(service, "policy", projects=["harbor"], deep=True)),
         "a stranger": ("not_owner", search(service, "policy", stranger=True)),
+        "a stranger who asks for the newest pages": ("not_owner", search(service, "", stranger=True)),
     }
 
 
@@ -222,10 +230,12 @@ def test_the_title_of_a_closed_page_does_not_leave_in_a_link(service):
     ({"query": "kelp", "deep": True, "graph_enrich": True}, {}),
     ({"query": "kelp", "rerank": True}, {}),
     ({"query": "kelp", "projects": ["harbor"]}, {}),
+    ({"query": "kelp", "projects": ["harbor"], "deep": True}, {}),
     ({"query": "kelp", "projects": []}, {}),
     ({"query": "links kelp counted grew twice"}, {"auto_rerank": True}),
     ({"query": "kelp"}, {"auto_rerank": True, "embeddings": True}),
     ({"query": "kelp"}, {"auto_rerank": True}),
+    ({"query": ""}, {"auto_rerank": True, "embeddings": True}),
     ({"query": "links kelp counted grew twice", "rerank": False}, {"auto_rerank": True}),
 ])
 def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, engine, monkeypatch, args, state):  # noqa: F811
@@ -244,5 +254,271 @@ def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, eng
     known = read_door_search.known_refusal(args)
     # No worker holds this vault's gate. So a search that the engine takes ends at the closed store, and one that it does not
     # take ends before that: at its arguments, at the reranker, or at the vectors that this vault has none of.
-    reasons = ("store_closed",) if known is None else ("args_unported", "args_unported_projects", "reranker", "vector_lane")
+    reasons = ("store_closed",) if known is None else ("args_unported", "reranker", "vector_lane")
     assert (found.status, found.reason in reasons) == ("not_served", True), (args, found.reason)
+
+
+OVER_REST = "ask_memory_rest"
+REST_SETTING = "EVERMATTER_READ_DOOR_ASK_MEMORY_REST"
+
+
+@pytest.fixture(scope="module")
+def rest_service(tmp_path_factory, built_engine):  # noqa: F811
+    with store_mode_service(tmp_path_factory.mktemp("door-rest-search"), built_engine) as service:
+        service.running()
+        service.owner = service.token()
+        service.page = pages.created(service, "Veldrin chart", "Veldrin shows the channel.")
+        yield service
+
+
+def hook(service, query, **more):
+    arguments = {"query": query, "detail": "compact", "limit": 3, "mode": "hybrid", **more}
+    return lambda: service.post_rest("search_memory", arguments)
+
+
+def test_the_rest_switch_serves_and_counts_only_the_hook_path(rest_service):
+    service = rest_service
+    ask = hook(service, "veldrin")
+    service.running()
+    alone = ask()
+    assert alone.status_code == 200
+    assert alone.json()["data"]["hits"][0]["path"] == service.page["path"]
+
+    service.running(**{REST_SETTING: "shadow", **SHADOW})
+    assert service.through(ask)[1] == ""
+    found = compared(service, OVER_REST, ask, "same", "differs")["this_release"]
+    assert found["differs"]["count"] == 0
+    handed_back(service, "search_rest_args_unported", hook(service, "veldrin", mode="keyword"), OVER_REST)
+
+    service.running(**{REST_SETTING: "on"})
+    served, way = pages.in_time(service, ask)
+    assert way == "served" and served.content == alone.content
+    def local_hook():
+        return service.ask(
+            "POST", f"http://127.0.0.1:{service.local_port}/api/search_memory",
+            json={"query": "veldrin", "detail": "compact", "limit": 3, "mode": "hybrid"},
+            headers={"Authorization": f"Bearer {service.owner}"},
+        )
+
+    local, way = pages.in_time(service, local_hook)
+    assert way == "served" and local.content == alone.content
+    assert service.through(search(service, "veldrin"))[1] == ""
+    assert service.through(lambda: service.post_rest("ask_memory", {"query": "veldrin"}))[1] == ""
+
+
+def test_a_rest_search_refuses_a_stored_link_without_a_release_record(rest_service):
+    service = rest_service
+    service.running(**{REST_SETTING: "on"})
+    page = pages.created(service, "Quavren pennant", "Quavren points to [[Veldrin chart]].")
+    ask = hook(service, "quavren", limit=1)
+    service.until(lambda: page["path"] in ask().text, 120)
+    reply, way = pages.in_time(service, ask)
+    assert way == "search_rest_links_unported" and page["path"] in reply.text
+
+
+def test_a_withheld_or_deleted_page_cannot_leave_in_a_rest_search(rest_service):
+    service = rest_service
+    service.running(**{REST_SETTING: "on"})
+    title = "Ostraven sounding"
+    path = pages.created(service, title, "Ostraven keeps a depth log.")["path"]
+    ask = hook(service, "ostraven", limit=1)
+    service.until(lambda: path in ask().text, 120)
+    assert pages.in_time(service, ask)[1] == "served"
+
+    service.closed([path])
+    try:
+        # Only the door sees this decision. Its fallback proves it checked the hit's release record.
+        assert pages.in_time(service, ask)[1] == "withheld"
+    finally:
+        service.closed(None)
+
+    managed = kbdir.managed_root(service.root / "vault")
+    rules = managed / access.ACCESS_FILENAME
+    relative = str((service.root / "vault" / path).relative_to(managed))
+    rules.write_text(f"excluded: [{relative!r}]\n", encoding="utf-8")
+    try:
+        withheld, way = pages.in_time(service, ask)
+        assert way == "governance" and path not in withheld.text and title not in withheld.text
+    finally:
+        rules.unlink()
+    pages.followed(service, rules)
+    assert pages.in_time(service, ask)[1] == "served"
+
+    deleted = service.post_rest("manage_memory_file", {"operation": "delete", "path": path, "confirm": True})
+    assert deleted.status_code == 200 and deleted.json()["success"], deleted.text
+    service.until(lambda: path not in ask().text, 120)
+    gone, way = pages.in_time(service, ask)
+    assert way == "served" and gone.json()["data"]["hits"] == []
+
+
+def test_the_next_page_of_a_search_is_served(service):
+    """Catches a door that sends each value to continue by to the worker, though the engine cut the page before it."""
+    service.running(**ON)
+    paths = {pages.created(service, f"Dunlin sounding {n}", "Dunlin counts the shoals.")["path"] for n in range(2)}
+
+    def asked(**more):
+        response, way = pages.in_time(service, search(service, "dunlin", limit=1, **more))
+        wire = result_of(response)["structuredContent"]
+        return way, wire.get("result", wire)
+
+    way, first = asked()
+    assert way == "served" and first["more_may_match"] is True, first
+    way, second = asked(more=first["continuation"])
+    assert way == "served", (way, second)
+    assert {first["hits"][0]["path"], second["hits"][0]["path"]} == paths
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["withheld", "deleted"])
+def test_a_unit_hit_still_needs_its_parent_at_release(service, deleted):
+    service.running(**ON)
+    marker = "Fesklin" if deleted else "Tervoll"
+    page = pages.created(service, f"{marker} sounding", f"{marker} measures the flume.")
+    ask = search(service, marker, options={"kinds": ["observation"]})
+    control, way = pages.in_time(service, ask)
+    wire = result_of(control)["structuredContent"]
+    assert way == "served" and wire.get("result", wire)["hits"][0]["parent_path"] == page["path"], wire
+
+    vault = service.root / "vault"
+    managed = kbdir.managed_root(vault)
+    governance = managed / "_Governance"
+    aside = service.root / marker
+    relative = (vault / page["path"]).relative_to(managed).as_posix()
+    scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+    moves = {}
+    for kind, body in (
+        ("scopes", f'id: {scope}\nname: Closed\npaths: [{json.dumps(relative)}]\n'),
+        ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\n'
+                  f'audience: {"external" if deleted else "owner"}\nceiling: 0\n'),
+    ):
+        folder = aside / kind
+        folder.mkdir(parents=True)
+        (folder / "closed.yaml").write_text("governance_version: 1\n" + body, encoding="utf-8")
+        moves[governance / kind] = folder
+    if deleted:
+        tombstones = governance / "deletion-tombstones"
+        moves[tombstones] = aside / tombstones.name
+        assert service.run(
+            "import json, os; from pathlib import Path; from evermatter.governance import lifecycle\n"
+            f"*rules, marker = moves = {[(str(place), str(away)) for place, away in moves.items()]!r}\n"
+            "for place, away in rules: os.rename(away, place)\n"
+            "begun = lifecycle.begin_deletion(Path(os.environ['EVERMATTER_VAULT_PATH']), "
+            f"source_rel={page['path']!r}, trash_rel={str(managed.relative_to(vault) / '_trash' / 'Fesklin.md')!r})\n"
+            "for place, away in moves: os.rename(place, away)\n"
+            "print(json.dumps(begun.governed))"
+        ) is True
+
+    # A release decision on the parent is needed even when its only name in the reply is on the unit.
+    with service.meanwhile(moves):
+        response, way = pages.in_time(service, ask)
+        assert way == "withheld"
+        wire = result_of(response)["structuredContent"]
+        assert not wire.get("result", wire)["hits"], wire
+
+
+def test_a_search_by_person_checks_each_hit_at_release(tmp_path, built_engine):  # noqa: F811
+    """The same face row can outlive a page or a change to who may see it."""
+    with store_mode_service(tmp_path, built_engine) as service:
+        service.running(**ON)
+        service.owner = service.token()
+        # A normal save publishes the queue schema the engine needs to prove intake is settled.
+        pages.created(service, "Soundings log", "The slipway survey was filed.")
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X0AAAAASUVORK5CYII=")
+        saved = service.ask(
+            "POST", f"http://127.0.0.1:{service.local_port}/upload", headers={"authorization": f"Bearer {service.owner}"},
+            data={"scope": "inlet", "category": "image"}, files={"file": ("Slipway.png", png, "image/png")})
+        assert saved.status_code == 201, saved.text
+        original = saved.json()["path"]
+        page = saved.json()["sidecar_path"]
+        service.run(
+            "import os\nfrom contextlib import closing\nfrom pathlib import Path\n"
+            "from evermatter import face_store\n"
+            "root = Path(os.environ['EVERMATTER_VAULT_PATH'])\n"
+            "with closing(face_store.connect_people(root)) as people, people:\n"
+            "    people.execute(\"INSERT INTO groups VALUES (1, '', x'', 1)\")\n"
+            "    people.execute(\"INSERT INTO people VALUES (1, 'Iskava', 'iskava')\")\n"
+            "    people.execute('INSERT INTO group_people VALUES (1, 1)')\n"
+            "with closing(face_store.connect_index(root)) as index:\n"
+            "    face_store.record_opt_in(index, at='2025-03-01', surface='cli')\n"
+            "    with index:\n"
+            "        index.execute(\"INSERT INTO faces (page, x, y, width, height, score, model_id, vector, group_id) "
+            f"VALUES (?, 0, 0, 1, 1, 1, '', x'', 1)\", ({original!r},))\n"
+            "print('null')")
+        ask = search(service, "", people=["Iskava"], detail="full", options={"scope": "vault"})
+        service.until(lambda: original in ask().text, 120)
+        # The worker shows the picture before its page has a file. The engine answers when the file is there.
+        service.until(lambda: pages.in_time(service, ask)[1] != "projection_behind", 120)
+        shown, way = pages.in_time(service, ask)
+        assert way == "served", (way, shown.text)
+        body = result_of(shown)["structuredContent"]
+        assert body.get("result", body)["hits"][0]["path"] == page
+
+        root = service.root / "vault"
+        governance = kbdir.managed_root(root) / "_Governance"
+        aside = service.root / "face-search-release"
+        for folder, body in (
+            ("scopes", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nname: Closed picture\npaths: [{page!r}]\n'),
+            ("rules", 'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]\n'
+                      'audience: owner\nceiling: 0\n'),
+        ):
+            (aside / folder).mkdir(parents=True)
+            (aside / folder / "picture.yaml").write_text("governance_version: 1\n" + body, encoding="utf-8")
+        rules = {governance / kind: aside / kind for kind in ("scopes", "rules")}
+        with service.meanwhile(rules):
+            closed, way = pages.in_time(service, ask)
+            assert way == "withheld" and original not in closed.text
+
+        # A rule for another audience permits beginning a deletion without withholding the live page from its owner.
+        rule = aside / "rules" / "picture.yaml"
+        rule.write_text(rule.read_text(encoding="utf-8").replace("audience: owner", "audience: external"), encoding="utf-8")
+        marker = governance / "deletion-tombstones"
+        moves = {**rules, marker: aside / marker.name}
+        assert service.run(
+            "import json, os\nfrom pathlib import Path\nfrom evermatter.governance import lifecycle\n"
+            f"*rules, marker = moves = {[(str(place), str(away)) for place, away in moves.items()]!r}\n"
+            "root = Path(os.environ['EVERMATTER_VAULT_PATH'])\n"
+            "for place, away in rules: os.rename(away, place)\n"
+            f"begun = lifecycle.begin_deletion(root, source_rel={page!r}, trash_rel='Knowledge Base/_trash/Slipway.png.md')\n"
+            "for place, away in moves: os.rename(place, away)\n"
+            "print(json.dumps(begun.governed))") is True
+        with service.meanwhile(moves):
+            deleted, way = pages.in_time(service, ask)
+            assert way == "withheld" and original not in deleted.text
+
+        def held() -> list[str]:
+            """The face files that the engine keeps open, removed ones too."""
+            entries = Path(f"/proc/{service.pid('engine')}/fd").iterdir()
+            return [name for name in (os.readlink(entry) for entry in entries if entry.is_symlink()) if "/faces/" in name]
+
+        again, way = pages.in_time(service, ask)
+        assert way == "served" and held(), (way, again.text)
+        removed = service.post_mcp("manage_memory", {"operation": "faces.delete", "arguments": {}}, service.owner)
+        body = result_of(removed)["structuredContent"]
+        assert body.get("result", body)["deletion"] == "deleted", removed.text
+        assert held() == []
+
+
+def test_a_unicode_question_releases_a_link_by_its_record(service):
+    """The rendered title differs from its stored path, so the door needs the linked page's record."""
+    service.running(**ON)
+    title = "Who keeps the Velqen ledger?"
+    path = pages.created(service, title, "The ledger is secured.")["path"]
+    # The first matching stem must be beside the link for the excerpt to show it whole.
+    pages.created(service, "Azranel register", f"Café velqen was recorded beside [[{path.removesuffix('.md')}]].")
+    ask = search(service, "cafe\u0301 velqen", limit=1)
+    reply, way = pages.in_time(service, ask)
+    assert way == "served" and f"[[{title}]]" in reply.text
+    service.closed([path])
+    try:
+        _, way = pages.in_time(service, ask)
+        assert way == "withheld"
+    finally:
+        service.closed(None)
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    rules.write_text(f"excluded: [{path.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
+    try:
+        closed, way = pages.in_time(service, ask)
+        assert way != "served" and title not in closed.text
+    finally:
+        rules.unlink()
+    pages.followed(service, rules)
