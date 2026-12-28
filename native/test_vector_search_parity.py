@@ -409,6 +409,39 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
     owners_searches(scenario)
 
 
+#: Words of other scripts, letters whose case folds to several, and a mark beside a word. No page holds one.
+OTHERS = ("Stra\u00dfe", "cafe\u0301", "\ufb01n", "\uff2b\uff25\uff2c\uff30", "\u6f6e\u6c50\u8a18\u9332", "\u05d2\u05d0\u05d5\u05ea", "kelp\u00b2",
+          "\u0130sland", "latest\u0301")
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_long_questions_and_other_scripts_rank_by_vectors_as_python_does(vault_root, owners_searches):  # noqa: F811
+    """Catches an encoder that cuts a long question elsewhere than the worker's, or reads another script as other tokens."""
+    rng = random.Random(23)
+    questions = ["kelp " * 300, " ".join(WORDS * 14), *(f"{word} harbor" for word in OTHERS)]
+    questions += [" ".join(rng.choices([*WORDS, *OTHERS], k=rng.choice((2, 9, 60, 400)))) for _ in range(30)]
+
+    async def scenario(client, engine_client, log):
+        texts = pages()
+        for path, text in texts.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, list(texts))
+        await embedded(vault_root)
+        await warmed(client, engine_client, vault_root)
+        back = []
+        for query in questions:
+            args = {"query": query, "limit": rng.choice((0, 1, 3, 10))}
+            reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            # Two pages that score alike send a search back, as they do for an ordinary question.
+            if reply.reason == "vector_lane":
+                back.append(args)
+                continue
+            await compared(client, engine_client, vault_root, log, args)
+        assert len(back) < len(questions) // 4, back
+
+    owners_searches(scenario)
+
+
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_two_copies_of_one_text_stand_as_python_ranks_them_or_the_search_goes_back(vault_root, owners_searches):  # noqa: F811
     """Catches an engine that ranks copies by their paths. The worker does not give one vector one score in each row, so
