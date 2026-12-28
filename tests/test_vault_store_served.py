@@ -2209,6 +2209,25 @@ def test_a_record_committed_after_a_saves_observation_logs_it(stored, monkeypatc
 
 
 @pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
+def test_a_replaced_page_owes_its_collection_no_record(stored, monkeypatch, arm):
+    """Defect: a replacement sent the observation delta of the new page alone, so the collection
+    still owed a record for the page that was replaced."""
+    worker_writes(monkeypatch, enabled=arm == "the store worker")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    with store_thread(stored):
+        work = claimed_work(stored)
+        old = call(stored, "remember", **{**QUOKKA, "status": "active"})["path"]
+        before = owner_coverage(stored, work)
+        paths = call(stored, "replace_memory", old_path=old, title="Quokka census, second count",
+                     content=QUOKKA["content"], note_type="insight")["paths"]
+        after = owner_coverage(stored, work)
+
+    [new] = [path for path in paths if path != old]
+    assert before == {"complete": True, "unreflected": [], "pending": [page_ref(stored, old)]}
+    assert after == {"complete": True, "unreflected": [], "pending": [page_ref(stored, new)]}
+
+
+@pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
 def test_a_retracted_record_leaves_the_due_state_with_its_own_commit(stored, monkeypatch, arm):
     """Defect: a retraction sent no due-state delta, so an item that was due only because of the retracted row stayed
     listed until the next rebuild."""
