@@ -145,7 +145,7 @@ fn later() -> Instant {
 fn both(listing: &Listing, root: &Path, all: bool) -> [Result<Vec<String>, Reason>; 2] {
     let (layers, skipped) = (["Base/Rows".to_owned()], [".git".to_owned()]);
     let rule = match all {
-        true => Rule { root, managed: "", layers: &[], skipped: &[], append_only: &[] },
+        true => Rule { root, managed: "Nowhere", layers: &[], skipped: &[], append_only: &[] },
         false => Rule { root, managed: "Base", layers: &layers, skipped: &skipped, append_only: &[] },
     };
     let kept = listing.walk(root, later(), |read| loose::walk(&rule, later(), read));
@@ -281,7 +281,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
     let mut shell = Shell::new(&vault.root);
     shell.make("for i in 0 1 2 3 4 5 6 7 8 9; do mkdir $i && true > $i/x.md; done");
     let listing = Listing::new();
-    let rule = Rule { root: &vault.root, managed: "", layers: &[], skipped: &[], append_only: &[] };
+    let rule = Rule { root: &vault.root, managed: "Nowhere", layers: &[], skipped: &[], append_only: &[] };
     let stopped = listing.walk(&vault.root, later(), |read| {
         let mut left = 5;
         loose::walk(&rule, later(), &mut |folder: &str| {
