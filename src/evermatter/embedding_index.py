@@ -201,9 +201,14 @@ STORE_CURSOR_SEQ = "store_audit_seq_seen"
 STORE_PICTURE_TERMS = "store_picture_terms_seen"
 #: The attempts count of a parked stamp. The stamp table is never migrated (an older binary shares
 #: it), so a parked page is an owed page with this count rather than a new column. Raise it by one when
-#: the preparation bound admits more pages: a page parked under the lower count then takes its turn
+#: the preparation bound admits more pages: a page parked under any lower count then takes its turn
 #: like a page that never failed, without a change to it, and counts from one when it fails again.
-PARKED_ATTEMPTS = (1 << 30) + 1
+#: File mode does the same through `semantic_drain.preparation_policy`, which contains this count.
+#: A build with a lower count skips every count from its own up, so nothing is tried twice after a
+#: rollback, and a page that it parks is tried once more when the update returns.
+PARKED_ATTEMPTS = (1 << 30) + 2
+#: The lowest count that a build parked with. No page fails that often.
+_FIRST_PARKED_ATTEMPTS = 1 << 30
 #: Joins a page's byte hash to the picture-terms version in a picture page's stamp (`stamp_basis`).
 _BASIS_SEPARATOR = "+picture-terms-"
 #: Paths per `IN (...)` read of the stamp table, under SQLite's bound-parameter limit.
@@ -216,7 +221,7 @@ class StoreStamp(NamedTuple):
     ``owed`` marks a page whose attempt failed on exactly those bytes: its rows, kept only so a
     retry can reuse their vectors, do not match the store, and no reader may serve them.
     ``parked`` marks an owed page whose bytes can never be indexed: it stays owed, so readers and
-    the inventory see the failure, but the retry turn skips it until its bytes change.
+    the inventory see the failure, but the retry turn skips it until its bytes or `PARKED_ATTEMPTS` change.
     """
 
     sha256: str
@@ -287,14 +292,15 @@ class StoreRecord:
         return {path: StoreStamp(sha, revision, bool(owed)) for path, sha, revision, owed in rows}
 
     def owed_paths(self, limit: int) -> list[str]:
+        """The owed pages to try next, least tried first, and first those that an earlier build parked."""
         if self._conn is None or not self._stamped:
             return []
         return [
             path
             for (path,) in self._conn.execute(
                 "SELECT file_path FROM store_page_vectors WHERE owed = 1 AND attempts < ? "
-                "ORDER BY CASE attempts WHEN ? THEN 0 ELSE attempts END, file_path LIMIT ?",
-                (PARKED_ATTEMPTS, PARKED_ATTEMPTS - 1, limit),
+                "ORDER BY CASE WHEN attempts >= ? THEN 0 ELSE attempts END, file_path LIMIT ?",
+                (PARKED_ATTEMPTS, _FIRST_PARKED_ATTEMPTS, limit),
             )
         ]
 
@@ -1104,7 +1110,7 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
     """Write the stamps, creating the table on the first.
 
     An owed stamp counts one more attempt on the same bytes. It starts again at one on new bytes, and
-    on bytes that were parked under the count before this one. A parked stamp records
+    on bytes that were parked under a lower count. A parked stamp records
     `PARKED_ATTEMPTS`, which the retry turn skips.
     """
     if not stamps:
@@ -1116,13 +1122,13 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
         "sha256 = excluded.sha256, revision = excluded.revision, owed = excluded.owed, "
         "attempts = CASE WHEN excluded.owed = 0 THEN 0 "
         "WHEN excluded.attempts >= ? THEN excluded.attempts "
-        "WHEN store_page_vectors.sha256 = excluded.sha256 AND store_page_vectors.attempts < ? - 1 "
+        "WHEN store_page_vectors.sha256 = excluded.sha256 AND store_page_vectors.attempts < ? "
         "THEN store_page_vectors.attempts + 1 ELSE 1 END",
         (
             (
                 path, stamp.sha256, stamp.revision, int(stamp.owed),
                 PARKED_ATTEMPTS if stamp.parked else int(stamp.owed),
-                PARKED_ATTEMPTS, PARKED_ATTEMPTS,
+                PARKED_ATTEMPTS, _FIRST_PARKED_ATTEMPTS,
             )
             for path, stamp in stamps.items()
         ),
