@@ -399,15 +399,16 @@ def read_log(vault_root: Path, days: Days, paths: Paths | None = None) -> LogRea
 
 
 def _oldest_first(files: list[list[dict[str, Any]] | None]) -> Iterator[dict[str, Any]]:
-    """Every entry, from the oldest file to the live log. An archive's name tells no order, its newest entry does.
+    """Every entry, from the oldest file to the live log, and in each file in the order in which it was written.
 
-    New entries stand on top, but at the end of a log that has no line of dashes under its head.
+    `vault.operation_log_files` knows that order from how the writer places an entry. The stamps do not tell it: an
+    entry can carry an earlier time than the one written before it. An archive's name tells no order between the
+    files, its newest entry does.
     """
     live, *archives = [entries or [] for entries in files] or [[]]
     archives.sort(key=lambda entries: max((entry["date"] for entry in entries), default=""))
     for entries in (*archives, live):
-        times = [entry["date"] for entry in entries if "T" in entry["date"]]
-        yield from entries if times and times[0] < times[-1] else reversed(entries)
+        yield from reversed(entries)
 
 
 def _read_fact(tracks: _Tracks, entry: Mapping[str, Any], stamp: Stamp, inside: bool) -> str | None:

@@ -13628,11 +13628,33 @@ def _unquoted_log_body(lines: list[str]) -> str:
 
 def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]]:
     """The activity sections of one log file, each with its body and the provenance fence it carries."""
+    return [entry for _line, entry in _operation_log_sections(text, parser)]
+
+
+def _operation_log_newest_first(text: str, parser: MarkdownIt) -> list[dict[str, Any]]:
+    """The entries of one log file, from the one written last to the one written first.
+
+    The order is the writer's, never the stamps': `prepend_log_entry` puts a new entry right under the line of
+    dashes, and at the end of a log that has none. An entry can carry an earlier stamp than the one under it, such
+    as a draft that was validated before other saves and committed after them.
+    """
+    index, separator = _find_log_separator(text)
+    sections = _operation_log_sections(text, parser)
+    if index == -1:
+        return [entry for _line, entry in reversed(sections)]
+    dashes = markdown_lf(text[: index + len(separator)]).count("\n") - 1
+    under = [entry for line, entry in sections if line > dashes]
+    # An entry above the dashes was written to the end of the log before the line stood there.
+    return under + [entry for line, entry in reversed(sections) if line < dashes]
+
+
+def _operation_log_sections(text: str, parser: MarkdownIt) -> list[tuple[int, dict[str, Any]]]:
+    """Each activity section of one log file with the line of its heading, in the order of the file."""
     tokens = parser.parse(text)
     lines = markdown_lf(text).split("\n")
     sections = [i for i, token in enumerate(tokens)
                 if token.type == "heading_open" and token.tag == "h2" and token.level == 0]
-    entries: list[dict[str, Any]] = []
+    entries: list[tuple[int, dict[str, Any]]] = []
     for index, at in enumerate(sections):
         header = tokens[at + 1].content
         stamp, separator, rest = header.removeprefix("[").partition("] ")
@@ -13660,12 +13682,12 @@ def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]
             else:
                 entry["provenance_invalid"] = True
         entry["body"] = _unquoted_log_body(lines[tokens[at].map[1]:end])
-        entries.append(entry)
+        entries.append((tokens[at].map[0], entry))
     return entries
 
 
 def operation_log_files(vault_root: Path) -> Iterator[list[dict[str, Any]] | None]:
-    """The entries of each file of the operation log, newest first in each; None for a file that cannot be read.
+    """The entries of each file of the operation log, the last one written first; None for a file that cannot be read.
 
     The live log comes first. An archive holds entries older than the live log's, but its name tells no order.
     """
@@ -13692,7 +13714,7 @@ def operation_log_files(vault_root: Path) -> Iterator[list[dict[str, Any]] | Non
         except (OSError, UnicodeError, ValueError):
             yield None
             continue
-        yield _operation_log_entries(text, parser)
+        yield _operation_log_newest_first(text, parser)
 
 
 def read_operation_log(vault_root: Path) -> dict[str, Any]:

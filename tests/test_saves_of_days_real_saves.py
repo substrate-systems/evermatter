@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -24,10 +25,10 @@ from test_vault_store_migration import vault as vault  # noqa: F401 - the fixtur
 from test_vault_store_read_write import stored as stored  # noqa: F401 - the fixture, by name
 from test_vault_store_served import call, commit, store_thread
 
-from evermatter import client_artifacts, saves_of_days
+from evermatter import add, client_artifacts, memory_refs, saves_of_days, schema, vocabulary_gate
 from evermatter import vault as vault_module
 from evermatter.governance import policy
-from evermatter.governance.principal import library_scope
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
 from evermatter.vault_store import mode, write
 
 NOTES = "Knowledge Base/Notes/Insights"
@@ -100,6 +101,11 @@ class Saves:
         """How often each operation stands in the log."""
         with library_scope():
             return Counter(entry["op"] for entry in vault_module.read_operation_log(self.root)["entries"])
+
+    def logged_entries(self) -> list[dict]:
+        """The entries of the live log, the last one written first."""
+        with library_scope():
+            return next(iter(vault_module.operation_log_files(self.root)))
 
     def day(self) -> dict:
         return self("inspect_saved_days")
@@ -330,3 +336,67 @@ def test_the_list_says_what_a_read_of_the_memory_gives(saves: Saves, group: str)
         assert [rule.audience for rule in policy.load(saves.root).rules] == ["external"]
     again = saves.day()
     assert (again["outcome"], again["items"]) == (said["outcome"], said["items"])
+
+
+# An entry can carry an earlier time than the entries written before it. The log is read in the order of its writing.
+
+
+def _thrown_and_moved(saves: Saves) -> list[Expected]:
+    """Two notes of a later second than whatever was prepared before: one is deleted, the other moved."""
+    time.sleep(1.1)  # The stamps of the log hold whole seconds.
+    thrown, slip = saves.note("Thrown"), saves.note("Slip")
+    _trash(saves, thrown)
+    moved = f"{Path(slip).parent.as_posix()}/Moved/{Path(slip).name}"
+    saves("manage_memory_file", operation="move", old_path=slip, new_path=moved, reason="It belongs there.")
+    return [(REMOVED, "page", None), (KEPT, "note", moved)]
+
+
+def _said(saves: Saves, made: list[Expected]) -> Counter:
+    return Counter((did, kind, saves.title(said) if said else said, None) for did, kind, said in made)
+
+
+def test_a_draft_that_is_committed_after_later_saves_leaves_them_as_they_are(saves: Saves) -> None:
+    before = Counter(map(_shown, saves.day()["items"]))
+    words = {"title": "Drafted", "status": "draft", "summary": "On a draft.",
+             "content": "## Observations\n\n- [finding] A draft waits near [[Knowledge Base/Notes/Alpha]]. ^waits\n"}
+    draft = saves("remember", validate_only=True, **words)
+    made = _thrown_and_moved(saves)
+    assert Counter(map(_shown, saves.day()["items"])) - before == _said(saves, made)
+
+    # The entry of the draft stands on top of the log with the time of its validation.
+    kept = saves("remember", **words, draft_id=draft["draft_id"], draft_hash=draft["draft_hash"],
+                 draft_token=draft["draft_token"], relation_disposition="reviewed_none",
+                 relation_review_hash=draft["draft_hash"], relation_review_reason="It stands alone.")["path"]
+
+    said = saves.day()
+    assert Counter(map(_shown, said["items"])) - before == _said(saves, [*made, (KEPT, "note", kept)]), said["outcome"]
+
+
+def test_a_capture_that_commits_with_its_earlier_allocation_time_leaves_later_saves_as_they_are(tmp_path, monkeypatch) -> None:
+    class Prepared(Exception):
+        pass
+
+    def stop(value: dict) -> None:
+        raise Prepared(value)
+
+    with library_scope():
+        root = legacy_vault(tmp_path / "vault")
+        (root / ALPHA).write_text("---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nWords.\n", encoding="utf-8", newline="\n")
+    saves = Saves(root, monkeypatch, tmp_path / "uploads")
+    before = Counter(map(_shown, saves.day()["items"]))
+    capture = {"content": "A preserved account.", "title": "An earlier talk", "source_type": "session"}
+    with request_scope(owner_principal(surface="mcp")):
+        source_schema = schema.load_source_schema(root)
+        with memory_refs._allocated_ids() as identities, vocabulary_gate.preparation_context(root):
+            with pytest.raises(Prepared) as stopped:
+                add.add(root, source_schema, **capture, _prepare=stop)
+    sealed, = stopped.value.args
+    made = _thrown_and_moved(saves)
+
+    with request_scope(owner_principal(surface="mcp")), memory_refs._allocated_ids(identities):
+        talk = add.add(root, source_schema, **capture, _allocation=sealed["allocation"]).path
+
+    newest = saves.logged_entries()[0]
+    assert (newest["op"], newest["date"]) == ("add", sealed["allocation"]["captured"])
+    said = saves.day()
+    assert Counter(map(_shown, said["items"])) - before == _said(saves, [*made, (KEPT, "note", talk)]), said["outcome"]
