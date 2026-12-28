@@ -410,16 +410,6 @@ def _token(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _row_names(root: Path):
-    from . import collection_profiles, row_name_index, row_names
-    from .collection_store import schema
-
-    stops = row_names.stopwords(root)
-    return {"version": row_name_index.SCHEMA_VERSION, "rules": row_name_index.rules(stops),
-            "stops": sorted(stops), "profile": collection_profiles.RECORDS_PROFILE.name,
-            "instance": schema.META_INSTANCE_ID}
-
-
 def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     """The frame's ``state.recall`` for a recall with these arguments, built within the surface that serves it.
 
@@ -430,6 +420,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         embeddings,
         prominence,
         read_door_state,
+        read_engine_client,
         read_engine_recall_day,
         read_engine_recall_units,
         read_engine_recall_work,
@@ -455,7 +446,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "schema": schema,
             "left_by": read_engine_settings.leaves_recall(),
             "files": files,
-            "row_names": _row_names(root) if names else None,
+            "row_names": read_engine_client.name_rules(root) if names else None,
             "stamp": _stamp(root),
             "language": _language(root),
             "placement": _placement(root),
