@@ -70,6 +70,8 @@ class FramesResult:
     requested_sec: float | None = None
     # How long after the file's start its sound starts, in a local window read.
     sound_starts_sec: float = 0.0
+    # Set when a local window's first sample still showed a picture from before the window, which is left out.
+    earlier_picture_until_sec: float | None = None
 
 
 def _tool_frames_cap() -> int:
@@ -344,6 +346,7 @@ def sample_stream(
             if timeline is None:
                 raise VideoFramesError("NO_DECODABLE_FRAMES", f"no decodable video frames in {rel_path}")
             sound_starts = round(timeline.sound_starts_sec(), 3)
+            first_sample = None
             duration = timeline.duration_sec
             if duration is not None and duration > 0:
                 lo = start_sec if start_sec is not None else 0.0
@@ -355,12 +358,14 @@ def sample_stream(
                 hi = min(end_sec, duration) if end_sec is not None else duration
                 n = CANDIDATE_MULTIPLIER * effective
                 times = [lo + (hi - lo) * (k + 0.5) / n for k in range(n)]
+                first_sample = times[0]
                 read = frame_decode.window_frames(timeline, lo, hi, times, convert=convert)
             elif windowed:
                 raise VideoFramesError(
                     "NO_DECODABLE_FRAMES",
                     f"duration of {rel_path} is unknown; windowed sampling is "
-                    "unavailable — retry without start_sec/end_sec",
+                    "unavailable — retry without start_sec/end_sec, or read one moment with at_sec",
+                    sound_starts_sec=sound_starts,
                 )
             else:
                 duration = None
@@ -406,6 +411,8 @@ def sample_stream(
         not_shown_reason=stopped,
         read_until_sec=None if last is None else round(last, 3),
         sound_starts_sec=sound_starts,
+        earlier_picture_until_sec=(
+            frames[0].timestamp_sec if start_sec and first_sample is not None and candidates[0][0] > first_sample else None),
     )
 
 

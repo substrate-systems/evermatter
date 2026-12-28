@@ -61,7 +61,21 @@ def test_a_window_returns_its_lines_and_the_one_in_progress_at_its_start(vault: 
         {"timestamp_sec": 760.0, "speaker": "Speaker A", "text": "The dye was cheap."}]}
     # A line that starts where the window ends belongs to the next window.
     assert _said(video_speech.in_window(vault, VIDEO, None, 730.0)) == [(0.0, "Welcome to the lamp course.")]
-    assert _said(video_speech.in_window(vault, VIDEO, 810.0, None)) == [(810.0, "Goodbye.")]
+    assert _said(video_speech.in_window(vault, VIDEO, 810.0, None)) == [(760.0, "The dye was cheap."), (810.0, "Goodbye.")]
+
+
+def test_two_lines_of_the_second_at_which_a_window_starts_are_both_in_it(vault: Path) -> None:
+    """Defect: times are whole seconds, and the first of two lines at the window's start was left out."""
+    _saved(vault, "[12:00] Is it green?\n[12:15] Yes.\n[12:15] It is.\n[12:30] Good.")
+    assert _said(video_speech.in_window(vault, VIDEO, 735.0, 745.0)) == [
+        (720.0, "Is it green?"), (735.0, "Yes."), (735.0, "It is.")]
+
+
+def test_a_long_line_before_the_window_leaves_room_for_the_window(vault: Path) -> None:
+    _saved(vault, "[0:00] " + "early " * 900 + "end.\n[1:00] The words of the window.")
+    earlier, inside = video_speech.in_window(vault, VIDEO, 60.0, 70.0)["spoken"]
+    assert earlier["text"].startswith("…") and earlier["text"].endswith("early end.") and len(earlier["text"]) == 500
+    assert inside["text"] == "The words of the window."
 
 
 def test_a_window_before_the_first_word_is_empty_and_not_unavailable(vault: Path) -> None:
@@ -83,8 +97,8 @@ def test_a_moment_late_in_a_transcript_with_part_pages_is_found(vault: Path) -> 
     assert extraction_parts.part_path(page, 2).is_file()
     for start in (0.0, 7_000.0, 14_390.0):
         said = _said(video_speech.in_window(vault, VIDEO, start, start + 10.0))
-        assert [at for at, _text in said] == [start, start + 5.0]
-        assert said[0][1].startswith(f"line {int(start)} ")
+        assert [at for at, _text in said] == [*([start - 5.0] if start else []), start, start + 5.0]
+        assert said[-2][1].startswith(f"line {int(start)} ")
 
 
 def test_a_recording_in_which_nobody_speaks_has_no_words_and_not_its_own_marker(vault: Path) -> None:
@@ -115,14 +129,14 @@ def test_a_video_that_is_still_being_read_does_not_look_silent(vault: Path) -> N
 
 
 def test_a_missing_part_is_named(vault: Path) -> None:
-    page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 400 for n in range(0, 3_000, 5)))
+    page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 200 for n in range(0, 3_000, 5)))
     extraction_parts.part_path(page, 2).unlink()
     assert video_speech.in_window(vault, VIDEO, 2_900.0, 2_930.0) == {"spoken_unavailable": "unreadable"}
     # A window that the missing part does not reach keeps its words, and one across the gap gives those before it.
-    assert _said(video_speech.in_window(vault, VIDEO, 10.0, 12.0)) == [(10.0, ("word " * 400).strip())]
-    last = semantic_segments.parse_timed_lines(preserve.extracted_text(page.read_text(encoding="utf-8")))[-1].ts
-    across = video_speech.in_window(vault, VIDEO, last, 2_930.0)
-    assert [line["timestamp_sec"] for line in across["spoken"]] == [last]
+    assert [at for at, _text in _said(video_speech.in_window(vault, VIDEO, 10.0, 12.0))] == [5.0, 10.0]
+    lines = semantic_segments.parse_timed_lines(preserve.extracted_text(page.read_text(encoding="utf-8")))
+    across = video_speech.in_window(vault, VIDEO, lines[-1].ts, 2_930.0)
+    assert [line["timestamp_sec"] for line in across["spoken"]] == [lines[-2].ts, lines[-1].ts]
     assert across["spoken_unavailable"] == "unreadable"
 
 

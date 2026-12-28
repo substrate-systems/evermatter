@@ -22,6 +22,8 @@ from .vault import markdown_lf, parse_frontmatter, read_guarded_text
 
 #: The most text of one read.
 MOST_CHARS = 2_000
+#: The most of it for the end of the line before the window, so that a long one leaves room for the window itself.
+_EARLIER_CHARS = 500
 #: A sound that starts this much after the file puts the words visibly out of step with the pictures.
 _CLOCK_GAP_SECONDS = 0.5
 
@@ -50,7 +52,7 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
     except ValueError as refused:
         # The page reader's refusal names no reason here: a page that it withholds reads as one without an answer.
         return {"spoken_unavailable": "unreadable"} if str(refused).startswith("PART_MISSING") else {}
-    current = max((index for index, line in enumerate(lines) if line.ts <= (start or 0.0)), default=0)
+    current = max((index for index, line in enumerate(lines) if line.ts < (start or 0.0)), default=0)
     shown = _shown([line for line in lines[current:] if end is None or line.ts < end], start or 0.0)
     if not whole and not shown.get("spoken_truncated"):
         shown = {**(shown if shown["spoken"] else {}), "spoken_unavailable": "unreadable"}
@@ -61,7 +63,7 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
 
 
 def _position(vault_root: Path, page: str, stored: str, start: float) -> tuple[int, bool]:
-    """Where the line in progress at `start` begins in the text that the page reader counts, and whether any line has a time."""
+    """Where the last line before `start` begins, else the first line, in the text that the page reader counts, and whether any line has a time."""
     frontmatter, body, _ = parse_frontmatter(stored)
     texts = extraction_parts.iter_texts(vault_root, Path(vault_root) / page, stored)
     if extraction_parts.count_of(frontmatter) == 1:
@@ -72,18 +74,13 @@ def _position(vault_root: Path, page: str, stored: str, start: float) -> tuple[i
         elif len(whole) <= extraction_parts.WINDOW_CHARS:  # The page reader opens this page only as a whole.
             return 0, bool(transcript_passages.timed_lines(whole))
     before, first, position = 0, None, None
-    try:
-        for text in texts:
-            for low, _high, timestamp in transcript_passages.timed_lines(text):
-                first = before + low if first is None else first
-                if timestamp > start:
-                    return first if position is None else position, True
-                position = before + low
-            before += len(text)
-    except OSError:
-        # The line in progress can stand before the missing part, and the released read then names the gap.
-        if position is None:
-            raise
+    for text in texts:
+        for low, _high, timestamp in transcript_passages.timed_lines(text):
+            first = before + low if first is None else first
+            if timestamp >= start:
+                return first if position is None else position, True
+            position = before + low
+        before += len(text)
     return position or 0, position is not None
 
 
@@ -114,13 +111,17 @@ def _shown(lines: list[semantic_segments.TimedLine], start: float) -> dict[str, 
     spoken: list[dict[str, Any]] = []
     left = MOST_CHARS
     for line in lines:
-        if line.text and left <= 0:
+        text = line.text
+        if text and left <= 0:
             return {"spoken": spoken, "spoken_truncated": True}
-        if line.text:
+        earlier = line.ts < start
+        if earlier and len(text) > _EARLIER_CHARS:
+            text = "…" + text[1 - _EARLIER_CHARS:]
+        if text:
             # Only the start of a line is stored, so an earlier one may have ended before the window.
-            spoken.append({"timestamp_sec": line.ts, **({"before_window": True} if line.ts < start else {}),
-                           **({"speaker": line.speaker} if line.speaker else {}), "text": line.text[:left]})
-        left -= len(line.text)
+            spoken.append({"timestamp_sec": line.ts, **({"before_window": True} if earlier else {}),
+                           **({"speaker": line.speaker} if line.speaker else {}), "text": text[:left]})
+        left -= len(text)
     return {"spoken": spoken, **({"spoken_truncated": True} if left < 0 else {})}
 
 

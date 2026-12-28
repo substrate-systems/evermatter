@@ -42,7 +42,7 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 
 ### Requirement: Spoken Lines Say What They Cannot Show
 
-The lines of a windowed read SHALL include the last line that starts before the window, marked as earlier. They SHALL NOT include the text that stands for a recording without speech. When no frame starts in the window, the answer SHALL still hold the lines. When the file's sound starts half a second or more after the file, the answer SHALL state the gap between the lines' times and the frames' times.
+The lines of a windowed read SHALL include the last line that starts before the window, marked as earlier. They SHALL NOT include the text that stands for a recording without speech. When the file's sound starts half a second or more after the file, the answer SHALL state the gap between the lines' times and the frames' times.
 
 #### Scenario: A line began before the window
 
@@ -54,15 +54,24 @@ The lines of a windowed read SHALL include the last line that starts before the 
 - **WHEN** a reader with full release reads a window of a video in which nobody speaks
 - **THEN** the answer holds the frames and an empty list of lines
 
+#### Scenario: A part of the transcript is missing
+
+- **WHEN** the window starts before a missing part of the transcript and reaches into it
+- **THEN** the answer holds the lines before the missing part and states that the rest is unreadable
+
+### Requirement: Words Do Not Depend On A Picture
+
+Outside a Cloud cell, when the pictures of a window cannot be read but its spoken lines can, the answer SHALL hold the lines and say what failed, unless the read ran out of time. When the picture on screen at the first sample started before the window, the answer SHALL name the read that shows it.
+
 #### Scenario: A slide is held for the whole window
 
 - **WHEN** no frame of the video starts inside the window and the transcript holds lines there
 - **THEN** the answer holds those lines and no frame, and names the read that shows the picture on screen
 
-#### Scenario: A part of the transcript is missing
+#### Scenario: A new slide appears inside the window
 
-- **WHEN** the window reaches into a missing part of the transcript
-- **THEN** the answer holds the lines before the missing part and states that the rest is unreadable
+- **WHEN** a slide has been on screen since before the window and the next one appears near its end
+- **THEN** the answer holds the next slide, says until when the earlier one stayed on screen, and names the read that shows it
 
 ### Requirement: A Video Hit Opens At Its Moment
 

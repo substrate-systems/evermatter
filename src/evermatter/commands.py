@@ -7908,15 +7908,16 @@ def op_get_video_frames(
         dedup_dropped, max_frames_effective, max_side_effective,
         not_shown when the call's byte limit left frames out, and for a
         window `spoken`, the words said in it (`before_window` marks a line that
-        began earlier and may have ended), or why there are none} followed by
+        began earlier and may have ended), or why there are none, and
+        `earlier_picture` when a picture from before it was still on screen} followed by
         one JPEG image content block per frame in `frames[].index` order.
 
     Errors:
         INVALID_PATH (escapes vault or empty); NOT_FOUND (no such file);
         NOT_A_VIDEO (not a video extension); BAD_RANGE (invalid window);
         VIDEO_DEPS_MISSING (server installed without the media extra);
-        NO_DECODABLE_FRAMES (corrupt/streamless video, or a window on a
-        video of unknown duration); IMAGE_MAX_SIDE_INVALID (bad max_side);
+        NO_DECODABLE_FRAMES (corrupt/streamless video, or a window without
+        timed words on a video of unknown duration); IMAGE_MAX_SIDE_INVALID (bad max_side);
         FRAME_TOO_LARGE (one frame exceeds the call's byte limit).
     """
     return _video_frames_result(vault_root, path, max_frames=max_frames, start_sec=start_sec, end_sec=end_sec,
@@ -7937,6 +7938,11 @@ def _released_frame_source(vault_root: Path, path: str) -> str:
     if not egress_module.release_allows_frames(vault_root, stored):
         raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
     return stored
+
+
+#: The failures of a window's pictures that leave its words to answer. A read out of time has none left for them.
+_WORDS_WITHOUT_A_PICTURE = frozenset({  # nosemgrep: ep-word-set -- closed error codes that video_frames raises.
+    "NO_FRAME_IN_WINDOW", "NO_DECODABLE_FRAMES", "FRAME_DECODE_CAP"})
 
 
 def _video_frames_result(
@@ -7969,10 +7975,9 @@ def _video_frames_result(
             at_sec=at_sec,
         )
     except video_frames_module.VideoFramesError as e:
-        if window_of_words and e.code == "NO_FRAME_IN_WINDOW":
-            # A slide that stays on screen for the whole window: what was said over it still answers.
+        if window_of_words and e.code in _WORDS_WITHOUT_A_PICTURE:
             words = video_speech.in_window(vault_root, path, start_sec, end_sec, sound_starts=e.sound_starts_sec)
-            if words.get("spoken"):
+            if words.get("spoken") or (words and e.code == "NO_FRAME_IN_WINDOW"):
                 held = {"outcome": e.reason[:1].upper() + e.reason[1:], "path": path, "start_sec": start_sec,
                         "end_sec": end_sec, "frame_count": 0, "frames": [], **words}
                 return fastmcp_types.ToolResult(
@@ -7997,6 +8002,12 @@ def _video_frames_result(
     if window_of_words:
         meta.update(video_speech.in_window(vault_root, result.path, start_sec, end_sec,
                                            sound_starts=result.sound_starts_sec))
+        if result.earlier_picture_until_sec is not None:
+            call = capabilities_module.active_call_text(
+                "read_media", {"media": "video", "path": result.path, "at_sec": start_sec})
+            meta["earlier_picture"] = (
+                f"Until {result.earlier_picture_until_sec:g} s the screen still showed a picture from before this window, "
+                f"which is not among these frames. See it with {call}.")
     if result.requested_sec is not None:
         # `timestamp_sec` is the frame's own time; this is the time asked for.
         meta["requested_sec"] = result.requested_sec
