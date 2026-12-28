@@ -246,6 +246,8 @@ async def run(arguments: argparse.Namespace) -> int:
 
         context = engine_module.Engine(Path(arguments.engine), vault) if arguments.engine else nullcontext()
         with context as engine, Path(arguments.out).open("w", encoding="utf-8") as out:
+            if engine is not None:
+                engine.list_folders()
             if engine is not None and any(case.op == "recall" for case in cases):
                 await engine.settle_recall(lambda: door.call("recall_context", {"turn": "warm up"}))
             for case in cases:

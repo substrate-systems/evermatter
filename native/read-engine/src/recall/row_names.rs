@@ -25,13 +25,13 @@ const TURN_WORDS: usize = 512;
 /// `record_words.RUN_CHARACTERS_PER_WORD`
 const RUN: usize = 3;
 /// `row_names.MAX_ROWS`
-const MAX_ROWS: i64 = 5;
+pub(crate) const MAX_ROWS: i64 = 5;
 /// The part of the recall's time that the walk over the message may take.
 const SHARE: u32 = 4;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Rules {
+pub(crate) struct Rules {
     version: i64,
     rules: String,
     stops: HashSet<String>,
@@ -47,9 +47,10 @@ pub(super) struct Checked {
 }
 
 impl Rules {
-    pub fn read(&self, db: &Connection, reader: &Reader, texts: &[&str]) -> Result<Checked, Reason> {
+    pub(super) fn read(&self, db: &Connection, reader: &Reader, texts: &[&str]) -> Result<Checked, Reason> {
         let uncovered = self
             .coverage(db, reader.conn)
+            .map(|outside| !outside.is_empty())
             .map_err(reader.fail(Reason::IndexBehind))?;
         let now = Instant::now();
         let until = now + reader.control.deadline().saturating_duration_since(now) / SHARE;
@@ -57,7 +58,13 @@ impl Rules {
         Ok(Checked { weak, uncovered, cut })
     }
 
-    fn coverage(&self, db: &Connection, store: &Connection) -> rusqlite::Result<bool> {
+    /// `row_names.keys`: the title as it was typed, and its form without the articles before it.
+    pub fn keys(&self, title: &str) -> Result<Vec<String>, Reason> {
+        keys(title, &self.stops)
+    }
+
+    /// The collections that the index leaves out. An error is an index that is not the store's own of this moment.
+    pub fn coverage(&self, db: &Connection, store: &Connection) -> rusqlite::Result<HashSet<String>> {
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != self.version {
             return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -83,19 +90,22 @@ impl Rules {
              (SELECT coalesce(max(t.txn_id),0) FROM txns t WHERE t.collection_id=c.collection_id), c.manifest_version
              FROM collections c WHERE c.type_name=?")?;
         let mut rows = live.query([&self.instance, &self.profile])?;
-        let mut uncovered = false;
+        let mut uncovered = HashSet::new();
         while let Some(row) = rows.next()? {
+            let collection: String = row.get(0)?;
             if row.get::<_, bool>(1)? {
-                uncovered = true;
+                uncovered.insert(collection);
                 continue;
             }
             let (before, skipped) = held
-                .remove(&row.get::<_, String>(0)?)
+                .remove(&collection)
                 .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
             if before != (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?) {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
-            uncovered |= skipped;
+            if skipped {
+                uncovered.insert(collection);
+            }
         }
         if !held.is_empty() {
             return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -461,9 +471,9 @@ mod tests {
              INSERT INTO collections VALUES ('a','',1,'head',0,1,'current',NULL);",
         )
         .unwrap();
-        assert!(!rules.coverage(&db, &store).unwrap());
+        assert!(rules.coverage(&db, &store).unwrap().is_empty());
         db.execute("UPDATE collections SET uncovered='too many'", []).unwrap();
-        assert!(rules.coverage(&db, &store).unwrap());
+        assert_eq!(rules.coverage(&db, &store).unwrap(), HashSet::from(["a".to_owned()]));
         rules.version = 2;
         assert!(rules.coverage(&db, &store).is_err());
         rules.version = 1;
