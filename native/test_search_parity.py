@@ -82,9 +82,9 @@ REFUSED = {
     "search-deep": "args_unported",
     "search-junk-continuation": "args_unported",
     "search-unknown-option": "args_unported",
-    "search-metadata-filter": "args_unported",
+    "search-metadata-filter": "args_unported_filters",
     # Python then says how many matches belong to no project (`commands._unfiled_matches_notice`).
-    "search-by-project": "args_unported",
+    "search-by-project": "args_unported_projects",
 }
 
 #: Pages that the fixture has no like of: one that only a link reaches, one with a status, one without a type.

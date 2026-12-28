@@ -219,7 +219,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
 # Merged with that main: the merged wire is 44,088 bytes, and the total is set to it.
-TOTAL_BUDGET = 44_088
+# `supersede_note.by` names an existing note that replaces the older one (replace-a-note-by-an-existing-one), 86 B on
+# 2026-12-26: without it, the only way to say that wrote a third note. Its description also carries what the schema no
+# longer says, that title and content are needed without it. The merged wire is 43,544 bytes. Round the total and the
+# supersede_note ceiling up to the next 10 bytes.
+# Merged with main of 2026-12-28, with that field: the merged wire is 44,139 bytes, and the total is set to it.
+TOTAL_BUDGET = 44_139
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -277,7 +282,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
-    "supersede_note": 1410,
+    "supersede_note": 1490,
     "upload_files": 2590,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 

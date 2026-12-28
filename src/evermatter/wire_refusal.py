@@ -58,6 +58,12 @@ def refusal(
     sentences: list[str] = []
     if missing:
         sentences.append(f"{names(missing[:_MAX_LISTED])} {'is' if len(missing) == 1 else 'are'} required.")
+        # A field that another one can replace carries that field's name in its error.
+        instead: dict[str, list[str]] = {}
+        for problem in problems:
+            if problem["type"] == _MISSING and (other := problem.get("ctx", {}).get("instead")):
+                instead.setdefault(other, []).append(_path(problem["loc"]))
+        sentences.extend(f"Or send `{other}` instead of {names(fields)}." for other, fields in instead.items())
     pointers = {key: _pointer(tool, tools, key, missing) for key in unknown[:_MAX_LISTED]}
     for key, pointer in pointers.items():
         sentences.extend(pointer.sentences(key))

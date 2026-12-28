@@ -247,7 +247,8 @@ def test_the_paged_cases_have_pythons_bytes(service):
             for case in asked:
                 args = await continued(case.args)
                 if case.id in REFUSED:
-                    await refused(service, args, NEAR if case.id in SHORT else "args_unported")
+                    named = "args_unported_result_level" if REFUSED[case.id] == UNITS else "args_unported"
+                    await refused(service, args, NEAR if case.id in SHORT else named)
                 else:
                     pages[case.id] = await same_page(client, service, args, case.id)
             shown = {name.removeprefix("search-ranked-"): page for name, page in pages.items()}

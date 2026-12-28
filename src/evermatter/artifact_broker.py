@@ -29,7 +29,10 @@ from .cloud_artifact_transport import (
     artifact_head_headers,
     descriptor_digest,
 )
+from .cloud_list_transport import PROVIDER_PATH
 from .cloud_origin import load_public_key
+from .provider_broker import SLOTS as PROVIDER_SLOTS
+from .provider_broker import ProviderBroker
 
 PUBLIC_KEY_ENV = "EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY"
 NEXT_PUBLIC_KEY_ENV = "EVERMATTER_ARTIFACT_BROKER_NEXT_PUBLIC_KEY"
@@ -66,6 +69,7 @@ class ArtifactBroker:
         self.active_cells: set[str] = set()
         self.max_records = _MAX_RECORDS
         self.acquisition = AcquisitionBroker(self)
+        self.providers = ProviderBroker(self)
 
     def _verify_grant(self, grant: str, required: set[str] = _CLAIMS) -> dict:
         for key in self.public_keys:
@@ -163,13 +167,13 @@ class ArtifactBroker:
     def release(self, cell: str) -> None:
         self.active_cells.discard(cell)
 
-    async def _body(self, scope, receive) -> dict:
+    async def _body(self, scope, receive, limit: int = _REQUEST_BYTES) -> dict:
         headers = scope.get("headers", [])
         lengths = [value for key, value in headers if key.lower() == b"content-length"]
         if len(lengths) > 1:
             raise _refusal()
         if lengths and (
-            not lengths[0].isdigit() or len(lengths[0]) > 6 or int(lengths[0]) > _REQUEST_BYTES
+            not lengths[0].isdigit() or len(lengths[0]) > 6 or int(lengths[0]) > limit
         ):
             raise _refusal()
         body = bytearray()
@@ -179,7 +183,7 @@ class ArtifactBroker:
                 if event["type"] != "http.request":
                     raise _refusal()
                 block = event.get("body", b"")
-                if len(body) + len(block) > _REQUEST_BYTES:
+                if len(body) + len(block) > limit:
                     raise _refusal()
                 body.extend(block)
                 if not event.get("more_body", False):
@@ -331,6 +335,8 @@ class ArtifactBroker:
             await self._fetch(scope, receive, send)
         elif scope["path"] == ACQUIRE_PATH and scope["method"] == "POST":
             await self.acquisition.serve(scope, receive, send)
+        elif scope["path"] == PROVIDER_PATH and scope["method"] == "POST":
+            await self.providers.serve(scope, receive, send)
         else:
             await self._error(send, status=404)
 
@@ -345,7 +351,7 @@ class MetricsApp:
         if scope["type"] != "http":
             return
         if scope["path"] == "/metrics" and scope["method"] == "GET":
-            payload = self.broker.acquisition.metrics()
+            payload = self.broker.acquisition.metrics() + self.broker.providers.metrics()
             status, body = 200, payload
             headers = [(b"content-type", b"text/plain; version=0.0.4"), (b"content-length", str(len(payload)).encode())]
         else:
@@ -363,8 +369,9 @@ def main() -> None:
         host="0.0.0.0",
         port=BROKER_PORT,
         workers=1,
-        # Room for the file fetches and for every acquisition that may wait for a slot (`DEFAULT_BACKLOG` for each pool).
-        limit_concurrency=16 + 2 * DEFAULT_BACKLOG + 12,
+        # Room for the file fetches and for every acquisition that may wait for a slot (`DEFAULT_BACKLOG` for each pool),
+        # and for the provider requests.
+        limit_concurrency=16 + 2 * DEFAULT_BACKLOG + 12 + PROVIDER_SLOTS,
         timeout_keep_alive=5,
         access_log=False,
     )
