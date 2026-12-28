@@ -33,7 +33,6 @@ from test_domain_profiles import (
 from test_domain_profiles import _roomy_replacement_deadline as _roomy_replacement_deadline
 from test_domain_profiles import profiles_vault as profiles_vault
 from test_domain_profiles import semantic_vault as semantic_vault
-from test_domain_profiles import vault as vault
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
