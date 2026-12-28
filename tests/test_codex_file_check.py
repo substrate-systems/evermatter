@@ -36,6 +36,8 @@ BEGAN = "2026-01-05T10:00:00.000Z"
 STOPPED = "2026-01-05T12:00:00.000Z"
 ROOT = str(UUID(int=1))
 FIRST, SECOND = "upload-0123456789abcdef", "upload-fedcba9876543210"
+#: The time limits that ship. Each session below sets longer ones, for a loaded test machine.
+LOOK_ENDS, FILE_CHECK_ENDS = capture._LOOK_ENDS, capture._FILE_CHECK_ENDS
 
 
 def seconds(moment: str) -> int:
@@ -623,3 +625,29 @@ def test_a_check_that_ends_on_a_fault_leaves_one_row_without_a_name(session: Ses
     assert session.passed_over() == ["codex: fault ValueError 1"]
     text = session.log.read_text(encoding="utf-8")
     assert report.name not in text and str(session.work) not in text and session.root.name not in text
+
+
+def test_a_search_among_slow_logs_ends_at_the_limit_that_ships_and_goes_on(session: Session) -> None:
+    session.patch.setattr(capture, "_LOOK_ENDS", LOOK_ENDS)
+    session.patch.setattr(capture, "_FILE_CHECK_ENDS", FILE_CHECK_ENDS)
+    report = session.file("tides.md")
+    session.finish(session.helper(2), report.name)
+    for number in range(10, 16):
+        session.rollout(str(UUID(int=number)), root=str(UUID(int=9)))
+    read = capture._CodexFileCheck._metadata
+
+    def slow(path: Path) -> dict:  # a disk that holds none of the logs in memory
+        time.sleep(LOOK_ENDS / 5)
+        return read(path)
+
+    session.patch.setattr(capture._CodexFileCheck, "_metadata", staticmethod(slow))
+    began = time.monotonic()
+    assert session.stop() == ""
+    assert time.monotonic() - began < 2 * FILE_CHECK_ENDS  # eight first rows take longer than one look
+    memory = json.loads((session.root.with_suffix("") / "evermatter-files.json").read_bytes())[-1]
+    assert 0 < len(memory["others"]) < 6
+    stops = 1
+    while not (reason := session.stop()):
+        stops += 1
+        assert stops < 30
+    assert report.name in reason

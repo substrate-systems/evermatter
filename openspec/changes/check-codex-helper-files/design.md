@@ -150,6 +150,16 @@ client cut, stays unknown. So does a send by a script of the assistant's own tha
 does not show the address, a send that still runs at the Stop, and a save that
 another session made, because the check reads only its own session's logs.
 
+The Stop was not timed. The clock ends a look after 1.5 seconds and a test runs
+with that limit, but how much of it a real sessions folder uses, cold and warm,
+is unmeasured (task 1.13). The memory of other sessions' logs belongs to one
+root, so each new root opens the first row of every log from its day onwards
+once. A memory that roots share would save that, at the price of one more file
+that several sessions write at the same time and that somebody must prune.
+Scripted runs start the most roots, and they no longer search at all. If the
+timing shows that the search costs Stops, share the memory or let `SubagentStop`
+find the helpers.
+
 Workers of the third agent protocol are not covered: they report through
 messages, which the check does not read. Archived, compressed and remotely
 hosted rollouts are not covered either. A report that appears after the last root Stop needs a later Stop
