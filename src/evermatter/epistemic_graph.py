@@ -18299,24 +18299,26 @@ class GraphView:
         self._unit_parents: dict[str, tuple[list[str], bool]] = {}
         self.interpretations = interpretations or semantic_index.Interpretations(vault_root)
 
+        view = weakref.proxy(self)  # `parents` never keeps its view: see `AdmittedParents`.
+
         def admitted_many(rel_paths: list[str]) -> dict[str, bool]:
             from .published_admission import deciding
             from .vault_store import read as store_read
 
-            batched = store_read.request_memo(self.vault_root) is not None
+            batched = store_read.request_memo(view.vault_root) is not None
             with deciding(rel_paths) if batched else nullcontext():
-                admitted_paths = recall_policy.admitted_among(self.vault_root, rel_paths)
-                if self.keep is not None:
-                    kept = self._kept_many([path for path in rel_paths if path in admitted_paths])
+                admitted_paths = recall_policy.admitted_among(view.vault_root, rel_paths)
+                if view.keep is not None:
+                    kept = view._kept_many([path for path in rel_paths if path in admitted_paths])
                     admitted_paths = {path for path, held in kept.items() if held}
                 if replaced:
                     admitted_paths = replaced.without(admitted_paths)
                 return {path: path in admitted_paths for path in rel_paths}
 
         self.parents = semantic_index.AdmittedParents(
-            self._summaries,
-            allowed=lambda rel_path: _recall_path_allowed(self.vault_root, rel_path)
-            and (self.keep is None or self.keep(rel_path)) and not replaced.covers(rel_path),
+            lambda paths: view._summaries(paths),
+            allowed=lambda rel_path: _recall_path_allowed(view.vault_root, rel_path)
+            and (view.keep is None or view.keep(rel_path)) and not replaced.covers(rel_path),
             allowed_many=admitted_many,
             interpretations=self.interpretations,
             admitted=admitted,
