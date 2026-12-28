@@ -371,7 +371,7 @@ class _ReadTarget:
 
 
 def _admit_corrections(
-    root: Path, batch: tuple[relationships.BoundRelationship, ...], replaced,
+    root: Path, batch: tuple[relationships.BoundRelationship, ...], replaced, *, restricted: bool,
 ) -> tuple[tuple[relationships.BoundRelationship, ...], dict[str, _ReadTarget]]:
     from . import recall_policy, record_governance, request_budget, source_corrections
 
@@ -388,6 +388,11 @@ def _admit_corrections(
         request_budget.checkpoint()
         try:
             current = source_corrections.resolve_current(root, path, authorize_path=authorize)
+        except source_corrections.SourceCorrectionUnchecked:
+            # To a restricted caller the notice would tell of a link whose successor may be withheld.
+            if not restricted:
+                raise _RelationshipReadUnavailable() from None
+            continue
         except source_corrections.SourceCorrectionUnavailable:
             continue
         if current.selected_path != path and current.requested_ref is not None:
@@ -421,7 +426,7 @@ def _released_batch(
     batch = tuple(
         edge for edge in batch if view.allowed(edge.source.parent_path) and view.allowed(edge.target_path)
     )
-    return _admit_corrections(root, batch, replaced) if follow_corrections else (batch, {})
+    return _admit_corrections(root, batch, replaced, restricted=restricted) if follow_corrections else (batch, {})
 
 
 PAGE_LINK_LIMIT = 10

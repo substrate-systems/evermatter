@@ -679,7 +679,9 @@ def test_a_stored_link_to_a_replaced_source_shows_the_one_that_speaks_now(linked
         for pages in broken:
             links.clear()
             links.add("to-replaced", (PIER, "closes"), "supports", pages[0][0])
-            await refused("link_correction", PIER)
+            reply = await refused("link_correction", PIER)
+            # Only a successor that moved is looked for, and the page of another file (STRAY_PAGE) ends that search.
+            assert ("stored_links_unchecked" in reply) is (pages is broken[0])
 
     linked_pages(scenario)
 

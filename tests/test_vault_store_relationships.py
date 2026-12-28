@@ -2146,6 +2146,62 @@ def test_replaced_source_links_follow_two_corrections_without_an_old_anchor(
         assert {item["source_anchor"] for item in old_inbound["stored_links"]["incoming"]["items"]} == {"lamp"}
 
 
+def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(
+    served, writer, source_schema,  # noqa: F811
+):
+    """Defect (2026-12-28): after a rename of the successor, one other Source that could not be classified made each
+    link to the replaced Source vanish without a word."""
+    from evermatter import add
+
+    _claim_with_stored_links(served, writer, 0)
+    with library_scope():
+        old = add.add(
+            served, source_schema, title="Slipway plan", source_type="session", content="Use the north slip.",
+        )
+        commands.op_observe_memory(
+            served, path=SIGNAL, operation="assess", unit="lamp", reason="Keep the slipway plan.",
+            relations=[{"kind": "supports", "target": old.ref}],
+        )
+        expected_hash = commands.op_read_memory(served, path=old.path)["content_hash"]
+        current = add.add(
+            served, source_schema, title="Revised slipway plan", source_type="session", content="Use the south slip.",
+            correction={"supersedes": old.ref, "expected_hash": expected_hash, "reason": "The slip changed."},
+        )
+        renamed = f"{current.path.removesuffix('.md')} filed.md"
+        commands.op_move_file(served, current.path, renamed)
+
+        page = commands.op_read_memory(served, path=SIGNAL, units=True)
+        [link] = page["stored_links"]["outgoing"]["items"]
+        assert (link["target_path"], link["linked_version"]) == (renamed, old.ref)
+        [unit] = page["units"]
+        assert _unit_read(served, unit["unit_ref"])["stored_relationships"]["total"] == 1
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Keep the page of a file that is gone.", puts=(write.PagePut(
+            "Knowledge Base/Sources/Tide table page.md",
+            b"---\ntype: source\nevidence_file: Knowledge Base/Sources/Tide table.md\n---\n\n# Tide table\n",
+        ),),
+    ))
+    with library_scope():
+        for path in (SIGNAL, renamed):
+            page = commands.op_read_memory(served, path=path)
+            assert page.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED, path
+            assert "stored_links" not in page
+        alone = _unit_read(served, unit["unit_ref"])
+        assert "stored_relationships_unchecked" in alone and "stored_relationships" not in alone
+        for path in (old.path, renamed):
+            inbound = commands.op_list_inbound_links(served, target=path)
+            assert inbound.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED, path
+
+    # The notice would tell a caller who may not see the successor that the page has a link.
+    restrict_external(served, f'paths: ["{renamed}"]')
+    with request_scope(EXTERNAL):
+        for reply in (
+            commands.op_read_memory(served, path=SIGNAL), commands.op_list_inbound_links(served, target=old.path),
+        ):
+            assert not {"stored_links", "stored_links_unchecked"} & reply.keys()
+
+
 def test_a_link_to_a_corrected_source_requires_both_versions(
     served, writer, source_schema, tmp_path, monkeypatch,  # noqa: F811
 ):

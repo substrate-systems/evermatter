@@ -41,6 +41,10 @@ class SourceCorrectionUnavailable(ValueError):
         super().__init__(message)
 
 
+class SourceCorrectionUnchecked(SourceCorrectionUnavailable):
+    """The scan of the Sources for the page that answers was incomplete, so none is known and none is ruled out."""
+
+
 # The same words whether the page is missing, withheld or no Source, so the refusal reveals none of them.
 _NAMES_NO_SOURCE = (
     "SOURCE_UNAVAILABLE: supersedes names no Source this connection can correct; "
@@ -710,6 +714,8 @@ def resolve_current(
             except reserved_paths.ReservedPathLeafError:
                 selected = _canonical_reference_path(root, expected_ref)
         raise SourceCorrectionUnavailable
+    except source_capture.SourceCaptureError:
+        raise SourceCorrectionUnchecked from None
     except (OSError, ValueError, TypeError, KeyError, memory_refs.ReferenceError, reserved_paths.ReservedPathLeafError):
         raise SourceCorrectionUnavailable from None
 
