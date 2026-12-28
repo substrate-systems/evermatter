@@ -295,15 +295,15 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     `below` says that the refusal's words stand in the notice's last line, not in this one.
     """
     from .write_intake import _KEPT_CHECK, INCOMPLETE_SAVE
-    from .write_intake_settle import DISMISSAL_OFFER, unknown_step
+    from .write_intake_settle import DISMISSAL_OFFER
 
     what = f'"{save.label}"' if save.label else "a save with no title"
     dismissal = DISMISSAL_OFFER if offer else ""
     compare = _KEPT_CHECK if step and not save.queued else ""
     if save.outcome == NOT_CONFIRMED:
         # Queued and kept alike: the agent settles it, or sends it again, or asks the person (decision 7).
-        return _joined(f"Not confirmed: {what}. It may have landed.", compare,
-                       unknown_step(save.label, read_first=save.read_first) if step else "")
+        return _joined(f"Not confirmed: {what}. It may have landed.",
+                       _settle(save.label, read_first=save.read_first, queued=save.queued) if step else "")
     if save.outcome == SAVED_FOLLOW_UP_FAILED:
         return _joined(f"Saved, but its follow-up failed: {what}.", dismissal)
     # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
@@ -459,13 +459,19 @@ _TELLINGS = {_telling(what, outcomes): what == _FAILED_WHY for what in (_FAILED,
              for outcomes in ((NOT_CONFIRMED,), (NOT_SAVED,), (NOT_SAVED, NOT_CONFIRMED))}
 
 
-def _step_first(count: int, read_first: bool) -> str:
-    """The settle step before the lines of the `count` saves that share it. It says that each save takes the step for
-    itself: an agent could otherwise check one target and send every save again."""
+def _settle(title: str | None, *, read_first: bool, queued: bool) -> str:
+    """The settle step of a save that is not confirmed. A kept one comes with the warning of a later save to its place."""
+    from .write_intake import _KEPT_CHECK
     from .write_intake_settle import unknown_step
 
+    return _joined("" if queued else _KEPT_CHECK, unknown_step(title, read_first=read_first))
+
+
+def _step_first(count: int, *, read_first: bool, queued: bool) -> str:
+    """The settle step before the lines of the `count` saves that share it. It says that each save takes the step for
+    itself: an agent could otherwise check one target and send every save again."""
     whose = "For this save" if count == 1 else f"For each of these {count} saves, one by one"
-    return f"{whose}: {unknown_step(None, read_first=read_first)}"
+    return f"{whose}: {_settle(None, read_first=read_first, queued=queued)}"
 
 
 _STEP_FIRST = re.compile(r"For (?:this save|each of these (\d+) saves, one by one): .+")
@@ -474,9 +480,9 @@ _STEP_FIRST = re.compile(r"For (?:this save|each of these (\d+) saves, one by on
 def _by_step(named: Sequence[Named]) -> list[list[Named]]:
     """The named saves, those that are not confirmed together with the others that share their settle step. Each group
     stands where its first save stood, in every form alike."""
-    groups: dict[bool | str, list[Named]] = {}
+    groups: dict[tuple[bool, bool] | str, list[Named]] = {}
     for save in named:
-        groups.setdefault(save.read_first if save.outcome == NOT_CONFIRMED else save.ref, []).append(save)
+        groups.setdefault((save.read_first, save.queued) if save.outcome == NOT_CONFIRMED else save.ref, []).append(save)
     return list(groups.values())
 
 
@@ -503,7 +509,7 @@ def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, li
     for group in _by_step(named):
         once = several and group[0].outcome == NOT_CONFIRMED
         if once and steps:
-            found.append(_step_first(len(group), group[0].read_first))
+            found.append(_step_first(len(group), read_first=group[0].read_first, queued=group[0].queued))
         found += [_joined(_named_line(save, refusal=refusals, step=steps and not once, offer=False, below=False),
                           f"Diagnostics: {_diagnostics(save, titled=False)}" if refusals else f"({save.ref})") for save in group]
     told = {save.ref for save in named} | listed
@@ -553,7 +559,8 @@ def read_recall_lines(notice: str | None) -> RecallLines | None:
     for line in said:
         if led := _STEP_FIRST.fullmatch(line):
             count = int(led[1] or 1)
-            first_step = next((which for which in (True, False) if line == _step_first(count, which)), None)
+            first_step = next(({"read_first": first, "queued": queued} for first in (True, False) for queued in (True, False)
+                               if line == _step_first(count, read_first=first, queued=queued)), None)
             if owed or first_step is None:
                 return None
             owed = count
@@ -567,7 +574,7 @@ def read_recall_lines(notice: str | None) -> RecallLines | None:
     return RecallLines((*counts, *full), _CLEARS in first, saves, int(more[1]) if more else 0)
 
 
-def _read_save_line(line: str, *, whole: bool, led: bool | None = None) -> tuple[str, dict[str, Any]] | None:
+def _read_save_line(line: str, *, whole: bool, led: Mapping[str, bool] | None = None) -> tuple[str, dict[str, Any]] | None:
     """The reference in one line of `recall_lines` and what the line says of the save; None for another line.
 
     `whole` says that the notice has room for the refusals. What the `unsettled_writes` block can say of a save, too, has
@@ -575,12 +582,12 @@ def _read_save_line(line: str, *, whole: bool, led: bool | None = None) -> tuple
     `led` says which settle step stands before the line, and the save reads as if its own line gave that step.
     """
     from .write_intake import _KEPT_CHECK
-    from .write_intake_settle import NOT_LANDED_CODE, unknown_step
+    from .write_intake_settle import NOT_LANDED_CODE
 
     found = _SAVE_LINE.fullmatch(line)
     if found is None or whole != bool(found["known"]) or led is not None and found["more"]:
         return None
-    more = (found["more"] or "") if led is None else unknown_step(found["title"], read_first=led)
+    more = (found["more"] or "") if led is None else _settle(found["title"], **led)
     # Written once more: only what `_named_line` gives for a save counts as read. The held candidate and the review's
     # call, which each surface spells for itself, stay open.
     code = found["refuser"].split(" ")[0] if whole else None

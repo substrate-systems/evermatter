@@ -754,17 +754,22 @@ def test_a_cut_explains_only_the_blocks_that_it_names(engine, named, again):
 
 def test_a_reply_that_was_cut_beside_the_short_words_on_old_failures_still_tells_their_number():
     """Catches a right engine that counts as wrong because only the worker's reply was cut and tells of old failures in one
-    sentence, and one that may give any number there. Beside the same sentence both had the same room."""
+    sentence, and one that may give any number there. Without the proof of one fit, a cut explains nothing."""
     old = lambda count, form: saves(past=count, form=form)  # noqa: E731
     told = lambda reply: {name: reply[name] for name in ("save_notice", "unsettled_writes")}  # noqa: E731
-    cut = {name: value for name, value in packet(omitted=["map"], **told(old(3, write_intake_recall.SHORT))).items() if name != "map"}
-    judged = lambda engine: compare(mcp(cut), mcp(engine), ([], []), recall=True)  # noqa: E731
+    cut = {name: value for name, value in packet(omitted=["map"]).items() if name != "map"}
+    # The save notices come after the fit, so its proof does not hold them.
+    fits = [[f"{read_door.FIT_BASIS}one:none", read_door.fit_result(cut), read_door.mark({"kind": read_door.FIT_CUT})],
+            [f"{read_door.FIT_BASIS}one:none", read_door.fit_result(packet())]]
+    judged = lambda engine, marks: compare(  # noqa: E731
+        mcp(cut | told(old(3, write_intake_recall.SHORT))), mcp(engine), marks, recall=True)
 
     for count, form, notice in ((3, write_intake_recall.WHOLE, "notice_unknown"), (2, write_intake_recall.WHOLE, "notice_differed"),
                                 (2, write_intake_recall.SHORT, "notice_differed"), (3, write_intake_recall.SHORT, None)):
-        found = judged(packet(**told(old(count, form))))
-        assert found.notice == notice
-        assert bool(forbidding(found.verdict, found.classes)) == (notice is None), found
+        engine = packet(**told(old(count, form)))
+        found = judged(engine, fits)
+        assert found.notice == notice and not forbidding(found.verdict, found.classes), found
+        assert "$.reply.map:extra" in forbidding(*(unproved := judged(engine, ([], [])))[:2]), unproved
 
 
 def test_a_page_that_the_cut_took_out_of_the_workers_own_reply_is_none_too_many():

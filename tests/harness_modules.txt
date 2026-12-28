@@ -198,7 +198,9 @@ tests/test_protocol_schema_conformance.py
 tests/test_protocol_schema_drift.py
 tests/test_protocol_update_probe_matching.py
 tests/test_protocol_validity.py
+tests/test_read_door_judge_parts.py
 tests/test_read_door_recall.py
+tests/test_read_door_release_store.py
 tests/test_recall_delivery.py
 tests/test_recall_multilingual_embeddings.py
 tests/test_recall_multilingual_fixtures.py

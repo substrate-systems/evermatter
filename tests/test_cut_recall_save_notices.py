@@ -185,7 +185,7 @@ def test_a_withheld_block_leaves_the_sentence_and_the_reply_within_its_size(
         assert "omitted" in reply, size
         assert reply["save_notice"] == _sentence(3), size
         assert reply["unsettled_writes"]["state"] == "unknown", size
-        assert "could not check earlier saves" in reply["unsettled_writes"]["summary"], size
+        assert "could not check your earlier saves" in reply["unsettled_writes"]["summary"], size
         assert "failed" not in reply["user_summary"], size
 
 
