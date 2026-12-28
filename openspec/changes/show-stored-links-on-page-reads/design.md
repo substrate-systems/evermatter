@@ -186,6 +186,8 @@ Both ways between the versions are bounded:
 
 A caller who sees a replaced Source but not its successor therefore gets no link to it and no link from a line of it. A vault without the successor would show those links. This is the last exception that D5 lists. Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
 
+`speaking_path` finds a successor by the path in the correction. After a rename of the successor it reads every Source to find that page by its reference. When one Source cannot be classified, this search proves nothing. It then raises `SourceCorrectionUnchecked`, and the direction says that it could not be checked. It still raises for each other fault in a correction as before, and that link does not show, because then no page answers for the Source. A restricted caller hears of neither, because the notice would tell of a link whose successor may be withheld.
+
 The promise allows no word, title or path of a replaced Source, so `linked_version` holds its reference. An anchor can be a word that a person wrote in the replaced Source, and the successor may not hold it. The item therefore shows none. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look"), so its links keep their anchors.
 
 `_visible_relationships` finds the page that answers, so the exact unit read follows the rule too. Today that read names a replaced Source by its path, against the promise.
@@ -256,6 +258,7 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | A line links a unit of an earlier version | 2.6 |
 | | The earlier version is withheld | 2.5 |
 | | A read of the exact old version | 2.6 |
+| G: A link whose answering page cannot be found is not checked | The page that answers for a linked Source cannot be found | 2.23 |
 | G: A kept Markdown file and its page share their stored links | A line links a Markdown file | 2.6 |
 | | A line links the page of a Markdown file | 2.6 |
 | G: A withheld stored link leaves no trace | One of two linking pages is withheld | 2.5 |

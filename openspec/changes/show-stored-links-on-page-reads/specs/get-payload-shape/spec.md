@@ -231,6 +231,17 @@ An earlier version is a Source that a correction replaced, so that the page read
 - **WHEN** a caller reads a replaced Source with `follow_corrections=false`
 - **THEN** `incoming` lists the links to that version, with the anchor of each linked unit and without `linked_version`
 
+### Requirement: A link whose answering page cannot be found is not checked
+
+A link to a replaced Source belongs to the page that answers for that Source. When that page cannot be found because a Source could not be classified, the direction of the link SHALL count as not checked. A restricted caller SHALL then get no notice, because the page that answers may be withheld from it.
+
+#### Scenario: The page that answers for a linked Source cannot be found
+
+- **WHEN** a line links a Source that a correction replaced, the successor was renamed later, and another Source cannot be classified
+- **THEN** a read of the line's page and a read of the successor each carry `stored_links_unchecked`, and so does the inbound read of the replaced Source
+- **AND** the read of the line alone says that its stored links could not be checked
+- **AND** a restricted caller who may not see the successor gets neither `stored_links` nor `stored_links_unchecked`
+
 ### Requirement: A kept Markdown file and its page share their stored links
 
 A Markdown file that is kept as an original has a page beside it, and a stored link can end on either. Such a link SHALL count for both. The read of each SHALL list it, and `target_path` SHALL name the one that the link ends on.
