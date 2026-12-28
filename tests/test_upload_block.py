@@ -11,6 +11,7 @@ import errno
 import hashlib
 import json
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -471,9 +472,9 @@ def test_two_skill_versions_on_one_machine_both_keep_uploading(upload_env, monke
             results.append(box.send(server.save(file), file))
 
     assert [(rc, _body(output)["outcome"]) for rc, output in results] == [(TOOK, SAVED)] * 4
-    # Each version's own copy instruction names the file that its run command reads.
+    # Each version's own copy instruction names the file that its two run commands read.
     for markdown in (ours, other):
-        assert markdown.count(f"upload-block-{upload_block.digest(markdown)[:12]}.sh") == 3
+        assert markdown.count(f"upload-block-{upload_block.digest(markdown)[:12]}.sh") == 4
 
 
 @needs_shell
@@ -517,6 +518,21 @@ def test_a_value_with_shell_syntax_stops_the_block_before_any_byte_moves(upload_
 
     assert rc == STOPPED and output.startswith("Not kept this time:"), output
     assert not planted.exists() and server.wire.log == []
+
+
+@needs_shell
+def test_a_new_upload_folder_drops_the_setgid_bit_of_its_parent(tmp_path):
+    sandbox = Sandbox(tmp_path)
+    sandbox.tmp.chmod(0o2700)
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    ticket = upload_handoff.TOKEN_PREFIX + "a" * upload_handoff.NONCE_CHARS
+    with _recorder(status=201) as (base, seen):
+        rc, output = sandbox.send({"send": {"url": base + "/upload", "ticket": ticket}}, file)
+
+    assert rc == TOOK, output
+    assert seen == ["/upload"]
+    assert stat.S_IMODE(sandbox.record(ticket).stat().st_mode) == 0o700
 
 
 @needs_shell
@@ -1182,7 +1198,7 @@ def test_the_block_reads_a_drive_path_as_absolute(shell, given, opened):
     Only the block's own rule runs here. That Git Bash and its curl then open the path needs a real Windows machine.
     """
     text = built()
-    start = text.index("case $f in")
+    start = text.index("case $f in\n")
     rule = text[start:text.index("\n[ -f", start)]
     script = f'pwd() {{ echo /work; }}\nf=$1\n{rule}\nprintf %s "$f"'
     ran = subprocess.run([shell, "-c", script, "sh", given], capture_output=True, text=True, check=True)

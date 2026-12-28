@@ -8,13 +8,17 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import multiprocessing
+import os
 import sqlite3
 import threading
 import time
 import uuid
 import zipfile
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -122,6 +126,197 @@ def _pinned_files(vault: Path) -> list[Path]:
 def _vault_files(vault: Path) -> dict[Path, bytes]:
     """The bytes of every file but the access journal, which a read of an owner-only page extends."""
     return {path: path.read_bytes() for path in vault.rglob("*") if path.is_file() and "_Governance" not in path.parts}
+
+
+def _keep_before_stage(vault, monkeypatch, command, arguments, *, who=_OWNER, injected=()):
+    from functools import wraps
+
+    @wraps(command.leaf)
+    def refuse(*args, **kwargs):
+        raise OpError("INVALID_ARGUMENT", "a required field was refused", details={"committed": False})
+
+    with monkeypatch.context() as refusal, pytest.raises(OpError) as caught:
+        refusal.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
+        # Refuse at the entry to the leaf, before the file door has staged anything.
+        _send(replace(command, leaf=refuse), vault, arguments, principal=who, injected=injected)
+    if who == _OWNER:
+        assert caught.value.code == "INVALID_ARGUMENT", caught.value
+    return caught.value
+
+
+def _allow_cancellation(monkeypatch):
+    """Cancelling a hold needs a launcher that knows its marker, as a standalone server does."""
+    from evermatter import artifact_lifecycle
+
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    monkeypatch.setattr(artifact_lifecycle, "_activated", set())
+
+
+def _photo_call(*handles):
+    return {"scope": "Clinic", "category": "Appointments", "files": list(handles)}
+
+
+@pytest.mark.usefixtures("ready_intake")
+@pytest.mark.parametrize("hold_end", ["live", "expired", "cancelled"])
+def test_unstaged_hold_can_be_redeemed_in_a_later_session(vault, managers, monkeypatch, hold_end):
+    with _local_session("session-a"):
+        handle = _held_photo(vault)["file"]
+        error = _keep_before_stage(vault, monkeypatch, _command("preserve_artifacts"), _photo_call(handle))
+    ref = error.kept["ref"]
+    row = _kept_row(vault, ref)
+    assert row["pinned_bytes"] == len(_PHOTO)
+    assert _pinned_files(vault)[0].read_bytes() == _PHOTO
+    if hold_end == "expired":
+        later = time.time() + held_uploads.HOLD_TTL_SECONDS + 1
+        monkeypatch.setattr(held_uploads, "_now", lambda: later)
+        with _local_session("session-a"):
+            assert held_uploads.live(vault, handle["download_url"]) is None
+    elif hold_end == "cancelled":
+        _allow_cancellation(monkeypatch)
+        with _local_session("session-a"):
+            assert held_uploads.cancel(vault, handle["download_url"]) == len(_PHOTO)
+    with _local_session("session-b"):
+        saved = _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+    assert saved["redeemed"]["state"] == "applied"
+    assert (vault / saved["files"][0]["stored_path"]).read_bytes() == _PHOTO
+    assert not _pinned_files(vault)
+    assert sum(data == _PHOTO for data in _vault_files(vault).values()) == 1
+
+
+@pytest.mark.usefixtures("ready_intake")
+@pytest.mark.parametrize("other_person", [False, True])
+def test_unstaged_foreign_hold_is_never_pinned(vault, managers, monkeypatch, other_person):
+    from evermatter.governance.principal import request_scope
+
+    who = replace(_OWNER, audience_id="outside", local_owner=False) if other_person else _OWNER
+    with _local_session("session-a"), request_scope(_OWNER):
+        handle = _held_photo(vault)["file"]
+    with _local_session("session-b"):
+        error = _keep_before_stage(vault, monkeypatch, _command("preserve_artifacts"), _photo_call(handle), who=who)
+    if other_person:
+        assert getattr(error, "kept", None) is None and not _pinned_files(vault)
+        with _local_session("session-a"):
+            owned = _keep_before_stage(vault, monkeypatch, _command("preserve_artifacts"), _photo_call(handle))
+        assert _kept_row(vault, owned.kept["ref"])["pinned_bytes"] == len(_PHOTO)
+        return
+    row = _kept_row(vault, error.kept["ref"])
+    assert row["pinned_bytes"] == 0 and not _pinned_files(vault)
+    assert handle["download_url"] not in row["arguments"]
+    assert error.kept_diagnostics["attach_again"] == [handle["file_name"]]
+    assert "redeem" not in error.kept
+
+
+@pytest.mark.usefixtures("ready_intake")
+@pytest.mark.parametrize("unavailable", ["gone", "cap", "claimed"])
+def test_unstaged_batch_names_only_the_file_to_attach_again(vault, managers, monkeypatch, unavailable):
+    with _local_session("session-a"):
+        first = _held_photo(vault)["file"]
+        second = held_uploads.hold(vault, io.BytesIO(_PHOTO * 2), lane="evidence", filename="other.png",
+                                   content_type="image/png", max_bytes=1024 * 1024)["file"]
+        held = None
+        if unavailable == "gone":
+            _allow_cancellation(monkeypatch)
+            held_uploads.cancel(vault, second["download_url"])
+        elif unavailable == "claimed":
+            held = held_uploads.redeem(vault, second["download_url"], lane="evidence")
+        else:
+            monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_BYTES", str(2 * len(_PHOTO)))
+        try:
+            error = _keep_before_stage(vault, monkeypatch, _command("preserve_artifacts"), _photo_call(first, second))
+        finally:
+            if held is not None:
+                held_uploads.restore(vault, held)
+    ref = error.kept["ref"]
+    assert error.kept_diagnostics["attach_again"] == ["other.png"]
+    assert "redeem" not in error.kept
+    row = _kept_row(vault, ref)
+    assert row["pinned_bytes"] == len(_PHOTO)
+    kept = write_intake.read(vault, ref=ref)["queued_write"]
+    assert kept["attach_again"] == ["other.png"] and "redeem" not in kept
+
+
+@pytest.mark.usefixtures("ready_intake")
+@pytest.mark.parametrize("parallel", [False, True])
+def test_unstaged_protected_source_resend_and_redeem_use_one_row(
+    vault, managers, monkeypatch, source_schema, parallel,
+):
+    command = _command("capture_source")
+    with _local_session("session-a"):
+        handle = held_uploads.hold(vault, io.BytesIO(_PHOTO), lane="source", filename="sample.png",
+                                   content_type="image/png", max_bytes=1024 * 1024)["file"]
+        fields = {"title": "Sample attachment", "source_kind": "app-note", "raw_protection": True, "files": [handle]}
+        error = _keep_before_stage(vault, monkeypatch, command, fields, injected=(source_schema,))
+    ref = error.kept["ref"]
+    assert _kept_row(vault, ref)["pinned_bytes"] == len(_PHOTO)
+
+    def resend():
+        with _local_session("session-a"):
+            return _send(command, vault, fields, principal=_OWNER, injected=(source_schema,))
+
+    def redeem():
+        with _local_session("session-b"):
+            return _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"}, principal=_OWNER)
+
+    if parallel:
+        entered, finish = threading.Event(), threading.Event()
+        stage = client_artifacts.stage_artifact
+
+        def wait_inside_redeem(file, *args, **kwargs):
+            if write_intake_pins.is_handle(file["download_url"]):
+                entered.set()
+                assert finish.wait(10)
+            return stage(file, *args, **kwargs)
+
+        monkeypatch.setattr(client_artifacts, "stage_artifact", wait_inside_redeem)
+        with ThreadPoolExecutor(1) as pool:
+            saving = pool.submit(redeem)
+            try:
+                assert entered.wait(10)
+                with pytest.raises(OpError, match="being sent already"):
+                    resend()
+            finally:
+                finish.set()
+            saved = saving.result(timeout=15)
+    else:
+        saved = resend()
+    # The landed save spent the hold. The same call sent once more, after a lost reply, still hears "saved".
+    again = resend()
+    assert again["redeemed"]["state"] == "applied" and again["redeemed"]["ref"] == saved["redeemed"]["ref"]
+    assert saved["redeemed"]["state"] == "applied"
+    assert _kept_row(vault, ref)["state"] == "applied"
+    assert not _pinned_files(vault)
+    assert sum(data == _PHOTO for data in _vault_files(vault).values()) == 1
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs a forked test vault")
+@pytest.mark.usefixtures("ready_intake")
+def test_sweep_removes_unpublished_pin_from_an_unstaged_hold(vault, managers, monkeypatch):
+    with _local_session("session-a"):
+        handle = _held_photo(vault)["file"]
+
+    def stop_after_link():
+        place = write_intake_pins.place
+
+        def stop(*args, **kwargs):
+            place(*args, **kwargs)
+            os._exit(73)
+
+        monkeypatch.setattr(write_intake_pins, "place", stop)
+        with _local_session("session-a"):
+            _keep_before_stage(vault, monkeypatch, _command("preserve_artifacts"), _photo_call(handle))
+
+    child = multiprocessing.get_context("fork").Process(target=stop_after_link)
+    child.start()
+    child.join(20)
+    if child.is_alive():
+        child.kill()
+        child.join()
+    assert child.exitcode == 73
+    assert _pinned_files(vault)
+    write_intake_pins.sweep_pending(vault, limit=8, deadline=time.monotonic() + 5)
+    assert not _pinned_files(vault)
+    with _local_session("session-a"):
+        assert held_uploads.live(vault, handle["download_url"]) is not None
 
 
 @pytest.fixture
@@ -1062,7 +1257,7 @@ def test_a_kept_handed_over_file_closes_only_when_its_page_holds_its_words(
     ("save_source", {"note": "another reason"}, {}, {"raw_protection": True}, [], "kept"),
 ], ids=["whole", "other-text", "other-reason", "evidence-classes", "owner-only"], indirect=["cards"])
 def test_a_kept_hand_over_that_its_adoption_key_finds_closes_only_with_its_words(
-    vault: Path, cards: _Cards, kept: dict, landed: dict, options: dict, missing: list[str], state: str,
+    vault: Path, cards: _Cards, monkeypatch, kept: dict, landed: dict, options: dict, missing: list[str], state: str,
 ) -> None:
     """Defect: the redeem of a hand-over that had landed answered that nobody can tell whether it was saved."""
     cards.sent.update(sensitivity=kept.get("sensitivity", []), options=options)
@@ -1070,11 +1265,13 @@ def test_a_kept_hand_over_that_its_adoption_key_finds_closes_only_with_its_words
     # The key names the file by its id, so it finds only the page of that id.
     file_id = cards.call["files"][0]["file_id"]
     cards.sent["sensitivity"] = []
-    with _local_session("session-b"):
+    with _local_session("session-b"), monkeypatch.context() as patch:
+        if state == "applied":
+            # This save holds the whole row and would close it, so its settlement misses the row, as on a loaded vault.
+            patch.setattr(write_intake_kept, "_settle_resend", lambda *_args, **_kwargs: None)
         first = cards.land(1, adopt="card-1", file_id=file_id, **landed)["files"][0]
     assert first["outcome"] == "stored" and ("text" not in landed or first["transcription"]["state"] == "recorded")
-    # The later save took the row off the list, but not its input.
-    assert _kept_row(vault, ref)["state"] == "kept"
+    assert _open(vault, ref)
     stored = _vault_files(vault)
     assert ("text" in landed) is any(b"Card text." in data for data in stored.values())
 
@@ -1136,9 +1333,11 @@ def test_a_queued_answer_that_cannot_name_what_was_left_out_keeps_the_row_of_the
                 with library_scope():
                     commands.op_capture_source(vault, source_schema, **call, why_captured=earlier)
             allow_apply.set()
-            _wait_for_state(vault, queued, "applied")
-            # The queued save itself closes the row where it saved everything as new.
-            assert closes or _open(vault, ref)
+            state = "applied" if closes else "failed"
+            settled = _wait_for_state(vault, queued, state)
+            if not closes:
+                assert settled["error"]["code"] == write_intake.INCOMPLETE_SAVE
+                assert settled["arguments"] and _open(vault, ref)
             if answer == "from-the-index":
                 monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
 
@@ -1146,7 +1345,8 @@ def test_a_queued_answer_that_cannot_name_what_was_left_out_keeps_the_row_of_the
     finally:
         write_intake.stop(vault)
 
-    assert reply["queued_write"] == {"ref": queued, "state": "applied", "status": "committed"}, reply
+    status = "committed" if closes else "failed"
+    assert reply["queued_write"] == {"ref": queued, "state": state, "status": status}, reply
     assert _open(vault, ref) is not closes, reply
 
 
@@ -1219,6 +1419,21 @@ def test_a_transcription_names_its_file_by_the_bytes_when_a_save_replaces_a_kept
     cards.land(1, text=text)
 
     assert _open(vault, ref) is (text != "Card text.")
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize(("landed", "listed"), [
+    ({}, True), ({"text": "Card text."}, True), ({"text": "Card text.", "note": "The card of the spring visit."}, False),
+], ids=["bytes-alone", "without-its-note", "whole"])
+def test_a_later_save_of_the_same_bytes_replaces_a_kept_file_only_with_its_words(
+    vault: Path, cards: _Cards, landed: dict[str, str], listed: bool,
+) -> None:
+    """Defect: the same bytes alone closed a refused file save, so its transcription and its reason stood nowhere."""
+    ref = cards.keep(1, text="Card text.", note="The card of the spring visit.")
+
+    cards.land(1, **landed)
+
+    assert _open(vault, ref) is listed and len(_pinned_files(vault)) == int(listed)
 
 
 @pytest.mark.usefixtures("ready_intake")

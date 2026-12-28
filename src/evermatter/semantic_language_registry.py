@@ -86,6 +86,9 @@ class CategoryDefinition:
     # The name of the skill that applies to units of this category. A save checks its shape only; a read
     # serves it only when it names a skill the caller can see (`skill_names`).
     skill: str | None = None
+    # Pack-only: one line that tells this category from a close one, for the save tools' `category` text.
+    # A vault entry cannot set it, and no registry read serves it.
+    contrast: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = _definition_dict(self)
@@ -320,6 +323,78 @@ def unit_query_plan(
     )
 
 
+#: The labels one registry keeps resolved. A vault's headings are prose, so their number has no bound of its own.
+#: Threads that resolve at the same moment can each add one more: the entries are pure, so no lock guards them.
+_RESOLUTIONS_MAX = 8_192
+#: Longer labels are prose, which no page repeats, so they are resolved each time and not kept.
+_KEPT_LABEL_CHARS = 64
+
+
+def heading_labels(adapters: Iterable[SemanticLanguageRegistry]) -> set[str]:
+    """Every raw heading label that one of `adapters` can recognize as a kind, on some page. A compact kind has none."""
+    return {
+        label for adapter in adapters
+        for label in _heading_labels(
+            adapter, (frozenset(adapter.core_kinds) - semantic_kinds.compact_kinds()) | frozenset(adapter.kinds)
+        )
+    }
+
+
+def statement_headings(adapters: Iterable[SemanticLanguageRegistry]) -> dict[str, frozenset[tuple[str, str]]]:
+    """Each heading label that makes a rich block a statement for one of `adapters`, with the `(category, kind)`
+    pairs of a block that has this heading and no category written.
+
+    A heading outside these labels stays plain text, although the store keeps a row for it.
+    One that only some pages recognize is left out (`heading_labels` holds it).
+    """
+    found: dict[str, set[tuple[str, str]]] = {}
+    for adapter in adapters:
+        for label in _heading_labels(adapter, frozenset(adapter.core_kinds) | frozenset(adapter.kinds)):
+            kind = adapter.resolve_heading(label).resolved
+            if kind is None:
+                continue
+            category = adapter.resolve_category(label)
+            unnamed = category.status in {"unregistered", "registry_invalid"}
+            found.setdefault(label, set()).add((kind if unnamed else category.resolved or category.key, kind))
+    return {label: frozenset(pairs) for label, pairs in found.items()}
+
+
+def counted_predicate(
+    plan: UnitQueryPlan, headings: Mapping[str, frozenset[tuple[str, str]]], extra: str | None,
+) -> tuple[str, list[str]]:
+    """SQL over `semantic_units u` that holds for the units `plan` matches, for a count that checks no unit.
+
+    `UnitQueryPlan.predicate` proposes more rows, which its readers check one by one: plain headings, and every
+    unit whose kind has the name of a category. `headings` are the `statement_headings` of the adapters. It does
+    not see that a unit stands inside another one, or that a label means something else on some page.
+    """
+    def among(column: str, labels: Iterable[str]) -> str:
+        bound = sorted(labels)
+        params.extend(bound)
+        return f"{column} IN ({','.join('?' for _ in bound)})"
+
+    params: list[str] = []
+    parts = [f"(u.form <> 'rich' OR {among('u.kind', headings)})"]
+    if plan.categories is not None:
+        titled = [
+            label for label, pairs in headings.items()
+            if any(plan.matches(category, kind, plan.instance_id) for category, kind in pairs)
+        ]
+        # A rich unit with no category written has its heading as both.
+        arms = [
+            f"({among('u.category', plan.category_labels)} AND NOT (u.form = 'rich' AND u.category = u.kind))",
+            f"(u.form = 'rich' AND u.category = u.kind AND {among('u.kind', titled)})",
+        ]
+        if extra is not None:
+            labels = sorted(plan.category_labels)
+            params.extend(labels)
+            arms.append(extra.format(labels=",".join("?" for _ in labels)))
+        parts.append(f"({' OR '.join(arms)})")
+    if plan.kinds is not None:
+        parts.append(among("u.kind", plan.kind_labels))
+    return f"({' AND '.join(parts)})", params
+
+
 @dataclass(frozen=True, slots=True)
 class SemanticLanguageRegistry:
     schema_version: int
@@ -348,6 +423,10 @@ class SemanticLanguageRegistry:
     # resolves by one lookup instead of a rebuild. The kinds are one more entry under
     # `_KINDS_CACHE_KEY`, indexed by heading form.
     _label_cache: dict[str, tuple[dict[str, LabelDefinition], dict[str, str]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    # What `AttachedProjectsLanguageRegistry` resolved, by surface, label, projects and page type.
+    _resolution_cache: dict[tuple[str, str, tuple[str, ...], str | None], LabelResolution] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     # `beside_headings_digest`, once per instance: every activation index open compares it, several
@@ -795,18 +874,26 @@ class AttachedProjectsLanguageRegistry:
         *,
         page_type: str | None,
     ) -> LabelResolution:
-        resolutions = tuple(
-            resolver(raw, project=project, page_type=page_type)
-            for project in self.projects or (None,)
-        )
-        return next(
-            (
-                resolution
-                for resolution in resolutions
-                if resolution.status != "scope_violation"
-            ),
-            resolutions[0],
-        )
+        # The pages of a vault repeat their labels, and a registry and its resolutions never change.
+        asked = (resolver.__name__, raw, self.projects, page_type)
+        cache = self.registry._resolution_cache
+        resolution = cache.get(asked)
+        if resolution is None:
+            resolutions = tuple(
+                resolver(raw, project=project, page_type=page_type)
+                for project in self.projects or (None,)
+            )
+            resolution = next(
+                (
+                    resolution
+                    for resolution in resolutions
+                    if resolution.status != "scope_violation"
+                ),
+                resolutions[0],
+            )
+            if len(raw) <= _KEPT_LABEL_CHARS and len(cache) < _RESOLUTIONS_MAX:
+                cache[asked] = resolution
+        return resolution
 
 
 def for_attached_projects(
@@ -2259,6 +2346,9 @@ def _core_categories() -> dict[str, CategoryDefinition]:
             ),
             heading_labels=tuple(entry.attributes.get("heading_labels") or ()),
             teach=_shipped_teach(entry),
+            contrast=vocabulary_registry.pack_line(
+                "categories", entry.key, "contrast", entry.attributes.get("contrast")
+            ),
         )
         for entry in vocabulary_registry.pack_entries("categories.yaml")
     }

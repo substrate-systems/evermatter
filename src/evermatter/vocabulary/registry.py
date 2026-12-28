@@ -252,10 +252,18 @@ def pack_teach(pack: str, key: str, raw: object) -> str | None:
     `teach` is shipped-pack data only: a vault entry that sets it is an unknown field, so
     bootstrap never carries one vault's words to another. A malformed one is a build defect.
     """
+    return pack_line(pack, key, "teach", raw)
+
+
+def pack_line(pack: str, key: str, name: str, raw: object) -> str | None:
+    """A shipped entry's one-line attribute `name`, or None when the entry has none.
+
+    A malformed one is a build defect, so it raises instead of degrading to findings.
+    """
     if raw is None:
         return None
     if not isinstance(raw, str) or not raw.strip() or raw != raw.strip() or "\n" in raw:
-        raise RuntimeError(f"shipped {pack} pack: {key!r} teach: must be one non-empty line")
+        raise RuntimeError(f"shipped {pack} pack: {key!r} {name}: must be one non-empty line")
     return raw
 
 

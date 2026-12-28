@@ -37,7 +37,7 @@ from evermatter import corpus_aware as corpus_aware_module
 from evermatter import embeddings as embeddings_module
 from evermatter import epistemic_graph as epistemic_graph_module
 from evermatter import find as find_module
-from evermatter import recall_policy
+from evermatter import public_tools, recall_policy, writer_lease
 from evermatter import review_state as review_state_module
 from evermatter.audit import AuditFinding
 from evermatter.find import Hit
@@ -385,6 +385,26 @@ def test_asserted_entries_precede_every_proximity_entry(
     assert "same_family" not in findings[0].meta
     assert findings[1].meta["provenance"] == "proximity"
     assert findings[1].meta["cosine"] == 0.9
+
+
+def test_capped_contradiction_count_includes_omitted_pairs(tmp_path, monkeypatch):
+    from conftest import initialize_vault_state_offline
+
+    pairs = [
+        (_seed(tmp_path, f"Notes/Insights/a-{i}.md"),
+         _seed(tmp_path, f"Notes/Insights/b-{i}.md"), 0.9)
+        for i in range(3)
+    ]
+    initialize_vault_state_offline(tmp_path, source="audit count fixture")
+    _build_graph(tmp_path)
+    _install_vectors(tmp_path, monkeypatch, pairs)
+    monkeypatch.setenv("EVERMATTER_CONTRADICTION_TOP_N", "1")
+
+    result = commands_module.op_audit(tmp_path, categories=["corpus_contradictions"])
+    assert len(result["findings"]) == 2  # one pair and one omission marker
+    assert result["meta"]["coverage"]["checks"]["corpus_contradictions"] == {
+        "status": "complete", "count": len(pairs),
+    }
 
 
 def test_an_asserted_pair_suppresses_its_proximity_duplicate(
@@ -798,7 +818,8 @@ def test_a_stanced_reason_is_visible_on_a_partially_stanced_item(
     assert all("pair_ref" in r for r in item.reasons)
 
 
-def test_an_orphaned_stance_is_clearable_by_its_pair_ref(vault: Path) -> None:
+@pytest.mark.parametrize("public", [False, True])
+def test_an_orphaned_stance_is_clearable_by_its_pair_ref(vault: Path, public: bool) -> None:
     """A stance whose pair left every queue item is still reachable.
 
     It is on no item's reasons, so the item-walking clear cannot see it, while it
@@ -825,7 +846,13 @@ def test_an_orphaned_stance_is_clearable_by_its_pair_ref(vault: Path) -> None:
     _build_graph(vault)
     assert _open_paths(vault) == []
 
-    cleared = commands_module.op_triage_memory(vault, ref=pair_ref, action="reopen")
+    if public:
+        # `decide_review_item` has one field for an id and a ref, and binds it before the save.
+        name, arguments = public_tools._decide_review_item({"review_item": pair_ref, "decision": "reopen"}, None)
+        command = next(command for command in commands_module.PRODUCT_COMMANDS if command.name == name)
+        cleared = writer_lease.invoke_command(command, vault, **arguments)
+    else:
+        cleared = commands_module.op_triage_memory(vault, ref=pair_ref, action="reopen")
     assert cleared["state"] == "open"
     assert cleared["cleared"] == "competing"
     assert review_state_module.ReviewStateStore(vault).load()["records"] == {}

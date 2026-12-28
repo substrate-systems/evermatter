@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from . import entity_types, relation_vocabulary
+from .governance import scrubber
 from .text_scripts import comparison_words
 
 _CONTINUATION_VERSION = 1
@@ -391,7 +392,7 @@ def _encode_continuation(
         ),
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
-    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return scrubber.in_segments(base64.urlsafe_b64encode(raw).decode())
 
 
 def _decode_continuation(
@@ -404,7 +405,8 @@ def _decode_continuation(
     projection_generation: str | None = None,
 ) -> int | str:
     try:
-        padded = continuation + "=" * (-len(continuation) % 4)
+        encoded = scrubber.out_of_segments(continuation)
+        padded = encoded + "=" * (-len(encoded) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
     except (AttributeError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValueError("VOCABULARY_CONTINUATION_INVALID: invalid continuation") from exc

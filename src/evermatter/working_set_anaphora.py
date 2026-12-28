@@ -27,10 +27,12 @@ a pointer vetoes carry before the content/title licence is checked.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from .vocabulary.registry import pack_text
 from .working_set_index import STOPWORDS, fold_plural, normalize, tokens_of
 
 PERSONAL_ANAPHORS: frozenset[str] = frozenset(
@@ -214,6 +216,30 @@ _SELECTORS = frozenset("which choose pick prefer compare".split())
 _SUBORDINATORS = frozenset("if because although though while whether unless when where once since until that".split())
 
 
+# Word classes of the clause scanner and inverted questions.
+_CLAUSE_WORDS = json.loads(pack_text("recall-grammar.json"))
+_RELATIVE_MARKERS = frozenset(_CLAUSE_WORDS["relative_markers"])
+_COORDINATORS = frozenset(_CLAUSE_WORDS["coordinators"])
+_CLAUSE_RESTARTS = frozenset(_CLAUSE_WORDS["clause_restarts"])
+_HISTORICAL_PREPOSITIONS = frozenset(_CLAUSE_WORDS["historical_prepositions"])
+_ARTICLES = frozenset(_CLAUSE_WORDS["articles"])
+_SPEECH_PARTICIPANTS = frozenset(_CLAUSE_WORDS["speech_participants"])
+_NEGATIONS = frozenset(_CLAUSE_WORDS["negations"])
+_ELLIPTICAL_CLAUSES = frozenset(map(tuple, _CLAUSE_WORDS["elliptical_clauses"]))
+_INVERTED_STARTS = frozenset(_CLAUSE_WORDS["inverted_starts"])
+_PERFECT_AUXILIARIES = frozenset(_CLAUSE_WORDS["perfect_auxiliaries"])
+_IRREGULAR_PARTICIPLES = frozenset(_CLAUSE_WORDS["irregular_participles"])
+_PRESENTATION_STARTS = frozenset(_CLAUSE_WORDS["presentation_starts"])
+_MANNER_HEADS = frozenset(_CLAUSE_WORDS["manner_heads"])
+_NON_REQUEST_OPENERS = frozenset(_CLAUSE_WORDS["non_request_openers"])
+_PLACE_COMPLEMENTS = frozenset(_CLAUSE_WORDS["place_complements"])
+_ALTERNATIVE_SEPARATORS = frozenset(_CLAUSE_WORDS["alternative_separators"])
+_ALTERNATIVE_COORDINATORS = frozenset(_CLAUSE_WORDS["alternative_coordinators"])
+_DUMMY_AUXILIARIES = frozenset(_CLAUSE_WORDS["dummy_auxiliaries"])
+_FRONTED_TIME_CLAUSES = frozenset(map(tuple, _CLAUSE_WORDS["fronted_time_clauses"]))
+_FRONTED_ADJUNCT_HEADS = frozenset(_CLAUSE_WORDS["fronted_adjunct_heads"])
+
+
 def anaphora_tokens(text: str) -> tuple[str, ...]:
     """Read code and quoted expressions as opaque tokens, never pointers."""
     return surface_analysis(text)[0]
@@ -378,7 +404,7 @@ class _ConstructionScanner:
                 break
             if (span.head and (role != "copular" or governed) and not complement
                     and following and following not in _PUNCTUATION and (
-                        word in {"that", "which", "who", "whom", "whose"} or word in _LOCAL_SUBJECTS
+                        word in _RELATIVE_MARKERS or word in _LOCAL_SUBJECTS
                     )
             ):
                 # A relative belongs to this noun, including its coordinated
@@ -392,9 +418,9 @@ class _ConstructionScanner:
                 complement and not span.head and word in DEMONSTRATIVES
             ):
                 break
-            if word in {"and", "or", "but"}:
+            if word in _COORDINATORS:
                 if (word == "but" or role == "copular" and not governed
-                        or following in _AUXILIARIES | _LOCAL_SUBJECTS | {"it", "not"}):
+                        or following in _AUXILIARIES | _LOCAL_SUBJECTS | _CLAUSE_RESTARTS):
                     break
                 if span.historical or span.pointer:
                     break
@@ -406,7 +432,7 @@ class _ConstructionScanner:
                     complement = True
                     span.end += 1
                     continue
-                if span.head and word in {"on", "about", "from", "for", "with"} and (
+                if span.head and word in _HISTORICAL_PREPOSITIONS and (
                     following in PERSONAL_ANAPHORS | DEMONSTRATIVES
                 ):
                     span.historical = True
@@ -434,7 +460,7 @@ class _ConstructionScanner:
                 governed = True
                 span.end += 1
                 continue
-            if word in {"the", "a", "an"} | DEMONSTRATIVES | _INTRODUCERS:
+            if word in _ARTICLES | DEMONSTRATIVES | _INTRODUCERS:
                 if span.head and not complement and not member:
                     break
                 span.quantified |= word in _INTRODUCERS
@@ -450,13 +476,13 @@ class _ConstructionScanner:
                 span.ordinal |= word in ORDINALS
                 span.end += 1
                 continue
-            if word in PERSONAL_ANAPHORS | _LOCAL_SUBJECTS | {"me", "us", "you"}:
+            if word in PERSONAL_ANAPHORS | _LOCAL_SUBJECTS | _SPEECH_PARTICIPANTS:
                 if span.head:
                     break
                 span.pointer = True
                 span.end += 1
                 break
-            if word in _WH_WORDS or word in {"not", "no"}:
+            if word in _WH_WORDS or word in _NEGATIONS:
                 break
             if word in BARE_POINTERS and (governed or span.ordinal) and not complement:
                 span.pointer = not span.quantified
@@ -490,7 +516,7 @@ class _ConstructionScanner:
             index += 1
         content = index
         opener = tuple(words[index:index + 2])
-        span.elliptical = opener in {("what", "about"), ("how", "about")}
+        span.elliptical = opener in _ELLIPTICAL_CLAUSES
         if span.elliptical:
             index += 2
         elif index < len(words) and words[index] in _WH_WORDS:
@@ -500,7 +526,7 @@ class _ConstructionScanner:
             following = words[index + 1] if index + 1 < len(words) else ""
             inverted = following in (
                 _LOCAL_SUBJECTS | PERSONAL_ANAPHORS | DEMONSTRATIVES | _POSSESSIVES
-                | _INTRODUCERS | {"the", "there"}
+                | _INTRODUCERS | _INVERTED_STARTS
             )
             span.question |= inverted
             if inverted:
@@ -509,7 +535,7 @@ class _ConstructionScanner:
         role = "object" if span.elliptical else "subject"
         subject: _Nominal | None = None
         object_seen = False
-        while index < len(words) and words[index] not in _PUNCTUATION | {"and", "or", "but"}:
+        while index < len(words) and words[index] not in _PUNCTUATION | _COORDINATORS:
             word = words[index]
             if word in _DISCOURSE | {"not"}:
                 index += 1
@@ -524,7 +550,7 @@ class _ConstructionScanner:
                     tail = index + 3
                     if tail < len(words) and words[tail] in _PREPOSITIONS:
                         tail += 1
-                    if tail == len(words) or words[tail] in _PUNCTUATION | {"and", "or", "but"}:
+                    if tail == len(words) or words[tail] in _PUNCTUATION | _COORDINATORS:
                         role = "predicate"
                 if role == "subject":
                     subject = None
@@ -542,16 +568,14 @@ class _ConstructionScanner:
             ):
                 span.finite = True
                 following = words[index + 1] if index + 1 < len(words) else ""
-                perfect = word in {"have", "has", "had"} and following not in _NEUTRAL_HEADS and (
-                    following.endswith(("ed", "ing")) or following in {
-                        "been", "done", "seen", "heard", "known", "chosen", "made", "got", "gotten", "bought", "found", "brought",
-                    }
+                perfect = word in _PERFECT_AUXILIARIES and following not in _NEUTRAL_HEADS and (
+                    following.endswith(("ed", "ing")) or following in _IRREGULAR_PARTICIPLES
                 )
                 progressive = word in _COPULAS and following.endswith("ing") and following not in _TIME_WORDS | _NEUTRAL_HEADS
-                if perfect or progressive or word in _AUXILIARIES - _COPULAS - {"have", "has", "had"}:
+                if perfect or progressive or word in _AUXILIARIES - _COPULAS - _PERFECT_AUXILIARIES:  # nosemgrep: ep-lexical-intent -- existing C6 debt, kept as is; its words only move to the registry.
                     role = "predicate"
                 elif word in _COPULAS:
-                    role = "presentation" if subject and words[subject.start] in {"here", "there"} else "copular"
+                    role = "presentation" if subject and words[subject.start] in _PRESENTATION_STARTS else "copular"
                 else:
                     role = "acquired" if word in _POSSESSION else "object"
                 index += 1
@@ -560,7 +584,7 @@ class _ConstructionScanner:
             if nominal.end == index:
                 index += 1
                 continue
-            if object_seen and role == "object" and nominal.head in {"way", "manner"}:
+            if object_seen and role == "object" and nominal.head in _MANNER_HEADS:
                 nominal.role = "manner"
             object_seen |= role in {"object", "acquired"}
             span.nominals.append(nominal)
@@ -577,7 +601,7 @@ class _ConstructionScanner:
             nominal = span.nominals[0]
             span.request = (
                 not span.finite and nominal.start == content and nominal.historical
-                and words[nominal.start] in _INTRODUCERS - {"a", "an", "another", "both", "either", "neither", "each", "every"}
+                and words[nominal.start] in _INTRODUCERS - _NON_REQUEST_OPENERS  # nosemgrep: ep-lexical-intent -- existing C6 debt, kept as is; its words only move to the registry.
             )
         return span
 
@@ -599,7 +623,7 @@ class _ConstructionScanner:
             ):
                 return True
             if nominal.role == "copular" and subject and subject.head and not subject.pointer and (
-                nominal.head.isdecimal() or nominal.head in _TIME_WORDS | _CLOCK_NUMBERS | {"here", "there", "above", "below"}
+                nominal.head.isdecimal() or nominal.head in _TIME_WORDS | _CLOCK_NUMBERS | _PLACE_COMPLEMENTS
             ):
                 return True
         return False
@@ -611,7 +635,7 @@ class _ConstructionScanner:
         members = 0
         selected = False
         while index < len(self.words):
-            if self.words[index] in _PUNCTUATION | {"and", "or", "but"}:
+            if self.words[index] in _PUNCTUATION | _COORDINATORS:
                 separator = self.words[index]
                 index += 1
                 continue
@@ -632,8 +656,8 @@ class _ConstructionScanner:
                 members = 0
             elif value:
                 if members and (
-                    separator not in {"/", "|", "or", "and", ",", "\n", "\r"}
-                    or separator in {"and", "or"} and (span.finite or previous and previous.finite)
+                    separator not in _ALTERNATIVE_SEPARATORS
+                    or separator in _ALTERNATIVE_COORDINATORS and (span.finite or previous and previous.finite)
                 ):
                     members = 0
                     selected = False
@@ -711,7 +735,7 @@ def _dummy_time_it(words: Sequence[str], index: int) -> bool:
     dummy. A preposition heads an adjunct of a real referent instead.
     Statements, questions, negations and contractions share this structure."""
     start = index + 1
-    while start < len(words) and words[start] in {"not", "will", "would", "still", "has", "have", "had"}:
+    while start < len(words) and words[start] in _DUMMY_AUXILIARIES:
         start += 1
     if start < len(words) and words[start] in _COPULAS:
         start += 1
@@ -725,14 +749,13 @@ def _dummy_time_it(words: Sequence[str], index: int) -> bool:
         start += 1
     complement = words[start:]
     # In wh-questions the bare complement precedes the inverted copula.
-    fronted = tuple(words[:2]) in {
-        ("what", "time"), ("what", "day"), ("what", "date"),
-    } or (len(words) > 1 and words[0] == "how"
-          and bool(forms(words[1]) & (_WEATHER_HEADS | _DISTANCE_HEADS)))
+    fronted = tuple(words[:2]) in _FRONTED_TIME_CLAUSES or (
+        len(words) > 1 and words[0] == "how" and bool(forms(words[1]) & (_WEATHER_HEADS | _DISTANCE_HEADS))
+    )
     if not complement:
         return fronted
     head = complement[0]
-    if head in _ADJUNCT_PREPOSITIONS or (fronted and head in {"to", "outside", "there", "here"}):
+    if head in _ADJUNCT_PREPOSITIONS or (fronted and head in _FRONTED_ADJUNCT_HEADS):
         return fronted
     # "the one from last week" / "the first on Tuesday": the pointer is
     # the head, with a temporal prepositional adjunct, rather than a date.

@@ -615,16 +615,23 @@ def _spread(batch: _Batch, cls: str, seeds: set[int]) -> None:
     """Start at a newly classified item or at all the direct citers of a removed name."""
     if not seeds:
         return
-    gained = batch.tx.execute(
+    # One row of JSON, and not one row for each citer: each step of a statement gives the interpreter away, and a busy
+    # reader would keep it from a save that holds the vault boundary.
+    lacking = batch.tx.execute(
         "WITH RECURSIVE up(id) AS (SELECT value FROM json_each(?1) UNION SELECT e.citer FROM sensitivity_edges e "
         "JOIN up ON e.target = up.id WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
         "WHERE s.item_id = e.citer AND s.class = ?2)) "
-        "INSERT OR IGNORE INTO sensitivity_support(item_id, class, basis) "
-        f"SELECT id, ?2, '{CITED}' FROM up WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
-        "WHERE s.item_id = up.id AND s.class = ?2) RETURNING item_id",
+        "SELECT json_group_array(id) FROM up WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
+        "WHERE s.item_id = up.id AND s.class = ?2)",
         (json.dumps(sorted(seeds)), cls),
-    )
-    batch.changed.update(citer for (citer,) in gained)
+    ).fetchone()[0]
+    gained = json.loads(lacking)
+    if gained:
+        batch.tx.execute(
+            f"INSERT INTO sensitivity_support(item_id, class, basis) SELECT value, ?2, '{CITED}' FROM json_each(?1)",
+            (lacking, cls),
+        )
+        batch.changed.update(gained)
 
 
 def _take(batch: _Batch, items: Iterable[int], classes: Iterable[str]) -> None:
@@ -1663,6 +1670,10 @@ def _has_assessments(conn: sqlite3.Connection) -> bool:
     ).fetchone() is not None
 
 
+#: The items of Records rows and of their history companions; every other changed item moves the pages stamp.
+_ROW_ITEM = " OR ".join(f"i.key >= '{kind}' AND i.key < '{kind[:-1]}0'" for kind in (ROW_KEY, HISTORY_KEY))
+
+
 def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
     """Raise the generation of each changed item, queue its scope-set row, and move the stamp that names it.
 
@@ -1672,36 +1683,37 @@ def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
     if batch.named is not None:
         tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (NAME_PROOF, batch.named))
     if batch.changed:
+        # The changed ids drive each statement here, one lookup for each: a class of a hub changes thousands at once.
         changed = json.dumps(sorted(batch.changed))
         tx.execute(
-            "UPDATE sensitivity_items SET generation = generation + 1 "
-            "WHERE item_id IN (SELECT value FROM json_each(?))",
+            "UPDATE sensitivity_items SET generation = generation + 1 FROM json_each(?) j WHERE item_id = j.value",
             (changed,),
         )
         if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scope_set_queue'").fetchone():
             # A page whose classes moved needs a new scope-set row before a kept set can answer it.
             tx.execute(
-                "INSERT OR IGNORE INTO scope_set_queue(path) SELECT i.key FROM sensitivity_items i "
-                "JOIN store_pages p ON p.path = i.key WHERE i.item_id IN (SELECT value FROM json_each(?))",
+                "INSERT OR IGNORE INTO scope_set_queue(path) SELECT i.key FROM json_each(?) j "
+                "CROSS JOIN sensitivity_items i ON i.item_id = j.value "
+                "WHERE EXISTS (SELECT 1 FROM store_pages p WHERE p.path = i.key)",
                 (changed,),
             )
     # Every item whose classes moved moves its stamp, one that this batch derived too: a registry pass or a dependent
     # refresh derives a page again with the same bytes and other classes, and only the stamp tells a kept verdict.
-    keys = [key for (key,) in tx.execute(
-        "SELECT key FROM sensitivity_items WHERE item_id IN (SELECT value FROM json_each(?))",
-        (json.dumps(sorted(batch.changed)),),
-    )] if batch.changed else []
+    stamps = set()
+    if batch.changed:
+        others, found = tx.execute(
+            f"SELECT MAX(NOT ({_ROW_ITEM})), json_group_array(i.key) FILTER (WHERE {_ROW_ITEM}) FROM json_each(?) j "
+            "CROSS JOIN sensitivity_items i ON i.item_id = j.value", (changed,),
+        ).fetchone()
+        if others:
+            stamps.add(PAGES_STAMP)
+        if row_keys := [key.removeprefix(ROW_KEY).removeprefix(HISTORY_KEY) for key in json.loads(found)]:
+            stamps.update(ROWS_STAMP + cid for (cid,) in tx.execute(
+                "SELECT DISTINCT r.collection_id FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value",
+                (json.dumps(row_keys),),
+            ))
     # History readers can keep a withheld version while its lineage is owed, even when no class will change.
-    stamps = {ROWS_STAMP + cid for cid in row_collections}
-    row_keys = [key.removeprefix(ROW_KEY).removeprefix(HISTORY_KEY) for key in keys
-                if key.startswith((ROW_KEY, HISTORY_KEY))]
-    if len(row_keys) < len(keys):
-        stamps.add(PAGES_STAMP)
-    if row_keys:
-        stamps.update(ROWS_STAMP + cid for (cid,) in tx.execute(
-            "SELECT DISTINCT r.collection_id FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value",
-            (json.dumps(row_keys),),
-        ))
+    stamps.update(ROWS_STAMP + cid for cid in row_collections)
     for stamp in sorted(stamps):
         tx.execute(
             "INSERT INTO store_meta(key, value) VALUES (?, '1') "
@@ -2605,10 +2617,10 @@ def prove_owed_rows(tx: sqlite3.Connection, root: Path, collection_id: str, limi
     if not rows:
         return
     with _owner_lineage_inputs(root):
-        rules = claim_rules(root)
+        rules = _owner_rules(root)
         if unsettled(tx, rules.digest()) is not None:
             return
-        held = frozenset(sensitivity_classes.held_keys(root))
+        held = _owner_held(root)
     derive_rows(tx, root, rows, rules=rules, held=held)
 
 
@@ -2714,10 +2726,11 @@ def _recheck_one(batch: _Batch, item: int, cls: str) -> None:
     tx = batch.tx
     tx.execute("CREATE TEMP TABLE IF NOT EXISTS sensitivity_cone(id INTEGER PRIMARY KEY, kept INTEGER NOT NULL)")
     tx.execute("DELETE FROM temp.sensitivity_cone")
+    # CROSS JOIN reads the citers of each item of the cone. A plain join reads every holder of the class for each one.
     tx.execute(
         "INSERT INTO temp.sensitivity_cone(id, kept) "
-        "WITH RECURSIVE cone(id) AS (SELECT ?1 UNION SELECT e.citer FROM sensitivity_edges e JOIN cone "
-        "ON e.target = cone.id JOIN sensitivity_support s ON s.item_id = e.citer AND s.class = ?2) "
+        "WITH RECURSIVE cone(id) AS (SELECT ?1 UNION SELECT e.citer FROM cone CROSS JOIN sensitivity_edges e "
+        "ON e.target = cone.id CROSS JOIN sensitivity_support s ON s.item_id = e.citer AND s.class = ?2) "
         "SELECT id, 0 FROM cone",
         (item, cls),
     )
@@ -3262,13 +3275,14 @@ def settle(
     if state != rederive.READY:
         return rederive.WAITING if state == rederive.WAITING else rederive.IDLE
     # Without a class scope no release decision reads lineage, so the batch keeps every kept decision; with one,
-    # classes may spread to rows of any collection, and the batch drops them all.
+    # classes may spread to rows of any collection. Only the history windows check the new stamps themselves.
     current = policy.load(root)
 
     def over() -> bool:
         return (deadline is not None and time.monotonic() >= deadline) or (stop is not None and stop())
 
-    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
+    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked,
+                                   lineage_only=True) as tx:
         if _name_rule_due(tx):
             _name_again(tx, over)
             return rederive.ADVANCED
@@ -3385,6 +3399,18 @@ def classes_sql(path: str, sha256: str) -> str:
     )
 
 
+def settled_sql(path: str, sha256: str, generation: str) -> str:
+    """A condition of a statement: the page's classes are proven, and are the ones that it had at `generation`.
+
+    The proof is `classes_sql`'s. Each change of an item's classes raises its generation (`_finish`), so what was
+    derived from the classes at `generation` still holds.
+    """
+    return (
+        f"(EXISTS(SELECT 1 FROM sensitivity_items i WHERE i.key = {path} AND i.content = {sha256} "
+        f"AND i.generation = {generation}) AND NOT EXISTS(SELECT 1 FROM {OWED} o WHERE o.key = {path}))"
+    )
+
+
 def row_classes_sql(row_id: str, version: str, *, history: bool = False) -> str:
     """A scalar expression of a statement: the JSON array of a Records row's proven classes, or NULL when unproven.
 
@@ -3453,10 +3479,26 @@ def page_classes(root: Path, path: str, content: str | None = None) -> tuple[str
             except Exception:  # noqa: BLE001 - a store that cannot be read proves nothing, so the page is withheld
                 log.debug("the lineage of %s could not be read", path, exc_info=True)
                 return None
+    return _proven(held, content)
+
+
+def _proven(held: _Held, content: str | None) -> tuple[str, ...] | None:
     proof = content if content is not None else held.page_sha256
     if held.classes is None or held.content is None or held.content != proof:
         return None
     return held.classes
+
+
+def classes_of_pages(root: Path, contents: Mapping[str, str]) -> dict[str, tuple[str, ...] | None]:
+    """`page_classes` of many pages, each with the hash of the bytes that the caller decides."""
+    from . import read
+
+    memo = read.request_memo(root)
+    if memo is None or _CONN.get() is not None:
+        return {path: page_classes(root, path, content) for path, content in contents.items()}
+    prefetch(root, contents)
+    held, serves = memo[_MEMO_KEY], request_gate(root).serves
+    return {path: _proven(held[path], content) if serves(path) else None for path, content in contents.items()}
 
 
 def pages_stamp(root: Path) -> str | None:
@@ -4390,6 +4432,61 @@ def _owner_lineage_inputs(root: Path):
         yield
 
 
+_RECORD_REGISTRIES = ContextVar("lineage_record_registries", default=None)
+
+
+@contextmanager
+def record_registries(root: Path) -> Iterator[Callable[[], bool]]:
+    """Share only the owner's registry inputs across the row proofs of one record mutation.
+
+    The caller checks the binding document separately. Re-reading each used registry here repeats
+    selection and admission under the same owner, including the canonical overlay in a served vault.
+    """
+    from ..vocabulary import registry
+    from . import read
+
+    used = {}
+
+    def select(spec):
+        if spec.name not in used:
+            # Only registry admission reads this page snapshot. A row proof reads the writer's
+            # transaction, including links just changed by this mutation.
+            with read.request_snapshot(root):
+                used[spec.name] = spec, registry.load(spec, root)
+        return used[spec.name][1]
+
+    def current():
+        if not used:
+            return True
+        with _owner_lineage_inputs(root), read.request_snapshot(root):
+            for spec, before in used.values():
+                after = registry.load(spec, root)
+                if (before.instance_id != after.instance_id or before.content_hash != after.content_hash
+                        or before.effective_digest != after.effective_digest):
+                    return False
+        return True
+
+    token = _RECORD_REGISTRIES.set((root, select))
+    try:
+        yield current
+    finally:
+        _RECORD_REGISTRIES.reset(token)
+
+
+def _owner_rules(root: Path) -> ClaimRules:
+    pinned = _RECORD_REGISTRIES.get()
+    if pinned is None or pinned[0] != root:
+        return claim_rules(root)
+    return ClaimRules(pinned[1](relation_registry.SPEC).typed)
+
+
+def _owner_held(root: Path) -> frozenset[str]:
+    pinned = _RECORD_REGISTRIES.get()
+    if pinned is None or pinned[0] != root:
+        return frozenset(sensitivity_classes.held_keys(root))
+    return frozenset(pinned[1](sensitivity_classes.SPEC).entries)
+
+
 def _overlay_seeds(
     conn: sqlite3.Connection, root: Path, *, removals: bool,
 ) -> str | tuple[set[int], set[str], dict[str, _Pending], dict[str, _Stated], ClaimRules]:
@@ -4405,13 +4502,13 @@ def _overlay_seeds(
         # Before the registry: under a class policy, a store without lineage tables cannot admit it.
         return _NO_TABLES
     with _owner_lineage_inputs(root):
-        rules = claim_rules(root)
+        rules = _owner_rules(root)
         reason = unsettled(conn, rules.digest())
         if reason is not None:
             return reason
         if derivation.over_cap(conn, include_failed=True):
             return "more saved pages wait for indexing than one read can check"
-        held = frozenset(sensitivity_classes.held_keys(root))
+        held = _owner_held(root)
     owed_rows = row_debt(conn, OVERLAY_ITEMS + 1)
     if len(owed_rows) > OVERLAY_ITEMS:
         return "more saved rows wait for lineage than one read can check"

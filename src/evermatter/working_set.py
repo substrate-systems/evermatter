@@ -49,7 +49,6 @@ from . import (
     entity_types,
     lifecycle_statuses,
     published_admission,
-    read_door,
     recap_folder,
     request_budget,
     semantic_units,
@@ -416,6 +415,8 @@ class LaneItem:
     unit_candidate: Any = field(default=None, compare=False, repr=False)
     #: The unit's categories, primary first, as a session block serves them on its line.
     categories: tuple[str, ...] = ()
+    #: The unit's sentence alone, where `text` also holds the tags and the `(context)` written after it.
+    sentence: str = ""
 
 
 class LaneResult(NamedTuple):
@@ -1462,8 +1463,6 @@ def _compiled_first(vault_root: Path, paths: list[str], *, visible: Callable[[st
         return find._CACHE.get(vault_root / path, vault_root) if path in candidates else None  # noqa: SLF001
 
     if snapshot is None:
-        if read_door.marking() and any(page.frontmatter.get("ingested_into") for page in map(lookup, paths) if page is not None):
-            read_door.left_to_record(read_door.COLD_LEADS)
         return paths
     status_basis, type_basis = lifecycle_statuses.Basis(vault_root), note_types.Basis(vault_root)
     ordered: list[str] = []
@@ -2295,9 +2294,6 @@ def read_connections(
     if quote_prose is None:
         quote_prose = egress.unrestricted_source_access(vault_root, purpose=purpose)
     resolver = find.borrow_query_resolver(Path(vault_root), visible) if quote_prose else None
-    if quote_prose and resolver is None:
-        # No line of a page is quoted then, which a read door's engine does.
-        read_door.left_to_record(read_door.COLD_TITLES)
     seed_paths = set(seeds)
 
     def _seen(rel: str) -> bool:
