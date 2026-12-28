@@ -415,6 +415,28 @@ def sweep(
         conn.close()
 
 
+def _release(vault_root: Path) -> Callable[[str], bool]:
+    """Whether this audience may read the text of a page, for each page of one walk.
+
+    The release filter holds the content floors too, so a caller that has one is asked once for each page. For a
+    page that the store holds, one read answers: the caller's page cut (`egress.cut_release_filter`), or the list of
+    held pages for a caller that the store releases every page to.
+    """
+    from .governance import egress
+    from .governance.principal import effective_principal
+    from .vault_store import read as store_read
+
+    keep = egress.restricted_release_filter(vault_root)
+    if keep is not None:
+        return egress.cut_release_filter(vault_root, keep)
+    floors = egress.content_permits_filter(vault_root, effective_principal())
+    if not store_read.caller_unfiltered(vault_root):
+        return floors
+    with store_read.snapshot(vault_root) as view:
+        held = view.page_paths()
+    return lambda rel: rel in held or floors(rel)
+
+
 def _walk(vault_root: Path, rows: Mapping[str, _Row]) -> tuple[list[_Visible], bool, set[str]]:
     """Walk the managed root by file metadata and ask egress before any row is read.
 
@@ -422,11 +444,10 @@ def _walk(vault_root: Path, rows: Mapping[str, _Row]) -> tuple[list[_Visible], b
     every walked path, visible or not, so a row is dropped only when its file is gone.
     `rows` holds identity columns only.
     """
-    from .governance import egress, raw_protection
-    from .governance.principal import effective_principal
+    from .governance import raw_protection
 
-    who = effective_principal()
-    admitted = egress.restricted_release_filter(vault_root)
+    released = _release(vault_root)
+    in_recall = access.request_indexable_filter(vault_root)[1]
     errors: list[OSError] = []
     visible: list[_Visible] = []
     seen: set[str] = set()
@@ -437,12 +458,9 @@ def _walk(vault_root: Path, rows: Mapping[str, _Row]) -> tuple[list[_Visible], b
             rel = relative_posix(path, vault_root)
             seen.add(rel)
             fields["pages_walked"] += 1
-            # The same two checks, in the same order, as the full sweep's page walk.
-            if not egress.content_permits(vault_root, rel, who):
+            if not released(rel):
                 continue
-            if admitted is not None and not admitted(rel):
-                continue
-            indexable = access.is_indexable(vault_root, rel)
+            indexable = in_recall is None or in_recall(rel)
             # A raw-protected or excluded path stores no content, so it never takes a row.
             path_volatile = raw_protection.marked(rel) or not indexable
             row = None if path_volatile else rows.get(rel)
