@@ -1441,30 +1441,6 @@ def test_the_sentence_costs_no_second_lead_no_rule_and_no_word_of_the_shortest_s
                             and _leads_of(reply) == 1 for reply in shortest)
 
 
-# --------------------------------------------------------------------------- #
-# Two engines' replies
-# --------------------------------------------------------------------------- #
-
-
-def test_two_replies_that_differ_in_the_form_of_their_lines_say_the_same() -> None:
-    """One engine's packet may be a few characters longer than the other's, so that only one of two replies was cut."""
-    packet = _packet(stance=_stance({"text": WISHES[0], "review_due": "2026-04-01"}, *WISHES[1:]), domain_profiles=_profiles(
-        _entry("Cooking", COOKING, "Cooks for two."),
-        category_definitions=[{"category": "preference", "definition": "What the person likes better."}], definitions_omitted=0))
-    whole = recall_summary.project(packet)
-    replies = [reply for _, reply in _cuts(packet, range(3000, _size(packet), 50))]
-    assert replies
-    for reply in replies:
-        rest = recall_fit.uncut(whole, reply)
-        assert rest is not None and rest[0] == rest[1]
-    assert recall_fit.uncut(whole, copy.deepcopy(whole)) is None
-
-    other = copy.deepcopy(replies[-1])
-    other["domain_profiles"]["profiles"][0]["lines"][0]["lines"][0] = "[preference] Cooks for nine."
-    told = recall_fit.uncut(whole, other)
-    assert told is not None and told[0] != told[1], "a line that says something else still differs"
-
-
 def test_every_form_of_a_stance_line_shows_when_it_is_due_for_review() -> None:
     """The move says that the check date of a line has passed, and the long form of the line did not say of which."""
     packet = _packet(stance=_stance({"text": WISHES[0], "review_due": "2026-04-01"}, *WISHES[1:]))
@@ -1473,10 +1449,6 @@ def test_every_form_of_a_stance_line_shows_when_it_is_due_for_review() -> None:
 
     assert whole["stance"]["items"][0] == {"ref": f"{HOUSE}#unit-0", "text": WISHES[0], "review_due": "2026-04-01"}
     assert cut is not None and cut.reply["stance"]["items"][0]["lines"][0] == f"{WISHES[0]} (review due 2026-04-01)"
-    other = copy.deepcopy(whole)
-    other["stance"]["items"][0]["review_due"] = "2026-05-01"
-    told = recall_fit.uncut(other, cut.reply)
-    assert told is not None and told[0] != told[1], "another date is another line"
 
 
 def test_the_moves_words_for_a_reference_stand_in_its_text() -> None:

@@ -89,7 +89,7 @@ def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) 
     """The server's recall reply for a released `packet`, beside the saves of `who`."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
-            vault, copy.deepcopy(packet)))
+            vault, copy.deepcopy(packet), recall=True))
         reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
     assert recall_fit.text_chars(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
     _assert_saves_cut_out(reply)
@@ -307,9 +307,10 @@ def _matched(reply: dict[str, Any], title: str) -> set[str]:
 
 
 def test_kept_saves_whose_refusals_yielded_keep_each_title_beside_the_reference_of_its_redeem_call(
-    server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
+    server, vault: Path, managers, drainer, signed_logins, monkeypatch,  # noqa: F811
 ) -> None:
     """A title apart from its reference lets an agent correct one save with another's text."""
+    monkeypatch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)  # many recalls: no read here is left to the clock
     who = _login("login-a")
     refs = {title: _keep_as(vault, who, title) for title in ("Cone notes", "Shelf notes", "Glaze notes")}
     _end_every_grace(vault)
@@ -415,7 +416,7 @@ def test_one_new_failure_with_room_is_named_with_its_refusal_and_its_redeem_call
 
     reply = _recall(server, vault, who, fits._small())  # noqa: SLF001
 
-    assert "Not saved earlier: Fresh notes." in reply["user_summary"] and "redeem" not in reply["user_summary"]
+    assert "Fresh notes" not in reply["user_summary"], "any conversation recalls, and an agent repeats that field"
     notice = reply["save_notice"]
     assert 'Earlier, "Fresh notes" was not saved. Use a declared status.' in notice
     assert "'done' is not one of the declared values" in notice
@@ -475,7 +476,7 @@ def test_a_block_that_cannot_be_read_leaves_a_new_failure_named(
     reply = _recall(server, vault, who, fits._small())  # noqa: SLF001
 
     assert reply["unsettled_writes"]["state"] == "unknown"
-    assert "could not check earlier saves" in reply["unsettled_writes"]["summary"]
+    assert "could not check your earlier saves" in reply["unsettled_writes"]["summary"]
     assert 'Earlier, "Fresh notes" was not saved.' in reply["save_notice"]
 
 
@@ -505,7 +506,8 @@ def test_a_cloud_recall_without_a_notice_names_its_saves_in_the_block(
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *_args: True)
     monkeypatch.setattr(write_intake_notice, "caller_counts", lambda *_args: None)
 
-    roomy = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    room = working_set.DEFAULT_BUDGET_CHARS + 500  # a full budget leaves the refusals out first
+    roomy = _recall(server, vault, who, fits._small(), max_chars=room)  # noqa: SLF001
     for number in range(5):
         _keep_as(vault, who, LONG.format(number), unknown=True)
     _end_every_grace(vault)
@@ -534,7 +536,7 @@ def test_a_save_reply_and_a_recall_in_full_detail_keep_the_whole_notices(
     saved = _saved(server, vault, who, monkeypatch)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
-            vault, fits._packet()))  # noqa: SLF001
+            vault, fits._packet(), recall=True))  # noqa: SLF001
         full = _call(server, vault, who, "recall_context", turn=fits.TURN, response_detail="full")
 
     _assert_saves_cut_out(full)
@@ -564,7 +566,7 @@ def test_a_recall_states_the_redeem_call_once_for_several_kept_saves(
     assert block["redeem_call"] == kept.redeem_call("<ref>")
     assert block["saves"] == [
         {"ref": ref, "state": kept.KEPT, "redeem": kept.REDEEM_OPERATION} for ref in reversed(refs)]
-    assert "redeem_call and its ref" in block["summary"]
+    assert "Compare the two before you send" in block["summary"] and "redeem" not in block["summary"]
 
 
 def test_a_compiled_recall_beside_kept_and_older_failed_saves_returns_what_the_turn_reached(

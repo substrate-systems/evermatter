@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 from linkify_it import LinkifyIt
 
 from evermatter import (
@@ -288,6 +289,23 @@ def test_scan_cost_grows_with_the_page_not_its_square(
     assert large < 8 * small, f"{small:.6f}s at 4 KB, {large:.6f}s at 16 KB"
 
 
+def test_a_long_line_of_links_takes_its_context_once() -> None:
+    line = "[[a]] " * 200
+    found = vault._scan_wikilinks(line + "\n")
+    assert len(found) == 200 and {context for _lineno, context, _target in found} == {line.strip()[:240]}
+    # The same string, not 200 copies: a copy for each link costs the square of the line.
+    assert len({id(context) for _lineno, context, _target in found}) == 1
+
+
+def test_a_header_of_open_brackets_is_scanned_quickly() -> None:
+    header = "---\nabout: '[[It''s here]]'\nnote: " + "[[a " * 1_000 + "\n---\n"
+    small = "---\nabout: '[[It''s here]]'\nnote: plain\n---\n"
+    assert [target for _lineno, _context, target in vault._scan_wikilinks(small)] == ["It's here"]
+    # The Python scanner reads each open bracket's stack again and takes about twenty times as long.
+    slow = _cost(lambda text: list(yaml.scan(text, Loader=yaml.SafeLoader)), header[4:-5])
+    assert _cost(vault._scan_wikilinks, header) < slow / 3
+
+
 def _review_vault(root: Path, body: str) -> Path:
     pages = root / "Knowledge Base" / "Notes" / "Insights"
     pages.mkdir(parents=True)
@@ -321,3 +339,18 @@ def test_the_review_audit_counts_links_as_the_pattern_does(tmp_path: Path, monke
     found = findings()
     monkeypatch.setattr(vault, "iter_wikilinks", lambda pattern, text: pattern.finditer(text))
     assert found and found == findings()
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("no code [[A]]\n", "no code [[A]]\n"),
+        ("слово `[[A]]` [[B]]\n", "слово         [[B]]\n"),
+        ("a\n```py\n[[A]]\r\n```\n[[B]]\n", "a\n     \n      \n   \n[[B]]\n"),
+        ("~~~\n[[A]]\n```\n[[B]]", "   \n     \n   \n     "),
+        ("``a`b`` `x\ny` [[C]]", "`   b`   x\ny` [[C]]"),
+    ],
+    ids=["no-code", "inline", "fence", "open-fence", "uneven-backticks"],
+)
+def test_code_becomes_spaces_at_the_same_offsets(text: str, masked: str) -> None:
+    assert vault._mask_code_spans(text) == masked

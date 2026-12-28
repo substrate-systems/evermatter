@@ -2939,7 +2939,7 @@ def _recent_lines(packet: dict) -> list[str]:
 
 
 def _upkeep_lines(packet: dict) -> list[str]:
-    """The packet's upkeep block as whole lines: a failing-pass status, then the
+    """The packet's upkeep block as whole lines: the worker's health, then the
     one item a session start may carry.
 
     The item line names its label, subject title and closed-template reason,
@@ -2956,9 +2956,11 @@ def _upkeep_lines(packet: dict) -> list[str]:
     if not isinstance(block, dict):
         return []
     lines: list[str] = []
+    since = " ".join(str(block.get("since") or "an unknown time").split())
     if block.get("status") == "failed":
-        since = " ".join(str(block.get("since") or "an unknown time").split())
         lines.append(f"- upkeep: the background pass is failing since {since}; see evermatter status.")
+    elif block.get("status") == "late":
+        lines.append(f"- upkeep: the background pass has made no progress since {since}.")
     for item in block.get("items") or ():
         if not isinstance(item, dict):
             continue

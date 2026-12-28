@@ -92,12 +92,6 @@ _STATUS = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the act
     "capture_scopes", "pending_write_refs", "unsettled_writes", "served_context_id", "continuity", "notice",
     "later_turns",
 })
-#: What the fit words anew in a reply that it cut, beside the blocks that `omitted` names.
-_REWORDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
-    "user_summary", "limits", "next_action", "continuity", "update_notice",
-})
-#: The blocks whose words a fit shortens, or whose references, while they hold the same.
-_SHORTENED = (_RULES, _STANCE, _PROFILES, _LEADS)
 #: The lists that a block shortens from the end before it goes: the projection's own, and the rows' whole entries.
 _LISTS: Mapping[str, tuple[str, ...]] = {
     **{name: lists for name, lists in recall_summary._BLOCK_ITEM_LISTS.items() if name != "skills"},  # noqa: SLF001
@@ -182,48 +176,6 @@ class Fitted(NamedTuple):
     reply: dict[str, Any]
     cut: tuple[str, ...] = ()
     lacks: tuple[int, ...] = ()
-
-
-def uncut(one: Mapping[str, Any], other: Mapping[str, Any], also: tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
-    """Two replies to one turn without what their fits may have made different: the blocks that either names in `omitted`,
-    the words of the blocks that a fit shortens, and the fields that it words anew. None when no fit changed either.
-    `also` names the blocks that had less room in one of the packets, which its summary and its limits tell too."""
-    cut = {*also, *(name for reply in (one, other) for name in reply.get(OMITTED) or ())}
-    if not cut and all(_reworded(name, one.get(name))[1] == _reworded(name, other.get(name))[1] for name in _SHORTENED):
-        return None
-    return [{key: value for key, value in plain(reply).items() if key not in cut and key not in _REWORDED and key != OMITTED}
-            for reply in (one, other)]
-
-
-def plain(reply: Mapping[str, Any]) -> dict[str, Any]:
-    """`reply` with its standing lines, its rules and its leads in the one form that no fit changes."""
-    return {key: _reworded(key, value)[0] if key in _SHORTENED else value for key, value in reply.items()}
-
-
-def _reworded(name: str, block: Any) -> tuple[Any, Any]:
-    """What a reply's block says in any form, and the words around it that its fit may have shortened or left out."""
-    if not isinstance(block, Mapping):
-        return block, None
-    said = {key: value for key, value in block.items() if key not in ("about", "category_definitions", "definitions_omitted")}
-    short = False
-    if name == _STANCE:
-        items = block.get("items") or []
-        said["items"], short = _flat(items), any("lines" in item for item in items)
-    elif name == _PROFILES:
-        entries = block.get("profiles") or []
-        said["profiles"] = [{**entry, "lines": _flat(entry["lines"])} if entry.get("lines") else entry for entry in entries]
-        short = any("lines" in item for entry in entries for item in entry.get("lines") or ())
-    elif name == _LEADS and block.get("candidates"):
-        said["candidates"] = [{key: value for key, value in lead.items() if key != "read_ref" or "ref" not in lead}
-                              for lead in block["candidates"]]
-        short = any("read_ref" not in lead for lead in block["candidates"])
-    return said, (block.get("about"), block.get("category_definitions"), short)
-
-
-def _flat(items: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Each standing line of a reply with its page."""
-    return [{"ref": _page(item), "text": text}
-            for item in items for text in (item["lines"] if "lines" in item else [domain_profiles.line_text(item)])]
 
 
 def text_chars(reply: Any, most: float = math.inf) -> int:

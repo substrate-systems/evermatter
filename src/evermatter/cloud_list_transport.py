@@ -125,7 +125,8 @@ def send(provider: str, connection: Mapping[str, Any], title: str, rows: list[An
     if grant is None:
         # A gateway that signs no grant for a list does not deliver one: the platform has this turned off.
         raise SwitchedOff
-    status, raw = _exchange(transport.broker_endpoint(address), grant, body)
+    status, raw = exchange(address, PROVIDER_PATH, body, headers={"Authorization": f"Bearer {grant}"},
+                           seconds=_BROKER_SECONDS, most=_MAX_ANSWER_BYTES)
     if status == 404:  # a broker from before this route
         raise SwitchedOff
     if status == 403:
@@ -137,26 +138,31 @@ def send(provider: str, connection: Mapping[str, Any], title: str, rows: list[An
     return _read(raw)
 
 
-def _exchange(endpoint: tuple[str, int], grant: str, body: bytes) -> tuple[int, bytes]:
-    deadline = artifacts._monotonic() + _BROKER_SECONDS  # noqa: SLF001 - the fetcher's own clock
+def exchange(address: str, path: str, body: bytes, *, headers: Mapping[str, str], seconds: float,
+             most: int) -> tuple[int, bytes]:
+    """Post one JSON body to the broker, and return its status and its answer of at most `most` bytes within `seconds`.
+
+    A `SafeFetchError` says in `request_sent` whether the broker may have received the body.
+    """
+    deadline = artifacts._monotonic() + seconds  # noqa: SLF001 - the fetcher's own clock
     connection = transport._PrivateConnection(  # noqa: SLF001 - the shared connection to the literal broker address
-        *endpoint, timeout=_BROKER_SECONDS)  # not the fetcher's shorter limit; `bounded` holds the deadline
+        *transport.broker_endpoint(address), timeout=seconds)  # not the fetcher's shorter limit; `bounded` holds it
     cancel = partial(artifacts._cancel_connection, connection)  # noqa: SLF001 - the fetcher's own interrupt
 
     def bounded(operation: Any) -> Any:
         return artifacts._bounded_retrieval_call(  # noqa: SLF001
-            operation, deadline=deadline, cancel=cancel, slots=provider_request.WORKERS, longest=_BROKER_SECONDS)
+            operation, deadline=deadline, cancel=cancel, slots=provider_request.WORKERS, longest=seconds)
 
     started = False
     try:
         # Connect first, so a broker that cannot be reached is known to have received nothing.
         bounded(connection.connect)
         started = True
-        bounded(partial(connection.request, "POST", PROVIDER_PATH, body=body, headers={
-            "Authorization": f"Bearer {grant}", "Content-Type": "application/json", "Accept-Encoding": "identity"}))
+        bounded(partial(connection.request, "POST", path, body=body, headers={
+            **headers, "Content-Type": "application/json", "Accept-Encoding": "identity"}))
         response = bounded(connection.getresponse)
-        raw = bounded(partial(response.read, _MAX_ANSWER_BYTES + 1))
-        if len(raw) > _MAX_ANSWER_BYTES:
+        raw = bounded(partial(response.read, most + 1))
+        if len(raw) > most:
             raise _lost("too_large", sent=True)
         return response.status, raw
     except artifacts.SafeFetchError as error:

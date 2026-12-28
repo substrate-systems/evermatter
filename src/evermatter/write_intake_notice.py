@@ -294,13 +294,15 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     A compact recall leaves out the `offer` to dismiss, and the `refusal` and the `step` where they have no room.
     `below` says that the refusal's words stand in the notice's last line, not in this one.
     """
+    from .write_intake import _KEPT_CHECK, INCOMPLETE_SAVE
     from .write_intake_settle import DISMISSAL_OFFER, unknown_step
 
     what = f'"{save.label}"' if save.label else "a save with no title"
     dismissal = DISMISSAL_OFFER if offer else ""
+    compare = _KEPT_CHECK if step and not save.queued else ""
     if save.outcome == NOT_CONFIRMED:
         # Queued and kept alike: the agent settles it, or sends it again, or asks the person (decision 7).
-        return _joined(f"Not confirmed: {what}. It may have landed.",
+        return _joined(f"Not confirmed: {what}. It may have landed.", compare,
                        unknown_step(save.label, read_first=save.read_first) if step else "")
     if save.outcome == SAVED_FOLLOW_UP_FAILED:
         return _joined(f"Saved, but its follow-up failed: {what}.", dismissal)
@@ -310,7 +312,11 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     reason = " ".join((save.remediation or "").split())
     if not reason or len(reason) > _REMEDIATION_CHARS:
         reason = "Evermatter refused it; the diagnostics line below has its words." if below else _NO_REASON
-    if save.later:
+    if not save.queued:
+        fix = compare
+    elif save.code == INCOMPLETE_SAVE:
+        fix = ""
+    elif save.later:
         # A later save of the same target already answered this failure, so correcting and sending it
         # again writes twice: the line carries the unsettled block's own next step instead.
         from . import write_intake
@@ -568,6 +574,7 @@ def _read_save_line(line: str, *, whole: bool, led: bool | None = None) -> tuple
     the block's name and words: `title`, `refusal` and `next_step`. `step` and `refused` stand in a notice alone.
     `led` says which settle step stands before the line, and the save reads as if its own line gave that step.
     """
+    from .write_intake import _KEPT_CHECK
     from .write_intake_settle import NOT_LANDED_CODE, unknown_step
 
     found = _SAVE_LINE.fullmatch(line)
@@ -576,11 +583,14 @@ def _read_save_line(line: str, *, whole: bool, led: bool | None = None) -> tuple
     more = (found["more"] or "") if led is None else unknown_step(found["title"], read_first=led)
     # Written once more: only what `_named_line` gives for a save counts as read. The held candidate and the review's
     # call, which each surface spells for itself, stay open.
-    for outcome, why in ((NOT_SAVED, {"later": True}), (NOT_SAVED, {"held": "\0"}), (NOT_SAVED, {}),
-                         (NOT_CONFIRMED, {"read_first": True}), (NOT_CONFIRMED, {"read_first": False}),
+    code = found["refuser"].split(" ")[0] if whole else None
+    for outcome, why in ((NOT_SAVED, {}), (NOT_SAVED, {"queued": True, "later": True}),
+                         (NOT_SAVED, {"queued": True, "held": "\0"}), (NOT_SAVED, {"queued": True}),
+                         *((NOT_CONFIRMED, {"queued": queued, "read_first": first})
+                           for queued in (False, True) for first in (True, False)),
                          (SAVED_FOLLOW_UP_FAILED, {})):
         save = replace(Named(found["known"] or found["ref"], 0, outcome, "", found["title"],
-                             None, None, None, None, None), **why)
+                             code, None, None, None, None), **why)
         told = _named_line(save, refusal=False, step=False, offer=False)
         step = re.escape(_named_line(save, refusal=False, offer=False)[len(told) + 1:])
         for varies in ("\0", _review_route()):
@@ -593,11 +603,17 @@ def _read_save_line(line: str, *, whole: bool, led: bool | None = None) -> tuple
         reason = ends["reason"]
         says = {"title": save.label, "outcome": outcome}
         if ends["step"]:
-            says["next_step" if outcome == NOT_CONFIRMED else "step"] = ends["step"]
+            # The block gives the step of an unconfirmed save, too, but not the words that a notice puts before it.
+            step = ends["step"]
+            if outcome == NOT_CONFIRMED:
+                says["next_step"] = step.removeprefix(_KEPT_CHECK).strip()
+                step = _KEPT_CHECK if step.startswith(_KEPT_CHECK) else ""
+            if step:
+                says["step"] = step
         if whole:
             says["refused"] = (found["refuser"], found["words"], reason)
             refusal = _sentences(found["words"] or "", "" if reason == _NO_REASON else reason)
-            if refusal and outcome == NOT_SAVED and found["refuser"].split(" ")[0] != NOT_LANDED_CODE:
+            if refusal and outcome == NOT_SAVED and code != NOT_LANDED_CODE:
                 says["refusal"] = refusal
         return save.ref, says
     return None

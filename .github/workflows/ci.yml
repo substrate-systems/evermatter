@@ -61,7 +61,7 @@ jobs:
       harness_matrix: ${{ steps.docs-scope.outputs.harness_matrix }}
       native: ${{ steps.docs-scope.outputs.native }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 2
@@ -111,7 +111,7 @@ jobs:
       matrix:
         python-version: ${{ fromJSON(needs.scope.outputs.python_versions) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -160,7 +160,7 @@ jobs:
           ${{ needs.scope.outputs.full == 'true' && '--store-durations --clean-durations' || '' }}
       - name: Upload test timing evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: core-py${{ matrix.python-version }}-serial-junit
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -171,7 +171,7 @@ jobs:
         # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
         # these times, the test-times job keeps the last known ones.
         if: ${{ needs.scope.outputs.full == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-serial
           path: *duration-snapshot-path
@@ -214,7 +214,7 @@ jobs:
         # filesystem, and mutation-lock state isolated while cutting the serial critical path.
         include: ${{ fromJSON(needs.scope.outputs.core_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Benchmark contract receipts are verified against their complete
@@ -222,7 +222,7 @@ jobs:
           # cannot prove that history and must not silently weaken the gate.
           fetch-depth: 0
       - name: Install pinned Bun runtime
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.14
       - name: Install process-isolation runtime
@@ -239,7 +239,7 @@ jobs:
       - name: Restore the age release archive
         # GitHub release downloads failed in most core shards on 2026-11-08.
         # Keyed on the script, which pins the version and checksum.
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with: &age-archive-cache
           path: ${{ runner.temp }}/age-archive
           key: age-archive-${{ hashFiles('scripts/ci-install-age.sh') }}
@@ -250,7 +250,7 @@ jobs:
         run: scripts/ci-install-age.sh
       - name: Restore the restic release archive
         # Keyed on the script; the archive name carries the version that the Dockerfile pins.
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/restic-archive
           key: restic-archive-${{ hashFiles('scripts/ci-install-restic.sh') }}
@@ -342,7 +342,7 @@ jobs:
           -- uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q -o timeout=180 --basetemp=/tmp/exomem-pytest-fresh
       - name: Upload test timing evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: core-py${{ matrix.python-version }}-shard-${{ matrix.shard }}-junit
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -353,7 +353,7 @@ jobs:
         # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
         # these times, the test-times job keeps the last known ones.
         if: ${{ needs.scope.outputs.full == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
           path: *duration-snapshot-path
@@ -373,7 +373,7 @@ jobs:
       OPENBLAS_NUM_THREADS: *native-math-threads
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -400,7 +400,7 @@ jobs:
           --junitxml=test-results/recall-structural-reference.xml
       - name: Upload structural recall evidence
         if: always() && steps.scope.outputs.docs_only != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: recall-structural-reference
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -421,7 +421,7 @@ jobs:
         # The scope job picks runtimes, shards and changed-test groups; each shard matches its splits.
         include: ${{ fromJSON(needs.scope.outputs.harness_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Benchmark contract receipts are verified against their complete
@@ -429,7 +429,7 @@ jobs:
           # live, so the full history is non-negotiable here.
           fetch-depth: 0
       - name: Install pinned Bun runtime
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.14
       - name: Install process-isolation runtime
@@ -505,7 +505,7 @@ jobs:
           -- uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q -o timeout=180
       - name: Upload test timing evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: harness-py${{ matrix.python-version }}-shard-${{ matrix.shard }}-junit
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -516,7 +516,7 @@ jobs:
         # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
         # these times, the test-times job keeps the last known ones.
         if: ${{ needs.scope.outputs.full == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-durations-harness-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
           path: *duration-snapshot-path
@@ -529,7 +529,7 @@ jobs:
     # The collection step and the installed journey take up to fourteen of these minutes.
     timeout-minutes: 26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -608,7 +608,10 @@ jobs:
           tests/test_derivative_links.py::test_a_box_link_returns_the_exact_pixels_of_its_box
           tests/test_derivative_links.py::test_a_box_link_deadline_releases_capacity
       - name: Native held-filesystem gate
-        env:
+        # A failed test runs once more, as in core-tests: some of these tests wait for the disk of the runner. Here a
+        # pull request does the same, because the list of tests is fixed. This step runs in PowerShell, which reads
+        # `$NAME` as its own variable, so the path of the reran tests comes from the expression.
+        env: &held-filesystem-env
           EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           EVERMATTER_DISABLE_CLIP: "1"
           # The service fixture must not start model loading or cache warmup.
@@ -652,6 +655,15 @@ jobs:
           tests/test_collection_store_runtime.py::test_external_sql_during_publication_invalidates_warm_data_without_a_head_change
           tests/test_collection_store_runtime.py::test_failed_publication_transaction_returns_foreground_ownership_and_keeps_rows
           --session-timeout=600
+          ${{ github.run_attempt == '1' && format('-p rerunfailures --reruns 1 --rerun-show-tracebacks --reran-tests-file={0}', env.EXOMEM_RERAN_TESTS) || '' }}
+      - name: Native held-filesystem gate (reran tests, each in a new process)
+        if: github.run_attempt == '1'
+        timeout-minutes: 6
+        env: *held-filesystem-env
+        run: >-
+          uv run --frozen --python 3.13 python scripts/ci_rerun_check.py "${{ env.EXOMEM_RERAN_TESTS }}"
+          test-results/junit-held-filesystem
+          -- uv run --frozen --python 3.13 python -m pytest -q
       - name: Native reserved-path compatibility gate
         env:
           EVERMATTER_DISABLE_EMBEDDINGS: "1"
@@ -701,7 +713,7 @@ jobs:
         run: uv run --frozen --python 3.13 python scripts/measure_owned_walk_share.py --notes 2000 --repeats 9 > "$env:RUNNER_TEMP\owned-walk-share-windows.json"
       - name: Upload the walk share measurement
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: owned-walk-share-windows
           retention-days: 7
@@ -715,7 +727,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -733,7 +745,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -767,7 +779,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Compare the complete PR merge tree with its base parent.
@@ -814,7 +826,7 @@ jobs:
         run: uv run --frozen python scripts/e2e_product_loop.py --budget-seconds 330 --request-timeout 20
       - name: Restore the age release archive
         if: steps.scope.outputs.docs_only != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with: *age-archive-cache
       - name: Install retained-original encryption tools
         # The script bounds its download retries at three minutes.
@@ -851,7 +863,7 @@ jobs:
       # failures whose cause is older than the tail.
       - name: Upload E2E server logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: product-e2e-server-logs
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -881,7 +893,7 @@ jobs:
     # dense recall acceptance adds about four minutes of sidecar builds.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -892,7 +904,7 @@ jobs:
       # later runs restore them so the gate stays fast. Keyed on the pinned
       # revisions and the artefact digest, so a pin bump busts the cache.
       - name: Cache HuggingFace models
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/huggingface
           key: hf-bge-base-en-v1.5-reranker-base-bge-m3-5617a9f6-int8-7b9a0b3b
@@ -911,7 +923,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -931,7 +943,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -959,7 +971,7 @@ jobs:
     name: onboarding (wheel path)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -976,11 +988,11 @@ jobs:
     if: ${{ needs.scope.outputs.full == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Build lean image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: lean
@@ -1018,10 +1030,10 @@ jobs:
     name: OpenSpec validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.20"
       - name: Validate all OpenSpec records
@@ -1036,7 +1048,7 @@ jobs:
     name: package build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1081,7 +1093,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/native-target
       UV_PYTHON: "3.13"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1123,7 +1135,7 @@ jobs:
       # The Python of a service (`service_python.py`). Text folding and sums of floats differ between versions.
       UV_PYTHON: "3.13"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1170,7 +1182,7 @@ jobs:
     name: capabilities doc
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1183,7 +1195,7 @@ jobs:
     name: lint + targeted types
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1279,7 +1291,7 @@ jobs:
       - name: Check out the release checker at the release base
         # The base revision, so a release PR cannot edit its own check.
         if: needs.scope.outputs.release == 'true' && needs.scope.outputs.reconcile != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -1327,7 +1339,7 @@ jobs:
       # (release_cuts.py check-reconciliation). The checker runs from the base.
       - name: Check out the reconciliation checker at the PR base
         if: needs.scope.outputs.reconcile == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -1398,7 +1410,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1408,7 +1420,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/refresh_test_durations.py test-times.json test-times
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-times
           path: test-times.json
@@ -1429,7 +1441,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -1453,7 +1465,7 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -1508,7 +1520,7 @@ jobs:
             printf '%s\n' "$failures" >&2
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         if: needs.scope.outputs.full == 'true'
         with:
@@ -1581,7 +1593,7 @@ jobs:
       statuses: write
     steps:
       # The verdict runs main's script, so a candidate that breaks it still gets a verdict.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: main

@@ -5023,6 +5023,30 @@ def _recheck_bounded_parent_path(path: Path, expected: PathIdentity) -> None:
         raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory changed")
 
 
+#: What opening or reading a folder or a file answers when it was removed or replaced since it was looked at, or
+#: when the process is out of handles or memory or the volume is busy. Each passes; any other error, such as a missing
+#: permission, lasts until a person acts.
+_PASSING_READ_ERRNOS = frozenset({
+    errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE, errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EBUSY,
+    errno.ETIMEDOUT,
+})
+#: Windows answers this while another process holds the entry open; its errno reads as a missing permission.
+_WINDOWS_ENTRY_IN_USE = 32
+
+
+def read_fault(error: OSError) -> PathGuardError:
+    """The guard error of a folder or a file that could not be read: it changed meanwhile, or it is unreadable.
+
+    A reader's admission check can run into a deadline here. That `TimeoutError` is an `OSError` too, but says nothing
+    about the folder, so it is raised as it is.
+    """
+    if isinstance(error, TimeoutError) and error.errno is None:
+        raise error
+    if error.errno in _PASSING_READ_ERRNOS or getattr(error, "winerror", None) == _WINDOWS_ENTRY_IN_USE:
+        return PathGuardError("PATH_GUARD_CHANGED", "guarded directory changed")
+    return PathGuardError("PATH_GUARD_IO", "guard directory is unreadable")
+
+
 def _bounded_directory_entries(
     path: Path,
     *,
@@ -5038,7 +5062,7 @@ def _bounded_directory_entries(
     try:
         descriptor = _open_directory_path(path)
     except OSError as error:
-        raise PathGuardError("PATH_GUARD_CHANGED", "guarded directory changed") from error
+        raise read_fault(error) from error
     iterator = None
     try:
         opened = os.fstat(descriptor)
@@ -5101,9 +5125,7 @@ def _bounded_directory_entries(
                     else (path / name).lstat()
                 )
             except OSError as error:
-                raise PathGuardError(
-                    "PATH_GUARD_CHANGED", "guarded directory entry changed"
-                ) from error
+                raise read_fault(error) from error
             entry_relative = f"{relative}/{name}"
             entries.append(_identity(entry_relative, info))
         if not _same_identity(expected, os.fstat(descriptor)):
@@ -5235,7 +5257,7 @@ class DirectoryCensusGuard:
                 missing.append(relative)
                 continue
             except OSError as error:
-                raise PathGuardError("PATH_GUARD_IO", "guard directory is unreadable") from error
+                raise read_fault(error) from error
             if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or _is_reparse(info):
                 raise PathGuardError("PATH_GUARD_UNSAFE", "guard directory is unsafe")
             if index < len(parts) - 1:
@@ -6463,10 +6485,50 @@ def sibling_name_variants(parent: Path, name: str) -> list[str]:
         return []
 
 
+def folder_twin_on_disk(vault_root: Path, rel: str) -> str | None:
+    """The folder on disk that stops the creation of a folder on the way to `rel`, or None.
+
+    No creator makes a folder beside one with the same `vault_name_key`. So where the store holds `garden/` and only
+    `Garden/` stands on disk, a page still commits, but a binary's bytes have no folder to land in.
+    """
+    parent = Path(vault_root)
+    for part in rel.split("/")[:-1]:
+        if not os.path.lexists(parent / part):
+            variants = held_fs.name_variants(_listed(parent), part)
+            return relative_posix(parent / variants[0], Path(vault_root)) if variants else None
+        parent /= part
+    return None
+
+
 def name_twins(names: Iterable[str], name: str) -> list[str]:
     """The `names` that share `name`'s `free_name_key` but not its spelling, sorted."""
     key = free_name_key(name)
     return sorted(other for other in names if other != name and free_name_key(other) == key)
+
+
+def barred_folder_reason(vault_root: Path, folder: str, twin: str) -> str:
+    """Why `folder` cannot be made on disk while `twin`, another spelling of it, stands there: every door's one text.
+
+    Where the store holds `folder`, each spelling of a new path leads back to it (`canonical_variant`), so the text
+    never says to use `twin`: only a rename on disk helps. A caller limited to some folders may not see `twin`, so it
+    hears no name. Nobody hears of one that `_access.yaml` excludes.
+    """
+    from . import access
+    from .governance import egress
+    from .vault_store import mode, read
+
+    if egress.caller_restricted(vault_root):
+        return "the vault cannot make this folder on disk; ask the vault owner to look at its folder names"
+    if not access.is_indexable(vault_root, twin):
+        return "the vault cannot make this folder on disk, because `_access.yaml` closes one of that name; choose another name"
+    if mode.store_mode_for_reads(vault_root):
+        with read.snapshot(vault_root) as view:
+            if view.holds_below(folder):
+                return (
+                    f"{twin} stands on disk in place of the stored folder {folder}; "
+                    "rename it to the stored spelling by hand"
+                )
+    return f"folder already exists as '{twin}'; use that spelling"
 
 
 def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
@@ -6525,22 +6587,12 @@ def folder_split_warnings(vault_root: Path, directory: Path) -> list[str]:
                 f"preview a merge with {preview_call}"
             )
         current = current / part
+    if warnings:
+        from .governance import egress
+
+        if egress.caller_restricted(vault_root):
+            return []
     return warnings
-
-
-def barred_folder_reason(vault_root: Path, folder: str, twin: str) -> str:
-    """Why `folder` cannot be made while `twin`, another spelling of it, stands there.
-
-    A caller limited to some folders may not see `twin`, and nobody hears of one that `_access.yaml` excludes.
-    """
-    from . import access
-    from .governance import egress
-
-    if egress.caller_restricted(vault_root):
-        return "the vault cannot make this folder on disk; ask the vault owner to look at its folder names"
-    if not access.is_indexable(vault_root, twin):
-        return "the vault cannot make this folder on disk, because `_access.yaml` closes one of that name; choose another name"
-    return f"folder already exists as '{twin}'; use that spelling"
 
 
 def _create_parent_dirs_held(
@@ -7035,6 +7087,7 @@ def _batch_atomic_write_locked(
     _before_first_install: Callable[[], None] | None = None,
     _graph_epoch: bool = True,
     _before_commit_point: Callable[[], None] | None = None,
+    _committed_elsewhere: Callable[[], bool] | None = None,
     _payload_custody: _BatchPayloadCustody | None = None,
     _file_commit_witness: _BatchFileWitness | None = None,
 ) -> list[Path] | DeferredGraphCompletion:
@@ -7506,6 +7559,7 @@ def _batch_atomic_write_locked(
     canonical_started_monotonic = _fast_ack_monotonic()
     additive_guard = None
     file_commit_sealed = False
+    restoring = ExitStack()
     try:
         from . import vocabulary_auxiliaries, vocabulary_gate
         from .writer_lease import (
@@ -7690,7 +7744,13 @@ def _batch_atomic_write_locked(
             # route, where nothing fans out yet live writes spent 0.3-1.8 s there.
             with call_spans.span("commit_tail.mutation_committed"):
                 mark_active_mutation_committed()
-    except Exception as commit_error:
+    except (Exception, request_budget.ReadBudgetExhausted) as commit_error:
+        # A deadline that stopped the batch must not stop the return of its files as well.
+        restoring.enter_context(request_budget.checking(None))
+        if _committed_elsewhere is not None and _committed_elsewhere():
+            # The store's rows name these files, and its owner marked the commit: the files stay.
+            _cleanup_batch_workspaces(workspace_by_parent.values())
+            raise
         if file_commit_sealed or (additive_guard is not None and additive_guard.committed):
             # A seal or a spent authority proves the canonical bytes already committed.
             # A later diagnostic failure must recover that outcome, never
@@ -7821,6 +7881,7 @@ def _batch_atomic_write_locked(
         with call_spans.span("commit_tail.workspace_cleanup"):
             cleanup_retained = _cleanup_batch_workspaces(workspace_by_parent.values())
     finally:
+        restoring.close()
         if additive_guard is not None:
             additive_guard.abort()
         if _payload_custody is not None and _payload_custody.finished is not None:
@@ -8339,7 +8400,7 @@ def respell_new_path(
 
     A folder that the walk would create, because more path follows it or the caller says the leaf
     is a folder (`leaf_is_folder`), takes the spelling of an existing sibling folder with the same
-    `folder_lookalike_key` (`_steered_folder`). A file leaf keeps its spelling.
+    `folder_lookalike_key` (`_landing_spelling`). A file leaf keeps its spelling.
 
     `replacing` is the path that a move vacates. It is not a sibling to land
     on, so a move that changes only the case or Unicode form of a name still
@@ -8364,36 +8425,33 @@ def respell_new_path(
     current = root
     spelled: list[str] = []
     for index, part in enumerate(parts):
+        rest = parts[index + 1 :]
         try:
             os.lstat(current / part)
+            stands = True
         except FileNotFoundError:
-            pass
+            stands = False
         except OSError:
             return rel
-        else:
-            rest = parts[index + 1 :]
+        if stands and not rest and _existing_file(current / part):
             # A leaf that is a file keeps its spelling, so its folder needs no listing.
-            if rest or not _existing_file(current / part):
-                part = _split_spelling(
-                    root, seen(_listed(current), part, "/".join(spelled)), part, "/".join(spelled), replacing,
-                    exists=lambda name, base=current, rest=rest: _existing_file(base.joinpath(name, *rest)),
-                    entries=lambda name, base=current: _disk_entries(base / name),
-                )
             spelled.append(part)
-            current = current / part
-            continue
+            break
         prefix = "/".join(spelled)
         names = seen(_listed(current), part, prefix)
-        variant = _sibling_spelling(names, part, prefix, replacing)
-        if variant is None and (index + 1 < len(parts) or leaf_is_folder):
-            variant = _steered_folder(
-                root, names, part, prefix, replacing, lambda name, base=current: _disk_entries(base / name)
+        if stands:
+            part = _split_spelling(
+                root, names, part, prefix, replacing,
+                exists=lambda name, base=current, rest=rest: _existing_file(base.joinpath(name, *rest)),
             )
-        if variant is None:
-            spelled.extend(parts[index:])
-            break
-        spelled.append(variant)
-        current = current / variant
+        else:
+            variant = _landing_spelling(root, names, part, prefix, replacing, folder=bool(rest) or leaf_is_folder)
+            if variant is None:
+                spelled.extend(parts[index:])
+                break
+            part = variant
+        spelled.append(part)
+        current = current / part
     return "/".join(spelled)
 
 
@@ -8416,37 +8474,44 @@ def _disk_entries(directory: Path) -> set[str] | None:
 
 
 def canonical_variant(
-    vault_root: Path,
-    parent: str,
-    spellings: Iterable[str],
-    entries: Callable[[str], set[str] | None],
+    vault_root: Path, parent: str, spellings: Iterable[str], view: Any = None, *, asked: str | None = None
 ) -> str | None:
-    """The spelling of a folder split under `parent` that writes and merges converge on.
+    """The right one among the `spellings` of one folder name under `parent`, or None when no rule decides.
 
-    None when no spelling is a folder. `entries` gives a spelling's folder entries, or None for a
-    spelling that is not a folder. The spelling in NFC wins first, because an export refuses any
-    other form. Next comes a spelling that the layout declares (`layout.declared_folders`) or that
-    the project registry names, because code reads those folders by their exact spelling. Then the
-    folder with the most entries, which a merge into it only grows, and last code-point order.
+    The one answer to that question: a write into a split, the merge, its preview, its clean-up and its refusals
+    all ask here, so none of them works against another. `view` is the store snapshot, None in file mode.
 
-    At the top of the vault or of the managed root, code reads folders that no registry declares
-    (such as the Records tree), so a split there with no declared spelling has no canonical one:
-    a count could send a whole tree into a spelling that code never reads.
+    A spelling that is no folder, in the store or on disk, never wins. The rules, in order:
+
+    1. A name in NFC, because an export refuses any other form.
+    2. A folder that the layout declares (`layout.declared_folders`) or that the project registry names, because
+       code reads it by its exact spelling.
+    3. A folder that the store holds a page or a binary below, because the disk only shows what the store holds.
+       `asked`, a spelling that a person chose, counts as held: the one that a move gives to its own folder
+       (`_chosen_spelling`), or the one that holds a person's files, which the store is about to take there. In
+       a merge that is the spelling chosen here, and never one of a folder below it.
+    4. The folder with the most entries, which a merge into it only grows. An entry that the store holds counts
+       before its file is on disk.
+    5. Code-point order.
+
+    At the top of the vault or of the managed root, code reads folders that no registry declares (such as the
+    Records tree). A split there with no declared spelling has no right one, because a rule below the second
+    could send a whole tree into a spelling that code never reads.
     """
-    counts = {name: len(found) for name in spellings if (found := entries(name)) is not None}
+    paths = {name: f"{parent}/{name}" if parent else name for name in spellings}
+    counts = {name: len(held) for name, path in paths.items() if (held := folder_entries(vault_root, view, path)) is not None}
     if not counts:
         return None
     declared, registered = _exact_spellings(vault_root)
-    if parent in {"", managed_root_key()} and not any(
-        (f"{parent}/{name}" if parent else name) in declared for name in counts
-    ):
+    if parent in {"", managed_root_key()} and declared.isdisjoint(paths[name] for name in counts):
         return None
 
-    def rank(name: str) -> tuple[bool, bool, int, str]:
-        path = f"{parent}/{name}" if parent else name
+    def rank(name: str) -> tuple[bool, bool, bool, int, str]:
+        path = paths[name]
         return (
             unicodedata.normalize("NFC", name) != name,
             path not in declared and name not in registered,
+            view is not None and name != asked and not view.holds_below(path),
             -counts[name],
             name,
         )
@@ -8462,7 +8527,8 @@ def _split_spelling(
     replacing: str | None,
     *,
     exists: Callable[[str], bool],
-    entries: Callable[[str], set[str] | None],
+    view: Any = None,
+    asked: str | None = None,
 ) -> str:
     """The spelling an existing folder `part` on a destination's way takes.
 
@@ -8484,22 +8550,7 @@ def _split_spelling(
     ]
     if not variants or exists(part):
         return part
-    return canonical_variant(vault_root, prefix, [part, *variants], entries) or part
-
-
-def _sibling_spelling(
-    names: Iterable[str], part: str, prefix: str, replacing: str | None
-) -> str | None:
-    """The spelling of the first sibling in ``names`` that shares ``part``'s name key.
-
-    The path that a move vacates is no sibling.
-    """
-    variants = [
-        name
-        for name in held_fs.name_variants(names, part)
-        if (f"{prefix}/{name}" if prefix else name) != replacing
-    ]
-    return variants[0] if variants else None
+    return canonical_variant(vault_root, prefix, [part, *variants], view, asked=asked) or part
 
 
 def _exact_spellings(vault_root: Path) -> tuple[frozenset[str], frozenset[str]]:
@@ -8513,38 +8564,43 @@ def _exact_spellings(vault_root: Path) -> tuple[frozenset[str], frozenset[str]]:
     return layout.declared_folders(vault_root), registered
 
 
-def _steered_folder(
+def _landing_spelling(
     vault_root: Path,
     names: Iterable[str],
     part: str,
     prefix: str,
     replacing: str | None,
-    entries: Callable[[str], set[str] | None],
+    *,
+    folder: bool,
+    view: Any = None,
 ) -> str | None:
-    """The spelling of the sibling folder that a folder `part`, which the walk would create, lands in.
+    """The one of `names`, the names in `prefix`, that `part`, which is none of them, lands in; None when it is new.
 
-    The siblings are `names` under `prefix`. A target is an existing folder (`entries` is not None)
-    with the same `folder_lookalike_key`; the path that a move vacates is no target. One target gives
-    its spelling. Several give their canonical spelling (`canonical_variant`), so the write adds no
-    third spelling. None keeps the caller's spelling: no target, a parent where the rule does not apply
-    (`separator_rule_applies`), a folder the layout declares, or a project
-    folder the registry names in the research folder, the one place code reads it by exact spelling.
+    The candidates are the names with its `vault_name_key` and, for a `folder` where the separator rule applies
+    (`separator_rule_applies`), those with its `folder_lookalike_key`. `canonical_variant` picks the right one, as
+    it does for the merge, so a spelling that a split does not hold lands where the merge sends the split. The path
+    that a move vacates is no candidate.
+
+    Where that rule names none (files, or a split at the top of the vault), the first case variant takes the write,
+    because one more spelling would only widen the split. A folder that the layout declares, or a project folder that
+    the registry names in the research folder, is read by its exact spelling: it stays new beside mere look-alikes.
     """
-    if not separator_rule_applies(prefix):
-        return None
-    targets = [
-        name
-        for name in folder_variants(names, part)
-        if (f"{prefix}/{name}") != replacing and entries(name) is not None
-    ]
-    if not targets:
-        return None
-    from . import project_keys
+    listed = set(names)
 
-    declared, registered = _exact_spellings(vault_root)
-    if f"{prefix}/{part}" in declared or (part in registered and prefix == project_keys.project_parent_rel(vault_root)):
+    def others(found: Iterable[str]) -> list[str]:
+        return [name for name in found if (f"{prefix}/{name}" if prefix else name) != replacing]
+
+    same = others(held_fs.name_variants(listed, part))
+    alike = others(folder_variants(listed, part)) if folder and separator_rule_applies(prefix) else []
+    if alike and not same:
+        from . import project_keys
+
+        declared, registered = _exact_spellings(vault_root)
+        if f"{prefix}/{part}" in declared or (part in registered and prefix == project_keys.project_parent_rel(vault_root)):
+            return None
+    if not same and not alike:
         return None
-    return targets[0] if len(targets) == 1 else canonical_variant(vault_root, prefix, targets, entries)
+    return canonical_variant(vault_root, prefix, {*same, *alike}, view) or (same[0] if same else None)
 
 
 def _respells_folder(replacing: str | None, prefix: str, part: str) -> bool:
@@ -8557,48 +8613,68 @@ def _respells_folder(replacing: str | None, prefix: str, part: str) -> bool:
     asked = [*filter(None, prefix.split("/")), part]
     for depth, (left, new) in enumerate(zip(replacing.split("/")[:-1], asked, strict=False)):
         if left != new:
-            return vault_name_key(left) == vault_name_key(new) or (
-                separator_rule_applies("/".join(asked[:depth]))
-                and folder_lookalike_key(left) == folder_lookalike_key(new)
-            )
+            return _one_folder_name("/".join(asked[:depth]), left, new)
     return False
+
+
+def _chosen_spelling(replacing: str | None, prefix: str, part: str) -> str | None:
+    """`part` when the move out of `replacing` gives this folder itself another spelling, which a person chose.
+
+    A folder that keeps its spelling below the respelled one was not chosen: `shed/Sub/` that a merge takes to
+    `Shed/` says nothing about `Shed/Sub/` beside `Shed/sub/`.
+    """
+    if not _respells_folder(replacing, prefix, part):
+        return None
+    left = replacing.split("/")[:-1]
+    depth = len(prefix.split("/")) if prefix else 0
+    return part if depth < len(left) and left[depth] != part and _one_folder_name(prefix, left[depth], part) else None
+
+
+def _one_folder_name(parent: str, name: str, other: str) -> bool:
+    """Whether two folder names under `parent` are spellings of one name."""
+    return vault_name_key(name) == vault_name_key(other) or (
+        separator_rule_applies(parent) and folder_lookalike_key(name) == folder_lookalike_key(other)
+    )
 
 
 def _respell_in_store(
     vault_root: Path, parts: list[str], replacing: str | None, leaf_is_folder: bool, holds_outside_files: bool = False
 ) -> str | None:
-    """``respell_new_path`` for a stored page, reading folders from the store, and the disk where the store has none.
+    """``respell_new_path`` for a stored file, reading folders from the store, and the disk where the store has none.
 
-    It returns None for a path that the store does not serve: a page that it owns, or with
-    `leaf_is_folder` a folder whose pages it owns. A stored page may have no file yet,
+    It returns None for a path that the store does not own: a page or a binary, or with
+    `leaf_is_folder` a folder whose files it owns. A stored page may have no file yet,
     so a folder that only the store knows would read as new. The disk adds the names of folders that hold nothing
     stored.
     """
     from .vault_store import mode, ownership, read
 
     rel = "/".join(parts)
-    served = (
-        ownership.owns_folder(rel) and mode.store_mode_for_reads(vault_root)
+    owned = (
+        ownership.owns_folder(rel)
         if leaf_is_folder and parts
-        else read.serves(vault_root, rel)
+        else ownership.classify(rel) in (ownership.Ownership.PAGE, ownership.Ownership.BINARY)
     )
-    if not served:
+    if not (owned and mode.store_mode_for_reads(vault_root)):
         return None
     spelled: list[str] = []
     with read.snapshot(vault_root) as view:
         seen = _siblings_seen(vault_root, view)
 
         def names_in(prefix: str, part: str, rest: list[str]) -> set[str]:
+            # A move that only respells its own folder may choose the spelling on disk, but one into a spelling that the
+            # store holds (the merge of a split) stays in it.
             folder = (bool(rest) or leaf_is_folder) and not (
-                holds_outside_files or _respells_folder(replacing, prefix, part)
+                holds_outside_files
+                or _respells_folder(replacing, prefix, part)
+                and not view.holds_below(f"{prefix}/{part}" if prefix else part)
             )
-            names = stored_names(view, prefix) if folder else {child.name for child in view.children(prefix)}
+            names = stored_names(view, prefix) if folder else _held_names(view, prefix)
             held = part in names or held_fs.name_variants(names, part) or (
                 separator_rule_applies(prefix) and folder_variants(names, part)
             )
             # The store decides between the spellings of a folder that it holds: a folder that only the disk shows
-            # would take the write into a spelling that the commit refuses. A file that exists as asked keeps its path,
-            # and a move out of the stored spelling (the merge of a split) may choose the one on disk.
+            # would take the write into a spelling that the commit refuses. A file that exists as asked keeps its path.
             if held and folder and not (
                 rest and _stored_or_on_disk(vault_root, view, "/".join(filter(None, (prefix, part, *rest))))
             ):
@@ -8615,20 +8691,13 @@ def _respell_in_store(
                     exists=lambda name, prefix=prefix, rest=rest: _stored_or_on_disk(
                         vault_root, view, "/".join(filter(None, (prefix, name, *rest)))
                     ),
-                    entries=lambda name, prefix=prefix: folder_entries(
-                        vault_root, view, f"{prefix}/{name}" if prefix else name
-                    ),
+                    view=view,
+                    asked=part if holds_outside_files else _chosen_spelling(replacing, prefix, part),
                 )
                 spelled.append(part)
                 continue
-            variant = _sibling_spelling(names, part, prefix, replacing)
-            if variant is None and (index + 1 < len(parts) or leaf_is_folder):
-                variant = _steered_folder(
-                    vault_root, names, part, prefix, replacing,
-                    lambda name, prefix=prefix: folder_entries(
-                        vault_root, view, f"{prefix}/{name}" if prefix else name
-                    ),
-                )
+            folder = bool(rest) or leaf_is_folder
+            variant = _landing_spelling(vault_root, names, part, prefix, replacing, folder=folder, view=view)
             if variant is None:
                 spelled.extend(parts[index:])
                 break
@@ -8693,10 +8762,16 @@ def folders_seen(vault_root: Path, parent: str, names: Iterable[str]) -> list[st
 
 def stored_names(view: Any, prefix: str) -> set[str]:
     """The names that the store holds in a folder: its pages, its binaries and the folders that hold either."""
-    names = {child.name for child in view.children(prefix)}
+    names = _held_names(view, prefix)
     keys = {vault_name_key(name) for name in names}
-    # `child_names` adds the binaries, but gives one spelling for each key; the pages' own spellings stand.
+    # `child_names` adds what other spellings of the folder hold, but gives one spelling for each key; the folder's
+    # own spellings stand.
     return names | {name for name in view.child_names(prefix) if vault_name_key(name) not in keys}
+
+
+def _held_names(view: Any, prefix: str) -> set[str]:
+    """The names of the pages, the binaries and the folders that hold either, under this one spelling of a folder."""
+    return {child.name for children in (view.children, view.binary_children) for child in children(prefix)}
 
 
 def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
@@ -8704,7 +8779,7 @@ def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
 
     None when neither holds a folder there.
     """
-    stored = {child.name for child in view.children(rel)} if view is not None else set()
+    stored = _held_names(view, rel) if view is not None else set()
     on_disk = _disk_entries(vault_root / rel)
     if on_disk is None and not stored:
         return None
@@ -8712,8 +8787,8 @@ def folder_entries(vault_root: Path, view: Any, rel: str) -> set[str] | None:
 
 
 def _stored_or_on_disk(vault_root: Path, view: Any, rel: str) -> bool:
-    """Whether `rel` is a page the store holds or a file on disk."""
-    return bool(view.held_pages((rel,))) or _existing_file(vault_root / rel)
+    """Whether `rel` is a page or a binary the store holds, or a file on disk."""
+    return bool(view.held_pages((rel,))) or view.binary(rel) is not None or _existing_file(vault_root / rel)
 
 
 # Probing the filesystem costs a couple of syscalls; the answer is a property
@@ -10102,6 +10177,8 @@ class _InboundIndexData:
     stem_paths: dict[str, set[str]] = field(init=False)
     # file -> the bucket keys holding its entries, so a patch visits only those.
     file_targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # casefolded path -> the bucket keys that spell it, for `_file_case_keys`; bare names stay out.
+    folded: dict[str, set[str]] = field(init=False)
     next_seq: int = 0
     # Files patched since `checkpoint`, with the signature of the bytes applied.
     # A later patch proves completeness only for paths whose applied bytes still
@@ -10113,6 +10190,21 @@ class _InboundIndexData:
         self.stem_paths = {}
         for rel in self.sources:
             self.stem_paths.setdefault(PurePosixPath(rel).stem, set()).add(rel)
+        self.folded = {}
+        for key in self.buckets:
+            self._fold(key)
+
+    def _fold(self, key: str) -> None:
+        """Keep the folded spelling of one bucket key in step with `buckets`."""
+        if "/" not in key:
+            return
+        spellings = self.folded.setdefault(key.casefold(), set())
+        if key in self.buckets:
+            spellings.add(key)
+            return
+        spellings.discard(key)
+        if not spellings:
+            del self.folded[key.casefold()]
 
     def _forget(self, rel: str) -> None:
         if rel not in self.sources:
@@ -10186,6 +10278,7 @@ class _InboundIndexData:
                 self.buckets[key] = merged
             else:
                 self.buckets.pop(key, None)
+            self._fold(key)
         for rel in edit.gone:
             self._forget(rel)
         for rel in edit.reread:
@@ -10293,14 +10386,21 @@ def _scan_wikilinks(text: str) -> list[tuple[int, str, str]]:
     lockstep — a patched file's entries are byte-identical to what a fresh
     full rebuild would produce for that same file content. An origin carrier
     is attribution, not a link: its line never becomes a context any reader
-    of the target is shown (`provenance.without_carriers`).
+    of the target is shown (`provenance.without_carriers`). A header link's target is
+    what its value reads as, not its escaped bytes (`header_links`).
     """
-    from . import provenance
+    from . import header_links, provenance
 
     out: list[tuple[int, str, str]] = []
-    for lineno, line in enumerate(provenance.without_carriers(text).splitlines(), start=1):
+    scanned = provenance.without_carriers(text)
+    quoting = header_links.LinkQuoting(scanned)
+    at = 0
+    for lineno, line in enumerate(scanned.splitlines(keepends=True), start=1):
+        context = None  # Taken once: a copy of the line for each link costs the square of a long line.
         for m in iter_wikilinks(_WIKILINK_PATTERN, line):
-            out.append((lineno, line.strip()[:240], m.group(1).strip()))
+            context = line.strip()[:240] if context is None else context
+            out.append((lineno, context, quoting.read(at + m.start(), m.group(1)).strip()))
+        at += len(line)
     return out
 
 
@@ -10673,13 +10773,14 @@ def _inbound_candidate_keys(
 def _snapshot_inbound(
     data: _InboundIndexData, target_rel_path: str, *,
     candidate_keys: tuple[str, ...] | None = None, include_stems: bool = True,
+    case_keys: Iterable[str] = (),
 ) -> _InboundIndexData:
     """Copy only this target's evidence. The caller holds `_INBOUND_INDEX_LOCK`.
 
     Visibility checks and ordering then run on the copy, outside the lock.
     """
     _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
-    keys = (full, stripped, basename) if candidate_keys is None else candidate_keys
+    keys = (*((full, stripped, basename) if candidate_keys is None else candidate_keys), *case_keys)
     return _InboundIndexData(
         buckets={key: list(data.buckets.get(key, ())) for key in keys},
         stem_counts={basename: data.stem_counts.get(basename, 0)},
@@ -10783,6 +10884,7 @@ def store_inbound_wikilinks(
     before the check reads any of their bytes.
     """
     from .governance import egress, trusted_views
+    from .header_links import written_forms
     from .vault_store import read as store_read
 
     wanted = list(dict.fromkeys(targets))
@@ -10792,7 +10894,20 @@ def store_inbound_wikilinks(
     restricted = governed_root is not None and egress.caller_restricted(governed_root)
     underived = _underived_inbound(conn, failed_only=restricted and omit_waiting)
     forms = {target: _inbound_target_forms(target) for target in wanted}
-    keys = list(dict.fromkeys(key for form in forms.values() for key in form[1:]))
+    case_keys = _store_case_keys(
+        conn, wanted, underived, visible, failed_only=restricted and omit_waiting,
+    )
+    # A row that an earlier release derived keeps a quoted header link's escaped text (`Anna''s page`).
+    # It answers under the name it reads as until its page is derived again.
+    escaped = {
+        spelled: name for form in forms.values() for name in form[1:]
+        for spelled in written_forms(name) if spelled != name
+    }
+    keys = list(dict.fromkeys([
+        *(key for form in forms.values() for key in form[1:]),
+        *escaped,
+        *(key for found in case_keys.values() for key in found),
+    ]))
     stems = list(dict.fromkeys(form[3] for form in forms.values()))
     if governed_root is not None:
         rows, sources = _released_inbound_candidates(conn, governed_root, keys, stems, visible)
@@ -10817,7 +10932,11 @@ def store_inbound_wikilinks(
                 f"SELECT path FROM {names} WHERE stem IN ({', '.join('?' * len(chunk))})",
                 chunk,
             ) if path not in underived)
-    wanted_keys, wanted_stems = set(keys), set(stems)
+    rows = [
+        (*row[:4], row[4].replace(row[5], escaped[row[5]]), escaped[row[5]]) if row[5] in escaped else row
+        for row in rows
+    ]
+    wanted_keys, wanted_stems = set(keys) - escaped.keys(), set(stems)
     for path, given in underived.items():
         if given is None:
             continue
@@ -10842,7 +10961,7 @@ def store_inbound_wikilinks(
     data = _InboundIndexData(buckets=buckets, stem_counts=stem_counts, sources=sources)
     found: dict[str, list[InboundLink]] = {}
     for target in wanted:
-        selected = _select_inbound_wikilinks(data, target, visible)
+        selected = _select_inbound_wikilinks(data, target, visible, case_keys=case_keys.get(target, ()))
         if not target.endswith(".md"):
             # An extensioned link `[[diagram.bin]]` lands in the file's basename bucket, which the
             # page rule only opens for a unique stem: a page stem is `.md`, so a file's stem count
@@ -10912,6 +11031,346 @@ def _released_inbound_candidates(
     admitted = unowned_paths if visible is None else egress.admitted(visible, unowned_paths)
     admitted_rows.extend(row for row in unowned_candidates if row[0] in admitted)
     return [row for row in admitted_rows if row[1] is not None], {row[0]: "" for row in admitted_rows if row[1] is None}
+
+
+# ---------------- links that spell a page's path in another letter case ----------------
+# The resolver's last step ignores letter case, so such a link names the page while nothing else holds
+# the name. The look-ups below find the spellings that the index holds and ask the resolver about each.
+#
+# A link that names another page is no inbound link, and no writer of links to this page touches it. That
+# holds inside the caller's view, where a page that the caller may not see holds no name. A bare name has the
+# same rule, but not the same effect: a file name that a withheld page shares is ambiguous for the owner and
+# names one page for the caller; it never names one page for the owner and another for the caller. A path in
+# another letter case can. So a restricted caller's move also rewrites a link that names a withheld page for
+# the owner, because leaving that one link would tell the caller that the page exists. The decision is made once, by the look-up; the later steps of
+# an operation take its keys (`case_link_keys`) and do not ask the resolver again.
+
+
+def link_page_key(link: str) -> str:
+    """The bucket key of a link's text between its brackets, alias and anchor left out."""
+    return _inbound_bucket_key(link.partition("|")[0].strip())
+
+
+@functools.cache
+def _letter_cases() -> dict[str, str]:
+    """Each casefolded letter mapped to the characters that fold to it, in code point order."""
+    cases: dict[str, set[str]] = {}
+    # Unicode's letters with case all lie in its first two planes.
+    for char in map(chr, range(0x20000)):
+        if (folded := char.casefold()) != char:
+            cases.setdefault(folded, set()).add(char)
+            if len(folded) == 1:
+                cases[folded].add(folded)
+    return {folded: "".join(sorted(chars)) for folded, chars in cases.items()}
+
+
+def differs_in_case_only(key: str, path: str) -> bool:
+    """Whether `key` spells `path` with another letter case, in any script."""
+    return key != path and len(key) == len(path) and all(
+        a.casefold() == b.casefold() for a, b in zip(key, path, strict=True)
+    )
+
+
+def _case_paths(target_rel_path: str) -> list[str]:
+    """The paths that a link can give this page, without the bare name, which is no path."""
+    return [path for path in dict.fromkeys(page_link_names(target_rel_path)[:2]) if "/" in path]
+
+
+def _case_matcher(targets: Iterable[str]) -> Callable[[str], list[str]]:
+    """The targets whose path a link key spells in another letter case."""
+    by_fold: dict[str, list[tuple[str, str]]] = {}
+    for target in targets:
+        for path in _case_paths(target):
+            by_fold.setdefault(path.casefold(), []).append((path, target))
+    return lambda key: [
+        target for path, target in by_fold.get(key.casefold(), ()) if differs_in_case_only(key, path)
+    ]
+
+
+def _seek_spellings(seek: Callable[[str], str | None], base: str, name: str, *, whole: bool) -> Iterator[str]:
+    """`base` with each letter case of `name` that starts a key of an ordered index, or is a `whole` key.
+
+    `seek` returns the first key at or after its argument. Each step skips to the next spelling that can
+    still occur, so the seeks follow the letters of `name` and the spellings held, not the number of keys.
+    """
+    choices = [_letter_cases().get(char.casefold(), char) for char in name]
+    lowest = "".join(chars[0] for chars in choices)
+    bound: str | None = lowest
+    while bound is not None:
+        key = seek(base + bound)
+        if key is None or not key.startswith(base):
+            return
+        rest = key[len(base):]
+        shared = 0
+        while shared < min(len(rest), len(name)) and rest[shared] in choices[shared]:
+            shared += 1
+        if shared == len(name) and (not whole or len(rest) == len(name)):
+            yield base + rest[:shared]
+        bound = None
+        for at in range(min(shared, len(name) - 1), -1, -1):
+            later = next((char for char in choices[at] if char > rest[at : at + 1]), None)
+            if later is not None:
+                bound = rest[:at] + later + lowest[at + 1 :]
+                break
+
+
+def _path_speller(seek: Callable[[str], str | None]) -> Callable[[str], list[str]]:
+    """The keys of an ordered index that spell a path in any letter case.
+
+    The spellings of a folder are read once, so each page of a folder costs only the seeks of its own name.
+    """
+
+    @functools.cache
+    def folders(folder: str) -> tuple[str, ...]:
+        if not folder:
+            return ("",)
+        parent, _slash, name = folder.rpartition("/")
+        return tuple(
+            found for base in folders(parent)
+            for found in _seek_spellings(seek, base, name + "/", whole=False)
+        )
+
+    def spellings(path: str) -> list[str]:
+        folder, _slash, name = path.rpartition("/")
+        return [found for base in folders(folder) for found in _seek_spellings(seek, base, name, whole=True)]
+
+    return spellings
+
+
+def _column_seek(conn, source: str, column: str) -> Callable[[str], str | None]:
+    """The first value of an indexed column at or after a text."""
+
+    def seek(bound: str) -> str | None:
+        row = conn.execute(
+            f"SELECT {column} FROM {source} WHERE {column} >= ? ORDER BY {column} LIMIT 1", (bound,)
+        ).fetchone()
+        return None if row is None else row[0]
+
+    return seek
+
+
+def _named_page(target_rel_path: str) -> str:
+    target = target_rel_path.replace("\\", "/")
+    return target if target.lower().endswith(".md") else f"{target}.md"
+
+
+def _store_case_keys(
+    conn, targets: Collection[str], underived: Mapping[str, Any], visible: Callable[[str], bool] | None,
+    *, failed_only: bool,
+) -> dict[str, list[str]]:
+    """The bucket keys of the store's inbound rows that spell each target's path in another letter
+    case and that resolve to it. A target without one is absent."""
+    from .governance import trusted_views
+
+    spell = _path_speller(_column_seek(conn, trusted_views.source(conn, "inbound_links"), "bucket_key"))
+    candidates: dict[str, list[str]] = {}
+    for target in targets:
+        for path in _case_paths(target):
+            for key in spell(path):
+                if key != path:
+                    candidates.setdefault(key, []).append(target)
+    waiting = {key for given in underived.values() if given is not None for *_line, key in given[1]}
+    matching = _case_matcher(targets) if waiting else None
+    for key in waiting:
+        if wanted := matching(key):
+            candidates.setdefault(key, []).extend(wanted)
+    if not candidates:
+        return {}
+    named = _store_case_names(conn, candidates, visible, failed_only=failed_only)
+    found: dict[str, list[str]] = {}
+    for key, wanted in candidates.items():
+        for target in dict.fromkeys(wanted):
+            if named.get(key) == _named_page(target):
+                found.setdefault(target, []).append(key)
+    return found
+
+
+def _store_case_names(
+    conn, keys: Collection[str], visible: Callable[[str], bool] | None, *, failed_only: bool = False,
+) -> dict[str, str]:
+    """The page that each of `keys`, a path in some letter case, names at `conn`'s state.
+
+    The resolver decides over the only pages that can change its answer: those whose path ends in the
+    key, are titled like the key, or left its path. Each comes from an indexed read. `visible` is the
+    caller's view; without it every page holds its name. A page whose rows wait to be derived counts by its
+    bytes (`failed_only` as in `_underived_inbound`). The retired path of a converted collection's row is no
+    rival: it lies in a collection's folder, where the store holds no page in any letter case.
+    """
+    from . import memory_refs, prior_claims
+    from .governance import trusted_views
+    from .held_fs import vault_name_key
+    from .vault_store import derivation, path_keys
+    from .vault_store import read as store_read
+
+    def names_of(rel: str, raw: bytes) -> tuple[str | None, list[tuple[str, str, str]]]:
+        return title_key_from_bytes(raw, rel), memory_refs.prior_path_rows(rel, raw, None)
+
+    def matching(columns: str, source: str, column: str, values: Iterable[str]) -> Iterator[tuple]:
+        wanted = list(dict.fromkeys(values))
+        for start in range(0, len(wanted), store_read.KEYS_PER_QUERY):
+            chunk = wanted[start : start + store_read.KEYS_PER_QUERY]
+            yield from conn.execute(
+                f"SELECT {columns} FROM {source} WHERE {column} IN ({', '.join('?' * len(chunk))})", chunk
+            )
+
+    names = trusted_views.source(conn, "inbound_sources")
+    stem_seek = _column_seek(conn, names, "stem")
+    stems = {
+        spelled for key in keys for form in ("NFC", "NFD")
+        for spelled in _seek_spellings(
+            stem_seek, "", unicodedata.normalize(form, key.rsplit("/", 1)[-1]), whole=True
+        )
+    }
+    tails: dict[str, tuple[str, ...]] = {}
+    for key in keys:
+        tail = f"/{vault_name_key(key)}"
+        name = tail.rsplit("/", 1)[-1]
+        tails[name] = (*tails.get(name, ()), tail)
+
+    def ends_in_a_key(path: str) -> bool:
+        spelled = f"/{vault_name_key(obsidian_links.without_suffix(path))}"
+        return spelled.endswith(tails.get(spelled.rsplit("/", 1)[-1], ()))
+
+    pages = {path for path, in matching("path", names, "stem", stems) if ends_in_a_key(path)}
+    if path_keys.indexed_names(conn):
+        # The key also joins names whose folded forms differ in length, which no letter-by-letter seek finds.
+        pages.update(path for path, in matching(
+            "path", "store_path_keys", "name_key", (vault_name_key(key.rsplit("/", 1)[-1]) for key in keys)
+        ) if ends_in_a_key(path))
+    waiting = derivation.underived_parsed(conn, None, "wikilink names", names_of, failed_only=failed_only)
+    pages.update(path for path, given in waiting.items() if given is not None and ends_in_a_key(path))
+    titled = {title_key(key) for key in keys}
+    titles = {path: title for path, title in matching(
+        "path, title_key", trusted_views.source(conn, "wikilink_keys"), "title_key", titled
+    ) if path not in waiting}
+    titles.update((path, given[0]) for path, given in waiting.items() if given is not None and given[0] in titled)
+    spellings = {spelled for key in keys for spelled in (key, managed_join(key))}
+    claims = prior_claims.keyed_from_connection(
+        Path(), conn, spellings, (row for given in waiting.values() if given is not None for row in given[1]),
+    )
+    claimed = {page for spelled in spellings for page in claims.claimants(spelled)}
+    held = store_inbound_sources(conn, {*pages, *titles, *claimed})
+    resolver = WikilinkResolver.from_entries(Path(), [(path, titles.get(path)) for path in sorted(held)])
+    resolver.bound_claims = claims
+    found: dict[str, str] = {}
+    for key in keys:
+        with contextlib.suppress(WikilinkError):
+            _canonical, _warning, page = _normalize_wikilink(
+                key, resolver.vault_root, resolver=resolver, strict=True, visible=visible, retired=lambda _name: None,
+            )
+            if page is not None:
+                found[key] = page.path
+    return found
+
+
+def _file_case_keys(data: _InboundIndexData, target_rel_path: str) -> tuple[str, ...]:
+    """The bucket keys that spell the target's path in another letter case. The caller holds `_INBOUND_INDEX_LOCK`."""
+    return tuple(
+        key for path in _case_paths(target_rel_path) for key in sorted(data.folded.get(path.casefold(), ()))
+        if differs_in_case_only(key, path)
+    )
+
+
+def _case_keys_naming(
+    vault_root: Path, keys: Mapping[str, Iterable[str]], visible: Callable[[str], bool] | None,
+    *, resolver_factory: Callable[[], WikilinkResolver] | None = None,
+) -> dict[str, frozenset[str]]:
+    """Of each target's `keys`, those that resolve to it. No key costs no resolver.
+
+    A file-mode vault asks the shared resolver, or the one that `resolver_factory` gives.
+    """
+    wanted = {target: list(dict.fromkeys(spelled)) for target, spelled in keys.items()}
+    every = list(dict.fromkeys(key for spelled in wanted.values() for key in spelled))
+    if not every:
+        return dict.fromkeys(wanted, frozenset())
+    named = _at_store_snapshot(vault_root, lambda conn: _store_case_names(conn, every, visible))
+    if named is None:
+        if resolver_factory is None:
+            from .find import shared_resolver
+
+            resolver = shared_resolver(vault_root)
+        else:
+            resolver = resolver_factory()
+        named = {}
+        for key in every:
+            _canonical, warning, page = _normalize_wikilink(key, vault_root, resolver=resolver, visible=visible)
+            if warning is None and page is not None:
+                named[key] = page.path
+    return {
+        target: frozenset(key for key in spelled if named.get(key) == _named_page(target))
+        for target, spelled in wanted.items()
+    }
+
+
+def case_link_keys(links: Iterable[InboundLink], target_rel_path: str) -> frozenset[str]:
+    """The keys of the target's inbound `links` that spell its path in another letter case: a
+    rewrite's `spellings` (`semantic_writes.rewrite_wikilinks_for_move`)."""
+    paths = _case_paths(target_rel_path)
+    return frozenset(
+        key for key in {_inbound_bucket_key(link.raw_target) for link in links}
+        if any(differs_in_case_only(key, path) for path in paths)
+    )
+
+
+def case_spellings(
+    vault_root: Path, targets: Iterable[str], texts: Iterable[str], *,
+    visible: Callable[[str], bool] | None = None,
+    resolver_factory: Callable[[], WikilinkResolver] | None = None,
+) -> dict[str, frozenset[str]]:
+    """For each target, the keys of the live links in `texts` that name it in another letter case.
+
+    It serves a text that the inbound look-up leaves out, such as the page's own. A target without
+    such a link is absent, and texts without one cost no read of the vault.
+    """
+    matching = _case_matcher(targets)
+    keys: dict[str, set[str]] = {}
+    for text in texts:
+        for key in link_keys(text):
+            for target in matching(key):
+                keys.setdefault(target, set()).add(key)
+    if not keys:
+        return {}
+    named = _case_keys_naming(vault_root, keys, visible, resolver_factory=resolver_factory)
+    return {target: spelled for target, spelled in named.items() if spelled}
+
+
+def case_reached(
+    vault_root: Path, targets: Iterable[str], keys: Iterable[str], visible: Callable[[str], bool] | None,
+) -> dict[str, set[str]]:
+    """Each of `keys`, link keys found outside the index, that spells the path of one of `targets` in another
+    letter case and names it in the caller's view, with those targets. Without one it reads nothing."""
+    matching = _case_matcher(targets)
+    wanted: dict[str, list[str]] = {}
+    for key in keys:
+        for target in matching(key):
+            wanted.setdefault(target, []).append(key)
+    reached: dict[str, set[str]] = {}
+    for target, spelled in _case_keys_naming(vault_root, wanted, visible).items():
+        for key in spelled:
+            reached.setdefault(key, set()).add(target)
+    return reached
+
+
+def link_keys(text: str) -> set[str]:
+    """The keys of the live links in `text`, a header link's as its value reads (`header_links`)."""
+    from .header_links import LinkQuoting
+
+    quoting = LinkQuoting(text)
+    return {
+        link_page_key(quoting.read(start, text[start + 2 : end - 2]))
+        for start, end in rewritable_link_ranges(text)
+    }
+
+
+def dead_case_keys(vault_root: Path, old_rel: str, spellings: Collection[str]) -> frozenset[str]:
+    """Those of `spellings`, the page's `case_link_keys`, that name nothing once it leaves `old_rel`.
+
+    Its lineage keeps the exact path, and an earlier path that is spelled this way, but no other letter case.
+    """
+    if not spellings:
+        return frozenset()
+    kept = {key for prior in lineage_link_targets(vault_root, old_rel) for key in _case_paths(prior)}
+    return frozenset(spellings) - kept
 
 
 def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
@@ -11152,10 +11611,15 @@ def find_inbound_wikilinks(
     """Return every wikilink in the vault that resolves to `target_rel_path`.
 
     `target_rel_path` is vault-relative POSIX, with or without `.md`. Matches
-    three forms:
+    three forms, the paths also in another letter case:
     - full path with leading `<managed root>/`: `[[<managed root>/Notes/Insights/foo]]`
     - KB-stripped path: `[[Notes/Insights/foo]]`
     - bare basename (only if unambiguous in the vault): `[[foo]]`
+
+    A path in another letter case counts while it resolves to the target in the caller's view
+    (`_case_keys_naming`). Two such spellings are not found, though they resolve: one whose folded form has
+    another length (a sharp s against SS), and one that composes a letter which the path decomposes, or
+    the reverse. A link that uses the target's own Unicode form is found.
 
     The bare-basename match only fires if the target's basename is unique
     across the vault — otherwise an inbound `[[foo]]` could mean any
@@ -11197,10 +11661,13 @@ def find_inbound_wikilinks(
         return _merge_inbound(stored[target] for target in (target_rel_path, *priors))
     data = _inbound_index(vault_root)
     with _INBOUND_INDEX_LOCK:
-        snapshot = _snapshot_inbound(data, target_rel_path)
+        case_keys = _file_case_keys(data, target_rel_path)
+        snapshot = _snapshot_inbound(data, target_rel_path, case_keys=case_keys)
         prior_snapshots = [(prior, _snapshot_inbound(data, prior)) for prior in priors]
+    named = _case_keys_naming(vault_root, {target_rel_path: case_keys}, visible)
     selected = _select_inbound_wikilinks(
-        snapshot, target_rel_path, visible, target_has_no_file=target_has_no_file
+        snapshot, target_rel_path, visible, target_has_no_file=target_has_no_file,
+        case_keys=named[target_rel_path],
     )
     if not prior_snapshots:
         return selected
@@ -11242,13 +11709,18 @@ def find_inbound_wikilinks_many(
         return stored
     data = _inbound_index(vault_root)
     with _INBOUND_INDEX_LOCK:
-        snapshots = {target: _snapshot_inbound(data, target) for target in targets}
+        case_keys = {target: _file_case_keys(data, target) for target in targets}
+        snapshots = {
+            target: _snapshot_inbound(data, target, case_keys=case_keys[target]) for target in targets
+        }
+    named = _case_keys_naming(vault_root, case_keys, visible)
     return {
         target: _select_inbound_wikilinks(
             snapshot,
             target,
             visible,
             target_has_no_file=held and target not in snapshot.sources,
+            case_keys=named[target],
         )
         for target, snapshot in snapshots.items()
     }
@@ -11328,6 +11800,7 @@ def cached_inbound_wikilinks(
         cache_generation = state.generation
         data = cached[1]
         candidate_keys = None
+        case_keys = _file_case_keys(data, target_rel_path)
         exceeded = False
         if candidate_limit is not None:
             _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
@@ -11335,12 +11808,13 @@ def cached_inbound_wikilinks(
             candidate_keys = _inbound_candidate_keys(
                 full, stripped, basename, basename_unique=stems == 1 or (visible is not None and stems > 1),
             )
-            checks = sum(len(data.buckets.get(key, ())) for key in candidate_keys)
+            checks = sum(len(data.buckets.get(key, ())) for key in (*candidate_keys, *case_keys))
             if visible is not None and stems > 1:
                 checks += stems
             exceeded = checks > max(0, candidate_limit)
         snapshot = None if exceeded else _snapshot_inbound(
             data, target_rel_path, candidate_keys=candidate_keys, include_stems=visible is not None,
+            case_keys=case_keys,
         )
     finally:
         _INBOUND_INDEX_LOCK.release()
@@ -11416,7 +11890,29 @@ def cached_inbound_wikilinks(
 
     if not current():
         return None
-    result = _select_inbound_wikilinks(snapshot, target_rel_path, reading) if snapshot is not None else None
+    result = None
+    if snapshot is not None:
+        named: Collection[str] = ()
+        # A key that only the target itself or pages outside the view use changes nothing for this reader,
+        # who must not learn of it by an unknown answer.
+        case_keys = tuple(key for key in case_keys if any(
+            _named_page(entry.path) != _named_page(target_rel_path) and (reading is None or reading(entry.path))
+            for entry in snapshot.buckets.get(key, ())
+        ))
+        if case_keys:
+            from . import find
+
+            resolver = (
+                find.borrow_query_resolver(vault_root, visible)
+                if read_hashes is None and candidate_limit is None
+                else find.borrow_preview_resolver(vault_root)
+            )
+            if resolver is None:
+                return None  # what these links name is unknown until the resolver is resident
+            named = _case_keys_naming(
+                vault_root, {target_rel_path: case_keys}, reading, resolver_factory=lambda: resolver,
+            )[target_rel_path]
+        result = _select_inbound_wikilinks(snapshot, target_rel_path, reading, case_keys=named)
     if not current() or not _INBOUND_INDEX_LOCK.acquire(blocking=False):
         return None
     try:
@@ -11442,7 +11938,9 @@ def _select_inbound_wikilinks(
     visible: Callable[[str], bool] | None,
     *,
     target_has_no_file: bool = False,
+    case_keys: Collection[str] = (),
 ) -> list[InboundLink]:
+    """`case_keys` are the other spellings of the target's path whose links resolve to it."""
     _target, target_full, target_stripped, target_basename = _inbound_target_forms(
         target_rel_path
     )
@@ -11461,7 +11959,7 @@ def _select_inbound_wikilinks(
     keys = _inbound_candidate_keys(
         target_full, target_stripped, target_basename, basename_unique=basename_unique,
     )
-    candidates = [entry for key in keys for entry in data.buckets.get(key, ())]
+    candidates = [entry for key in (*keys, *case_keys) for entry in data.buckets.get(key, ())]
 
     self_keys = (target_full, target_stripped)
     return [
@@ -12878,6 +13376,28 @@ def _normalize_wikilink(
     return fallback + anchor, (f"wikilink {target!r} does not resolve to any file in the vault"), None
 
 
+#: The opening line of a fenced code block (``` or ~~~), with up to 3 leading spaces per CommonMark.
+_CODE_FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})[^\n]*$", re.MULTILINE)
+#: A single-line span between equal runs of backticks.
+_INLINE_CODE = re.compile(r"(`+)([^\n`]+?)\1")
+
+
+def _blanked(text: str, spans: Iterable[tuple[int, int]], check: Callable[[], None] | None) -> str:
+    """`text` with every character of `spans` but a line feed turned into a space.
+
+    It writes into one buffer: a list of characters takes some 70 bytes for each one outside Latin-1.
+    """
+    out, done = io.StringIO(), 0
+    for start, end in spans:
+        if check is not None:
+            check()
+        out.write(text[done:start])
+        out.write("\n".join(" " * len(line) for line in text[start:end].split("\n")))
+        done = end
+    out.write(text[done:])
+    return out.getvalue()
+
+
 def _mask_code_spans(text: str, *, check: Callable[[], None] | None = None) -> str:
     """Replace code-block and inline-code regions with spaces, preserving offsets.
 
@@ -12887,46 +13407,19 @@ def _mask_code_spans(text: str, *, check: Callable[[], None] | None = None) -> s
     """
     if check is not None:
         check()
-    # Every region below opens with one of these, so a text without them is its own mask.
     if "`" not in text and "~~~" not in text:
         return text
-    out = list(text)
-    # Fenced code blocks (``` or ~~~), allowing up to 3 leading spaces per CommonMark.
-    fence_open = re.compile(r"^( {0,3})(`{3,}|~{3,})[^\n]*$", re.MULTILINE)
-    pos = 0
-    while True:
-        if check is not None:
-            check()
-        m = fence_open.search(text, pos)
-        if not m:
-            break
-        fence = m.group(2)
-        char = fence[0]
-        length = len(fence)
-        close_re = re.compile(
-            rf"^ {{0,3}}{re.escape(char)}{{{length},}}\s*$",
-            re.MULTILINE,
-        )
-        close_m = close_re.search(text, m.end())
-        end = close_m.end() if close_m else len(text)
-        for i in range(m.start(), end):
-            if check is not None and i % 4096 == 0:
-                check()
-            if text[i] != "\n":
-                out[i] = " "
-        pos = end
-    # Inline code: single-line backtick-delimited spans.
-    inline_re = re.compile(r"(`+)([^\n`]+?)\1")
-    masked_str = "".join(out)
-    for m in inline_re.finditer(masked_str):
-        if check is not None:
-            check()
-        for i in range(m.start(), m.end()):
-            if check is not None and i % 4096 == 0:
-                check()
-            if out[i] != "\n":
-                out[i] = " "
-    return "".join(out)
+
+    def fences() -> Iterator[tuple[int, int]]:
+        pos = 0
+        while opened := _CODE_FENCE_OPEN.search(text, pos):
+            char, length = opened.group(2)[0], len(opened.group(2))
+            closed = re.compile(rf"^ {{0,3}}{re.escape(char)}{{{length},}}\s*$", re.MULTILINE).search(text, opened.end())
+            pos = closed.end() if closed else len(text)
+            yield opened.start(), pos
+
+    masked = _blanked(text, fences(), check)
+    return _blanked(masked, (match.span() for match in _INLINE_CODE.finditer(masked)), check)
 
 
 def find_body_wikilinks(text: str) -> list[re.Match[str]]:

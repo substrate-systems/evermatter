@@ -1424,6 +1424,36 @@ def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
         assert len(_pages_titled(vault, "Queued save 30")) == 1
 
 
+def test_a_first_row_lost_after_its_markdown_collection_was_made_stays_with_its_input(vault, managers, drainer, monkeypatch):
+    """Defect: the collection's own commit counted as the save, so a queued first row that a fault kept out of the new
+    collection ended as saved, and its input went."""
+    import importlib
+
+    records = importlib.import_module("evermatter.record_memory")
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    arguments = {"action": "append", "collection": "Fixture ledger", "item": {"title": "First record"},
+                 "why": "preserve the first record", "new_collection": {"natural_key": ["title"]}}
+    with _Hold(holder, vault):
+        ref = _send(_command("record_memory"), vault, arguments)["queued_write"]["ref"]
+    real, faulted = records.record_memory, []
+
+    def fault_the_row(root, action, *args, **kwargs):
+        if action == "append" and str(kwargs.get("collection")).endswith("_collection.md"):
+            faulted.append(True)
+            raise RuntimeError("the row was not written")
+        return real(root, action, *args, **kwargs)
+
+    monkeypatch.setattr(records, "record_memory", fault_the_row)
+    write_intake._apply(vault, claim_head(vault))
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
+
+    row = _wait_for_state(vault, ref, "failed")
+    assert faulted and list(vault.glob("Knowledge Base/Records/**/_collection.md"))
+    assert row["arguments"]["item"] == {"title": "First record"}, row
+
+
 def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, drainer, monkeypatch):
     from evermatter import automatic_collection
 
@@ -2489,7 +2519,7 @@ def test_an_identical_save_from_a_new_sign_in_after_an_unknown_outcome_runs_and_
     }
     with _Hold(holder, vault):
         ref = _send(_command("observe_memory"), vault, observation, principal=sender)["queued_write"]["ref"]
-    assert _wait_for_state(vault, ref, "failed")["error"]["committed"] is None
+    assert _failed_and_drained(vault, ref)["error"]["committed"] is None
     page = vault / observation["path"]
     assert observation["content"] not in page.read_text(encoding="utf-8")
 
@@ -9935,6 +9965,9 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
     pytest.param(True, "BATCH_ROLLBACK_INCOMPLETE", False, False, id="incomplete rollback"),
     pytest.param(True, "COLLECTION_STORE_BUSY", False, False, id="retryable after marker"),
     pytest.param(True, "COLLECTION_STORE_BUSY", True, False, id="still busy at the head deadline"),
+    pytest.param(True, "WRITER_FENCED", False, False, id="lease lost during the first attempt"),
+    pytest.param(True, "WRITER_COORDINATOR_UNAVAILABLE", False, False, id="lease service silent during the first attempt"),
+    pytest.param(True, "WRITER_FENCED", True, False, id="lease lost again at the head deadline"),
     pytest.param(True, "LIFECYCLE_TRANSITION_STALE", False, True, id="open receipt past expiry"),
 ])
 def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
@@ -9953,7 +9986,7 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
     before = page.read_bytes()
     partial_path = "Knowledge Base/Notes/partial-rollback.md"
     partial_effect = leaf_error == "BATCH_ROLLBACK_INCOMPLETE"
-    retryable = leaf_error == "COLLECTION_STORE_BUSY"
+    retryable = leaf_error == "COLLECTION_STORE_BUSY" or leaf_error in writer_lease.TRANSIENT_WRITER_CODES
     real_invoke = write_intake.invoke_in_background
     leaf_running, release, attempts = threading.Event(), threading.Event(), []
     first_refusal_stored = threading.Event()
@@ -9982,6 +10015,8 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
                 writer_lease.validate_active_write_fence()
                 (vault / partial_path).write_text("part of the batch remained", encoding="utf-8")
                 raise BatchWriteError(leaf_error, BatchTargetSummary(1, (partial_path,), 0), False)
+            if leaf_error in writer_lease.TRANSIENT_WRITER_CODES:
+                raise OpError(leaf_error, "the lease could not be confirmed")  # As the lease manager raises it.
             if retryable:
                 raise OpError(leaf_error, "the store handoff is in progress",
                               details={"status": "retryable", "committed": False})

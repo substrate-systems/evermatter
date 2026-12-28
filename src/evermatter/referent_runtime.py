@@ -10,7 +10,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from . import epistemic_graph, find_corpus, freshness, lifecycle_statuses, memory_refs, readiness
+from . import (
+    epistemic_graph,
+    find_corpus,
+    freshness,
+    lifecycle_statuses,
+    memory_refs,
+    read_door,
+    readiness,
+)
 from .entity_registry import load_entity_registry, schedule_entity_registry_warm
 from .entity_types import load_entity_types
 from .find import FreshnessSnapshot, RetrievalIndexWarming, recall_resolver_snapshot
@@ -173,7 +181,8 @@ def resolve_for_find(
 ) -> dict[str, Any] | None:
     """Resolve a bounded referent block; every exception soft-fails.
 
-    `keep` is a restricted caller's admission (`None` for the owner).
+    `keep` is a restricted caller's admission (`None` for the owner). A read that could not look says so to the read
+    door's comparison, since its reply cannot be told from one that found nobody.
     """
     try:
         if mode not in {"hybrid", "vector"}:
@@ -188,6 +197,7 @@ def resolve_for_find(
         admission = readiness.retrieval_admission()
         state = str(admission["state"]) if managed_runtime else "unverified"
         if state in {"warming", "unavailable"}:
+            read_door.left_to_record(read_door.COLD_REFERENTS)
             return None
         managed_proof = expected_recall_checkpoints
         require_live_recall = managed_proof is not None
@@ -215,6 +225,7 @@ def resolve_for_find(
                 )
                 for scope in freshness.SCOPES
             ):
+                read_door.left_to_record(read_door.COLD_REFERENTS)
                 return None
             freshness_key = managed_proof["kb"]
             expected_registry_checkpoint = managed_proof["kb"]
@@ -235,6 +246,7 @@ def resolve_for_find(
                 type_registry=type_registry,
                 expected_recall_checkpoint=expected_registry_checkpoint,
             )
+            read_door.left_to_record(read_door.COLD_REFERENTS)
             return None
         anchor_cap = _REFERENT_ANCHOR_CAP
         hit_facts = _hit_facts(hits)
@@ -309,6 +321,7 @@ def resolve_for_find(
             )
             for scope in freshness.SCOPES
         ):
+            read_door.left_to_record(read_door.COLD_REFERENTS)
             return None
         return guarded
     except Exception:  # noqa: BLE001 - the additive stage is contractually fail-open
