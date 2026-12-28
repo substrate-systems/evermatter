@@ -4421,13 +4421,26 @@ def _cached_original(vault: Path, ledger: MediaJobStore, path: Path) -> Original
     return PRUNED if _prune(vault, ledger, path, snapshot) else KEPT
 
 
+def _companion_broken(vault: Path, relative: str) -> bool:
+    """Whether a companion beside this original has front matter that does not parse, so its binding is not known."""
+    from .vault import parse_frontmatter
+
+    for _companion, data in originals.companion_candidates(vault, relative):
+        try:
+            parse_frontmatter(data.decode("utf-8"), custody=True)
+        except (ValueError, RecursionError):
+            return True
+    return False
+
+
 def _prune(vault: Path, ledger: MediaJobStore, path: Path, snapshot: OriginalSnapshot) -> bool:
     """Drop the cache row of a path that no longer holds the original it records.
 
     Every writer of the row pins the path or holds the vault guard, so the guard and
     the write exclusion keep them all out. An evicted path keeps its row, marked. So does a path whose bytes
     are gone and whose companion is not proven released: a damaged companion reads as no binding, and the
-    row may be the census's only sign of an original that lives in the store.
+    row may be the census's only sign of an original that lives in the store. For that reason a path that still
+    has its bytes keeps its row too, as a candidate, while the companion beside it does not parse.
     """
     relative = ledger._relative(path)
     with _guard(vault, "media_store_prune"):
@@ -4463,6 +4476,9 @@ def _prune(vault: Path, ledger: MediaJobStore, path: Path, snapshot: OriginalSna
                         conn.execute("UPDATE media_cache SET evicted = 1 WHERE binary_rel = ?", (relative,))
                         conn.commit()
                         return True  # The row left the candidates, as in the evicted branch, so paging must not count it as kept.
+                elif _companion_broken(vault, relative):
+                    conn.rollback()
+                    return False
                 conn.execute("DELETE FROM media_cache WHERE binary_rel = ?", (relative,))
             conn.commit()
             return True
