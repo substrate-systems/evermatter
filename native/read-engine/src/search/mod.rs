@@ -48,7 +48,7 @@ use crate::citations::Citations;
 use crate::encoder::Settings;
 use crate::fold;
 use crate::json::J;
-use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
+use crate::protocol::{unported, Reason, Record, Reply, Request, Status, Timings};
 use crate::read::{self, Reader};
 use crate::resident::pictures::Pictures;
 use crate::resident::{matrix, Resident};
@@ -345,18 +345,18 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
                         ("scope", Value::String(scope)) if scope == "kb" => {}
                         // A client with an older list of the arguments still sends `file_types` here.
                         ("file_types" | "exclude_file_types", _) => asked.filters.set(option, value)?,
-                        _ => return Err(Reason::ArgsUnported),
+                        _ => return Err(unported(option)),
                     }
                 }
             }
-            _ => return Err(Reason::ArgsUnported),
+            _ => return Err(unported(key)),
         }
     }
     asked.query = query.ok_or(Reason::ArgsUnported)?.to_owned();
     if asked.filters.of_projects() && !asked.query.trim_matches(query::space).is_empty() {
         // Python also says how many matches the filter left out because they belong to no project
         // (`commands._unfiled_matches_notice`), which takes a second search.
-        return Err(Reason::ArgsUnported);
+        return Err(unported("projects"));
     }
     Ok(asked)
 }
@@ -1730,15 +1730,11 @@ mod tests {
         assert!(arguments(&json!({"query": "tide", "projects": []}), 15).is_ok());
         for args in [
             json!({"query": "tide", "types": "alpha"}),
-            json!({"query": "tide", "people": ["alpha"]}),
-            json!({"query": "tide", "projects": ["alpha"]}),
-            json!({"query": "tide", "filters": {"page.type": "alpha"}}),
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
             json!({"query": "tide", "detail": "whole"}),
             json!({"query": "tide", "limit": 0}),
             json!({"query": "tide", "limit": true}),
             json!({"query": "tide", "deep": false}),
-            json!({"query": "tide", "options": {"rerank": false, "mode": "keyword"}}),
             json!({"query": "tide", "options": {"scope": "kb-only"}}),
             json!({"query": "tide", "nope": null}),
             json!({"query": "tide", "options": {"nope": null}}),
@@ -1747,6 +1743,14 @@ mod tests {
             json!({"limit": 3}),
         ] {
             assert_eq!(arguments(&args, 15), Err(Reason::ArgsUnported), "{args}");
+        }
+        for (args, reason) in [
+            (json!({"query": "tide", "people": ["alpha"]}), "args_unported_people"),
+            (json!({"query": "tide", "projects": ["alpha"]}), "args_unported_projects"),
+            (json!({"query": "tide", "filters": {"page.type": "alpha"}}), "args_unported_filters"),
+            (json!({"query": "tide", "options": {"rerank": false, "mode": "keyword"}}), "args_unported_mode"),
+        ] {
+            assert_eq!(arguments(&args, 15).unwrap_err().as_str(), reason, "{args}");
         }
     }
 }

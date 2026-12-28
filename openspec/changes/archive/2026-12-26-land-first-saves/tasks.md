@@ -16,5 +16,5 @@
 - [x] 1.14 Let a field that declares one of two units settle an ambiguous symbol, and suggest no symbol that is refused.
 - [x] 1.15 Tell the call that declares `sensitivity` to rename a column that is no privacy label.
 - [x] 1.16 Refuse a rate and a bare currency sign with what to send, and keep a vault unit in force under a key that the pack ships.
-- [ ] 2.1 Run the scoped tests and the strict specification gate.
-- [ ] 2.2 Run the blind first saves of design decision D7, and pass its rule, before the release.
+- [x] 2.1 Run the scoped tests and the strict specification gate.
+- [x] 2.2 Run the blind first saves of design decision D7, and pass its rule, before the release.

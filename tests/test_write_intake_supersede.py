@@ -683,6 +683,8 @@ def _drop_resend_digest_as_the_current_release(vault: Path) -> None:
             "SELECT version FROM intake_kept_totals WHERE scope = '*'"
         ).fetchone() == (kept.FORMULA_VERSION,)
         assert any(row[1] == "resend_digest" for row in conn.execute("PRAGMA table_info(intake)"))
+        # That release has no index on the column either, and SQLite keeps a column that an index names.
+        conn.execute(f"DROP INDEX {kept._HELD_CALL_INDEX}")  # noqa: SLF001
         conn.execute("ALTER TABLE intake DROP COLUMN resend_digest")
         assert not any(row[1] == "resend_digest" for row in conn.execute("PRAGMA table_info(intake)"))
 

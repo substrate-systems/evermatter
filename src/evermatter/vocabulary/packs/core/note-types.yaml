@@ -48,6 +48,7 @@ entries:
   insight:
     label: Insight
     description: One durable conclusion and why it holds.
+    aliases: [note]
     attributes:
       role: compiled
       folder: Insights

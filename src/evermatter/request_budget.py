@@ -107,6 +107,16 @@ def task_context_reserve() -> float:
     return min(TASK_PROJECTION_RESERVE_SECONDS, budget.seconds * TASK_PROJECTION_RESERVE_SHARE)
 
 
+def registers_reserve() -> float:
+    """Seconds that must be left for the vocabulary registers of the served profiles to start.
+
+    They cost a small part of the second that every other stage asks for, and they come last: held to that second, a
+    recall that served a profile late never served its register. The rest stays for the terminal filter after them.
+    """
+    budget = current()
+    return 0.0 if budget is None else min(0.5, budget.seconds / 12)
+
+
 #: The share of a request's own budget, and its ceiling in seconds, that the standing-rules block may spend inside the
 #: turn slice's hold. The block runs before task discovery, so its cap comes out of time discovery would otherwise
 #: have; the 6 s activation door gives it 0.6 s.
@@ -217,7 +227,8 @@ class RequestBudget:
     reason, and it is why `note_skipped` mutates rather than rebinding.
     """
 
-    __slots__ = ("seconds", "deadline", "request", "commit_started", "_skipped", "_truncated", "_lock")
+    __slots__ = ("seconds", "deadline", "request", "commit_started", "_left", "_releasing", "_skipped", "_truncated",
+                 "_lock")
 
     def __init__(self, *, seconds: float, entry: float | None = None) -> None:
         self.seconds = float(seconds)
@@ -228,6 +239,8 @@ class RequestBudget:
         self.request: RequestBudget = self
         #: Whether a write in this call has taken the vault mutation boundary (`commit_may_start`).
         self.commit_started = False
+        self._left = False
+        self._releasing = False
         self._skipped: list[str] = []
         self._truncated: list[str] = []
         self._lock = threading.Lock()
@@ -239,6 +252,22 @@ class RequestBudget:
     def can_afford(self, reserve: float) -> bool:
         """Whether a stage costing at most `reserve` seconds still fits."""
         return self.remaining() >= float(reserve)
+
+    def leave(self) -> bool:
+        """Mark that the caller answers without this call's result. False when the call already gives out its result."""
+        call = self.request
+        with call._lock:
+            if not call._releasing:
+                call._left = True
+            return call._left
+
+    def begin_release(self) -> bool:
+        """Mark that this call starts to give out what is given only once. False when the caller has left."""
+        call = self.request
+        with call._lock:
+            if not call._left:
+                call._releasing = True
+            return call._releasing
 
     def note_skipped(self, stage: str) -> None:
         """Record a stage that never started because it could not be afforded."""
@@ -365,6 +394,22 @@ def cut_at_deadline(stage: str) -> bool:
         return False
     budget.note_truncated(stage)
     return True
+
+
+def caller_left() -> bool:
+    """Whether the caller was answered without this call's result."""
+    budget = current()
+    return budget is not None and budget.request._left  # noqa: SLF001 - this module's own class
+
+
+def begin_release() -> None:
+    """Stop here when the caller was answered without this call's result (`RequestBudget.begin_release`).
+
+    A call passes this before it gives out what is given only once, such as an upkeep notice.
+    """
+    budget = current()
+    if budget is not None and not budget.begin_release():
+        raise ReadBudgetExhausted()
 
 
 def commit_may_start() -> bool:

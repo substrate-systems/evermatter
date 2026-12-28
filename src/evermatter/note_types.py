@@ -22,8 +22,8 @@ code fixed before the registry existed:
 - L, a collection's manifest page, a relation target only where the relation names collections:
   `collection_manifest`.
 
-The lookup is exact. Each call site keeps its own normalisation of the
-authored value before the lookup, and the lookup adds none.
+Typed inputs accept aliases from the shipped pack. Stored frontmatter uses
+type keys, with no reinterpretation of older values.
 """
 
 from __future__ import annotations
@@ -359,6 +359,7 @@ class NoteTypeRegistry:
     folders: Mapping[str, str] = field(default_factory=dict)
     #: The casefolded name of each area that a source, evidence or entity type declares.
     held: frozenset[str] = frozenset()
+    aliases: Mapping[str, str] = field(default_factory=dict)
 
 
 def _folder_name(folder: object, key: str) -> str:
@@ -541,6 +542,7 @@ def _registry(
         MappingProxyType(types),
         MappingProxyType(folders),
         held,
+        MappingProxyType({alias.casefold(): entry.key for entry in entries.values() for alias in entry.aliases}),
     )
 
 
@@ -906,6 +908,15 @@ class Basis:
         note_type = extension.types.get(key)
         return Resolution(note_type) if note_type is not None else _UNREGISTERED
 
+    def resolve_input(self, value: object) -> Resolution:
+        """Resolve an input alias, once the vault's own types are known to hold no such key."""
+        resolution = self.resolve(value)
+        if resolution.unregistered and isinstance(value, str):
+            shipped = shipped_registry()
+            if alias := shipped.aliases.get(value.strip().casefold()):
+                return Resolution(shipped.types[alias])
+        return resolution
+
     def selects(self, value: object, predicate: Predicate) -> bool:
         return self.resolve(value).selects(predicate)
 
@@ -993,15 +1004,19 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
             "or give this save a note type that is not a skill."
         )
     valid = list(basis.keys(lambda note_type: writable(note_type) or agent_skill(note_type)))
-    if definition is not None and entity_role(definition):
+    category = _line_category(basis, value) if definition is None else None
+    entity_type, dated = _entity_type(basis, value) if definition is None and category is None else (None, True)
+    if entity_type or (definition is not None and entity_role(definition)):
         # The type list alone sent an agent to `profile`, the owner's own page, for a fact about another person.
         return (
             f"{field} {value!r} is an entity page, which create_note does not write. Find the entity with "
             "inspect_memory operation=\"connections.resolve_entity\"; add the fact to it with "
             f"{capabilities.active_tools_text('observe_memory')}, or create it with manage_memory "
-            "operation=\"connections.create_entity\" when no entity matches."
+            "operation=\"connections.create_entity\" and arguments "
+            f"{{entity_type{f': {entity_type!r}' if entity_type else ''}, name, summary, facets}} when no entity matches."
+            f"{_life_date_rule(basis) if dated else ''}"
         )
-    if definition is None and (category := _line_category(basis, value)) is not None:
+    if category is not None:
         # A stated decision or constraint lands as a line on its subject's page (where recall's
         # standing-rules block reads it), not as a page; the type list alone sent agents to a note-only fallback.
         return (
@@ -1024,6 +1039,31 @@ def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> s
         return f"{field} {value!r} is deprecated. Write new pages as one of {valid}."
     named = "its replacement" if definition.replaced_by else "its parent type"
     return f"{field} {value!r} is deprecated. Write new pages as {current.key!r}, {named}."
+
+
+def _entity_type(basis: Basis, value: object) -> tuple[str | None, bool]:
+    """The active entity type `value` names in the caller's admitted registry, if any, and whether it has a life span."""
+    if not isinstance(value, str) or not value.strip():
+        return None, False
+    from . import entity_types
+    from .vocabulary.contract import selected_admission_refusal
+
+    root = basis.root
+    if root is not None and selected_admission_refusal(root, entity_types.SPEC):
+        root = None
+    types = entity_types.load_entity_types(root)
+    found = types.resolve(value)
+    if found is None or found.status != "active":
+        return None, False
+    return found.id, types.has_life_span(found.id)
+
+
+def _life_date_rule(basis: Basis) -> str:
+    """How the entity takes a birthday, an age or a death; an agent that lands here has not read the vocabulary."""
+    from . import life_dates, page_fields
+
+    rule = life_dates.bootstrap_rule(page_fields.admitted_life_date_fields(basis.root))
+    return f" Life dates go in facets, not only in the text. {rule}" if rule else ""
 
 
 def _line_category(basis: Basis, value: object) -> str | None:
