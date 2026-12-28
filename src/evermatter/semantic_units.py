@@ -1345,10 +1345,12 @@ def _is_task_item(text: str) -> bool:
 
 
 def _says_more_than_links(text: str, links: Iterable[re.Match[str]]) -> bool:
-    rest = list(text)
+    done = 0
     for link in links:
-        rest[link.start() : link.end()] = " " * (link.end() - link.start())
-    return any(char.isalnum() for char in rest)
+        if any(char.isalnum() for char in text[done : link.start()]):
+            return True
+        done = link.end()
+    return any(char.isalnum() for char in text[done:])
 
 
 def apply_splices(text: str, splices: Iterable[tuple[int, int, str]]) -> str:
