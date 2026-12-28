@@ -14,9 +14,14 @@ import dataclasses
 import io
 import json
 import os
+import random
 import re
 import sqlite3
+import statistics
+import subprocess
 import sys
+import time
+import unicodedata
 from contextlib import asynccontextmanager, closing
 from difflib import unified_diff
 from pathlib import Path
@@ -24,6 +29,7 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 from fastmcp import Client
+from httpx import ASGITransport, AsyncClient
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 for entry in (REPOSITORY, REPOSITORY / "native"):
@@ -48,7 +54,9 @@ from evermatter import (  # noqa: E402
     bm25,
     capabilities,
     commands,
+    deferred_index,
     extraction_parts,
+    face_store,
     find,
     kbdir,
     media_readings,
@@ -68,6 +76,7 @@ from evermatter import (  # noqa: E402
 )
 from evermatter import server as server_module  # noqa: E402
 from evermatter.collection_store import capability, connection  # noqa: E402
+from evermatter.governance import lifecycle, policy  # noqa: E402
 from evermatter.vault_store import derivation, mode, projector, rederive  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
@@ -77,15 +86,11 @@ VECTORS = REPOSITORY / "native" / "read-engine" / "src" / "search" / "word_vecto
 
 #: The scoreboard's searches that Python answers for now, each with the engine's reason.
 REFUSED = {
-    "search-empty-query": "args_unported",
-    "search-no-arguments": "args_unported",
-    "search-limit-zero": "args_unported",
     "search-deep": "args_unported",
-    "search-junk-continuation": "args_unported",
     "search-unknown-option": "args_unported",
-    "search-metadata-filter": "args_unported_filters",
-    # Python then says how many matches belong to no project (`commands._unfiled_matches_notice`).
-    "search-by-project": "args_unported_projects",
+    # A gate acts on what this vault releases, and Python then words each error. The scoreboard compares both without one.
+    "search-junk-continuation": "args_unported",
+    "search-metadata-filter": "args_unported",
 }
 
 #: Pages that the fixture has no like of: one that only a link reaches, one with a status, one without a type.
@@ -126,6 +131,13 @@ SEARCHES = (
 )
 #: A filter makes every lane as deep as the pages that pass it, so the newest crate also gets the vote of its words.
 FILTERED = {"query": "brine", "types": ["insight"]}
+#: Searches without words list the newest pages, the ones without a day last.
+LISTED = (
+    {"query": "", "limit": 100}, {"query": "", "limit": 100, "detail": "full"}, {"query": " \t", "limit": 1},
+    {"query": "", "types": ["insight"], "limit": 3}, {"query": "", "tags": ["KELP"]}, {"types": ["no such type"]},
+    {"query": "", "options": {"exclude_file_types": ["note"]}}, {"query": "", "projects": ["alpha"], "limit": 50},
+    {"query": None, "types": ["insight"], "limit": 100, "options": {"rerank": False}},
+)
 
 
 @asynccontextmanager
@@ -149,21 +161,29 @@ def proven(root: Path, reply: read_engine_client.EngineReply, *, search: bool = 
            due_rows: list[dict] | tuple = ()) -> read_engine_client.EngineReply:
     """The engine's reply, once the door's own proof accepts it. Catches a reply that the door would hand back every time:
     nothing would compare it with Python's then, and no comparison would say so."""
-    if reply.served:
+    if reply.served and "error" not in reply.reply:  # the door hands a refusal back before it looks for a page in it
         faults = read_door_release.read(root, reply, due_rows=due_rows).check(
             root, reply.reply, read_door_search.logged_paths(reply) if search else None, search=search)
         assert not faults, (faults, reply.records, reply.reply)
     return reply
 
 
-def engine_search(engine_client, root: Path, args: dict, **search) -> read_engine_client.EngineReply:
+def engine_search(engine_client, root: Path, args: dict, *, rest: bool = False, **search) -> read_engine_client.EngineReply:
     """Ask the engine as the door will. ``search`` replaces members of the frame's ``state.search``."""
     frame = owner_frame(root)
+    if rest:
+        frame["state"]["read"] = read_engine_client.read_frame_state(root, surface_kind="rest")
     state = frame["state"]["search"] = {**read_engine_search_state.search_frame_state(root), **search}
     # The derived files that the state names are granted with the store's own.
     folder = Path(frame["store"]["root"])
+    related = []
+    if args.get("people"):
+        try:
+            frame["state"]["people"], related = read_door_search.face_frame(root, args["people"])
+        except read_door_search.Pass:
+            pass  # The direct engine must also refuse a frame without an admitted restriction.
     vectors, images = (state[name] or {} for name in ("vectors", "images"))
-    for name in (vectors and vectors["sidecar"]["file"], images.get("file"), state["values"]["file"]):
+    for name in (vectors and vectors["sidecar"]["file"], images.get("file"), state["values"]["file"], *related):
         if name and (folder / name).exists():
             frame["store"]["files"][name] = read_engine_client.file_identity(folder / name)
     return proven(root, engine_client.request("search", args, **frame), search=True)
@@ -176,7 +196,7 @@ def logged_searches(log: Path) -> list[dict]:
     return [{key: value for key, value in row.items() if key not in stamps} for row in rows]
 
 
-def lenders(path: str, hit: dict) -> set[str]:
+def lenders(path: str, hit: dict, query: str) -> set[str]:
     """The units beside its own page, at `path`, that a hit shows something of: the collection of a row that cites it, the page
     that replaces it, the picture of its video, and the part that holds the words that matched."""
     paths = {SIGHTINGS for _ in hit.get("cited_by", ())}
@@ -186,6 +206,8 @@ def lenders(path: str, hit: dict) -> set[str]:
         paths.add(f"{hit['scene_frame']}.md")
     if hit.get("matched_part", 1) > 1:
         paths.add(extraction_parts.part_path(Path(path), hit["matched_part"]).as_posix())
+    if not query.strip():
+        paths |= {newer for newer, source in NEWER.items() if source == path}
     return paths
 
 
@@ -218,7 +240,7 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
                     path.removesuffix(".md").removeprefix("Knowledge Base/")} & links}
     beside -= {f"{path}.md" for path, hit in zip(shown, oracle["hits"], strict=True) if "id" not in hit}
     assert [unit for unit in ours if unit in released] == released, shape
-    assert beside == {lender for path, hit in zip(shown, oracle["hits"], strict=True) for lender in lenders(path, hit)}, shape
+    assert beside == {lender for path, hit in zip(shown, oracle["hits"], strict=True) for lender in lenders(path, hit, logged["query"])}, shape
     # A dataset's values leave at the full level or not at all, so the door must know them.
     values = [hit for hit in oracle["hits"] if "id" not in hit]
     assert [json.loads(record["fragment"]) for record in served.records if record.get("whole")] == values, shape
@@ -228,6 +250,13 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
     wrong = [key for key in intent | expected if intent.get(key) != expected.get(key)]
     ours, theirs = (json.dumps({key: row.get(key) for key in wrong}, indent=1).splitlines() for row in (intent, expected))
     assert not wrong, "\n".join([shape, *unified_diff(theirs, ours, "python", "engine", n=9, lineterm="")])
+
+
+def same_error(oracle: dict, served: read_engine_client.EngineReply, rows: list[dict], shape: str) -> None:
+    """Python's refusal of a search, which the engine gives in the same bytes. Python logs no search that it refuses."""
+    assert list(oracle) == ["error"] and rows == [], (shape, oracle, rows)
+    assert (served.status, served.reason, served.records, served.intents) == ("served", None, [], []), (shape, oracle)
+    assert json.dumps(served.reply) == json.dumps(oracle), shape
 
 
 async def same_deep_search(client, engine_client, root: Path, log: Path, args: dict) -> dict:
@@ -250,6 +279,9 @@ FOLDER = "Knowledge Base/Notes/Insights"
 TALKS = "Knowledge Base/Sources/Talks"
 SIGHTINGS = "Knowledge Base/Records/Cargo/_collection.md"
 LOST = "Lost quay rule"
+#: Pages that are newer than the page of the file that they belong to. Without words that one shows the text of the newest.
+NEWER = {f"{KEPT}/papers/.long-log.pdf.parts/part-03.md": f"{KEPT}/papers/long-log.pdf.md",
+         f"{KEPT}/video/crossing.mp4.frame-1.png.md": f"{KEPT}/video/crossing.mp4.md"}
 
 
 def file_page(at: int, title: str, body: str, **front) -> str:
@@ -338,7 +370,7 @@ def kept_pages() -> dict[str, str]:
         # A person read the first word in another way, and a search reads that.
         f"{KEPT}/scans/slipway.png.md": with_readings(file_page(
             210, "Slipway", extracted("Raiis of the slipway."), evidence_file=f"{KEPT}/scans/slipway.png",
-            binary_sha256="0" * 64, **picture), "Raiis of the slipway.",
+            binary_sha256="0" * 64, updated="2025-02-01", **picture), "Raiis of the slipway.",
             media_readings.Unit("c1", (0.0, 0.0, 0.5, 0.5), "Rails", None)),
         f"{KEPT}/scans/pier.png.md": file_page(
             2, "Pier", extracted("Planks of the pier."), evidence_file=f"{KEPT}/scans/pier.png",
@@ -350,10 +382,11 @@ def kept_pages() -> dict[str, str]:
         # A picture and a document that were not read to their end, as the label of each says, and a note with the picture.
         f"{KEPT}/scans/sluice.png.md": file_page(
             220, "Sluice", extracted(ocr_facts.with_incomplete_notice("Millrace paddles.", ocr_facts.LIMIT)),
-            evidence_file=f"{KEPT}/scans/sluice.png", extracted_by=ocr_facts.incomplete_engine("tesseract"), **picture),
+            evidence_file=f"{KEPT}/scans/sluice.png", extracted_by=ocr_facts.incomplete_engine("tesseract"),
+            updated="2025-02-01", **picture),
         f"{KEPT}/papers/weir.pdf.md": file_page(
             221, "Weir", extracted("Eel ladders."), media_type="document", evidence_file=f"{KEPT}/papers/weir.pdf",
-            extracted_by=ocr_facts.incomplete_engine("pdfium")),
+            extracted_by=ocr_facts.incomplete_engine("pdfium"), updated="2025-02-01"),
         f"{FOLDER}/Penstock.md": "# Penstock\n\nThe penstock turns slowly: [[sluice.png]].\n",
         f"{KEPT}/papers/wall-report.pdf.md": file_page(
             5, "Wall report", extracted(long), media_type="document", evidence_file=f"{KEPT}/papers/wall-report.pdf"),
@@ -363,7 +396,7 @@ def kept_pages() -> dict[str, str]:
             7, "Crossing", "The ferry crosses.", media_type="video", evidence_file=f"{KEPT}/video/crossing.mp4"),
         f"{KEPT}/video/crossing.mp4.frame-1.png.md": file_page(
             8, "Crossing at one second", extracted("Ferry and gulls."), parent_media=f"{KEPT}/video/crossing.mp4",
-            evidence_file=f"{KEPT}/video/crossing.mp4.frame-1.png", frame_ts=1.0, **picture),
+            evidence_file=f"{KEPT}/video/crossing.mp4.frame-1.png", frame_ts=1.0, updated="2025-02-07", **picture),
         f"{log}.md": file_page(
             9, "Long log", extracted("The watch began at the lighthouse."), media_type="document", evidence_file=log,
             extraction_parts=2, next_part=".long-log.pdf.parts/part-02.md"),
@@ -421,7 +454,7 @@ def kept_pages() -> dict[str, str]:
         pages[f"{KEPT}/papers/.long-log.pdf.parts/part-{number:02d}.md"] = extraction_parts.render_part(
             artifact_name="long-log.pdf", source_name="long-log.pdf.md", inherited={"type": "source"}, number=number,
             total=2, text=text, next_link=None, exomem_id=f"00000000-0000-4000-8000-{100 + number:012d}",
-            date_iso="2025-02-04")
+            date_iso="2025-02-07")
     return pages
 
 
@@ -526,6 +559,8 @@ KEPT_SEARCHES = (
     # Two datasets hold the account.
     ({"query": "EE81 7700 1234"}, None),
     ({"query": "EE81 7700 1234", "limit": 1}, None),
+    ({"query": "EE81 7700 1234", "limit": 0}, None),
+    ({"query": "EE81 7700 1234", "limit": -1}, None),
     ({"query": "ee8177001234"}, None),
     ({"query": "EE81 7700 1235"}, None),
     ({"query": "merrow ballast"}, None),
@@ -542,6 +577,17 @@ KEPT_SEARCHES = (
     ({"query": "tide", "options": {"scope": "vault"}, "types": ["source"]}, None),
     ({"query": "tallow 17"}, None),
     ({"query": "heron gauge"}, "dataset_values"),
+    # Without words: a video and a document show the text of their newest page, and a video the picture of its last scene.
+    ({"query": "", "limit": 25}, None),
+    ({"query": "", "limit": 2}, None),
+    ({"query": "", "file_types": ["video"]}, None),
+    ({"query": "", "file_types": ["document"], "limit": 2}, None),
+    ({"query": "", "file_types": ["image"], "limit": 4}, None),
+    # The older ones are the files that were not read to their end, and one that a person read in another way.
+    ({"query": "", "limit": 100}, "page_unported"),
+    ({"query": "", "file_types": ["document"]}, "page_unported"),
+    ({"query": "", "file_types": ["image"]}, "page_unported"),
+    ({"query": "", "options": {"scope": "vault"}, "types": ["insight"], "limit": 100}, None),
     # Python looks for the values of a dataset only when nothing filters the pages.
     ({"query": "EE81 7700 1234", "types": ["source"]}, None),
     ({"query": "ferry", "types": [" Insight "]}, None),
@@ -609,7 +655,7 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
 
             asked = [(case.id, case.args) for case in cases.load(BENCHMARK / "public_cases.jsonl")
                      if case.op == "search" and case.fixture == "open"]
-            asked += [(query, {"query": query}) for query in SEARCHES]
+            asked += [(query, {"query": query}) for query in SEARCHES] + [(json.dumps(args), args) for args in LISTED]
             [skill] = [kind.key for kind in note_types.shipped(note_types.agent_skill)]
             asked.append(("skills alone", {"query": "almanac", "types": [skill]}))
             graphed = plain = 0
@@ -632,14 +678,16 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
 
             deep = [await same_deep_search(client, engine_client, vault_root, log, args) for args in (
                 {"query": "kelp", "limit": 90}, {"query": "links kelp counted grew", "detail": "full"}, FILTERED,
+                {"query": "", "limit": 90},
                 {"query": "zzyzx"})]
             # Python pages no deep search, so the door hands a full page of the plain one back.
-            deeper = {"query": "kelp", "limit": 1}
-            served = await asyncio.to_thread(engine_search, engine_client, vault_root, deeper)
-            assert served.reply["more_may_match"], served
-            with pytest.raises(read_door_serve.Pass) as passed:
-                read_door_search.packed(vault_root, served, [], {**deeper, "deep": True}, read_door_search.commits(vault_root))
-            assert passed.value.reason == "deep_paging"
+            for deeper in ({"query": "", "limit": 3}, {"query": "kelp", "limit": 1}):
+                served = await asyncio.to_thread(engine_search, engine_client, vault_root, deeper)
+                assert served.reply["next_action"]["state"] == "more_results", served
+                with pytest.raises(read_door_serve.Pass) as passed:
+                    read_door_search.packed(vault_root, served, [], {**deeper, "deep": True},
+                                            read_door_search.commits(vault_root))
+                assert passed.value.reason == "deep_paging"
             oracle = await python_search(client, {**deeper, "deep": True})
             assert len(oracle["hits"]) == 1 and "pack" in oracle and "more_may_match" not in oracle, oracle
             for part in ("claims", "semantic_units", "neighborhood"):
@@ -878,6 +926,7 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
                 301, "Quay bell", f"See {link}: the bell rang at dawn.\n\n## Relations\n\n- supports: {link}\n", type="insight"))
             await settled(vault_root, [first["path"], bell])
             assert (await asked("lantern fee", limit=1))[0] == [told]
+            assert told in (await asked("", limit=100))[0], "control: the page is in the list before it is replaced"
             titles, reply = await asked("bell rang dawn")
             assert told in titles and f"[[{told}]]" in reply, "control: a neighbour, and the title of a link"
             titles, reply = await asked("bell rang dawn", types=["insight"])
@@ -890,7 +939,7 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
             await settled(vault_root, [first["path"], second["path"]])
             assert (await asked("lantern fee", limit=1))[0] == ["Lantern fee"]
             for query, args in (("lantern fee", {}), ("twelve marks to the pilot", {}), ("bell rang dawn", {}),
-                                ("bell rang dawn", {"types": ["insight"]})):
+                                ("bell rang dawn", {"types": ["insight"]}), ("", {"limit": 100})):
                 titles, reply = await asked(query, **args)
                 assert told not in reply, (query, args)
                 assert link in reply or "Quay bell" not in titles, "the link stays as it was stored"
@@ -969,6 +1018,7 @@ ASKED = (
     ("three friends of the zeppelin", True), ("colleague Oskar Lind", True), ("which firm does Ingrid Holm know", True),
     ("Jon\u00e1\u0161 the harbor colleague", True), ("someone unheard of", False), ("whose crane report", True),
     ("the colleagues Marta Vane and Ingrid Holm", True), ("the welding colleague", True),
+    ("the colleague Ingrid  Holm", True), ("the colleague Ingrid\n  Holm", True),
 )
 
 
@@ -1033,3 +1083,561 @@ def test_the_engines_word_vectors_are_the_workers_own_words():
         text, indexed, asked = line.split("\t")
         assert " ".join(bm25.tokenize(text)) == indexed, text
         assert " ".join(bm25.tokenize(text, query=True)) == asked, text
+
+
+@pytest.mark.parametrize("seed", [4127, 5303])
+def test_drawn_rest_searches_match_python(vault_root, engine, monkeypatch, seed):  # noqa: F811
+    """Compare ordered JSON from the real REST facade and the engine, and prove the hit records match."""
+    verify_rest_searches(vault_root, engine, monkeypatch, seed, page_count=24, requests=120)
+
+
+@pytest.mark.skipif(os.environ.get("EVERMATTER_TIME_REST_SEARCH") != "1", reason="opt-in 10,000-page timing")
+@pytest.mark.timeout(1800)
+def test_time_rest_search_on_ten_thousand_pages(vault_root, engine, monkeypatch):  # noqa: F811
+    verify_rest_searches(vault_root, engine, monkeypatch, 4127, page_count=10_000, requests=60)
+
+
+def verify_rest_searches(root, engine, monkeypatch, seed, *, page_count, requests):  # noqa: F811
+    from math import ceil
+
+    from test_recall_parity import seed as write_pages
+
+    from evermatter import cli_ops, server_rest
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    print(f"REST search seed={seed}, invented pages={page_count}, requests={requests}", flush=True)
+    rng = random.Random(seed)
+    folder = kbdir.managed_root(root).relative_to(root) / "Notes" / "Insights"
+    pages = {
+        str(folder / f"Veldrin {n:05d}.md"): file_page(
+            n + 1, f"Veldrin {n:05d}", f"Pevran{n:05d} {rng.choice(('ulvren', 'selvarn', 'dolvrin'))}.",
+            type="insight", updated=f"2025-02-{n % 28 + 1:02}",
+        )
+        for n in range(page_count)
+    }
+    # A link that the reply does not show, one that it shows, a replaced page, and links that no release record can name.
+    beside = " ".join(["Plain ballast words stand here."] * 40)
+    linked = {
+        "Tarvel": (f"Tarvel stands first. {beside} [[Veldrin 00001]] and [[No such chart]].", {}, []),
+        "Morvel": ("Morvel follows [[Veldrin 00001|the chart]].", {}, ["Veldrin 00001"]),
+        "Dorvel": ("Dorvel was replaced.", {"status": "superseded", "superseded_by": ["[[Veldrin 00002]]"]}, ["Veldrin 00002"]),
+        "Sorvel": ("Sorvel follows [[No such chart]].", {}, None),
+        "Corvel": ("Corvel is kept [elsewhere](https://charts.example/corvel).", {}, None),
+    }
+    for at, (word, (body, front, _)) in enumerate(linked.items()):
+        text = file_page(page_count + at + 1, f"{word} ledger", body, type="insight", **front)
+        pages[str(folder / f"{word} ledger.md")] = text
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "fixture-veldrin-key")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    app = server_module.build_server(require_auth=False)
+    command = next(command for command in commands.product_commands_for("rest") if command.name == "ask_memory")
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client.reopen_store(1)
+
+    auth = {"Authorization": "Bearer fixture-veldrin-key"}
+
+    async def compare(client, body, refused=None):
+        started = time.perf_counter()
+        response = await client.post("/api/search_memory", json=body, headers=auth)
+        python_ms = 1000 * (time.perf_counter() - started)
+        assert response.status_code == 200, (body, response.text)
+        with capabilities.active_surface(server_rest.surface()), request_scope(owner_principal(surface="rest")):
+            served = engine_search(engine_client, root, cli_ops.coerce(command.params, body), rest=True)
+        if refused:
+            assert not served.served and served.reason == refused, (body, served.reason, response.text)
+            return None
+        assert served.served, (body, served.reason, response.text)
+        expected = response.json()["data"]
+        assert json.dumps(served.reply, ensure_ascii=False) == json.dumps(expected, ensure_ascii=False), body
+        for hit in expected["hits"]:
+            assert any(row["path"] == hit["path"] and json.loads(row["fragment"]) == hit
+                       for row in served.records), hit
+        return python_ms, served
+
+    async def run():
+        async with Client(app) as setup:
+            primer = await call(setup, "create_note", {
+                "title": "Yelvarn marker", "type": "insight", "unlinked_reason": "standalone",
+                "content": "## Observations\n- [operating constraint] Keep the marker green.",
+            })
+            await asyncio.to_thread(write_pages, root, pages)
+            await settled(root, [*pages, primer["path"]], files=False)
+            transport = ASGITransport(app=app.http_app(middleware=server_module.http_middleware(app)))
+            async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+                return await draw(client)
+
+    async def draw(client):
+        await compare(client, {"query": "Pevran00000", "detail": "compact", "limit": 1, "mode": "hybrid"})
+        for word, (_, _, named) in linked.items():
+            body, refused = {"query": word.lower(), "limit": 1}, "search_rest_links_unported" if named is None else None
+            answer = await compare(client, body, refused)
+            if answer:
+                assert {str(folder / f"{word} ledger.md"), *(str(folder / f"{page}.md") for page in named)} == {
+                    row["path"] for row in answer[1].records}, word
+        timers, hits, misses = [], 0, 0
+        for _ in range(requests):
+            tag = f"pevran{rng.randrange(page_count):05d}"
+            query = rng.choice((tag, tag.upper(), f'"{tag}"', "zornav", tag + " " + "veldrin"))
+            # REST coerces a string limit and treats null as a missing field before the engine sees it.
+            limit = rng.choice((1, 2, "03", None, 5))
+            body = {"query": query, "limit": limit, "detail": rng.choice(("compact", None)),
+                    "mode": rng.choice(("hybrid", None))}
+            python_ms, served = await compare(client, body)
+            engine_ms, count = served.timings["wall_ms"], len(served.reply["hits"])
+            hits += bool(count)
+            misses += not count
+            timers.append((python_ms, engine_ms))
+        assert hits and misses
+        return timers
+
+    timers = asyncio.run(run())
+    for reader, times in zip(("Python REST", "engine"), zip(*timers, strict=True), strict=True):
+        print(f"{reader}: median={statistics.median(times):.3f} ms, "
+              f"p95={sorted(times)[ceil(0.95 * len(times)) - 1]:.3f} ms", flush=True)
+
+
+@pytest.mark.parametrize("seed", [6173, 8641])
+def test_search_limits_below_one_keep_the_worker_slice(vault_root, engine, tmp_path, monkeypatch, seed):  # noqa: F811
+    print(f"search limit seed {seed}, 120 draws")
+    rng = random.Random(seed)
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    asker.reopen_store(1)
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "log"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    log = tmp_path / "log" / "queries.jsonl"
+
+    async def scenario():
+        async with serving() as client:
+            await call(client, *PAGES[0])
+            words = ("brattice", "cordage", "marlinspike", "pintle")
+            paths = []
+            for at in range(12):
+                title = f"Rigging folio {at}"
+                path = f"{FOLDER}/{title}.md"
+                text = file_page(at + 1400, title, " ".join(rng.sample(words, k=2)), type="insight")
+                await asyncio.to_thread(save, vault_root, path, text)
+                paths.append(path)
+            await settled(vault_root, paths)
+            assert (await python_search(client, {"query": "brattice", "limit": 1}))["hits"]
+            for at in range(120):
+                args = {
+                    "query": rng.choice((*words, "brattice cordage", "vexillulum")),
+                    "detail": rng.choice(("compact", "full")),
+                    "limit": rng.choice((0, -1, -2, rng.randint(-500, -3), -(2**63))),
+                }
+                if rng.randrange(2):
+                    args["types"] = rng.choice(([], ["insight"], ["unregistered"]))
+                if rng.randrange(2):
+                    args["more"] = None
+                if rng.randrange(2):
+                    args["options"] = {"rerank": False}
+                oracle = await python_search(client, args)
+                served = await asyncio.to_thread(engine_search, asker, vault_root, args)
+                same_search(oracle, served, logged_searches(log)[-1], f"{seed}/{at} {args}")
+                assert oracle["hits"] == [] and served.records == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("token", ["", "invented", "pc1." + "a" * 64])
+def test_a_search_continuation_leaves_its_validation_to_the_worker(vault_root, engine, token):  # noqa: F811
+    from evermatter import read_door_search
+
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    args = {"query": "brattice", "limit": 0, "more": token}
+    # The engine continues the pages that it cut, so the door asks it about every value.
+    assert read_door_search.known_refusal({"query": "brattice", "continuation": token}) is None
+    answer = engine_search(asker, vault_root, args)
+    assert (answer.status, answer.reason, answer.reply, answer.records) == ("not_served", "search_more_unported", None, [])
+
+    async def scenario():
+        async with serving() as client:
+            oracle = await python_search(client, args)
+            assert oracle["error"]["code"] == "INVALID_CONTINUATION", oracle
+
+    asyncio.run(scenario())
+
+
+def test_the_worker_keeps_a_real_search_continuation_across_the_handback(vault_root, engine):  # noqa: F811
+    from test_governance_projected_runtime_lanes import _item, _runtime, _variant
+
+    from evermatter.governance import principal, projection_runtime
+
+    first = _variant(f"{FOLDER}/Pintle chart.md", "1" * 64, "The pintle holds.")
+    second = _variant(f"{FOLDER}/Pintle gauge.md", "2" * 64, "The pintle holds.")
+    runtime = _runtime((_item(first), _item(second)))
+    asked = {
+        "query": "pintle", "limit": 1, "scope": "kb", "mode": "keyword", "graph": False,
+        "rerank": False, "principal": principal.owner_principal(surface="library"), "purpose": None,
+    }
+    start = projection_runtime.find_projected_hits(vault_root, runtime, **asked)
+    assert start.continuation and len(start.hits) == 1
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    refused = engine_search(asker, vault_root, {"query": "pintle", "limit": 1, "more": start.continuation})
+    assert (refused.status, refused.reason, refused.reply, refused.records) == ("not_served", "args_unported", None, [])
+    end = projection_runtime.find_projected_hits(vault_root, runtime, continuation=start.continuation, **asked)
+    assert len(end.hits) == 1 and end.continuation is None
+    assert {start.hits[0].path, end.hits[0].path} == {first.item_identity, second.item_identity}
+
+
+@pytest.mark.parametrize("revoked", ["withheld", "deleted"])
+def test_a_search_does_not_name_a_page_taken_back(vault_root, engine, revoked):  # noqa: F811
+    from evermatter import access
+
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    asker.reopen_store(1)
+    title = "Pintle ledger"
+    path = f"{FOLDER}/{title}.md"
+
+    async def scenario():
+        async with serving() as client:
+            await call(client, *PAGES[0])
+            await asyncio.to_thread(save, vault_root, path, file_page(
+                339, title, "The brattice needs two pins.", type="insight"))
+            await settled(vault_root, [path])
+            args = {"query": "brattice", "limit": 1}
+            first = await asyncio.to_thread(engine_search, asker, vault_root, args)
+            assert first.served, first
+            assert [hit["title"] for hit in first.reply["hits"]] == [title]
+            assert [record["path"] for record in first.records] == [path]
+
+            if revoked == "withheld":
+                rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
+                rules.write_text("excluded: [Notes/Insights]\n", encoding="utf-8")
+            else:
+                governance = policy.governance_root(vault_root)
+                scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+                rules = []
+                for folder, text in (
+                    ("scopes", f'id: {scope}\nname: Removed\npaths: ["Notes/Insights/**"]\n'),
+                    ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\naudience: external\nceiling: 0\n'),
+                ):
+                    (governance / folder).mkdir()
+                    rule = governance / folder / "removed.yaml"
+                    rule.write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+                    rules.append(rule)
+                deletion = lifecycle.begin_deletion(vault_root, source_rel=path, trash_rel="Knowledge Base/_trash/Pintle ledger.md")
+                for rule in rules:
+                    rule.unlink()
+                    rule.parent.rmdir()
+                assert deletion.tombstone_path is not None
+                assert lifecycle.is_tombstoned_in(lifecycle.tombstoned_paths(vault_root), path)
+
+            for limit in (0, -1, 1):
+                refused = await asyncio.to_thread(engine_search, asker, vault_root, {**args, "limit": limit})
+                assert (refused.reason, refused.reply, refused.records) == ("governance", None, [])
+            assert (await python_search(client, args))["hits"] == []
+
+    asyncio.run(scenario())
+
+
+def test_a_search_within_a_project_counts_the_matches_of_none(vault_root, engine, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a count that Python does not make: with the pages of another project, without the page that replaced a match,
+    or past the limit. The generator (`test_search_hunt.py`) seldom draws a replaced page and its successor."""
+    client_engine = read_engine_client.ReadEngineClient(engine[1])
+    client_engine.reopen_store(1)
+    log = tmp_path / "log" / "queries.jsonl"
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log.parent))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    pages = {title: file_page(5000 + at, title, body, **{"type": "insight"} | front) for at, (title, body, front) in enumerate((
+        ("Harbor fee", "A vestrel at the harbor.", {"project": "harbor"}),
+        ("Quay fee", "A vestrel at the quay.", {"project": "quay"}),
+        ("Vestrel plan", "The plan of the berth.", {"tags": ["berth"]}),
+        ("Old vestrel plan", "The former plan.", {"status": "superseded", "superseded_by": ["[[Lantern rack]]"]}),
+        ("Second old vestrel plan", "Another one.", {"status": "superseded", "superseded_by": [f"[[{FOLDER}/Former rack]]"]}),
+        ("Former rack", "A rack.", {"status": "superseded", "superseded_by": ["[[Lantern rack]]"]}),
+        ("Lost vestrel plan", "A third.", {"status": "superseded", "superseded_by": ["[[No such page]]"]}),
+        ("Lantern rack", "Where the lamps hang.", {}),
+        ("Winch notes", "The crane turns when the tide is low.", {"type": "pattern"}),
+    ))}
+
+    async def scenario():
+        async with serving() as client:
+            await call(client, "create_note", {"title": "First slip", "type": "insight", "unlinked_reason": "standalone",
+                       "content": "## Observations\n- [finding] A slip was kept."})
+            for title, text in pages.items():
+                await asyncio.to_thread(save, vault_root, f"{FOLDER}/{title}.md", text)
+            await settled(vault_root, [f"{FOLDER}/{title}.md" for title in pages])
+
+            async def counted(query: str, **more) -> int:
+                args = {"query": query, "projects": ["harbor"], **more}
+                served = await asyncio.to_thread(engine_search, client_engine, vault_root, args)
+                before = len(logged_searches(log))
+                oracle = await python_search(client, args)
+                same_search(oracle, served, logged_searches(log)[before], json.dumps(args))
+                found = re.search(r"At least (\d+) more", oracle.get("notice", ""))
+                return int(found[1]) if found else 0
+
+            assert await counted("vestrel plan") == 5, "four pages with the words and the page that replaced two of them"
+            assert await counted("vestrel plan", limit=2) == 2
+            assert await counted("vestrel plan", limit=1) == 1
+            for exact in ('"vestrel plan"', "vestrel"):
+                assert await counted(exact) == 4, "an exact search counts no page that replaced another"
+            assert await counted("vestrel plan", tags=["berth"]) == 1
+            assert await counted("tide crane") == 1, "no page holds these words in this order"
+            assert await counted("tide crane", types=["insight"]) == 0
+            assert await counted("vestrel plan", projects=["harbor", "quay"], options={"scope": "vault"}, detail="full") == 5
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("detail", ["compact", "full"])
+def test_unit_shortcuts_match_the_worker(vault_root, engine, tmp_path, monkeypatch, detail):  # noqa: F811
+    import random
+
+    from evermatter import read_door_search
+    from evermatter.vault_store import media as store_media
+
+    client_engine = read_engine_client.ReadEngineClient(engine[1])
+    client_engine.reopen_store(1)
+    log = tmp_path / "log" / "queries.jsonl"
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log.parent))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    seed = 12017 if detail == "compact" else 12018
+    print(f"Unit search seed {seed}, {detail}")
+    rng = random.Random(seed)
+    folder = kbdir.managed_root(vault_root).relative_to(vault_root) / "Insights"
+    paths = [(folder / f"Vestrol sounding {at:02}.md").as_posix() for at in range(12)]
+
+    async def scenario():
+        async with serving() as client:
+            await call(client, "create_note", {"title": "Veltrin marker", "type": "insight",
+                       "unlinked_reason": "standalone", "content": "- [fact] A marker."})
+            writes = []
+            for at, path in enumerate(paths):
+                title = f"Vestrol sounding {at:02}"
+                body = (
+                    f"- [finding, risk] Zindle {rng.choice(('moors', 'drifts'))} at marker {at}. ^zindle\n"
+                    f"- [fact] Borvic stays at marker {at}.\n\n"
+                    "## Decision\n\n"
+                    f"- id: plan\n\nNeralin moves before dusk at marker {at}.\n"
+                )
+                front = dict(type="insight" if at % 2 else "pattern",
+                             tags=["zindle" if at % 3 else "borvic"],
+                             updated=f"2025-02-{2 + at // 2:02}")
+                if at:
+                    front["project"] = "zindle" if at % 2 else "borvic"
+                writes.append(vault.PlannedWrite(path=vault_root / path,
+                              content=file_page(4000 + at, title, body, **front)))
+            special = (folder / "Fervin gate.md").as_posix()
+            writes.append(vault.PlannedWrite(path=vault_root / special, content=file_page(
+                4200, "Fervin gate", "## Open question\n\n- category: design, constraint\n\nWhy does Fervin creak?",
+                type="insight")))
+            broad = (folder / "Fervin entries.md").as_posix()
+            writes.append(vault.PlannedWrite(path=vault_root / broad, content=file_page(
+                4201, "Fervin entries", "\n".join(f"- [fernal] Fervin entry {index}." for index in range(65)),
+                type="insight")))
+            await asyncio.to_thread(store_media.on_store_thread, vault_root,
+                                    lambda: vault.batch_atomic_write(writes, vault_root=vault_root))
+            await settled(vault_root, [*paths, special, broad])
+
+            async def agree(args):
+                before = len(logged_searches(log))
+                oracle = await python_search(client, args)
+                assert "error" not in oracle, (args, oracle)
+                served = await asyncio.to_thread(engine_search, client_engine, vault_root, args)
+                assert (served.status, served.reason) == ("served", None), (args, oracle, served)
+                assert json.dumps(served.reply) == json.dumps(oracle), (args, oracle, served.reply)
+                [logged] = logged_searches(log)[before:]
+                assert served.intents == [{"kind": "query_log", **logged}], args
+                assert read_door_search.logged_paths(served) == [hit["parent_path"] for hit in oracle["hits"]]
+                assert [(record["path"], record["unit"], json.loads(record["fragment"])) for record in served.records
+                        if record["fragment"]] == [
+                    (hit["parent_path"], hit["unit_ref"], hit) for hit in oracle["hits"]
+                ]
+                assert {record["path"] for record in served.records} == {hit["parent_path"] for hit in oracle["hits"]}
+                return oracle
+
+            for query, options, count in [
+                ("zindle", {"categories": ["findings"]}, 12),
+                ("zindle", {"categories": ["risk"], "kinds": ["observation"]}, 12),
+                ("zindle", {"categories": ["risk"], "kinds": ["decision"]}, 0),
+                ("neralin", {"kinds": ["decision"]}, 12),
+                ("neralin", {"categories": ["decision"]}, 12),
+            ]:
+                oracle = await agree({"query": query, "options": options, "detail": detail, "limit": 16})
+                assert len(oracle["hits"]) == count, options
+            assert not (await agree({"query": "zindle", "options": {"categories": ["risk"]}, "tags": [" zindle"], "detail": detail}))["hits"]
+            [rich] = (await agree({"query": "fervin", "options": {"categories": ["constraint"], "kinds": ["open question"]},
+                                   "detail": detail}))["hits"]
+            assert rich["categories"] == ["design", "constraint"]
+            assert len((await agree({"query": "fervin", "options": {"categories": ["fernal"]}, "limit": 1, "detail": detail}))["hits"]) == 1
+            short = {"query": "zindle", "projects": ["zindle"], "detail": detail, "options": {"categories": ["risk"]}}
+            assert "At least 1 more match belongs to no project" in (await agree(short))["notice"]
+            for _ in range(110):
+                categories, kinds = rng.choice([
+                    (["risk"], None), ([" FINDINGS "], ["Observation"]), (None, ["decision"]),
+                    (["fact"], ["decision"]), (["decision", "risk"], []), (["zindle"], None),
+                ])
+                options = {"categories": categories, "kinds": kinds, "rerank": False}
+                options |= rng.choice(({}, {"mode": "hybrid"}))
+                query = rng.choice(["zindle", "drifting zindle", '"moves before"'])
+                args = {"query": query, "options": options, "detail": detail, "limit": rng.choice([1, 4, 15])}
+                if rng.randrange(2):
+                    args["types"] = rng.choice([[], [" INSIGHT "], ["pattern"]])
+                if rng.randrange(2):
+                    args["tags"] = rng.choice([[], ["ZINDLE"], ["borvic"]])
+                if rng.randrange(2):
+                    args["projects"] = rng.choice([[], [" zindle "], ["borvic"]])
+                await agree(args)
+
+    asyncio.run(scenario())
+
+
+def seed_people(root: Path, members: dict[int, list[str]]) -> None:
+    """Name groups and add detections with the real schema. Search must not read the vectors."""
+    with closing(face_store.connect_people(root)) as names, names:
+        names.executemany("INSERT INTO people VALUES (?, ?, ?)", [
+            (number, name, face_store.fold_name(name))
+            for number, name in enumerate(("Vessika", "Orrun", "Þelvik", "Murrik"), 1)
+        ])
+        for group, person in enumerate((1, 2, 1, 3, 4), 1):
+            names.execute("INSERT INTO groups VALUES (?, '', x'', 0)", (group,))
+            names.execute("INSERT INTO group_people VALUES (?, ?)", (group, person))
+    with closing(face_store.connect_index(root)) as index:
+        face_store.record_opt_in(index, at="2025-03-01", surface="cli")
+        with index:
+            index.executemany(
+                "INSERT INTO faces (page, frame_ts, x, y, width, height, score, model_id, vector, group_id) "
+                "VALUES (?, ?, 0, 0, 1, 1, 1, '', x'', ?)",
+                ((path, 4.0 if path.endswith(".mp4") else None, group)
+                 for group, paths in members.items() for path in paths),
+            )
+
+
+def media_note(original: str, at: int) -> str:
+    name = Path(original).stem
+    kind = "video" if original.endswith(".mp4") else "image"
+    word = "Lantern" if at % 2 else "Shingle"
+    return file_page(at + 100, name, f"{word} on the quay.", updated=f"2025-03-{1 + at % 3:02d}",
+                     media_type=kind, evidence_file=original)
+
+
+@pytest.mark.parametrize("seed", [28419, 79561])
+def test_search_by_people_matches_the_worker(vault_root, engine, monkeypatch, tmp_path, seed):  # noqa: F811
+    """Exercise face membership, video keyframes, folded duplicate names, ordering and complete release records."""
+    from test_recall_parity import seed as save_pages
+
+    rng = random.Random(seed)
+    print(f"people search seed={seed}")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "log"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    log = tmp_path / "log" / "queries.jsonl"
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    folder = kbdir.managed_root(vault_root).relative_to(vault_root) / "Sources" / "Photos"
+    originals = [(folder / f"Inlet {at:02d}.{('mp4' if at % 3 == 0 else 'jpg')}").as_posix() for at in range(12)]
+    saved = {original + ".md": media_note(original, at) for at, original in enumerate(originals)}
+    shared, single, video = originals[1], originals[2], originals[0]
+    saved[shared + ".md"] += "\nSee [[Inlet 03]].\n"
+    groups = {1: [shared, shared], 2: [shared, *originals[4:7]], 3: [single, *originals[8:11]], 4: [video]}
+    fixed = [
+        ({"people": ["Vessika", "Orrun"], "detail": "full"}, [shared]),
+        ({"people": ["  ＶＥＳＳＩＫＡ ", "vessika"], "detail": "full", "limit": 1}, [originals[8]]),
+        ({"people": ["  ÞELVIK "], "query": "   "}, [video]),
+        ({"people": ["Murrik"]}, []),
+        ({"people": ["Orrun", "Þelvik"], "query": "quay"}, []),
+    ]
+    drawn = [
+        {"people": rng.sample(["vessika", "ORRUN", "  Þelvik ", "Murrik", "Ｖｅｓｓｉｋａ"], rng.randint(1, 3)),
+         "query": rng.choice(["", "  ", "lantern", "shingle", "quay", "cairn"]),
+         "limit": rng.randint(1, 8), "detail": rng.choice(["full", "compact"]),
+         "options": {"scope": rng.choice(["kb", "vault"]), "rerank": False}}
+        for _ in range(120)
+    ]
+
+    async def scenario():
+        async with serving() as client:
+            await asyncio.to_thread(save_pages, vault_root, saved)
+            seed_people(vault_root, groups)
+            # The batch bypasses intake, so the engine still needs the schema that proves there is no queued save.
+            deferred_index._connect(vault_root, create=True).close()
+            await settled(vault_root, saved)
+            for args, expected in fixed + [(args, None) for args in drawn]:
+                before = len(logged_searches(log))
+                oracle = await python_search(client, args)
+                if expected is not None:
+                    assert [hit["media_file"] for hit in oracle["hits"]] == expected, args
+                [row] = logged_searches(log)[before:]
+                served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+                same_search(oracle, served, row, f"seed {seed}, {args}")
+            for args, reason, error in [
+                ({"people": ["Vessika", "Nerzul"]}, "people_unknown", "UNKNOWN_PERSON"),
+                ({"people": ["Vessika"], "options": {"mode": "keyword"}}, "people_unported", None),
+                ({"people": ["Vessika"], "file_types": ["video"]}, "people_unported", None),
+                ({"people": ["Vessika"], "limit": 0}, "people_unported", None),
+            ]:
+                oracle = await python_search(client, args)
+                assert (oracle.get("error") or {}).get("code") == error, oracle
+                served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+                assert (served.status, served.reason, served.reply) == ("not_served", reason, None), args
+            seed_people_depth = [(f"{folder.as_posix()}/Other {at}.jpg", 1) for at in range(65)]
+            with closing(face_store.connect_index(vault_root)) as index, index:
+                index.executemany(
+                    "INSERT INTO faces (page, x, y, width, height, score, model_id, vector, group_id) "
+                    "VALUES (?, 0, 0, 1, 1, 1, '', x'', ?)", seed_people_depth)
+                face_store.advance_generation(index)
+            limited = await asyncio.to_thread(engine_search, engine_client, vault_root,
+                                              {"people": ["Vessika"], "limit": 1})
+            assert (limited.reason, limited.reply) == ("people_depth", None)
+            if seed == 28419:
+                # The shared word rankers must decline before scanning a large unrelated corpus.
+                await asyncio.to_thread(save_pages, vault_root, {
+                    (folder / f"Ledger {at}.md").as_posix(): "# Soundings\n\nQuay shingle.\n"
+                    for at in range(257)
+                })
+                large = await asyncio.to_thread(engine_search, engine_client, vault_root,
+                                                {"people": ["Orrun"], "query": "quay", "limit": 1})
+                assert (large.reason, large.reply) == ("people_depth", None)
+            with closing(face_store.connect_index(vault_root)) as index:
+                face_store.record_opt_out(index)
+            args = {"people": ["Orrun"]}
+            assert (await python_search(client, args))["error"]["code"] == "FACES_OFF"
+            stopped = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            assert (stopped.reason, stopped.reply) == ("people_store", None)
+
+    asyncio.run(scenario())
+
+
+def test_search_text_over_every_assigned_scalar(built_engine, tmp_path):  # noqa: F811
+    """Python supplies the tables' answers, including context on either side of a scalar."""
+    from evermatter import find_results, text_scripts
+
+    path = tmp_path / "question-vectors.jsonl"
+    scanner = bm25._scanner()[0]
+    table = text_scripts.character_tables()[1]
+    assigned = 0
+
+    def vector(text):
+        lower = text.lower()
+        normal = unicodedata.normalize("NFKC", text.translate(table)).casefold()
+        needs_stemmer = any(
+            not word.run and text_scripts.uniform_letter_script(word.forms[0]) in bm25._SCRIPT_STEMMERS
+            for word in bm25.written_words(text, query=True)
+        )
+        return json.dumps({
+            "text": text, "lower": lower, "fold": text.casefold(), "normal": normal,
+            "runs": scanner.findall(normal), "needles": find_results.literal_needles(lower.strip()),
+            "units": None if needs_stemmer else bm25.token_units(text, query=True),
+        }, ensure_ascii=False)
+
+    with path.open("w", encoding="utf-8") as file:
+        for point in range(sys.maxunicode + 1):
+            scalar = chr(point)
+            if unicodedata.category(scalar) in {"Cn", "Cs"}:
+                continue
+            assigned += 1
+            file.write(vector(f'a{scalar}字 AΣ{scalar}z AΣ{scalar}. "{scalar}z"') + "\n")
+        for text in ("ርᎠꭰ", "ǰ Ｎｏ™ x² Ⅳ", "a\u200dz", "a\x1cz", '"a"b', '" " x',
+                     "cafe\u0301", "κράτος", "xΣa", "ไทย\ufe0f語", "\u0301ab", "a\u0345", "ẞ"):
+            file.write(vector(text) + "\n")
+
+    counts = subprocess.run(
+        [built_engine, "prove-search-text", path], capture_output=True, text=True, check=False,
+    )
+    assert counts.returncode == 0, counts.stderr
+    checked, version, stemmer = (int(field.split("=")[1]) for field in counts.stdout.split())
+    assert checked + version == assigned + 13
+    assert checked > 280_000 and 0 < version < 18_000 and stemmer > 0
+    print(f"Unicode {unicodedata.unidata_version} assigned scalars={assigned} {counts.stdout.strip()}")
