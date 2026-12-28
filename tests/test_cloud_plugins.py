@@ -429,6 +429,8 @@ def test_every_edition_discloses_the_tools_that_change_the_account_and_the_recor
         assert definition["recordings"] in readme, edition
     section = (codex_build / "claude/README.md").read_text().split("## What the tools do")[1]
     assert re.search(r"- `edit_note` .*can overwrite, supersede or delete", section)
+    # The shared phrase must hold for a tool that deletes only what was never saved.
+    assert "delete saved content" not in section
     assert re.search(r"- `save_source` .*can send data to or fetch data from outside", section)
     assert re.search(r"- `manage_memory` .*sharing, imports.*connections.*exports", section)
     # Each line starts with what the tool does, in the words that the server sends for it.
