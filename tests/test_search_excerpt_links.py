@@ -74,7 +74,7 @@ def without_half_links(text, links, at, side):
         while last < label_end and not text[last].isspace():
             last += 1
         rest = text[label:first] if side == "left" else text[last:label_end]
-        if rest.strip():
+        if rest.strip() and not set(text[first:last]) & set("[]()"):
             gone |= set(range(first, last))
     letters = "".join("\0" if i in gone else text[i] for i in here)
     return "…".join(piece for piece in letters.split("\0") if piece and not piece.isspace())
@@ -429,7 +429,7 @@ def test_a_restricted_reader_sees_no_piece_of_a_hidden_link(vault, monkeypatch):
 @pytest.mark.parametrize(("body", "query", "title"), [
     ("zovrel " + "x" * 60 + " [label](https://a.example/pevran/" + "q" * 80 + ")", "zovrel pevran", ""),
     ("\u0345 [](https://a.example/" + "q" * 300 + ")", "zovrel", "Zovrel"),
-    ("start [label](Notes/" + "İ" * 18 + "pevran/" + "q" * 300 + ")", "pevran", ""),
+    ("start [label](Notes/" + "İ" * 18 + "/pevran/" + "q" * 300 + ")", "pevran", ""),
 ])
 def test_a_trim_keeps_the_matches_and_readability_of_the_plain_window(body, query, title):
     source = page(body, title)
@@ -437,6 +437,20 @@ def test_a_trim_keeps_the_matches_and_readability_of_the_plain_window(body, quer
     shown = excerpts.make_excerpt(source, query, whole_links=True)
     assert all(word not in plain.lower() or word in shown.lower() for word in query.split())
     assert any(char.isalnum() for char in shown)
+
+
+@pytest.mark.parametrize("asked_for", ["what did i decide about the bicycle", "bicycle", "why is a bicycle slow"])
+def test_a_letter_or_a_repeated_word_in_a_cut_path_does_not_keep_it(asked_for):
+    """Letters were counted, so the "i" of a question kept half of nearly any stored path."""
+    body = "bicycle racks by the write " + "x" * 50 + " [[Notes/History/bicycle-racks-" + "q" * 90 + "]]"
+    shown = excerpts.stem_anchored_excerpt(page(body, ""), asked_for, whole_links=True)
+    assert shown == "bicycle racks by the write " + "x" * 50 + "…"
+
+
+def test_a_quoted_phrase_in_a_cut_path_stays():
+    body = "racks by a bicycle " + "x" * 60 + " [[Notes/bicycle racks " + "q" * 90 + "]]"
+    shown = excerpts.make_excerpt(page(body, ""), '"bicycle racks" by', whole_links=True)
+    assert "[[Notes/bicycle racks" in shown
 
 
 def test_rows_map_the_cut_across_a_long_gap():

@@ -122,9 +122,11 @@ fn half(text: &[char], cut: usize, start: usize, end: usize) -> Vec<(usize, usiz
         let (first, last) = word(text, cut, inner.label, inner.label_end);
         let rest =
             if cut == end { start.max(inner.label)..first } else { last..end.min(inner.label_end) };
-        // Without another word of the label the broken one stays, as in any text.
+        // Without another word of the label the broken one stays, as in any text. So does one that runs on
+        // over brackets: they can be a whole link in the label, which this would cut in half.
+        let brackets = text[first..last].iter().any(|c| matches!(c, '[' | ']' | '(' | ')'));
         let more = text.get(rest).is_some_and(|rest| rest.iter().any(|c| !space(*c)));
-        if first < cut && cut < last && more {
+        if first < cut && cut < last && more && !brackets {
             spans.push((first, last));
         }
     }

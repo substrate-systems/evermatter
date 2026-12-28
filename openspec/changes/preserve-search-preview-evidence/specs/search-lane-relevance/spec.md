@@ -2,12 +2,17 @@
 
 ### Requirement: Search preview trims preserve matching words
 
-For an unrestricted owner, a preview of a page, a chunk or a dataset's rows and the compact cut SHALL serve a link trim only when it preserves every literal and stem match in the plain window, contains a Unicode letter or number, and leaves no half of a recognised link. Otherwise it SHALL serve the plain preview byte for byte. Python and the read engine SHALL use the same rule.
+For an unrestricted owner, a preview of a page, a chunk or a dataset's rows and the compact cut SHALL serve a link trim only when each query word, quoted phrase and stem that the plain window holds still stands in it, contains a Unicode letter or number, and leaves no half of a recognised link. Otherwise it SHALL serve the plain preview byte for byte. Python and the read engine SHALL use the same rule.
 
-#### Scenario: A link target supplies a second match
+#### Scenario: Only a cut link target holds a word of the query
 
-- **WHEN** a plain preview contains two query matches and trimming a cut link target removes one
+- **WHEN** trimming a cut link target would remove the only place of the preview where a query word stands
 - **THEN** the preview returns the original plain bytes
+
+#### Scenario: A cut link repeats a word of the query
+
+- **WHEN** a cut link holds a query word that also stands elsewhere in the preview, or holds its letters inside another word
+- **THEN** the preview serves the trim
 
 #### Scenario: A trim leaves only punctuation or marks
 

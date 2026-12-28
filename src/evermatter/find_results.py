@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -356,7 +355,12 @@ def _offer_trim(
     body: str, start: int, end: int, query_norm: str,
     match: Callable[[], tuple[int, int] | None] | None = None,
 ) -> tuple[str, bool, bool] | None:
-    """Accept only a readable proposal with all the plain window's literal and stem evidence."""
+    """Accept only a readable proposal in which each matched word of the plain window still stands.
+
+    What still stands anywhere in the preview is not lost, however often the cut link repeats it. A
+    needle is lost only from the start of a word, or else the "is" of a question would keep every
+    "history" in a path. The stems find what an unspaced script writes in the middle of a run.
+    """
     from . import bm25
 
     proposed = preview_links.trim(body, start, end, match)
@@ -365,17 +369,23 @@ def _offer_trim(
 
     plain, kept = collapse(body[start:end]), collapse(proposed[0])
     before, after = plain.lower(), kept.lower()
-    needles = literal_needles(query_norm)
-    for needle in needles:
-        if any(after.count(word) < before.count(word) for word in (needle, *needle.split())):
-            return None
-
+    if any(
+        needle not in after and _starts_a_word(before, needle)
+        for needle in literal_needles(query_norm)
+    ):
+        return None
     wanted = _query_stems_for_anchor(query_norm) | set(bm25.tokenize(query_norm, query=True))
-    if wanted:
-        before_stems, after_stems = Counter(bm25.tokenize(plain)), Counter(bm25.tokenize(kept))
-        if any(after_stems[stem] < before_stems[stem] for stem in wanted):
-            return None
+    if wanted.intersection(bm25.tokenize(plain)).difference(bm25.tokenize(kept)):
+        return None
     return proposed
+
+
+def _starts_a_word(text: str, needle: str) -> bool:
+    """Whether `needle` stands in `text` with no letter or number before it."""
+    at = text.find(needle)
+    while at > 0 and text[at - 1].isalnum():
+        at = text.find(needle, at + max(1, len(needle)))
+    return at >= 0
 
 
 def whole_links_for_caller(vault_root: Path) -> bool:

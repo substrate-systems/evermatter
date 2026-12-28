@@ -23,6 +23,7 @@ REACH = 2048
 #: How many brackets are read back to the start of a label, and how many `](` are tried for its end.
 _BRACKETS, _ENDS = 16, 4
 
+_BRACKET = re.compile(r"[\[\]()]")
 _GAP = re.compile(r"\n[^\S\n]*\n")
 _FENCE = re.compile(r"\n {0,3}(`{3,}|~{3,})([^\n]*)")
 #: Inline code as `vault._mask_code_spans` reads it: as many marks at its end as at its start.
@@ -116,8 +117,9 @@ def _half(text: str, cut: int, start: int, end: int) -> list[tuple[int, int]]:
     if label < cut < label_end:
         first, last = _word(text, cut, label, label_end)
         rest = text[max(start, label):first] if cut == end else text[last:min(end, label_end)]
-        # Without another word of the label the broken one stays, as in any text.
-        if first < cut < last and rest.strip():
+        # Without another word of the label the broken one stays, as in any text. So does one that runs on
+        # over brackets: they can be a whole link in the label, which this would cut in half.
+        if first < cut < last and rest.strip() and not _BRACKET.search(text, first, last):
             spans.append((first, last))
     return spans
 

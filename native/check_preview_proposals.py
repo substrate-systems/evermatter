@@ -87,10 +87,9 @@ def python_previews(case, whole_links):
 
 
 def matching(text, query):
-    """Count the literal occurrences and indexed stems of each generated query word."""
-    plain = (text or "").lower()
-    stems = Counter(bm25.tokenize(text or ""))
-    return [(plain.count(word), stems[bm25.stem_word(word)]) for word in query.split()]
+    """Whether each generated query word stands in the text, by its letters and by its indexed stem."""
+    plain, stems = (text or "").lower(), set(bm25.tokenize(text or ""))
+    return [(word in plain, bm25.stem_word(word) in stems) for word in query.split()]
 
 
 def compare(cases, rust):

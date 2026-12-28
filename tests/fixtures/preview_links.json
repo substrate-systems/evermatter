@@ -9,6 +9,8 @@
   {"text": "see [a fired\\] bowl](Notes/Bowl_(draft).md) now", "links": [["[a fired\\] bowl](Notes/Bowl_(draft).md)", "a fired\\] bowl"]]},
   {"text": "see [workshop\nnotes](Notes/Guide.md) now", "links": [["[workshop\nnotes](Notes/Guide.md)", "workshop\nnotes"]]},
   {"text": "see [the [[Glaze|glaze]] table](Notes/Glaze.md) now", "links": [["[the [[Glaze|glaze]] table](Notes/Glaze.md)", "the [[Glaze|glaze]] table"], ["[[Glaze|glaze]]", "glaze"]]},
+  {"text": "see [![kiln shelf](Images/Kiln.png)John Smith](Notes/John.md) now", "links": [["[![kiln shelf](Images/Kiln.png)John Smith](Notes/John.md)", "![kiln shelf](Images/Kiln.png)John Smith"], ["![kiln shelf](Images/Kiln.png)", "kiln shelf"]]},
+  {"text": "see [the [[Kiln notes]]-related list](Notes/Kiln.md) now", "links": [["[the [[Kiln notes]]-related list](Notes/Kiln.md)", "the [[Kiln notes]]-related list"], ["[[Kiln notes]]", ""]]},
   {"text": "see [[Glaze]](draft) now", "links": [["[[Glaze]]", ""]]},
   {"text": "see https://example.com/room?mode=open&view=day#top. now", "links": []},
   {"text": "see <https://example.com/room> and mailto:workshop@example.com now", "links": []},

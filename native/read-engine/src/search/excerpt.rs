@@ -2,7 +2,7 @@
 //!
 //! Positions and lengths count characters, as Python counts them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::preview_links::{self, REACH};
 use super::query::{space, Query};
@@ -67,7 +67,8 @@ fn preview(
 
 type Proposal = (String, bool, bool);
 
-/// `_offer_trim`: compare literal and stem evidence only when there is a readable, whole proposal.
+/// `_offer_trim`: a readable proposal in which each matched word and quoted phrase of the plain window still stands
+/// somewhere, however often the cut link repeats it. A needle is lost only from the start of a word.
 /// `query`: None for a preview that no words were asked for, whose proposal is not weighed.
 fn offer_trim(
     body: &[char],
@@ -87,32 +88,29 @@ fn offer_trim(
         let plain = collapse(body[span.0..span.1].iter().copied());
         let kept = collapse(shown.chars());
         let (before, after) = (plain.to_lowercase(), kept.to_lowercase());
-        for needle in &query.needles {
-            if std::iter::once(needle.as_str()).chain(needle.split(space).filter(|word| !word.is_empty()))
-                .any(|word| after.matches(word).count() < before.matches(word).count())
-            {
-                return Ok(None);
-            }
+        if query.needles.iter().any(|needle| !after.contains(needle.as_str()) && starts_a_word(&before, needle)) {
+            return Ok(None);
         }
         let mut wanted = stems(query)?;
         wanted.extend(query.stems.iter().cloned());
-        let counts = |text: &str| -> Result<HashMap<String, usize>, Unported> {
-            let mut counts = HashMap::new();
-            for stem in words::units(text, false)?.into_iter().flat_map(|unit| unit.stems) {
-                if wanted.contains(&stem) {
-                    *counts.entry(stem).or_default() += 1;
-                }
-            }
-            Ok(counts)
+        let held = |text: &str| -> Result<HashSet<String>, Unported> {
+            let stems = words::units(text, false)?.into_iter().flat_map(|unit| unit.stems);
+            Ok(stems.filter(|stem| wanted.contains(stem)).collect())
         };
         if !wanted.is_empty() {
-            let after = counts(&kept)?;
-            if counts(&plain)?.iter().any(|(stem, count)| after.get(stem).unwrap_or(&0) < count) {
+            let after = held(&kept)?;
+            if held(&plain)?.iter().any(|stem| !after.contains(stem)) {
                 return Ok(None);
             }
         }
     }
     Ok(Some((shown, left, right)))
+}
+
+/// `_starts_a_word`: whether `needle` stands in `text` with no letter or number before it.
+fn starts_a_word(text: &str, needle: &str) -> bool {
+    text.match_indices(needle)
+        .any(|(at, _)| !text[..at].chars().next_back().is_some_and(words::letter_or_number))
 }
 
 fn searched(body: &[char], span: (usize, usize), query: &Query, right: bool) -> Result<String, Unported> {
@@ -411,6 +409,18 @@ mod tests {
         assert_eq!(of_chunk(&chunk, title, source), kept);
     }
 
+
+    /// Counts of letters refused the trim: the "i" of a question stands in nearly any path.
+    #[test]
+    fn a_letter_or_a_repeated_word_in_a_cut_path_does_not_keep_it() {
+        let body = format!("bicycle racks by the write {} [[Notes/History/bicycle-racks-{}]]", "x".repeat(50), "q".repeat(90));
+        for asked in ["what did i decide about the bicycle", "bicycle", "why is a bicycle slow"] {
+            let shown = by_stem(&text("", &body), &query(asked)).unwrap();
+            assert_eq!(shown, format!("bicycle racks by the write {}…", "x".repeat(50)), "{asked}");
+        }
+        let phrase = format!("racks by a bicycle {} [[Notes/bicycle racks {}]]", "x".repeat(60), "q".repeat(90));
+        assert!(literal(&text("", &phrase), &query("\"bicycle racks\" by")).unwrap().unwrap().contains("[[Notes/bicycle racks"));
+    }
 
     #[test]
     fn a_trim_keeps_secondary_matches() {
