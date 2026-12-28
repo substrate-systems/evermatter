@@ -107,6 +107,7 @@ fn bind(path: &PathBuf) -> std::io::Result<UnixListener> {
     // SAFETY: umask has no preconditions. The socket is created owner-only; the old mask is restored.
     let previous = unsafe { libc::umask(0o077) };
     let listener = UnixListener::bind(path);
+    // SAFETY: umask has no preconditions.
     unsafe { libc::umask(previous) };
     listener
 }
