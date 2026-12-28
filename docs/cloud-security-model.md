@@ -166,6 +166,8 @@ encrypted.
 **Limits.** These are also the operator's statements.
 - Two hops use plain HTTP: from the edge to the gateway, and from the gateway to the cell. Pod traffic between
   nodes uses unencrypted VXLAN. Only a node outside the provider's private network joins over WireGuard.
+  The gateway's requests to a cell also carry a key with which the cell makes download tickets for one login.
+  For up to 15 minutes, whoever reads that traffic could make such tickets for the files of that cell.
 - Older cells share one volume passphrase. Dedicated-host cells have no per-cell volume key. A Tang key server
   on a K3s server node unlocks their disks unattended.
 - Exports and export staging have only the storage provider's encryption.

@@ -451,8 +451,8 @@ class Gate:
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
         taken = DOOR.takes(
             attempt, scope, body, compares=read_door.header(scope, read_door.COMPARES_HEADER) is not None)
-        before = self._moment(DOOR.routes.command(scope, body)) if taken and attempt.sampled else ()
         try:
+            before = self._moment(DOOR.routes.command(scope, body)) if taken and attempt.sampled else ()
             if taken:
                 reply = await self._attempt(attempt, scope, body, receive)
             if not attempt.served:
