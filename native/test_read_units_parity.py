@@ -35,7 +35,8 @@ from evermatter import extraction_parts, read_engine_client
 from evermatter import server as server_module
 from evermatter.collection_store import connection
 from evermatter.semantic_unit_read import PARENT_CONTEXT_MAX_CHARS
-from evermatter.vault_store import derivation
+from evermatter.vault_store import derivation, rederive
+from evermatter.vault_store import media as store_media
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -688,22 +689,25 @@ def test_a_stored_link_that_the_engine_cannot_check_is_named_so(linked_pages, va
         links.add("to-berth", (PIER, "closes"), "supports", (BERTH, "neap"))
         links.add("from-bare", (BARE, "bare"), "supports", PIER)
         hashed = "UPDATE graph_nodes SET metadata = json_set(metadata, '$.structural.parent_source_hash', ?) WHERE node_key = ?"
-        # The units of the page at the other end wait to be read again.
-        execute(vault_root, (hashed, ("before", f"file:{BERTH}")))
-        found = (await shown(PIER))["stored_links"]
-        assert found["outcome"] == "Stored links from this page could not be checked and one stored link from another page ends here."
-        assert found["outgoing"] == {"status": "unavailable"}
-        execute(vault_root, (hashed, ("before", f"file:{BARE}")))
-        assert list(await shown(PIER)) == ["stored_links_unchecked"]
-        execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1", ()))
-        assert await shown(PIER) == {}
-        execute(vault_root, ("UPDATE store_relationships SET retired_revision = NULL", ()))
-        # No time at all.
-        with monkeypatch.context() as hurried:
-            hurried.setattr(derivation, "READ_WAIT_SECONDS", 0)
-            assert list(await shown(PIER)) == ["stored_links_unchecked"]
         with monkeypatch.context() as parked:
+            # Each of these passes reads pages again after a save, and would put right what this test changes.
             parked.setattr(derivation, "drain", lambda *_a, **_k: None)
+            parked.setattr(rederive, "pending", lambda *_a, **_k: rederive.IDLE)
+            await asyncio.to_thread(store_media.on_store_thread, vault_root, lambda: None)
+            # The units of the page at the other end wait to be read again.
+            execute(vault_root, (hashed, ("before", f"file:{BERTH}")))
+            found = (await shown(PIER))["stored_links"]
+            assert found["outcome"] == "Stored links from this page could not be checked and one stored link from another page ends here."
+            assert found["outgoing"] == {"status": "unavailable"}
+            execute(vault_root, (hashed, ("before", f"file:{BARE}")))
+            assert list(await shown(PIER)) == ["stored_links_unchecked"]
+            execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1", ()))
+            assert await shown(PIER) == {}
+            execute(vault_root, ("UPDATE store_relationships SET retired_revision = NULL", ()))
+            # No time at all.
+            with monkeypatch.context() as hurried:
+                hurried.setattr(derivation, "READ_WAIT_SECONDS", 0)
+                assert list(await shown(PIER)) == ["stored_links_unchecked"]
             await asyncio.to_thread(save, vault_root, PIER, LINKED[PIER].replace("lamp is lit", "lamp is out"))
             await landed(vault_root, PIER)
             await shown(PIER, only=({}, {"options": {"include_raw": True}}))
