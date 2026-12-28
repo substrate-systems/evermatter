@@ -1620,7 +1620,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),
     _tool("read_instructions", "Read instructions",
-          "Read how to use this memory: the user's rules, or help on one tool or operation. Returns text, runs nothing.",
+          "Read how to use this memory: the user's rules, or help on one tool or operation. It runs nothing.",
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
     _tool("create_note", "Create note",

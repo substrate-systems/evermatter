@@ -1241,7 +1241,7 @@
     }
   },
   "read_instructions": {
-    "description": "Read how to use this memory: the user's rules, or help on one tool or operation. Returns text, runs nothing.",
+    "description": "Read how to use this memory: the user's rules, or help on one tool or operation. It runs nothing.",
     "inputSchema": {
       "properties": {
         "topic": {
