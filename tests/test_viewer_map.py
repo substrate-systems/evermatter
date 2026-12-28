@@ -844,3 +844,45 @@ def test_a_map_whose_inspection_runs_out_of_time_still_has_its_nodes(
     assert {"stage": "inspection_edges", "reason": "deadline", "limit": viewer_map._SECONDS} in drawn["truncation"]
     assert drawn["nodes"] and drawn["counts"]["drawn_nodes"] == len(drawn["nodes"])
     assert drawn["ranking_complete"] is False
+
+
+def test_one_batch_of_the_page_list_costs_the_same_in_a_larger_vault(tmp_path: Path, vault_backend) -> None:
+    """Defect: each batch of 64 decided and sorted every page again, so a large vault ran out of time before its
+    first page was counted, and its map had no node."""
+    if vault_backend == "file":
+        pytest.skip("only a store has the caller's released views")
+    root = tmp_path / "vault"
+    for number in range(160):
+        _write(root, f"{NOTES}/page-{number:03}.md", f"---\ntype: insight\n---\n# Page {number}\n\n[[page-{(number * 7) % 160:03}]]\n")
+    write_scope(root, paths="Notes/Insights/page-00*.md")
+    write_rule(root, ceiling=egress.LEVEL_NONE)
+    _build(root)
+    steps = [0]
+
+    def count() -> int:
+        steps[0] += 1
+        return 0
+
+    def read(size: int) -> list[tuple]:
+        rows, after = [], "file:"
+        with store_read.snapshot(root) as snapshot, snapshot.governed(
+            principal=viewer_map.effective_principal(), purpose=None,
+        ) as governed:
+            nodes, pages = (viewer_map.trusted_views.source(governed, name) for name in ("graph_nodes", "store_pages_meta"))
+            governed.set_progress_handler(count, 10)
+            try:
+                while batch := viewer_map.released_file_nodes(governed, nodes, pages, after, size):
+                    rows, after = rows + batch, batch[-1][0]
+            finally:
+                governed.set_progress_handler(None, 0)
+        return rows
+
+    with request_scope(_external()):
+        whole = read(1000)
+        at_once, steps[0] = steps[0], 0
+        assert read(16) == whole
+    withheld = [key for key, path, released in whole if path is None and released is None]
+    assert len(withheld) == 10 and all("/page-00" in key for key in withheld)
+    assert sum(released == 1 for _key, _path, released in whole) == 150
+    # Ten batches read what one read does, each with a small fixed cost. Reading the whole list ten times is ten times it.
+    assert steps[0] < 4 * at_once
