@@ -797,8 +797,21 @@ def test_a_command_prints_plain_text_unless_it_prints_json(argv, shown, monkeypa
 
     assert cli._dispatch_main(argv) == 0
     said = capsys.readouterr()
+    if shown == _CODED:
+        shown = shown.replace("\x9b", "\\u009b").replace("\x7f", "\\u007f")  # JSON leaves these two as they are
     # What a command says on stderr is for a person each time.
     assert (said.out, said.err) == (f"{shown}\n", f"{_SHOWN}\n")
+
+
+def test_the_json_of_a_command_holds_no_control_code_and_the_same_value(vault: Path, monkeypatch, capsys) -> None:
+    """Catches a saved title in JSON output that the terminal obeys instead of showing."""
+    from evermatter import product_invoke
+
+    monkeypatch.setattr(product_invoke, "invoke_prepared", lambda *_args, **_kwargs: {"title": _CODED})
+    code, out, _err = _run(["ask_memory", "progressive", "--json"], capsys)
+
+    assert code == 0 and json.loads(out)["data"]["title"] == _CODED
+    assert [char for char in out if char != "\n" and unicodedata.category(char) == "Cc"] == []
 
 
 def test_a_command_that_draws_a_screen_writes_to_the_terminal_itself(monkeypatch, capsys) -> None:

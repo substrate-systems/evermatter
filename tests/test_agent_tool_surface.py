@@ -24,7 +24,7 @@ LISTED = {
     "edit_note", "supersede_note", "save_source", "save_evidence", "save_episode", "upload_files",
     "download_files", "cancel_uploads", "query_records", "add_record", "edit_record", "query_plan_items", "add_plan_item",
     "edit_plan_item", "list_review_items", "decide_review_item", "inspect_memory", "manage_memory",
-    "memory_settings",
+    "memory_settings", "search_public_transcripts",
 }
 
 
@@ -528,7 +528,8 @@ def test_a_review_item_id_read_before_the_page_changed_is_refused(build, vault) 
     item, decided = _session(build(), scenario)
 
     assert item is not None
-    assert decided.get("error", {}).get("code") == "REVIEW_ITEM_CHANGED", decided
+    # The check on the page names the id that the suggestion has now, so no new list is needed.
+    assert decided.get("error", {}).get("code") == "STALE_ITEM", decided
     assert "## Relations" not in acorn.read_text(encoding="utf-8")
 
 

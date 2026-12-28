@@ -8,6 +8,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import time
 from contextlib import closing, contextmanager
 
@@ -185,6 +186,37 @@ def test_a_pdf_preview_past_the_slots_answers_busy_not_missing(vault, monkeypatc
     for path in (captured.path, captured.sidecar_path):
         with request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_BUSY"):
             commands.op_read_media(vault, media="preview", path=path)
+
+
+def test_a_pdf_preview_waits_for_the_picture_that_is_being_drawn(vault, monkeypatch):
+    """Defect: a PDF and a large picture are drawn at once, and together they pass the memory of the service."""
+    from evermatter import commands, image_view
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    monkeypatch.setattr(artifact_recovery, "request_deadline", lambda *_: time.monotonic() + 0.1)
+    with image_view._DECODE, request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_BUSY"):
+        commands.op_read_media(vault, media="preview", path=captured.path)
+
+
+@pytest.mark.parametrize(("left", "answer"), [(0.4, "ORIGINAL_BUSY"), (60, "took too long")])
+def test_a_drawing_cut_short_by_the_wait_says_that_a_retry_can_succeed(vault, monkeypatch, left, answer):
+    """Defect: a PDF whose turn came late answers that it cannot be shown, although the next read shows it."""
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    monkeypatch.setattr(artifact_recovery, "request_deadline", lambda *_: time.monotonic() + left)
+    monkeypatch.setattr(media_previews, "_decode", _run_out_of_time)
+    with request_scope(owner_principal()):
+        if left < 1:
+            with pytest.raises(artifact_recovery.RecoveryBusy):
+                media_previews.show(vault, captured.path)
+        else:
+            assert answer in media_previews.show(vault, captured.path)[0]["reason"]
+
+
+def _run_out_of_time(*_args, **_kwargs):
+    raise subprocess.TimeoutExpired("codec", 1)
 
 
 @pytest.mark.parametrize("case", ["encrypted", "damaged", "empty", "oversized", "missing library"])

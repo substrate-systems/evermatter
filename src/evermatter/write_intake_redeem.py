@@ -85,18 +85,19 @@ class Running:
     phase: str = CLAIMED
     detached: bool = False
     effect: WriteEffect | None = None
-    #: The files that a call which wrote nothing found stored already (`mutation_terminal.files_already_stored`).
-    already_stored: int | None = None
-    #: Whether the reply names input that the vault does not hold (`mutation_terminal.input_not_recorded`).
-    left_out: bool = False
+    whole: bool = False
+    #: The reply that names input the vault does not hold, before it is shortened for the caller.
+    left_out: Mapping[str, Any] | None = None
     #: The bytes of the files that the merged call stored or found stored (`write_intake_pins.stored_contents`).
     stored: frozenset[str] = frozenset()
     #: Whether the merged call left out a file that the row keeps (`_sent_every_file`).
     unsent: bool = False
     #: Whether a later redeem finds the files that are stored already (`Custody.finds_copies`), else it stores them again.
     finds_copies: bool = True
-    #: Whether the reply has a row for each file (`mutation_terminal.answers_for_its_files`).
-    answered: bool = False
+    #: Whether the merged call reached a commit gate (`write_intake.mark_replay_reached_commit`).
+    commit_reached: bool = False
+    #: Whether an earlier send saved a part of the row's input (`_Taken.partial`).
+    after_a_part: bool = False
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -147,6 +148,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     from . import (
         commands,
         context_refs,
+        page_names,
         write_intake,
         write_intake_guard,
         write_intake_kept,
@@ -183,6 +185,9 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     kept = None
     try:
         command, injected, leaf = _merged_call(vault_root, taken, overrides or {})
+        # A page that the overrides name is named now. One that the row holds keeps the row's value.
+        given = {name: leaf.get(name) for name in overrides or {}}
+        leaf = {**leaf, **page_names.bind_on_arrival(vault_root, command.path_roles, given)}
         # The guard adds its own values to the leaf; a fresh call of the same save carries only these.
         resend_leaf = dict(leaf)
         if writer_lease._invocation_reads_only(command, leaf):  # noqa: SLF001 - share the dispatcher's classification
@@ -211,6 +216,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 target = taken.target
             kept = write_intake_guard.Kept(
                 ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {}, taken.superseded,
+                taken.written_since,
             )
             held = write_intake_guard.hold(vault_root, custody, leaf, kept)
             leaf = held.leaf
@@ -219,10 +225,11 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
-        _finish(vault_root, intake_id, claim, _returned(error, taken, overrides), restore=taken.state, committed=False)
+        _finish(vault_root, intake_id, claim, _refused(error, taken, overrides), restore=taken.state, committed=False)
         raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
+    running.after_a_part = taken.partial
     running.finds_copies = all(each.finds_copies for each in (original, custody) if each is not None)
     declared = write_intake_pins.parameters(command.name, "leaf", None)
     if not same_row:
@@ -262,14 +269,18 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            _finish(vault_root, intake_id, claim, _returned(error, taken, overrides),
+            _finish(vault_root, intake_id, claim, _refused(error, taken, overrides),
                     restore=taken.state, committed=False)
             raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
                      **({"saved_before": taken.saved} if taken.saved else {})}
-            lost = _lost_reply() if _can_leave_out(custody, leaf, declared) else None
+            from .mutation_terminal import whole_landing
+
+            files = len(write_intake_pins.files_sent(leaf, declared))
+            lost = (None if whole_landing(custody, committed=True, files=files)
+                    else lost_reply(files=bool(files and running.finds_copies)))
             if not _sent_every_file(running, taken, leaf, original_leaf, declared):
                 # A redeem that sent no file at all left out no text or field either, so its key stays: it never runs twice.
                 lost = _without_a_file(lost, running.finds_copies)
@@ -291,7 +302,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                     request_claim=running.request_claim)
     wrote_nothing = running.effect is writer_lease.WriteEffect.NO_WRITE
     running.unsent = same_row and not _sent_every_file(running, taken, leaf, original_leaf, declared)
-    if same_row and not running.unsent and running.already_stored == len(write_intake_pins.files_sent(leaf, declared)):
+    if same_row and not running.unsent and wrote_nothing and running.whole:
         # The vault already had its copy, so the save is done and its input has nothing left to send.
         result = {**result, "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
         outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
@@ -306,7 +317,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         return result
     whole = running.effect is writer_lease.WriteEffect.COMPLETE
     if running.effect is writer_lease.WriteEffect.PARTIAL or (whole and (running.left_out or running.unsent)):
-        incomplete = incomplete_save(leaf, result)
+        incomplete = incomplete_save(leaf, running.left_out or result)
         if whole and running.unsent:
             incomplete = _without_a_file(incomplete, running.finds_copies)
         if incomplete is not None and "unapplied" in incomplete and _overrides_the_batch(taken.arguments, overrides):
@@ -321,9 +332,9 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             ending = (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None)
             _finish(vault_root, intake_id, claim, ending, committed=True)
             return result
-    if whole and not running.answered and _can_leave_out(custody, leaf, declared):
-        # A repeat of a redeem that landed: its answer comes from the commit alone, without the rows of its files.
-        return _unanswered(vault_root, intake_id, claim, write_intake.saved_without_reply(), _lost_reply())
+    if whole and not running.whole:
+        return _unanswered(vault_root, intake_id, claim, write_intake.saved_without_reply(),
+                           lost_reply(files=_must_check_copies(custody, leaf, declared)))
     if not whole:
         unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
         _finish(vault_root, intake_id, claim, _unknown(unknown))
@@ -349,7 +360,7 @@ def _unanswered(vault_root: Path, intake_id: str, claim: str | None, reply: Mapp
 
     _finish(vault_root, intake_id, claim, (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, dict(lost), None),
             committed=True)
-    unsure = ("so this answer cannot say whether every text and field of it went in"
+    unsure = ("so this answer cannot say whether every part was saved"
               if lost.get("reply_recorded") is False else "and the kept save still holds a file that this redeem did not store")
     return {**reply, "next_action": lost["remediation"], "user_summary": f"Saved, but its reply was lost, {unsure}.",
             "redeemed": {"ref": write_intake.ref_for(intake_id), "state": write_intake.FAILED}}
@@ -364,7 +375,7 @@ def _sent_every_file(running: Running, taken: _Taken, leaf: Mapping[str, Any], o
         leaf, running.vault_root, taken.file_states, running.stored, declared)
 
 
-def _can_leave_out(custody: Any, leaf: Mapping[str, Any], declared: write_intake_pins.FileParameters) -> bool:
+def _must_check_copies(custody: Any, leaf: Mapping[str, Any], declared: write_intake_pins.FileParameters) -> bool:
     """Whether a save that landed can have left a text or field out: a page that is there already answers for one of its
     files. A save that wrote its text found no earlier copy of that text."""
     return bool(custody is not None and custody.finds_copies and write_intake_pins.files_sent(leaf, declared))
@@ -399,8 +410,12 @@ class _Taken:
     """A kept row that this redeem moved to `redeeming`, with what its merged call needs."""
 
     def __init__(self, row: Mapping[str, Any], key: str, claim: str | None) -> None:
+        from . import write_intake
+
         self.key, self.claim = key, claim
         self.state = str(row["state"])
+        #: Whether an earlier send saved a part of this input. A refused redeem keeps this answer on the row (`_refused`).
+        self.partial = row["error_code"] == write_intake.INCOMPLETE_SAVE
         self.command = str(row["command"])
         self.form = row["argument_form"] or "leaf"
         self.arguments = json.loads(row["arguments"])
@@ -411,6 +426,7 @@ class _Taken:
         self.read_first = bool(row["read_first"])
         self.target = (row["target_collection"], row["target_item"])
         self.superseded = row["superseded_at"] is not None
+        self.written_since = self.superseded or bool(row["written_since"])
         target = json.loads(row["resolved_target"]) if row["resolved_target"] else None
         self.resolved_target = (target[0], target[1]) if (
             isinstance(target, list) and len(target) == 2 and all(isinstance(part, str) for part in target)
@@ -500,8 +516,9 @@ def _take(
                          if titled else "NULL")
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, generation, "
+                    "redeem_key, redeem_fill, outcome, error_code, kept_custody, owner_attempt, target_collection, generation, "
                     "target_item, resolved_target, superseded_at, "
+                    f"json_extract(outcome, '{write_intake_kept.WRITTEN_SINCE}') AS written_since, "
                     f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
                     # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
                     f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
@@ -637,11 +654,9 @@ def _merged_call(
     declared = write_intake_pins.parameters(row.command, row.form, row.tool)
     missing, handles = write_intake_pins.unattached(merged, row.file_states, declared)
     if missing:
-        # The row dropped a link that it never staged, at its grace end (`drop_links`).
         raise OpError(
             "KEPT_FILE_LINK_DROPPED",
-            f"the link to {', '.join(missing)} was dropped when this kept save's grace ended, "
-            "so the file must be attached again.",
+            f"the kept save needs these files again: {', '.join(missing)}.",
             "Send the save's whole file list in `overrides`, with a new `download_url` for each "
             "file named; the diagnostics list the files that the save sends now.",
             details={"committed": False, "attach_again": missing, "files": handles},
@@ -735,6 +750,15 @@ def _override_refusal(
     return write_intake_kept.KEPT, code, stored, None
 
 
+def _refused(error: Exception, taken: _Taken, overrides: Any) -> _Ending | None:
+    """The ending of a refused redeem: the row returns to `kept` with the refusal.
+
+    None leaves a row that was saved in part as it was. Its answer names what is left; without it the whole batch
+    would be offered again and could store a file twice.
+    """
+    return None if taken.partial else _returned(error, taken, overrides)
+
+
 def _returned(error: Exception, taken: _Taken | None = None, overrides: Any = None) -> _Ending:
     """A refusal returns the row to `kept` with that refusal: nothing was written.
 
@@ -774,34 +798,54 @@ def _resent_step(title: Any, *, partly: bool) -> str:
     return f"Read {named(title)} once. {steps}"
 
 
-def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any] | None:
-    """The failure of a save that landed without all of its input, else None: rows or files it did not apply, or a
-    text or field of a file that was there already (`mutation_terminal.input_not_recorded`)."""
-    from . import write_intake
-    from .mutation_terminal import input_not_recorded, not_recorded_step
+def incomplete_save(arguments: Mapping[str, Any], result: Any, *,
+                    attached_source: bool = False) -> dict[str, Any] | None:
+    """The failure of a save that landed without all of its input, else None: rows or files it did not apply, a text
+    or field of a file that was there already, or a relation of a new page (`mutation_terminal.left_input_out`)."""
+    from . import relation_barrier, write_intake
+    from .mutation_terminal import (
+        input_not_recorded,
+        not_recorded_step,
+        omitted_input,
+        recap_links_not_saved,
+        relations_not_saved,
+    )
 
-    if (unapplied := write_intake._incomplete_save(arguments, result)) is not None:  # noqa: SLF001 - the drainer's own
+    if (unapplied := write_intake._incomplete_save(  # noqa: SLF001 - the drainer's own
+        arguments, result, attached_source=attached_source,
+    )) is not None:
         return unapplied
-    if not (names := input_not_recorded(result)):
+    if edges := relations_not_saved(result):
+        step = result.get("next_action") or "Read the page, and add each relation that it lacks."
+        return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
+                "message": relation_barrier.left_out_outcome(edges, preview=False),
+                "remediation": f"{step} {_closing_step()}"}
+    if recap_links_not_saved(result):
+        return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
+                "message": "the recap was saved without some of the links it was given",
+                "remediation": "Compare the kept links with the recap. Add the missing links that the vault can resolve."}
+    if not (names := omitted_input(result)):
         return None
+    step = (not_recorded_step(result) if input_not_recorded(result) else
+            "Compare the kept input with what was saved. Send only the missing input.")
     return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
             "message": f"the save landed without its {', '.join(names)}",
-            "remediation": f"{not_recorded_step(result)} {_closing_step()}"}
+            "remediation": f"{step} {_closing_step()}"}
 
 
-def _lost_reply() -> dict[str, Any]:
-    """The failure of a save of files that landed and lost its reply, which alone could name what it left out.
+def lost_reply(*, files: bool = False) -> dict[str, Any]:
+    """The failure of a save that landed and lost the reply that could say what it left out.
 
     `reply_recorded` false gives the row's next redeem a key of its own (`_end`): under the same key it would read this
     save's claim, which has no answer either.
     """
     from . import write_intake
 
+    step = ("Redeem the kept save again. The redeem checks the stored files for anything missing." if files
+            else "Compare the kept input with what was saved. Send only what is missing.")
     return {"code": write_intake.INCOMPLETE_SAVE, "committed": True, "reply_recorded": False,
-            "message": "the save landed and its reply was lost, so nothing shows whether a file that was there already "
-                       "has the texts and fields of this save",
-            "remediation": "Redeem the kept save again. That redeem finds the stored files, and it names what is missing "
-                           "or closes the kept save."}
+            "message": "the save landed and its reply was lost, so the service cannot tell whether it saved every part",
+            "remediation": step}
 
 
 def _send_every_file(finds_copies: bool) -> str:
@@ -989,7 +1033,7 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
     `unknown_row`: the row is one this redeem's claim left failed with an unknown outcome, which the sweep settles.
     `origin`: an applied row is filed under the identity of the caller's fresh call of the merged save, as a queued
     row is filed under its call's, so that call is answered with this save.
-    A row whose save landed without its answer moves to its next generation (`_lost_reply`).
+    A row whose save landed without its answer moves to its next generation (`lost_reply`).
     """
     from . import write_intake, write_intake_kept
 
@@ -1040,12 +1084,18 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
 
 def _kept(error: Exception, intake_id: str, row: _Taken, overrides: Any) -> Exception:
     """The refusal, marked as kept on the same row, with the redeem that sends it again, its overrides included."""
-    from . import write_intake, write_intake_kept
+    from . import write_intake, write_intake_kept, write_intake_refused
 
     if not write_intake.refuses_login(error):
+        marked = write_intake_pins.states(row.file_states)
+        attach_again = write_intake_pins.names_to_attach(marked) if (
+            isinstance(error, OpError) and error.code == "KEPT_FILE_LINK_DROPPED") else ()
         write_intake_kept.mark(
-            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1), fill=row.fill,
+            error, write_intake_kept.Keeping(intake_id, attempts=row.attempts + 1, attach_again=attach_again), fill=row.fill,
             overrides=overrides,
+            places=write_intake_kept.place_slots(
+                merge(row.arguments, overrides or {}), row.tool, write_intake_refused.arguments(error, row.tool),
+                write_intake_refused.missing(error)),
         )
     return error
 
@@ -1258,7 +1308,7 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
     from . import write_intake
 
     ref = write_intake.ref_for(intake_id)
-    if stands == "applied" and (incomplete := _unproved_files(vault_root, intake_id, found)) is not None:
+    if stands == "applied" and (incomplete := _unproved_input(vault_root, intake_id, found)) is not None:
         return write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None
     if stands == "applied":
         outcome: dict[str, Any] = {"swept": True, "committed": True}
@@ -1277,19 +1327,20 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
     return None
 
 
-def _unproved_files(vault_root: Path, intake_id: str, found: Any) -> dict[str, Any] | None:
+def _unproved_input(vault_root: Path, intake_id: str, found: Any) -> dict[str, Any] | None:
     """The failure of a landed redeem whose stored reply does not show that the vault holds the whole kept save."""
     from . import write_intake, write_intake_kept
-    from .mutation_terminal import answers_for_its_files
+    from .mutation_terminal import whole_landing
 
     with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
         row = conn.execute("SELECT file_states, redeem_key, generation, principal FROM intake "
                            "WHERE id = ? AND arguments IS NOT NULL", (intake_id,)).fetchone()
         if row is None:
             return None
-        sent, can_leave_out = write_intake_kept.files_sent(conn, intake_id)
-    if can_leave_out and not answers_for_its_files(found):
-        return _lost_reply()
+        sent, custody = write_intake_kept.landing_requirements(conn, intake_id)
+    can_leave_out = bool(sent and custody is not None and custody.finds_copies)
+    if not whole_landing(custody, found, committed=True, full_reply=True, files=sent):
+        return lost_reply(files=can_leave_out)
     if not isinstance(found, Mapping):
         # A redeem with overrides may have left out a file, and no reply is there to show it.
         return None if not sent or _redeemed_as_kept(vault_root, intake_id, row) else _without_a_file(None, can_leave_out)

@@ -46,6 +46,9 @@ from test_vault_store_write_path import bm25_paths, store_rows
 from evermatter import (
     commands,
     deferred_index,
+    dreamer,
+    dreamer_policy,
+    dreamer_store,
     epistemic_graph,
     extract,
     extraction_parts,
@@ -3787,6 +3790,8 @@ def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_q
     The test holds the queue's lock, with a request queued and a slice just cut, so the state that a read meets
     between two turns holds still while the read looks at it. A tick that starts at that instant makes the thread
     busy and the read answer at once, so each look is repeated until it shows what its state calls for."""
+    from test_collection_store_s1_gate import _until
+
     server = runtime._server(stored.resolve())
     derived(stored)
 
@@ -3798,24 +3803,30 @@ def test_a_read_does_not_wait_for_rows_that_a_cut_slice_derives_only_after_the_q
 
     with monkeypatch.context() as nothing_derives:
         nothing_derives.setattr(derivation, "drain", lambda *_arguments, **_keywords: derivation.Drained())
+        # Not the drain alone: it is what forgets the owed work, so a turn that owes it would find it again at once
+        # and the thread would look busy without end.
+        nothing_derives.setattr(server, "_derive_owed", lambda: None)
         commit_backlog(stored, monkeypatch, 1)  # one acknowledged save that nothing derives while the test looks
         queued = object()
-        with server._condition:
-            server._requests.append(queued)
-            try:
-                for _look in range(5):
-                    server._slice_cut = False
-                    uncut_wait, uncut_held_back = read_once()
-                    if uncut_wait >= derivation.READ_WAIT_SECONDS * 0.9:
-                        break
-                for _look in range(5):
-                    server._slice_cut, server._slice_ended = True, time.monotonic()
-                    cut_wait, cut_held_back = read_once()
-                    if cut_wait < derivation.READ_WAIT_SECONDS / 2:
-                        break
-            finally:
-                server._requests.remove(queued)
-                server._slice_cut = False
+
+        def look(cut, shows):
+            # Each look takes the lock anew: a tick that waits for a held lock would keep every look busy.
+            for _look in range(5):
+                _until(lambda: not server._maintenance_running)
+                with server._condition:
+                    server._requests.append(queued)
+                    server._slice_cut, server._slice_ended = cut, time.monotonic()
+                    try:
+                        waited, held_back = read_once()
+                    finally:
+                        server._requests.remove(queued)
+                        server._slice_cut = False
+                if shows(waited):
+                    break
+            return waited, held_back
+
+        uncut_wait, uncut_held_back = look(False, lambda waited: waited >= derivation.READ_WAIT_SECONDS * 0.9)
+        cut_wait, cut_held_back = look(True, lambda waited: waited < derivation.READ_WAIT_SECONDS / 2)
     derivation.owe(stored.resolve())
     derived(stored)
 
@@ -4659,6 +4670,93 @@ def test_a_served_start_runs_no_whole_vault_graph_rebuild_over_file_modes_graph_
     assert [r.getMessage() for r in caplog.records if "graph rebuild" in r.getMessage()] == []
     assert deferred_index.graph_full_rebuild_pending(stored) is None
     assert epistemic_graph.EpistemicGraphIndex(stored).available()
+
+
+@contextmanager
+def upkeep_on(monkeypatch):
+    """Switch the upkeep worker on, with waits short enough for a test."""
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "POLL_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "MIN_SLEEP_SECONDS", 0.1)
+    monkeypatch.setattr(dreamer_policy, "settle_seconds", lambda _last_pass: 0.1)
+    dreamer.reset_for_tests()
+    dreamer_store.clear_reader_memo()
+    try:
+        yield
+    finally:
+        dreamer.reset_for_tests()
+        dreamer_store.clear_reader_memo()
+
+
+def recorded_by_upkeep(root, rel, seconds=60):
+    """Wait until the worker has processed the bytes that the store holds at ``rel`` now."""
+    want = f"sha256:{sha(read.owned_bytes(root, rel))}"
+    deadline = time.monotonic() + seconds
+    while True:
+        side = dreamer_store.open_readonly(root)
+        if side is not None:
+            with closing(side):
+                if dreamer_store.DreamerStore.seen_get(side, rel) == want:
+                    return
+        assert time.monotonic() < deadline, dreamer.status()
+        time.sleep(0.1)
+
+
+def test_a_served_start_processes_upkeep_over_a_graph_receipt_that_file_mode_left(
+    stored, service, monkeypatch
+):
+    """Upkeep read its changes from the registry of file events, which store mode never fills, and
+    waited for a graph receipt of file mode that store mode never drains: it processed no page."""
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    deferred_index.add_graph(stored, [ALPHA])
+    later = f"{NOTES}/Later.md"
+    activation = server_runtime.LocalRuntimeActivation(stored, fallback_seconds=600.0)
+
+    async def serve():
+        async with activation.lifespan()(SimpleNamespace()):
+            activation.start()
+            await asyncio.to_thread(activation._thread.join, 120)
+            await asyncio.to_thread(recorded_by_upkeep, stored, ALPHA)
+            commit(stored, puts=(write.PagePut(later, b"# Later\n\nA later page.\n"),))
+            await asyncio.to_thread(recorded_by_upkeep, stored, later)
+            return call(stored, "review_memory", mode="upkeep")
+
+    with upkeep_on(monkeypatch):
+        answer = asyncio.run(serve())
+
+    assert answer["status"] == "available"
+    assert deferred_index.graph_queue_pending(stored), "the receipt still stands"
+
+
+def test_a_promoted_standby_processes_a_commit_in_upkeep(stored, monkeypatch):
+    """A standby seeds the registry of file events while it warms. After the promotion that registry
+    looks live and nothing feeds it, so a worker that trusted it saw no commit."""
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    service_standby.reset_for_tests()
+    readiness.reset()
+    service_standby.enter_standby()
+    activation = server_runtime.LocalRuntimeActivation(stored, deferred=True, fallback_seconds=600.0)
+    service_standby.register_activation(activation)
+    promoted_page = f"{NOTES}/Promoted.md"
+
+    async def serve():
+        async with activation.lifespan()(SimpleNamespace()):
+            await asyncio.to_thread(service_standby.warm, stored)
+            assert freshness.is_live(stored, "vault") and not dreamer.hosting()
+            assert (await asyncio.to_thread(service_standby.promote, stored, migrated=False))["ok"]
+            activation.start()
+            await asyncio.to_thread(activation._thread.join, 120)
+            await asyncio.to_thread(recorded_by_upkeep, stored, ALPHA)
+            commit(stored, puts=(write.PagePut(promoted_page, b"# Promoted\n\nA new page.\n"),))
+            await asyncio.to_thread(recorded_by_upkeep, stored, promoted_page)
+
+    try:
+        with upkeep_on(monkeypatch), store_thread(stored):
+            asyncio.run(serve())
+    finally:
+        service_standby.reset_for_tests()
+        readiness.reset()
 
 
 def test_store_mode_restart_admits_retrieval_without_a_file_catalogue(stored, monkeypatch):
@@ -5838,8 +5936,8 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
     """Defect, as for the Evidence ticket above: a save-bound ticket's `capture_source` committed on
     the store thread and its reply came back `{request_id, withheld, committed: true}`. The reply
     carries no `files` row, so an empty lookup read the committed save as `failed` and the person
-    heard "Not saved". The commit is the outcome: the send answers saved, and the status reads the
-    receipt from the save's own replay record, never from a lookup that could name another page."""
+    heard "Not saved". The commit is the outcome: the send answers saved, and both it and the status
+    read the page from the save's own replay record, never from a lookup that could name another page."""
     from exomem.governance import principal
 
     from evermatter import schema as schema_module
@@ -5866,14 +5964,18 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
             status = upload_handoff.read_status(root, reply["diagnostics"]["status"])
 
     assert arrived.status_code == 201, arrived.text
-    # The saved answer names the status and, with the receipt pending, no page; the committed save spent its
-    # hold, so it carries no file handle to redeem.
-    assert arrived.json() == {
-        "outcome": "Saved Withheld reply recording.",
-        "diagnostics": {"status": reply["diagnostics"]["status"], "receipt": "pending"},
-    }, arrived.json()
     assert status["state"] == "saved", status
     assert status["receipt"]["hash"] == hashlib.sha256(LABEL).hexdigest(), status
+    # The saved answer names the page of the save's own replay record, as the status does. The committed save
+    # spent its hold, so the answer carries no file handle to redeem.
+    answer = arrived.json()
+    (step,) = answer.pop("next")  # the step for a kept picture, which links that same page
+    assert step["step"] == "meaning" and f"[[{status['receipt']['path']}]]" in step["text"], step
+    assert answer == {
+        "outcome": "Saved Withheld reply recording.",
+        "diagnostics": {
+            "status": reply["diagnostics"]["status"], "page": status["receipt"]["path"] + ".md", "ref": status["receipt"]["ref"]},
+    }, answer
 
 
 @pytest.mark.parametrize(
@@ -5927,11 +6029,15 @@ def test_a_reused_source_capture_whose_reply_is_withheld_answers_already_saved_w
     assert arrived_first.status_code == 201, arrived_first.text
     kept = arrived_first.json()["diagnostics"]
     assert arrived.status_code == 201, arrived.text
-    assert arrived.json() == {
+    answer = arrived.json()
+    # The step about the picture's meaning names no page but the one that this answer names itself.
+    (step,) = answer.pop("next")
+    assert step["step"] == "meaning" and f"[[{kept['page'].removesuffix('.md')}]]" in step["text"], step
+    assert answer == {
         "outcome": "Already saved as First kept recording; this save's title and details were not added.",
         "diagnostics": {"status": second["diagnostics"]["status"], "page": kept["page"], "ref": kept["ref"],
                         "state": "already_stored"},
-    }, arrived.json()
+    }, answer
     assert status["state"] == "saved", status
     assert status["receipt"]["page"] == kept["page"], status
     # A spent hold has nothing to redeem: the status names neither the held file nor a save step.

@@ -18,4 +18,13 @@ from . import program_lookup as _program_lookup  # noqa: E402
 
 _program_lookup.leave_out_working_directory()
 
-__version__ = "0.262.0"  # x-release-please-version
+# The stored sign-ins are read through `caio`, which reads this name once, when it is imported. Its default on Linux keeps a
+# kernel thread spinning for 100 ms after every read. The "thread" way uses ordinary threads and is macOS's default already.
+# A value that the operator set stays; an empty one counts as none, as it does for `caio`.
+import os as _os  # noqa: E402
+import sys as _sys  # noqa: E402
+
+if _sys.platform == "linux" and not _os.environ.get("CAIO_IMPL"):
+    _os.environ["CAIO_IMPL"] = "thread"
+
+__version__ = "0.264.0"  # x-release-please-version

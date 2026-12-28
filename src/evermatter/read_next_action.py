@@ -456,6 +456,19 @@ def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None 
         return 0
 
 
+def hold(packet: dict[str, Any], held: int) -> int:
+    """Charge the full room for the move after `attach`, as ``hold`` does there, and return what is charged now.
+
+    For a collection that a later step of the recall reached. Without room for it the attached move stays as it is.
+    """
+    budget = packet.get("budget")
+    more = MAX_CHARS - held
+    if budget is None or budget.get("used_chars", 0) + more > budget["limit_chars"]:
+        return held
+    budget["used_chars"] = budget.get("used_chars", 0) + more
+    return MAX_CHARS
+
+
 def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, trigger: str | None = None,
                    turn: str = "") -> None:
     """After the records block: swap in `records_query` when it ranks highest, and charge the final move's real length.
@@ -480,6 +493,18 @@ def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, tr
 
 #: The moves that an unfinished recall does not replace.
 _KEPT_WHEN_UNFINISHED = frozenset({"method_reset", "review_due", RECORDS_QUERY, "method_selected", "skill_check"})
+
+
+def search_instead() -> dict[str, Any] | None:
+    """The move of a recall that checked nothing before its time ran out, or None where no search is offered."""
+    if not _callable("search_memory"):
+        return None
+    search = capabilities.active_call_text("search_memory", {})
+    return {
+        "state": "unfinished",
+        "say": f"Use {search} with the names or key words in the message as the query before you say what memory holds.",
+        "tool": capabilities.active_spell_call("search_memory", {})[0],
+    }
 
 
 def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> None:

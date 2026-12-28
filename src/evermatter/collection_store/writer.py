@@ -275,7 +275,8 @@ class CollectionWriter:
         if not self._operation.withholds_unproven_classes:
             self._operation.require_collection(cid, refresh=True)
             return
-        sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+        with self.handle.release_cache.lineage_step():
+            sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
         try:
             self._operation.require_collection(cid, refresh=True)
         except governance.RowsUnproven:
@@ -317,9 +318,9 @@ class CollectionWriter:
         preparation = {}
         try:
             # Direct preparation lends its authorization only until this mutation ends, before advisory reads.
-            authorization = self._record_authorization or nullcontext()
+            authorization, recheck = self._record_authorization or (nullcontext(), None)
             self._record_authorization = None
-            with self.handle.transaction(), authorization, self._authorization():
+            with self.handle.transaction(before_commit=recheck), authorization, self._authorization():
                 if not reconcile and self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone():
@@ -376,7 +377,13 @@ class CollectionWriter:
                         "RECORD_PREPARE_INCOMPLETE", "preparation must stop before the transaction commits"
                     )
             batch.committed = True
-            batch.publish()
+            try:
+                batch.publish()
+            except BaseException:
+                if batch.business_started and not batch.refused and not reconcile:
+                    # The rows are saved: a refusal of the files must not read as nothing written, or the save runs again.
+                    writer_lease.mark_active_mutation_committed()
+                raise
             if recovery_only:
                 raise connection.CollectionStoreError(
                     "COLLECTION_STORE_DIVERGED", "foreign view input was preserved; business mutation was refused"
@@ -986,7 +993,7 @@ class CollectionWriter:
             )
             committed = len(allowed_rows)
         held_paths = {subject.basis.subject.path for subject in catalog if subject.row_id in held_ids}
-        pending = 0
+        pending = []  # only the paths that this caller may learn about, for the count and for a fault's name alike
         pending_history = {}
         for path, row_id, kind, published in self.connection.execute(
             "SELECT path,row_id,kind,published_sha256 FROM projection_state WHERE collection_id=? AND state='pending'",
@@ -996,9 +1003,9 @@ class CollectionWriter:
                 # A hidden-only write may queue a page without changing any released output.
                 if self._operation.projection_decision(path).level >= 6:
                     pending_history[path] = published
-            else:
-                pending += (kind == "manifest" or row_id in allowed_rows or (kind in ("log", "summary") and complete)
-                            or (kind == "held" and path in held_paths))
+            elif (kind == "manifest" or row_id in allowed_rows or (kind in ("log", "summary") and complete)
+                    or (kind == "held" and path in held_paths)):
+                pending.append(path)
         if pending_history:
             from . import history
 
@@ -1008,8 +1015,8 @@ class CollectionWriter:
             )
             published_history = {path: digest for path, digest in pending_history.items() if digest is not None}
             # Every render has a digest, so an admitted unpublished page is already pending.
-            pending += len(pending_history) - len(published_history)
-            pending += sum(digest != published_history[path] for path, digest in context.digests(published_history))
+            pending += pending_history.keys() - published_history.keys()
+            pending += [path for path, digest in context.digests(published_history) if digest != published_history[path]]
         held = self.connection.execute(
             "SELECT held_id, updated_at, candidate_json, diagnostics_json, kind, code "
             f"FROM held_candidates WHERE collection_id = ? AND held_id IN ({','.join('?' for _ in held_ids)}) ORDER BY held_id",
@@ -1024,7 +1031,11 @@ class CollectionWriter:
                 "reason": "a write that carries these lifecycle guards will be refused, because the host's "
                           "connector boundary limits this connection and they cover only the rows it can read. "
                           f"The boundary does not limit a write {governance.UNLIMITED_WRITE_ROUTES}."})
-        if pending:
+        faults = [views.publication_fault(path) for path in sorted(pending)]
+        fault = next(filter(None, faults), None)
+        if fault is not None:
+            diagnostics.append({"code": views.VIEW_PATH_REFUSED, "reason": views.refused_sentence(fault)})
+        if None in faults:
             diagnostics.append({"code": "PROJECTION_PENDING", "reason": "collection views are pending publication"})
         for code in sorted({candidate[5] for candidate in corrections}):
             diagnostics.append({"code": code, "reason": "held collection view correction"})
@@ -1092,7 +1103,7 @@ class CollectionWriter:
                 ],
                 **record_governance.observation_coverage(manifest, observations, held=len(held)),
             },
-            "projection": {"pending_views": pending, "held_view_corrections": len(corrections)},
+            "projection": {"pending_views": len(pending), "held_view_corrections": len(corrections)},
             **self._timeline_inspection(manifest, field_plan.manifest),
         })
         return payload, selection
@@ -1364,7 +1375,8 @@ class CollectionWriter:
         if txn["manifest_version_before"] != txn["manifest_version_after"]:
             from ..vault_store import sensitivity_lineage
 
-            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
+            with self.handle.release_cache.lineage_step():
+                sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
@@ -1936,10 +1948,12 @@ class CollectionWriter:
         return preserved
 
     def reconcile_views(self, *, limit=64, after=None, pending_only=False, paths=None, missing_ready=None,
-                        stop: Callable[[], bool] | None = None, defer_physical=False):
+                        stop: Callable[[], bool] | None = None, pause: Callable[[], bool] | None = None,
+                        defer_physical=False):
         """Recover one path window; inspect never writes or invokes this path.
 
         The window does not bound file bytes, preserved inputs or directory enumeration.
+        A pending view whose path can never be written is left out, unless ``paths`` names it.
         ``pending_only`` takes only views awaiting publication, as the serving store thread does;
         under the edit-back release it leaves an edit at an item or manifest view path to
         edit-back, which waits for the edit to settle.
@@ -1949,6 +1963,7 @@ class CollectionWriter:
         while the promotion inventory pauses filesystem changes.
         ``stop`` leaves further optional work pending between complete recovery and publication units;
         filesystem calls and transaction finalization still finish.
+        ``pause`` leaves a collection's history pending at a saved prefix. Other paths in the window go on.
         """
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1024:
             raise ValueError("reconcile limit must be between 1 and 1024")
@@ -1981,15 +1996,26 @@ class CollectionWriter:
             else:
                 cursor = self.connection.execute(
                     "SELECT * FROM projection_state WHERE kind IN ('item','manifest','held','summary','log','history') AND path>? "
-                    "AND (? OR state='pending') ORDER BY path LIMIT ?",
-                    (after or "", not pending_only, limit + 1),
+                    "AND (? OR state='pending') ORDER BY path",
+                    (after or "", not pending_only),
                 )
-            rows = [dict(zip((c[0] for c in cursor.description), row, strict=True)) for row in cursor.fetchall()]
+            rows = []
+            columns = [column[0] for column in cursor.description]
+            for values in cursor:
+                row = dict(zip(columns, values, strict=True))
+                if paths is None and row["state"] == "pending" and views.publication_fault(row["path"]) is not None:
+                    batch.pending = True
+                    continue
+                rows.append(row)
+                if len(rows) > limit:
+                    break
+            cursor.close()
             more = len(rows) > limit
             if more:
                 rows = rows[:limit]
             visited_parents = set()
             history_pages = {}
+            paused = set()
             refused = {}
             # Every write below is of a window path's collection, or of the history sweep's: its projection state
             # (in-place hold marks included) and the history pages that it queues; a hold record that it stores takes
@@ -2022,10 +2048,21 @@ class CollectionWriter:
                 if projection["kind"] == "history":
                     from . import history
 
+                    if manifest.collection_id in paused:
+                        continue
                     if manifest.collection_id not in history_pages:
-                        context = history.PageContext(self.connection, self.root, manifest,
-                                                      cache=self.handle.release_cache)
-                        discovered = history.queue_pages(self, manifest, stopped=batch.stopped, limit=limit)
+                        try:
+                            context = history.PageContext(self.connection, self.root, manifest,
+                                                          cache=self.handle.release_cache, pause=pause)
+                            discovered = history.queue_pages(self, manifest, stopped=batch.stopped, limit=limit,
+                                                             pause=pause)
+                            context.window(history.main_path(manifest))
+                        except history.Paused:
+                            paused.add(manifest.collection_id)
+                            batch.pending = True
+                            result["paused"] = True
+                            continue
+                        context.pause = None  # nothing below keeps a place to go on from
                         requested = {row["path"] for row in rows
                                      if row["kind"] == "history" and row["collection_id"] == manifest.collection_id}
                         if not discovered:
@@ -2184,7 +2221,7 @@ class CollectionWriter:
                 self._precommit(manifest)
             else:
                 sweep = self.handle.release_cache.queued_history_sweep()
-                if sweep is not None:
+                if sweep is not None and pause is None:
                     from . import history
 
                     active_main = history.main_path(self._collection(sweep.key[0])[1])
@@ -2737,6 +2774,7 @@ class CollectionWriter:
         # The core fields come first: a view or presentation that names an omitted one then parses.
         manifest_text, supplied = planning._with_core_fields(manifest_text) if planning_scaffold else (manifest_text, ())
         manifest = collections.parse_manifest_bytes(self.root, manifest_path, manifest_text.encode())
+        collections.require_writable_paths(manifest)
         declared = types.type_for_manifest(manifest)
         if self._facade_profile is not None and manifest.semantic_profile != self._facade_profile:
             raise collections.CollectionError(
@@ -2998,7 +3036,7 @@ class CollectionWriter:
             + candidate_body
             + "\n```\n"
         )
-        self._publication.business_started = True
+        self._publication.business_started = self._publication.refused = True
         held_facts = held_sources.raw_facts((candidate.get("body") or "").encode())
         if self._dependency_plan is not None:
             from ..record_source_custody import Facts
@@ -3028,6 +3066,9 @@ class CollectionWriter:
         self.handle.release_cache.touch(manifest.collection_id,
                                        governance.held_identity(manifest.collection_id, reference))
         self._precommit(manifest)
+        # This save's new fields are not stored, so a resume of the candidate names them again.
+        declared = record_inputs.as_declared(manifest).schema.fields
+        added = [name for name in declared if name not in manifest.schema.fields]
         # Definite, as the file backend's hold: the refusal and its held copy are both known to be committed.
         result = records._DefiniteCandidateRejection(
             error.code,
@@ -3037,9 +3078,12 @@ class CollectionWriter:
                 "held": {"held_id": reference, "path": path, "diagnostics": diagnostics},
                 # The same fate and resume call the file backend states (records._hold_refusal).
                 "fate": records.HELD_FATE,
-                "retry_with": records.resume_with(
-                    candidate["action"], reference, error.details.get("issues") or ()
-                ),
+                "retry_with": {
+                    **records.resume_with(
+                        candidate["action"], reference, error.details.get("issues") or ()
+                    ),
+                    **({"new_fields": added} if added else {}),
+                },
             },
         )
         self._publication.bind(result.details)
@@ -3554,7 +3598,8 @@ class CollectionWriter:
         if self._record_inputs is not None and digest != self._record_inputs.request_hash:
             raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request identity changed")
         if self._record_inputs is not None and self._record_inputs.recheck_in_leaf:
-            record_inputs.recheck_selected(self, self._record_inputs, row, manifest, declared)
+            record_inputs.recheck_selected(
+                self, self._record_inputs, row, record_inputs.as_declared(manifest), declared)
         self._rows_writable(manifest, "append", timeline_given=effective_at is not None)
         candidate = self._record_inputs or record_inputs.append(self, row, manifest, declared, arguments)
         values, body, resumed, key = candidate.values, candidate.body, candidate.resumed, candidate.key
@@ -3574,9 +3619,10 @@ class CollectionWriter:
             result = error if error.code == "VIEW_INPUT_CHANGED" else self._hold(
                 manifest, error, candidate.hold_candidate, why, hold, resumed)
         else:
-            before_container = self._container(row)
             if expected_container_hash is not None:
-                records._expect_hash(expected_container_hash, before_container, "container")
+                records._expect_hash(expected_container_hash, self._container(row), "container")
+            row, manifest = self._declare_fields(row, manifest)
+            before_container = self._container(row)
             self._twins(manifest.collection_id, key, _natural_key(manifest, values))
             existing = self._item(manifest.collection_id, key)
             revived = None if existing is not None else self._retracted(manifest.collection_id, key)
@@ -3594,7 +3640,11 @@ class CollectionWriter:
                 raise collections.CollectionError("RECORD_ID_CONFLICT", "record key already exists")
             if existing is not None:
                 insert = self.connection.execute(
-                    "SELECT t.transition_id FROM audit_effects e JOIN txns t ON t.txn_id = e.txn_id WHERE e.row_id = ? AND (e.effect = 'insert' OR (e.effect = 'resume' AND e.version_before IS NULL)) ORDER BY e.txn_id DESC LIMIT 1",
+                    "SELECT t.transition_id, v.effective_at FROM audit_effects e "
+                    "JOIN txns t ON t.txn_id = e.txn_id "
+                    "LEFT JOIN version_effective v ON v.row_id = e.row_id AND v.row_version = e.version_after "
+                    "WHERE e.row_id = ? AND (e.effect = 'insert' OR (e.effect = 'resume' AND e.version_before IS NULL)) "
+                    "ORDER BY e.txn_id DESC LIMIT 1",
                     (existing["row_id"],),
                 ).fetchone()
                 if existing["payload_hash"] != payload or insert is None:
@@ -3614,6 +3664,10 @@ class CollectionWriter:
                     outcome="replayed",
                     audit_correlation=insert[0],
                 )
+                if write.stated and write.effective.text != insert[1]:
+                    result["input_omitted"] = ["effective_at"]
+                    result["warnings"] = [f"The supplied effective_at ({write.effective.text}) was not recorded. "
+                                          "The earlier row kept its effective time."]
                 self._precommit(manifest)
                 if delivery_guard:
                     self._recheck_guard(delivery_guard)
@@ -3686,11 +3740,35 @@ class CollectionWriter:
             appended.result, appended.manifest, appended.key, appended.values, appended.candidate)
         if isinstance(result, collections.CollectionError):
             raise result
+        self._refresh_declared(manifest)
         return records.with_coerced(self._with_sensitivity(
             self._item_carriers(result, manifest, key=key, values=values, link_notes=candidate.link_notes,
                                 related_notes=candidate.related_notes,
                                 path=result["affected_paths"][0] if manifest.view_mode == "items" else manifest.path),
             manifest, key, values), candidate.coerced)
+
+    def _declare_fields(self, row, manifest):
+        """Store, in its transaction, the fields that this row save declares (`declaring`).
+
+        The revise is a chained event of its own, with its own request identity, and the row follows
+        it in the same commit: a refused row rolls the declaration back. Returns the collection row
+        and manifest to write the row under.
+        """
+        carried = record_inputs.declaration(manifest)
+        if carried is None or carried.revision is None:
+            return row, manifest
+        with writer_lease.mutation_step("fields"):
+            self.revise_collection(manifest.collection_id, **carried.revision, _joined=True)
+        # A new field can owe each row's class proof again: settle them, as a revise's own end does.
+        self._recheck_publication(manifest.collection_id)
+        row = self._collection_row(manifest.collection_id)
+        return row, self._collection_manifest(row)[0]
+
+    def _refresh_declared(self, manifest):
+        """After the commit: a revise's due-state refresh, for a row save that declared fields."""
+        carried = record_inputs.declaration(manifest)
+        if carried is not None and carried.revision is not None:
+            records._refresh_manifest_due_state(self.root, manifest)
 
     def _with_sensitivity(self, result, manifest, key, values):
         """``result`` with the `sensitivity` its row carries, the way a page capture reports it.
@@ -3757,7 +3835,8 @@ class CollectionWriter:
             if self._record_inputs is not None and digest != self._record_inputs.request_hash:
                 raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request identity changed")
             if self._record_inputs is not None and self._record_inputs.recheck_in_leaf:
-                record_inputs.recheck_selected(self, self._record_inputs, row, manifest, declared)
+                record_inputs.recheck_selected(
+                    self, self._record_inputs, row, record_inputs.as_declared(manifest), declared)
             self._rows_writable(manifest, operation, timeline_given=timeline.given(arguments))
             candidate = self._record_inputs or record_inputs.update(self, row, manifest, declared, arguments)
             key, before, resumed = candidate.key, candidate.before, candidate.resumed
@@ -3772,6 +3851,10 @@ class CollectionWriter:
                     preparation.setdefault("_origin_inputs", []).append(origin_inputs)
                 for guard in candidate.guards:
                     self._recheck_guard(guard)
+                stored = row
+                row, manifest = self._declare_fields(row, manifest)
+                if row is not stored:
+                    before = self._item(manifest.collection_id, key)
                 if _prepare is not None:
                     preparation.update({"manifest": manifest, "item_key": key, "path": before["view_path"],
                                         "container_hash": self._container(row), "item_version": self._version(before),
@@ -3834,6 +3917,7 @@ class CollectionWriter:
                 self._insert_txn(txn, result)
         if isinstance(result, collections.CollectionError):
             raise result
+        self._refresh_declared(manifest)
         carried = self._item_carriers(
             result, manifest, path=row_source(manifest, before), key=key, values=final,
             previous=old_values, link_notes=candidate.link_notes)
@@ -4125,9 +4209,15 @@ class CollectionWriter:
         expected_container_hash,
         why,
         request_id=None,
+        _joined=False,
     ):
+        """Replace the collection's manifest.
+
+        ``_joined`` runs inside the transaction of a row save that declares fields
+        (`_declare_fields`), which commits it and reports the commit.
+        """
         records._validate_why(why)
-        with self._mutation():
+        with nullcontext() if _joined else self._mutation():
             identity, digest, replay = self._identity(
                 "revise",
                 collection,
@@ -4239,6 +4329,8 @@ class CollectionWriter:
             )
             self._precommit(proposed)
             self._insert_txn(txn, receipt)
+        if _joined:
+            return receipt
         writer_lease.mark_active_mutation_committed()
         records._refresh_manifest_due_state(self.root, proposed)
         return receipt
@@ -4395,10 +4487,16 @@ class CollectionWriter:
         reserved |= listed - owned
         history = {path for (path,) in self.connection.execute(
             "SELECT path FROM projection_state WHERE collection_id=? AND kind='history'", (cid,))}
+
+        def referrers(paths):
+            moving = set(paths)
+            own = vault.case_spellings(self.root, paths, [row.body for row in rows if row.path in moving])
+            return {path: ([hit.path for hit in hits], vault.case_link_keys(hits, path) | own.get(path, frozenset()))
+                    for path, hits in vault.find_inbound_wikilinks_many(self.root, paths).items()}
+
         plan = filenames.plan(
             manifest, rows, source_snapshot=self._container(row), reserved_keys=reserved,
-            referrers=lambda paths: {path: [hit.path for hit in hits] for path, hits in
-                                     vault.find_inbound_wikilinks_many(self.root, paths).items()},
+            referrers=referrers,
             regenerated=history.__contains__, blockers=blockers,
             hides_part_of=egress.title_hider(self.root, policy=self._operation.policy),
         )
