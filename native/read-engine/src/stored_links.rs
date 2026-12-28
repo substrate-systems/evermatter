@@ -534,7 +534,7 @@ impl<'a> Lookup<'a> {
                 .filter(|key| self.rules.precisions.get(*key).is_some_and(|precision| precision.applies_to.contains(row)))
                 .unwrap_or(&self.rules.precision);
             fields.extend([(row.to_owned(), J::str(date)), (precision_row, J::str(precision))]);
-            ended = (row == "until").then(|| (date, precision));
+            ended = (row == "until").then_some((date, precision));
         }
         let past = ended.and_then(|(date, precision)| self.history_start(date, precision)).is_some_and(|day| day <= self.today);
         fields.extend(past.then(|| ("history".to_owned(), J::Bool(true))));
