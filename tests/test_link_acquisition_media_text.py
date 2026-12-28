@@ -850,6 +850,31 @@ def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_sour
     assert len(saves.sources()) == 1 and _steps(video).count("text") == 1
 
 
+@pytest.mark.parametrize("with_captions", [True, False])
+@pytest.mark.parametrize("last_step", ["_leave_index", "_drop_lease"])
+def test_a_repeat_save_right_after_the_job_closed_its_record_opens_it_again(saves, video, monkeypatch, last_step, with_captions):
+    """Defect: the closed job is still in the index or holds its lease, so nothing reads the comments for the repeat save."""
+    video.behave(answers={"text": text_answer(with_captions=with_captions), "comments": failure("extractor")})
+    owner = link_acquisition.Acquirer if last_step == "_leave_index" else link_acquisition
+    finish = getattr(owner, last_step)
+    asked_again = threading.Event()
+
+    def finish_late(self_or_vault, job_id):
+        if job_id == link_comments.record_id(ADDRESS) and asked_again.wait(30):
+            time.sleep(1.5)  # the repeat save has met the closed record by now
+        return finish(self_or_vault, job_id)
+
+    monkeypatch.setattr(owner, last_step, finish_late)
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "failed")
+
+    video.behave(answers={**ANSWERS, "text": text_answer(with_captions=with_captions)})
+    acquire = link_acquisition.acquire
+    monkeypatch.setattr(link_acquisition, "acquire", lambda *args, **kwargs: (asked_again.set(), acquire(*args, **kwargs))[1])
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "present")
+
+
 def test_new_comments_are_filed_beside_an_older_discussion_of_the_same_video(saves, video):
     """A person who deleted the video and saves it again gets today's comments, though the old file is still there."""
     saves.save()

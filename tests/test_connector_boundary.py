@@ -204,6 +204,31 @@ def test_a_due_list_kept_for_one_client_serves_no_whole_vault_count_to_another(
     assert found == {"full": True, "limited": False}
 
 
+def test_a_client_with_a_ceiling_is_refused_before_the_kept_audit_counts_are_read(configured_boundary, vault, monkeypatch):
+    """The counts are of the whole vault, so only a client of the owner without a ceiling may get them."""
+    import datetime as dt
+
+    from evermatter import audit, audit_counts, commands, review_pass
+
+    now = dt.datetime.now(dt.UTC)
+    counted = audit_counts.Measurement(
+        audit_counts.vault_binding(vault), now, now, dict.fromkeys(audit.ALL_CATEGORIES, 7), every_check_ran=True)
+    assert review_pass._publish_counts(review_pass._Worker(vault), counted)
+    reads = []
+    read = audit_counts.read
+    monkeypatch.setattr(audit_counts, "read", lambda *args: reads.append(args) or read(*args))
+    _, authenticate = configured_boundary
+
+    def answer(client):
+        with principal.request_scope(authenticate(client)):
+            return commands.op_audit(vault, detail="counts")
+
+    refused = answer("limited")
+    assert refused["available"] is False and refused["reason"] == egress.AUDIENCE_RESTRICTED
+    assert "audit_counts" not in refused and reads == []
+    assert answer("full")["audit_counts"]["last_full_pass"]["counts"]["name_drift"] == 7 and reads
+
+
 def test_an_owner_local_background_worker_reads_what_the_owner_reads(configured_boundary, vault, monkeypatch):
     """A background worker starts a thread with no principal bound, and under an armed boundary an unbound caller
     reads as the default connector context, so a drain would build over fewer pages than the owner holds."""
