@@ -3597,7 +3597,8 @@ def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, m
 
     @contextmanager
     def pause_checkout(*args, **kwargs):
-        if threading.current_thread() is server.thread and not entered_checkout.is_set():
+        # A tick of the store thread checks out too, and runs no request.
+        if threading.current_thread() is server.thread and server._running is not None and not entered_checkout.is_set():
             entered_checkout.set()
             assert release_checkout.wait(5)
         with checkout(*args, **kwargs) as store:
@@ -5665,6 +5666,83 @@ def _incident_guards(root):
     view = call(root, "record_memory", action="query", collection=INCIDENT_LOG)
     (record,) = view["rows"]
     return {"expected_container_hash": view["snapshot"], "expected_item_version": record["item_version"]}
+
+
+@pytest.mark.parametrize("queued", [True, False], ids=["queued", "sent again"])
+def test_a_refused_row_whose_held_copy_is_not_published_is_never_called_saved(service, monkeypatch, queued):
+    """The commit of a refused row stores its held copy alone, so a failure after it proves no save."""
+    from evermatter import write_intake
+    from evermatter.collection_store import authority
+
+    root, eligible, refused = service.root, authority.projection_eligible, []
+
+    def refuse_once(writer, projection):
+        batch = writer._publication
+        if batch is not None and batch.committed and batch.business_started and not refused:
+            refused.append(projection["kind"])
+            raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "the coordinator did not answer")
+        return eligible(writer, projection)
+
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", lambda *_args, **_kwargs: None)
+    row = {"action": "append", "collection": CID, "item": {"title": "Held", "count": "invalid"}, "why": "keep it",
+           "idempotency_key": "held-row"}
+    try:
+        if queued:
+            with _store_thread_held_with_intake_on(service, monkeypatch):
+                receipt = call(root, "record_memory", **row)
+                assert receipt["state"] == "queued"
+                monkeypatch.setattr(authority, "projection_eligible", refuse_once)
+            found = lambda: write_intake.read(root, ref=receipt["queued_write"]["ref"])["queued_write"]  # noqa: E731
+            _until(lambda: found()["state"] in ("applied", "failed"))
+            assert found()["state"] == "failed"
+            error = found()["error"]
+        else:
+            monkeypatch.setattr(authority, "projection_eligible", refuse_once)
+            with pytest.raises(OpError) as first:
+                call(root, "record_memory", **row)
+            assert first.value.as_public_dict().get("committed") is not True
+            with pytest.raises((OpError, collections.CollectionError)) as again:
+                call(root, "record_memory", **row)
+            error = again.value.as_public_dict()
+    finally:
+        write_intake.stop(root)
+    assert refused == ["held"]
+    assert error["code"] == "SCHEMA_FIELD_TYPE" and error["held"]["held_id"]
+    assert titles(root, CID) == ["Canonical"]
+
+
+@pytest.mark.parametrize("code", ["MUTATION_BUSY", "WRITER_COORDINATOR_UNAVAILABLE"])
+def test_a_queued_row_whose_files_are_refused_after_its_commit_is_saved_once(service, monkeypatch, code):
+    """The collection's natural key is not filled in, so only the save's own identity can show that the row is there."""
+    from evermatter import write_intake
+    from evermatter.collection_store import views
+
+    root, loose = service.root, "7c0e5d3a-1f0b-4c57-9f7e-2b9a7f0c4d11"
+    text = manifest_text().replace("title: Work", "title: Loose").replace("natural_key: [title]", "natural_key: [count]")
+    call(root, "record_memory", action="create", manifest_path="Knowledge Base/Records/Loose/_collection.md",
+         manifest_text=sqlite_text(text.replace(CID, loose)), why="test")
+    before, publish, refused = titles(root, loose), views.PublicationBatch.publish, []
+
+    def refuse_once(batch):
+        if batch.business_started and not refused:
+            refused.append(code)
+            raise OpError(code, "the files could not be published")
+        return publish(batch)
+
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            receipt = call(root, "record_memory", action="append", collection=loose, item={"title": "Queued row"},
+                           why="record the row", idempotency_key="queued-row")
+            assert receipt["state"] == "queued"
+            monkeypatch.setattr(views.PublicationBatch, "publish", refuse_once)
+        state = lambda: write_intake.read(root, ref=receipt["queued_write"]["ref"])["queued_write"]["state"]  # noqa: E731
+        _until(lambda: state() in ("applied", "failed"))
+        assert refused == [code]
+        assert sorted(titles(root, loose)) == sorted([*before, "Queued row"]), state()
+        assert state() == "applied"
+    finally:
+        write_intake.stop(root)
+
 
 
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)

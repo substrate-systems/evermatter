@@ -377,7 +377,13 @@ class CollectionWriter:
                         "RECORD_PREPARE_INCOMPLETE", "preparation must stop before the transaction commits"
                     )
             batch.committed = True
-            batch.publish()
+            try:
+                batch.publish()
+            except BaseException:
+                if batch.business_started and not batch.refused and not reconcile:
+                    # The rows are saved: a refusal of the files must not read as nothing written, or the save runs again.
+                    writer_lease.mark_active_mutation_committed()
+                raise
             if recovery_only:
                 raise connection.CollectionStoreError(
                     "COLLECTION_STORE_DIVERGED", "foreign view input was preserved; business mutation was refused"
@@ -3014,7 +3020,7 @@ class CollectionWriter:
             + candidate_body
             + "\n```\n"
         )
-        self._publication.business_started = True
+        self._publication.business_started = self._publication.refused = True
         held_facts = held_sources.raw_facts((candidate.get("body") or "").encode())
         if self._dependency_plan is not None:
             from ..record_source_custody import Facts
