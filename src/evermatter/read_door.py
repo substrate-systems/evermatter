@@ -619,12 +619,15 @@ def shows_filtered(before: Any, after: Any, marks: Iterable[str]) -> bool:
 
 
 def left_out(whole: Any, reply: Any) -> None:
-    """Mark each page that ``whole`` names and the worker's ``reply`` no longer does, when a shadow asked."""
+    """Mark each page that ``whole`` names and the worker's ``reply`` no longer does, when a shadow asked. A line that is
+    left out counts for its page too, because a reply without much room names the page of a line and not the line."""
     marks = _LEFT.get()
     if marks is not None:
         from .reply_judge import only_named
 
-        marks.extend(mark({"kind": CUT_OUT, "name": name}) for name in only_named(whole, reply))
+        gone = only_named(whole, reply)
+        marks.extend(mark({"kind": CUT_OUT, "name": name}) for name in dict.fromkeys(
+            [*gone, *(name.partition("#")[0] for name in gone)]))
 
 
 def marks_of(copy: str) -> list[str] | None:
