@@ -74,7 +74,7 @@ DUTY_FACTOR = 4.0
 HOURLY_CPU_SECONDS = 60.0
 CPU_WINDOW_SECONDS = 3600.0
 
-#: While a reseed drains (the first read of every page): the CPU and wall time of a tick, and
+#: While the first read of a vault still has a page that no tick has tried: the CPU and wall time of a tick, and
 #: the CPU per rolling hour. Prevents a large vault from waiting a long time for its first upkeep. A
 #: request still waits for at most one page, because the tick looks for one before each page,
 #: and the duty cycle still bounds a burst.

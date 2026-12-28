@@ -473,6 +473,7 @@ def test_the_larger_budget_ends_with_the_last_untried_page_and_leaves_the_ordina
         store.set_meta(conn, "reseeding", None)
     conn.close()
     dreamer.run_once(vault, budget=dreamer.Budget(pages=0, cpu=600.0, wall=600.0))
+    assert dreamer._STATE.reseed_ledger.used(time.monotonic()) > 0, "such a tick is charged to its own ledger"
     dreamer._STATE.reseed_ledger.add(time.monotonic(), dreamer_policy.HOURLY_CPU_SECONDS + 1.0)
     signals = dreamer.gather_signals(vault)
     assert signals.reseeding is True and signals.hour_cpu_used > dreamer_policy.HOURLY_CPU_SECONDS

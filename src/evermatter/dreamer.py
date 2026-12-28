@@ -471,7 +471,7 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
     sensor_worker.supervise(vault_root, gate_run=sensor.run, gate_reason=sensor.reason)
     if not decision.run:
         _note_waiting(decision.reason, clock)
-        if decision.reason in {"off", "paused", "standby", "pressure"}:
+        if signals.setting != "on" or signals.standby or signals.pressure:
             _RESOLVER.clear()
         if signals.setting == "on" and not signals.standby:
             # Off and paused create no sidecar, and a standby owns no state.
