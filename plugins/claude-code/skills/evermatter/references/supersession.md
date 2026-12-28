@@ -15,8 +15,14 @@ Read the affected claims and their evidence before you choose the writer.
 - **Supersede one claim** when a single claim is stale and the page still fits (see below).
 - **Supersede the page** when another page should become the current answer.
 - **Archive** when the page is no longer relevant and nothing replaces it: the topic was dropped or
-  the project pivoted. Archive also the second of two notes that say the same, once the first holds
-  everything: `supersede_note` would write a third. The merge workflow gives the steps.
+  the project pivoted.
+
+Of two notes that say the same, keep one and replace the other by it. First add to the kept note what
+only the other holds: `supersede_note` moves no text, so that would drop out of the current answer.
+If the other has `sensitivity` classes that the kept note lacks, add them to the kept note before its text moves.
+When the call says that this pair cannot replace one another, as for two entity pages or a kept note
+that is a draft, point the links at the kept page, link the other to it, and
+[archive the other](#archive-a-page). After any other refusal, do what it says and repeat the call.
 
 Refutation and contradiction do not imply supersession, and they do not lower a claim's rank. A
 claim that the person shows to be false keeps its verdict: when the history of a false claim
@@ -51,6 +57,21 @@ takes no further edit: change the current page instead.
   ([mutation results](mutation-results.md#files)).
 - Never delete a page that a newer page replaces. The old page keeps the causal history and keeps
   citations from other pages working.
+
+### By a page that exists
+
+When the note with the newer answer exists already, name it in `by` and send no title or content:
+`supersede_note(note="<old page>", by="<newer page>", why="<why>")`. Both texts stay as they are.
+Give `by` a path, a memory reference or a short id: a title is refused.
+Repeat the call for each further old page that the same note replaces. The newer note must be
+current; when it was itself replaced, the refusal names the note to send.
+
+If you swapped the two, undo it with `edit_note(action="set_fields")`, one field per call, and then
+send the right call:
+
+1. On the page that was marked by mistake, set `superseded_by` to `[]`, then `status` to what it was.
+2. On the other page, set `supersedes` to what it was, or to `[]`. If that was its only link, add
+   `unlinked_reason`.
 
 ## Supersede one claim
 

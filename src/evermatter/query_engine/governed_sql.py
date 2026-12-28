@@ -1208,6 +1208,10 @@ def sql_contract() -> dict:
         "values": "An instant reads as UTC text, YYYY-MM-DDTHH:MM:SS.ffffffZ. A value SQLite cannot hold exactly "
                   "reads NULL and is counted in sources[].inexact. A link reads as its page ref, a list of links "
                   "as a JSON array that json_each can unnest.",
+        "totals": "sum, avg and total refuse a text that is not a number, such as 1:30:00 or 45 min, and avg refuses a "
+                  "blank text. Not checked, so possibly wrong: arithmetic that the statement itself does on text, such "
+                  "as sum(length * 1.0), avg(round(length, 1)) or CAST, and min, max and comparisons over text. A note "
+                  "says when the totals of a statement could not be checked.",
         "null_rule": "A present null and a missing field both read as NULL; the JSON grammar keeps them apart.",
         "references": "sources[].unresolved counts copied rows with a reference that names no readable row. "
                       "It excludes absent references and precedes filters. To count unmatched rows, use a left "

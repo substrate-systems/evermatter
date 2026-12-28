@@ -1258,7 +1258,9 @@ def observe_memory(
             else ([], 0)
         )
         try:
-            relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
+            relation_intent = (
+                f"\0{relationship_plan.digest}" if relationship_plan and relationship_plan.digest else ""
+            )
             log_plan = vault.plan_log_writes(
                 vault_root,
                 date_iso=temporal.stamp(today or temporal.now()),
