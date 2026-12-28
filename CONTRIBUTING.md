@@ -45,7 +45,8 @@ fails if any of the four drifts. Bumping uv means bumping all four together.
 
 Every Monday `.github/workflows/python-locks.yml` runs `scripts/refresh_python_locks.py` and opens one pull request with
 the new versions, and Dependabot opens one for the other locks. The script names the packages that it leaves alone:
-a new version of those can change the vectors that a vault stores.
+a new version of those can change the vectors that a vault stores. It also leaves the lock of the speaker sidecar alone,
+whose versions are proven together on a graphics card.
 
 ## The privacy gate runs anywhere — run it before you push
 

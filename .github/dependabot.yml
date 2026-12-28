@@ -12,6 +12,8 @@ updates:
   - package-ecosystem: cargo
     directory: /native/read-engine
     patterns: ["*"]
+    allow:
+      - dependency-type: all
     multi-ecosystem-group: weekly-locks
     cooldown:
       default-days: 7
@@ -21,12 +23,16 @@ updates:
   - package-ecosystem: gomod
     directories: [/infra/cloud-export-worker, /infra/seccomp/cellctl]
     patterns: ["*"]
+    allow:
+      - dependency-type: all
     multi-ecosystem-group: weekly-locks
     cooldown:
       default-days: 7
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Its version follows the K3s release (infra/seccomp/cellctl refuses another one).
+      - dependency-name: "github.com/containerd/containerd/*"
   - package-ecosystem: npm
     directory: /tests/browser
     patterns: ["*"]

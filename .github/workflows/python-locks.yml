@@ -42,7 +42,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+          open="$(gh pr list --head "$BRANCH" --state open --json isCrossRepository --jq 'map(select(.isCrossRepository | not)) | length')"
+          if [ "$open" != 0 ]; then
             echo "An earlier week's pull request is still open."
             exit 0
           fi
