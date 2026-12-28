@@ -601,6 +601,28 @@ def _log_operations_have_a_count():
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _store_operations_have_a_count():
+    """Refuse a transaction of the collection store whose operation `saves_of_days_rows.ROW_OPERATIONS` does not hold.
+
+    The same guard as the one above, for the rows that stand in the store. A control transition counts as nothing
+    by its own set. The names are taken once, so a test that takes one away still writes.
+    """
+    from evermatter import mutation_terminal, saves_of_days_rows
+    from evermatter.collection_store.writer import CollectionWriter
+
+    write = CollectionWriter._txn
+    known = frozenset(saves_of_days_rows.ROW_OPERATIONS) | mutation_terminal.CONTROL_OPERATIONS
+
+    def checked(self, row, manifest, operation, *rest, **options):
+        assert operation in known, f"add the store operation {operation!r} to saves_of_days_rows.ROW_OPERATIONS"
+        return write(self, row, manifest, operation, *rest, **options)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(CollectionWriter, "_txn", checked)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _fresh_settings_conflict_record(monkeypatch):
     """`env_compat` keeps the conflicts it saw at promotion for the whole process; a test's must not outlive it."""

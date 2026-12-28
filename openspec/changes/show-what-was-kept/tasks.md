@@ -38,6 +38,7 @@
 - [x] 3.28 Log each revision of a Source, also two of one second, and a repeated write of one revision once.
 - [x] 3.29 Date an import by the owner's day, as record entries are.
 - [x] 3.30 Leave the memory's own log and its archives out of the scan of an adoption, so that its counts do not grow with saves in a closed folder.
+- [x] 3.31 Refuse the first and the last year of the calendar with `INVALID_DAYS`; leave out a move whose places cannot be read and say that the list can lack items; keep the operations of facts and of stored rows in step with their writers by a test.
 
 ## 4. Delivery
 

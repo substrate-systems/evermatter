@@ -854,6 +854,10 @@ def test_a_day_without_a_record_says_that_none_is_recorded(memory: Memory) -> No
     ("yesterday", None, "2026-12-24"),
     ("2026-12-24", "2026-12-23", "`from`"),
     ("2026-11-01", "2026-12-24", "shorter range"),
+    # The edges of the calendar: the day after the last one and the day before the first one have no date.
+    ("9999-12-31", None, "9998"),
+    ("9999-12-01", "9999-12-31", "9998"),
+    ("0001-01-01", None, "year 2"),
 ])
 def test_days_that_cannot_be_asked_are_refused_with_the_fix(memory: Memory, first, last, fix) -> None:
     from evermatter.cli_ops import OpError
@@ -862,6 +866,33 @@ def test_days_that_cannot_be_asked_are_refused_with_the_fix(memory: Memory, firs
         memory.ask(first, last)
     assert refused.value.code == "INVALID_DAYS"
     assert fix in refused.value.remediation
+
+
+def test_a_move_that_somebody_edited_by_hand_is_left_out_and_the_reply_says_so(memory: Memory) -> None:
+    memory.page("Notes/Insights/Glaze")
+    memory.page("Notes/Insights/Later/Clay")
+    memory.entry("2026-12-24T08:00:00Z", "note", "Notes/Insights/Glaze")
+    memory.entry("2026-12-24T09:00:00Z", "note", "Notes/Insights/Clay")
+    # A place with a broken escape, which no writer makes.
+    memory.entry("2026-12-25T08:00:00Z", "move_file", "Notes/Insights/Later/Clay",
+                 "Moved 'Knowledge Base/Notes/Insights/Clay\\x.md' → 'Knowledge Base/Notes/Insights/Later/Clay.md' via the file tool.")
+    memory.serve()
+
+    said = memory.ask()
+
+    assert ("kept", "note", "Glaze") in {_shown(item)[:3] for item in said["items"]}
+    assert "A file of the log of saves could not be read, so the list can lack items." in said["limits"]
+
+
+def test_the_operations_of_a_fact_are_the_ones_that_the_command_writes() -> None:
+    """A name that `observe_memory` gains must get its line here, or its entries count as nothing."""
+    from typing import get_args
+
+    from evermatter import observe_memory
+
+    # A preview writes nothing, and a fact that is embedded or moved goes through another writer.
+    written = set(get_args(observe_memory.ObserveOperation)) - observe_memory._RELOCATION_OPERATIONS - {"validate"}
+    assert set(saves_of_days.FACT_OPERATIONS) == written
 
 
 # Rows

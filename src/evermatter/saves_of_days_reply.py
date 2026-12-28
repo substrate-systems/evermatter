@@ -192,6 +192,10 @@ def _asked_days(first: str | None, last: str | None, zone: time_zone_setting.Zon
         raise OpError("INVALID_DAYS", "`to` is before `from`", "Give the first day in `from` and the last one in `to`.")
     if (end - start).days >= MOST_DAYS:
         raise OpError("INVALID_DAYS", f"one call covers at most {MOST_DAYS} days", "Ask for a shorter range, one call each.")
+    if start.year == dt.MINYEAR or end.year == dt.MAXYEAR:
+        # The day before the first and the day after the last have no date, and the readers reckon with both.
+        raise OpError("INVALID_DAYS", "the first and the last year of the calendar cannot be asked",
+                      f"Ask for days from the year {dt.MINYEAR + 1} to the year {dt.MAXYEAR - 1}.")
     return Days(start, end, tz), today
 
 

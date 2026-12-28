@@ -326,18 +326,27 @@ class _Tracks:
         alternate = managed_join(legacy) if exact[2:] == legacy else legacy
         return alternate == exact[2:] or not any(map(self.paths.holds, (alternate + ".md", alternate)))
 
-    def follow(self, entry: Mapping[str, Any], how: str) -> None:
-        """Move what an entry moved. The trash is a place like any other, from which a recovery brings a page back."""
+    def follow(self, entry: Mapping[str, Any], how: str) -> bool:
+        """Move what an entry moved. The trash is a place like any other, from which a recovery brings a page back.
+
+        False for an entry whose two places cannot be read, as one that somebody edited by hand can be: nothing moves.
+        """
         ends = _BOTH_ENDS.match(entry["body"])
         if ends is None:
-            return
-        old, new = key_of(ast.literal_eval(ends[2])), key_of(ast.literal_eval(ends[3]))
+            return True
+        try:
+            places = ast.literal_eval(ends[2]), ast.literal_eval(ends[3])
+        except (SyntaxError, ValueError):
+            return False
+        if not all(isinstance(place, str) for place in places):
+            return False
+        old, new = map(key_of, places)
         if how == RESTORED:
             new = _entry_key(entry)
         folder = ends[1] is not None or " kind=directory" in entry["body"]
         if not folder and self.get(old) is None:
             # An older kept Markdown file can have no page, so its own name moves.
-            page_old, page_new = (key_of(originals.sidecar_key(ast.literal_eval(end))) for end in (ends[2], ends[3]))
+            page_old, page_new = (key_of(originals.sidecar_key(place)) for place in places)
             if (file := self.get(page_old)) is not None and file.is_file:
                 old, new = page_old, page_new
         for name in (old, *self.paths.headings(old[2:])):
@@ -355,6 +364,7 @@ class _Tracks:
                     continue
                 del self.sources[key]
                 self.sources[self.paths.settled(new + below)] = new + below
+        return True
 
     def _sources_below(self, old: str, *, folder: bool) -> list[tuple[str, str]]:
         """`_below` for the Sources of other days. It compares names and looks nothing up."""
@@ -411,7 +421,8 @@ def read_log(vault_root: Path, days: Days, paths: Paths | None = None) -> LogRea
             continue
         how, inside = LOG_OPERATIONS.get(entry["op"]), stamp in days
         if how in (MOVED, TRASHED, RESTORED):
-            tracks.follow(entry, how)
+            # A move that cannot be followed leaves its page under a name that it no longer has.
+            reading.whole = tracks.follow(entry, how) and reading.whole
         elif how == FACT:
             how = _read_fact(tracks, entry, stamp, inside)
         elif how == ROW:

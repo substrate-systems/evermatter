@@ -76,6 +76,11 @@
 - **THEN** the reply reads the log in the order in which it was written
 - **AND** the deleted page counts as removed and the moved page shows its present title
 
+#### Scenario: A day at the edge of the calendar
+
+- **WHEN** a call asks for a day in the first or the last year that a date can hold
+- **THEN** the call is refused with `INVALID_DAYS` and the years that can be asked
+
 #### Scenario: A new person
 
 - **WHEN** a page of a person is created
@@ -104,6 +109,11 @@ The reply SHALL name unavailable history and withhold its count. A fixed `not_co
 
 - **WHEN** a file of the log or the snapshot that holds it cannot be read
 - **THEN** the sentence says so and gives no number of pages and facts
+
+#### Scenario: A move whose places cannot be read
+
+- **WHEN** an entry of a move was edited by hand and its two places can no longer be read
+- **THEN** the reply lists the other saves and says that the list can lack items
 
 #### Scenario: A row has no removal record
 
