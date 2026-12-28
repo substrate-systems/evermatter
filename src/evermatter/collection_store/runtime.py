@@ -5798,7 +5798,8 @@ class StoreServer:
                     inputs = self._write(writer.invalidate_history_pages)
                     self._history_policy = (*self._store_ids(writer.connection), inputs,
                                             *chain.recorded_head(writer.connection))
-            if queued and self._views_passes >= 2 and time.monotonic() < self._views_look_at:
+                self._views_look_at = 0.0  # the pages queued just now are due, whatever the last idle look found
+            if queued and not owed and self._views_passes >= 2 and time.monotonic() < self._views_look_at:
                 return min(wait, IMPORT_IDLE_SECONDS)  # only files that can never be written, and no write since
             if self._views_after is None:
                 # A pass under way goes on from its place without reading every pending row again.
