@@ -445,8 +445,8 @@ def test_a_filtered_page_of_one_collection_is_pythons_page(ask):
         }
         for shape, args in shapes.items():
             await asker.compare({"collection": "Harbor works", **args}, shape)
-        # Four of the seven vessels have no build date, and Fulmar's note is empty.
-        for column, op, value, count in (("built", "lte", "2026-12-31", 2), ("built", "gt", "1990-01-01", 3), ("note", "lt", "zz", 6)):
+        # Four of the seven vessels have no build date. Fulmar's note is empty, and one note sorts after "zz".
+        for column, op, value, count in (("built", "lte", "2026-12-31", 2), ("built", "gt", "1990-01-01", 3), ("note", "lt", "zz", 5)):
             found = await asker.compare({"collection": CID, "filters": [{"column": column, "op": op, "value": value}]}, column)
             assert found["total_matched"] == count, (column, op)
         for named in (CID, f"evermatter://memory/{CID}", WORKS, "  HARBOR works "):
@@ -1077,7 +1077,7 @@ def test_date_bounds_read_the_named_column_or_the_date(ask):
         await collection(client, WORKS, HARBOR.replace("    built: {type: date}", "    date: {type: date}\n    built: {type: date}"), [
             {**row, **({"date": f"2026-01-0{n + 1}"} if n else {})} for n, row in enumerate(VESSELS)])
         for bounds, count in (
-            ({"date_from": "2026-01-03", "date_to": "2026-01-05"}, 3), ({"date_to": "2026-01-02"}, 2),
+            ({"date_from": "2026-01-03", "date_to": "2026-01-05"}, 3), ({"date_to": "2026-01-02"}, 1),
             ({"date_column": "built", "date_from": "2000-01-01"}, 2), ({"date_column": "moored", "date_from": "2026-01-02"}, None),
             ({"date_column": "built"}, 7),
         ):

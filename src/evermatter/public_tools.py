@@ -557,7 +557,8 @@ class CreateNote(Wire):
     domain: str | None = Field(
         default=None, max_length=MAX_DOMAIN_CHARS,
         description="The subject domain, an open key such as meals; it joins the page's topics.")
-    fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis.")
+    fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis. "
+        "A skill takes only title, content and summary (what it does, when to use it).")
     unlinked_reason: str | None = Field(
         default=None,
         description="Why no link leads to an existing page; not added to the note.",
