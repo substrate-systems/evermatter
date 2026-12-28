@@ -33,6 +33,15 @@ from evermatter import (
     workflow_skills,
 )
 
+
+@pytest.fixture(autouse=True)
+def no_slow_calls_of_other_tests():
+    """A bootstrap reply names the slow calls of its process, and a long test run collects them."""
+    latency_watch.reset()
+    yield
+    latency_watch.reset()
+
+
 #: Core ceiling at maximal on the worst-case surface. Ruled 15,000; measured
 #: 14,407 (claude-code, maximal) when set, i.e. about 590 bytes of margin.
 CORE_BYTE_CEILING = 15_000
@@ -79,7 +88,9 @@ SECTION_BYTE_CEILINGS = {
     "records_planning": 6_600,
     # Raised from 12,600 to 12,800 for the read door's Source lookup by web address and its catalog
     # route under `capture` (add-link-capture).
-    "routing": 12_800,
+    # Raised from 12,800 to 13,000 for the catalog line of `search_public_transcripts` (12,945 bytes), which says when
+    # an agent asks the public search beside memory (research-a-question-across-videos).
+    "routing": 13_000,
     "adoption": 7_200,
     "envelope": 2_200,
     "epistemics": 5_800,
@@ -423,14 +434,14 @@ def test_the_core_names_every_section_with_its_size_and_how_to_fetch_it(monkeypa
 @pytest.mark.parametrize("surface", SURFACES)
 def test_the_core_names_the_tool_surface_digest_once(monkeypatch, surface):
     """The digest was served twice, flat and again inside `canonical_mcp_tool_surface`.
-    The core keeps the documented flat key; the structured duplicate is in the
-    `diagnostics_reading` section with the rest of the server block."""
+    The core keeps the documented flat key; the structured form, with the digest's scope, is in
+    the `diagnostics_reading` section with the rest of the server block."""
     core = _bootstrap(monkeypatch, "balanced", surface)
     digest = core["server"]["published_mcp_tool_surface_sha256"]
     assert _text(core).count(digest) == 1
-    assert core["server"]["published_mcp_tool_surface_scope"] == "packaged-full-mcp-discovery"
     assert "canonical_mcp_tool_surface" not in core["server"]
     section = _bootstrap(monkeypatch, "balanced", surface, section="diagnostics_reading")
+    assert section["server"]["canonical_mcp_tool_surface"]["scope"] == "packaged-full-mcp-discovery"
     assert section["server"]["canonical_mcp_tool_surface"]["sha256"] == digest
 
 
@@ -453,6 +464,18 @@ def test_the_index_lists_every_section_with_its_size(monkeypatch):
     assert {name: item["bytes"] for name, item in index.items()} == bootstrap_core.sections_index(
         reference
     )
+
+
+def test_vocabulary_bootstrap_teaches_life_dates_once(monkeypatch):
+    vocabulary = _bootstrap(monkeypatch, "balanced", None, section="vocabulary")
+    rule = vocabulary["entity_registry"]["life_dates"]
+    assert all(
+        text in rule
+        for text in ("birth_date", "death_date", "YYYY[-MM[-DD]][~]", "../YYYY-MM-DD", "before 1 July")
+    )
+    assert _text(vocabulary).count("birth_date") == _text(vocabulary).count("death_date") == 1
+    core = _bootstrap(monkeypatch, "balanced", None)
+    assert core["capture_semantics"]["vocabulary"] == "section=vocabulary, also for birthdays and ages"
 
 
 # --------------------------------------------------------------------------- #
@@ -497,7 +520,7 @@ def test_the_vault_derived_blocks_are_bounded_in_the_core(monkeypatch, surface):
     core = _bootstrap(monkeypatch, "maximal", surface, populated=True)
     # The live vocabulary is a section: the core names it and lists no type, so a
     # vault's registries cannot grow the core.
-    assert core["capture_semantics"]["vocabulary"] == "section=vocabulary"
+    assert core["capture_semantics"]["vocabulary"].startswith("section=vocabulary")
     assert "entity_types" not in core["capture_semantics"]
     # The section lists a bounded number of them and counts the rest.
     section = _bootstrap(monkeypatch, "maximal", surface, populated=True, section="vocabulary")

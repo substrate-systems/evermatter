@@ -19,7 +19,7 @@ use crate::json::J;
 use crate::links::{self, Links, Targets};
 use crate::list;
 use crate::page::{self, Fill};
-use crate::protocol::{Reason, Record, Reply, Request, Status};
+use crate::protocol::{unported, Reason, Record, Reply, Request, Status};
 use crate::read;
 use crate::rows::Stored;
 use crate::sha256;
@@ -42,8 +42,6 @@ pub(crate) struct State {
     pub(crate) admitted: Vec<String>,
     /// Governance releases every row of every collection to this caller, but for `tombstones`.
     released: bool,
-    /// The vault has no governance policy, so the store's own state names what a caller sees of a collection.
-    policy_empty: bool,
     /// The tombstoned identities, case-folded. Null when Python cannot read them.
     pub(crate) tombstones: Option<Vec<String>>,
     /// The keys (`vault.title_key`) of the records collections that are files, which the store does not list.
@@ -187,6 +185,10 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         return Ok(Admitted { state, today, work: Work::List });
     }
     if args.action == "find_title" {
+        // A token that goes on with a page is Python's own, and so is the next one.
+        if args.continuation.is_some() && state.titles.as_ref().is_some_and(|titles| titles.names.is_some()) {
+            return Err(Reason::TitleNames);
+        }
         let title = args.title.take().ok_or(Reason::ArgsUnported)?;
         let collection = args.collection.take().map(|named| name(&named, &state.ref_prefix)).transpose()?;
         let wanted = titles::Wanted { title, collection, limit: args.limit.take() };
@@ -195,10 +197,14 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         }
         return Ok(Admitted { state, today, work: Work::Title(wanted) });
     }
+    if let Some((name, _)) = args.other.iter().find(|given| !absent(*given)) {
+        return Err(unported(name));
+    }
+    if !matches!(args.detail.as_deref(), None | Some("full")) {
+        return Err(unported("detail"));
+    }
     if args.action != "query"
         || args.title.is_some()
-        || !args.other.iter().all(absent)
-        || !matches!(args.detail.as_deref(), None | Some("full"))
         // Python reads an empty text as one that was not given, but not everywhere.
         || [&args.sort_by, &args.date_from, &args.date_to, &args.date_column, &args.aggregate]
             .into_iter()
@@ -258,6 +264,11 @@ struct Spec {
     _depends_on: Option<IgnoredAny>,
     #[serde(rename = "description")]
     _description: Option<IgnoredAny>,
+    /// Both ask the store for an index, which the published projection names.
+    #[serde(rename = "filterable")]
+    _filterable: Option<IgnoredAny>,
+    #[serde(rename = "sortable")]
+    _sortable: Option<IgnoredAny>,
 }
 
 impl Spec {
@@ -402,7 +413,8 @@ struct Collection {
     source: String,
     kept: Kept,
     manifest_hash: String,
-    /// `tokens.container_hash`: the token that names this state of a collection released whole.
+    /// `tokens.container_hash`: the token that names this state of a collection. The owner, who sees each of its rows,
+    /// gets it beside any policy, and a write compares it (`governance.visible_snapshot`).
     snapshot: String,
     revision: i64,
     natural_key: Vec<String>,
@@ -811,11 +823,8 @@ impl Query<'_> {
         let stored = Stored::open(self.conn, &id, &encoding)
             .map_err(|error| self.failed(error))?
             .ok_or(Reason::CollectionShape)?;
-        let snapshot = if kept == Kept::Summary || self.state.policy_empty {
-            token(&["exomem-collection-generation:v1", &id, &generation.to_string(), audit_head.as_deref().unwrap_or("")])
-        } else {
-            self.visible_snapshot(&id)?
-        };
+        let snapshot =
+            token(&["exomem-collection-generation:v1", &id, &generation.to_string(), audit_head.as_deref().unwrap_or("")]);
         Ok(Collection {
             id,
             path,
@@ -835,58 +844,6 @@ impl Query<'_> {
     /// The collection that a title is looked up in. One with a child table goes back to Python.
     fn without_tables(&self, name: &Name) -> Result<Collection, Reason> {
         Some(self.collection(name)?).filter(|found| found.tables.is_empty()).ok_or(Reason::CollectionShape)
-    }
-
-    /// `governance.visible_snapshot` of rows with files under a policy that releases them all: a digest over the
-    /// manifest as a subject of the policy (`CanonicalGrantBasis.fingerprint`) and over the version of each row.
-    fn visible_snapshot(&self, id: &str) -> Result<String, Reason> {
-        let read = |row: &Row| -> rusqlite::Result<Option<J>> {
-            let text = |at: usize| Ok::<_, rusqlite::Error>(J::str(row.get_ref(at)?.as_str()?));
-            let (path, hash) = (text(0)?, text(2)?);
-            let metadata = J::from_canonical(row.get_ref(3)?.as_str()?);
-            let member = |name: &str| metadata.as_ref()?.get(name).cloned();
-            let (Some(projects), Some(tags), Some(classes)) = (member("projects"), member("tags"), member("classes"))
-            else {
-                return Ok(None);
-            };
-            let subject = J::obj([
-                ("path", path.clone()), ("refs", J::Arr(vec![path.clone()])), ("projects", projects), ("tags", tags),
-                ("types", J::Arr(vec![J::str("collection")])), ("classes", classes),
-            ]);
-            Ok(Some(J::obj([
-                // `released` allows no authorization session, which would name the vault here.
-                ("logical_vault_id", J::str("unbound")), ("store_id", text(8)?), ("identity", path),
-                ("version", J::Int(row.get(1)?)), ("payload_hash", hash.clone()), ("subject", subject),
-                ("default_audience", text(7)?), ("manifest_version", J::Int(row.get(1)?)), ("manifest_hash", hash),
-                ("type_name", text(4)?), ("type_version", J::Int(row.get(5)?)), ("declaration_hash", text(6)?),
-                ("domain", J::str("manifest")),
-            ])))
-        };
-        let manifest = self
-            .conn
-            .query_row(
-                "SELECT c.manifest_path,c.manifest_version,m.manifest_hash,m.governance_json,c.type_name,c.type_version,\
-                 t.declaration_hash,json_extract(t.declaration_json,'$.default_audience'),\
-                 (SELECT value FROM store_meta WHERE key='store_id') \
-                 FROM collections c JOIN collection_manifests m \
-                 ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
-                 JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version \
-                 WHERE c.collection_id=?",
-                [id],
-                read,
-            )
-            .map_err(|error| self.failed(error))?
-            .ok_or(Reason::CollectionShape)?;
-        let rows: String = self
-            .conn
-            .query_row(
-                "SELECT json_group_array(json_array(row_id,row_version) ORDER BY row_id) FROM items WHERE collection_id=?",
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(|error| self.failed(error))?;
-        let manifest = token(&["exomem.collection-grant.manifest.v1", &manifest.canonical()]);
-        Ok(token(&["exomem.collection-visible.v1", &format!("[\"{manifest}\",{rows}]")]))
     }
 
     /// Whether every row of the collection is released alike, as `governance._summary_policy_release` decides it.
@@ -1108,15 +1065,16 @@ impl Query<'_> {
         self.conn
             .prepare(&format!(
                 "SELECT i.item_key,i.row_version,i.payload_hash,t.committed_at,\
-                 t.operation='legacy_import' AND t.legacy_event_json IS NULL,i.view_path,{} \
+                 t.operation='legacy_import' AND t.legacy_event_json IS NULL,i.view_path,{},{} \
                  FROM {} JOIN txns t ON t.txn_id=i.updated_txn WHERE i.row_id=?",
+                collection.stored.current(),
                 collection.stored.row_columns(),
                 collection.stored.join()
             ))
             .map_err(|error| self.failed(error))
     }
 
-    /// A row as the store holds it.
+    /// A row as the store holds it. The stored cells must be of the row's own version.
     fn stored_row(&self, statement: &mut Statement, collection: &Collection, row_id: i64) -> Result<(Head, J), Reason> {
         let mut rows = statement.query([row_id]).map_err(|error| self.failed(error))?;
         let row = rows.next().map_err(|error| self.failed(error))?.ok_or(Reason::PageUnported)?;
@@ -1131,9 +1089,12 @@ impl Query<'_> {
             })
         };
         let head = head().map_err(|error| self.failed(error))?;
+        if row.get::<_, Option<bool>>(6).map_err(|error| self.failed(error))? != Some(true) {
+            return Err(Reason::PageUnported);
+        }
         let stored = collection
             .stored
-            .row(self.conn, &self.memo, row, 6, self.state.limits.max_row_bytes)
+            .row(self.conn, &self.memo, row, 7, self.state.limits.max_row_bytes)
             .map_err(|fault| self.fault(fault))?;
         if !read::canonical_uuid(&head.key) || !bounded_json(&stored) {
             return Err(Reason::PageUnported);
@@ -1517,8 +1478,24 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         Work::List => list::serve(&admitted.state, window)?,
         work => {
             let control = window.control();
+            let names = match (work, &admitted.state.titles) {
+                (Work::Title(_), Some(titles)) => titles.names.as_ref().map(|names| Path::new(&names.file)),
+                _ => None,
+            };
+            if let Some(names) = names {
+                if !window.granted(names) {
+                    return Err(Reason::TitleNames);
+                }
+                // A file that is no index is made anew once Python reads it.
+                window.read(names).map_err(|reason| match reason {
+                    Reason::StoreError => Reason::TitleNames,
+                    reason => reason,
+                })?;
+            }
+            window.read(Path::new(STORE_FILE))?;
+            let window = &*window;
             let query = Query {
-                conn: window.read(Path::new(STORE_FILE))?,
+                conn: window.opened(Path::new(STORE_FILE))?,
                 control: &control,
                 memo: Memo::default(),
                 links: Links::default(),
@@ -1528,7 +1505,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             match work {
                 Work::Query { args, collection } => page_of(&query, args, collection)?,
                 Work::Title(wanted) => {
-                    titles::serve(&query, admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?, wanted)?
+                    let lookup = admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?;
+                    titles::serve(&query, lookup, wanted, names.map(|names| window.opened(names)).transpose()?)?
                 }
                 Work::List => unreachable!("a list opens its own reads"),
             }

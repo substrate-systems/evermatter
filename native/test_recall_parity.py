@@ -8,6 +8,7 @@ Python is the oracle, as in ``test_read_page_parity``.
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import datetime as dt
 import functools
@@ -47,7 +48,7 @@ from test_read_page_parity import (  # noqa: E402
     store_vault,
     vault_root,  # noqa: F401
 )
-from test_search_parity import BENCHMARK, serving, settled  # noqa: E402
+from test_search_parity import BENCHMARK, proven, serving, settled  # noqa: E402
 from test_vector_search_parity import embedded, install_encoder  # noqa: E402
 from test_working_set_carry import _ORDINARY_NOTES, seed_ordinary_notes  # noqa: E402
 from test_working_set_index import _seed_structure  # noqa: E402
@@ -74,8 +75,11 @@ from evermatter import (  # noqa: E402
     read_engine_search_state,
     readiness,
     recall_migration,
+    recall_summary,
     records_rows,
     reply_judge,
+    row_name_index,
+    row_names,
     semantic_contract,
     source_corrections,
     state_migration,
@@ -86,7 +90,7 @@ from evermatter import (  # noqa: E402
     working_set_runtime,
     writer_lease,
 )
-from evermatter.collection_store import capability, connection  # noqa: E402
+from evermatter.collection_store import capability, connection, runtime  # noqa: E402
 from evermatter.governance.principal import (  # noqa: E402
     effective_principal,
     library_scope,
@@ -319,8 +323,22 @@ def behind(served: read_engine_client.EngineReply) -> bool:
         served.status == "served" and bool(served.reply.get("generation", {}).get("index_stale")))
 
 
+def names_read(root: Path) -> None:
+    """Bring the index of row names to the store's state, as a running service does after each commit of a row. Until
+    then the engine leaves every recall to Python."""
+    if not (row_names.enabled() and connection.store_path(root).exists() and runtime.admitted(root)):
+        return
+    for _ in range(100):
+        if row_name_index.run_pass(root):
+            return
+        time.sleep(0.1)
+    raise AssertionError("the names of the rows were not read")
+
+
 def indexed(root: Path) -> None:
-    """Fold every page into the two sidecars that index what exists, with the stamp of the store's state."""
+    """Fold every page into the two sidecars that index what exists, with the stamp of the store's state, and read the
+    names of the rows."""
+    names_read(root)
     stamp = working_set_runtime._key_text(find.FreshnessSnapshot(root).projection_key("kb"))
     working_set_index.WorkingSetIndex(root).rebuild(freshness_stamp=stamp)
     context_catalogue._fold_all(root, stamp, "not_built")
@@ -394,8 +412,21 @@ def recall_frame(root: Path, args: dict) -> dict:
 
 def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine as the door will."""
-    answer = read_engine_recall_day.answers(root, args.get("purpose"))
-    return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
+    answer, due_rows = read_engine_recall_day.answers(root, args.get("purpose")), []
+
+    def told(question: str, about: dict) -> dict:
+        said = answer(question, about)
+        due_rows.extend(said["rows"])
+        return said
+
+    return proven(root, engine_client.request("recall", args, answer=told, **recall_frame(root, args)), due_rows=due_rows)
+
+
+def with_a_method(token: str, ref: str) -> str:
+    """This continuity token once a method was served beside what it names."""
+    payload = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+    payload["method_versions"] = [{"ref": ref, "source_ref": ref, "source_version": "1"}]
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
 
 
 class Unnamed(dict):
@@ -450,7 +481,8 @@ def unread(packet: dict) -> set[str]:
     blocks = [packet, *(block for block in packet.values() if isinstance(block, dict))]
     gaps = {gap.get("reason") for block in blocks for gap in block.get("missing") or ()}
     rows = {records_rows.TIMED_OUT} if records_rows.TIMED_OUT in json.dumps(packet.get("records", {})) else set()
-    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows
+    lookups = {key for key in ("record_words", "row_names") if packet.get("generation", {}).get(key) == "incomplete"}
+    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows | lookups
 
 
 def loaded(root: Path) -> None:
@@ -1050,5 +1082,44 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
     assert len(public) >= 6 and any(not turn.isascii() for turn in public)
     glued = ("\u6e2f\u53e3\u7ba1\u7406\u5c40 hours", "harbor\u306e\u6f6e\u4f4d")
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
+    # One has more words than the lookup of row names reads. Both engines answer it and say that they did not read all.
+    assert any(len(turn.split()) > row_names.TURN_WORDS for turn in public)
     same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
                steps=fixtures.steps("open", fixtures.NESTED))
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_row_names_hand_the_turn_to_python_even_when_only_a_count_is_due(
+    vault_root, engine, tmp_path, packets, register,  # noqa: F811
+):
+    manifest = ledger("Visits", "", "a4").replace("[night]", "[keeper, night]").replace(
+        "keeper: {type: string}", "keeper: {type: string, required: true}")
+    register(f"{LEDGER}/_collection.md", manifest, [
+        {"night": f"2026-09-{day:02d}", "keeper": "North Quay Inn"} for day in range(1, 13)
+    ] + [{"night": "2026-10-01", "keeper": "Quillmere"}])
+    turns = ["what about North Quay Inn?", "have we watched Quillmere?"]
+
+    async def misses(client, engine_client):
+        # The step to check the owner's skills and collections stays, and only the opening sentence points at the title. An
+        # everyday word in small letters changes nothing, and neither does a capital that only the start of the sentence
+        # gives.
+        for turn, likely in (("quillmere?", True), ("what about QUILLMERE?", True),
+                             ("have we watched quillmere?", False), ("Quillmere was busy.", False)):
+            packets.clear()
+            await client.call_tool(*public_call("recall_context", {"turn": turn}))
+            weak = await answered(engine_client, vault_root, turn)
+            assert weak.status == "served", (turn, weak.reason)
+            assert weak.reply["next_action"]["state"] == "skill_check", turn
+            assert weak.reply["user_summary"].startswith(recall_summary._SUMMARY_WEAK_NAME) == likely, turn
+            expected = packets[-1]["packet"]
+            assert [weak.reply.get(name) for name in ("next_action", "user_summary", "limits")] == [
+                expected.get(name) for name in ("next_action", "user_summary", "limits")], turn
+        ordinary = await answered(engine_client, vault_root, "unrelated")
+        assert ordinary.status == "served", ordinary.reason
+        assert "title" not in ordinary.reply.get("next_action", {}).get("args", {})
+
+    shared, single = same_parts(vault_root, engine, tmp_path, packets, {}, turns, carried=turns, then=misses)
+    entry, = shared["records"]["entries"]
+    assert entry["matched"]["rows"] == 12 and not entry.get("rows")
+    assert shared["next_action"]["args"]["title"] == "North Quay Inn"
+    assert "Quillmere" in single["records"]["entries"][0]["rows"][0]["key"]

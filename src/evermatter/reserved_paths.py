@@ -279,6 +279,9 @@ class PathRole:
     #: so that errors echo the caller's reference; reserved preflight on its
     #: write door belongs to the write-admission work.
     preflight: bool = True
+    #: Whether the dispatcher puts the page's lasting id in place of the name before the call waits or is stored
+    #: (`page_names.bind_on_arrival`), so a page that takes the name later is never used.
+    bound_on_arrival: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,6 +481,11 @@ def _vault_identity_key(vault_root: Path) -> str:
     return os.path.normcase(str(state_paths.resolved_vault_path(vault_root)))
 
 
+def identity_domains() -> frozenset[str]:
+    """Every private-owner domain, each of which has an identity lock of its own per vault."""
+    return frozenset(descriptor.id for descriptor in _REGISTRY)
+
+
 def _identity_coordination_domains(
     descriptor_ids: Iterable[str] | None,
 ) -> tuple[frozenset[str], bool]:
@@ -496,7 +504,7 @@ def _identity_coordination_domains(
         return domains, False
     if authority is not None and authority._seal is _OWNER_AUTHORITY_SEAL:
         return authority._descriptor_ids, False
-    return frozenset(descriptor.id for descriptor in _REGISTRY), True
+    return identity_domains(), True
 
 
 def _identity_coordination_active(
@@ -788,6 +796,11 @@ _REGISTRY = (
         "record-words", "record_word_index", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
         exact=_sqlite_family(".record-words.sqlite"),
+    ),
+    InternalStateDescriptor(
+        "row-names", "row_name_index", StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        exact=_sqlite_family(".row-names.sqlite"),
     ),
     InternalStateDescriptor(
         "source-corrections", "source_corrections", StatePlacement.VAULT_CANONICAL,
@@ -1355,9 +1368,9 @@ _COMMAND_PATH_ROLES = MappingProxyType(
         "browse_memory": _roles(("path", "recursive-source", "path")),
         "remember": _roles(("sources", "source", "path-or-ref-list")),
         "edit_memory": _roles(("path", "source-destination", "path")),
-        "replace_memory": _roles(
-            ("old_path", "source", "path"),
-            ("sources", "source", "path-or-ref-list"),
+        "replace_memory": (
+            *_roles(("old_path", "source", "path"), ("sources", "source", "path-or-ref-list")),
+            PathRole("by", "source", "path", bound_on_arrival=True),
         ),
         "read_guarded_note": _roles(("path", "source", "path-or-ref")),
         "create_guarded_note": _roles(("sources", "source", "path-or-ref-list")),

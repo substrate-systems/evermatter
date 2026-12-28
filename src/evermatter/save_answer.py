@@ -16,7 +16,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Hashable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -95,6 +95,10 @@ class InFlight:
     named: tuple[str, ...] | None = None
     #: The collection titles that it may bring into being (`write_intake.collection_titles_given`); None where any.
     titles: frozenset[str] | None = None
+    #: The title key and the manifest path of the collection that it creates (`note_create`); empty for any other save.
+    creates: frozenset[str] = frozenset()
+    #: Whether the queue applies it now, so that a later save can queue behind it.
+    from_queue: bool = False
 
 
 @dataclass(eq=False)
@@ -192,6 +196,27 @@ def others_in_flight() -> tuple[InFlight, ...]:
     return tuple(entry for entry in in_flight() if entry is not own)
 
 
+def note_create(manifest_path: str | None) -> None:
+    """This call creates the collection of its title, or at this path, and first reads the vault's files for it."""
+    own = _ENTRY.get()
+    if own is not None:
+        from . import write_intake
+
+        own.creates = (own.titles or frozenset()) | ({manifest_path} if manifest_path else set())
+        own.from_queue = write_intake.intake_replay_running()
+
+
+def awaits_create(name: str, *, queued: bool = True) -> bool:
+    """Whether this call is a covered save, and another one in flight in this process creates the collection `name`.
+
+    `name` is a title's key or a manifest path. A create does not wait for another one of the same collection: its
+    own turn decides. Without `queued`, a create that the queue applies does not count.
+    """
+    own = _ENTRY.get()
+    return own is not None and name not in own.creates and any(
+        name in entry.creates and (queued or not entry.from_queue) for entry in others_in_flight())
+
+
 def entry_for(command: Any, leaf: Mapping[str, Any]) -> InFlight | None:
     """The in-flight entry of a call of `command` with the `leaf` arguments; None where it is no
     covered save. Reading the custody and the declaration fields costs no lookup outside the
@@ -237,12 +262,15 @@ def listed(entry: InFlight) -> Iterator[None]:
 
 @contextmanager
 def answering(entry: InFlight, login: Hashable | None) -> Iterator[Budget]:
-    """Bound one interactive covered save by the budget, and list it as in flight until it answers."""
+    """Bound one interactive covered save by the budget, and list it as in flight until it answers.
+
+    A save that looked something up first is listed already, and keeps that one entry.
+    """
     started = time.monotonic()
     budget = Budget(started, started + budget_seconds(), started + ceiling_seconds(), login)
     token = _BUDGET.set(budget)
     try:
-        with listed(entry):
+        with nullcontext() if listed_here() else listed(entry):
             yield budget
     finally:
         budget.end_wait()
@@ -267,7 +295,8 @@ def busy_answer(error: BaseException) -> OpError | None:
     states its wait as `retry_after_ms`, from the hold's age where `error` carries one, bounded to what a resend can
     use. `agent_refusal.reply` turns it into the agent's retry.
     """
-    if _BUDGET.get() is None or not isinstance(error, OpError):
+    budget = _BUDGET.get()
+    if budget is None or not isinstance(error, OpError):
         return None
     if error.code not in _BUSY_SOURCES or error.details.get("committed") is not False:
         return None
@@ -283,4 +312,6 @@ def busy_answer(error: BaseException) -> OpError | None:
     answer.busy_answer = True  # type: ignore[attr-defined]
     # The intake reads it from the answer it keeps for (`write_intake_kept._keep_exit`).
     answer.nothing_to_keep = getattr(error, "nothing_to_keep", False)  # type: ignore[attr-defined]
+    # A refusal that waited for nothing, such as one during warm-up, leaves the rest of W to the kept write.
+    answer.answer_by = budget.wait_deadline  # type: ignore[attr-defined]
     return answer

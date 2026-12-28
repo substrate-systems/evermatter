@@ -446,6 +446,9 @@ def test_a_records_query_gets_the_workers_reply(service, query):
     first = result_of(query(sort_by="slug", limit=2)())["structuredContent"]
     listed = lambda: service.post_mcp("query_records", {}, service.owner)  # noqa: E731
     titled = lambda title: lambda: service.post_mcp("query_records", {"title": title}, service.owner)  # noqa: E731
+    # A worker that has just started builds the index of row names, and says "try again shortly" until it holds each name.
+    named = lambda: result_of(titled("quarterly-note")())["structuredContent"]["coverage"] == "complete"  # noqa: E731
+    service.until(named, 120)
     receipts = receipt_count(service)
     replies = same_from_both(service, {
         "columns": ("served", query(columns=["slug"])),
@@ -461,8 +464,9 @@ def test_a_records_query_gets_the_workers_reply(service, query):
         "REST": ("", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
         "a page beside a collection": ("served", lambda: service.post_mcp(
             "read_page", {"page": service.page["path"]}, service.owner)),
-    })
+    }, ready=named)
     assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
+    assert "evermatter://record/" in replies["title"][2] and "evermatter://record/" not in replies["title miss"][2]
     assert "Publications ledger" in replies["list"][2]
     assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
 
@@ -746,6 +750,33 @@ def test_a_page_of_a_collection_gets_the_workers_reply(service, beside_a_collect
     assert len(said) == 1 and '"ref"' in str(said), f"the receipts of the two processes differ: {said}"
 
 
+@pytest.mark.parametrize("option", ["frontmatter_only", "links"])
+def test_an_option_of_a_collections_page_leaves_the_workers_receipt(service, beside_a_collection, option):
+    """Catches a door that serves the header alone of a page of the record store and leaves no receipt, for the header names
+    its page by title and id only: the read of the whole page left one, and the worker leaves one for both. And a door that
+    leaves one more for each page that links the page."""
+    ask = {"page": beside_a_collection["asked for"], "options": {option: True}}
+    header = lambda: service.post_mcp("read_page", ask, service.owner)  # noqa: E731
+
+    service.running(**ON)
+    receipts = receipt_count(service)
+    through_the_door, way = in_time(service, lambda: answered(header))
+    by_the_door = released(service)[receipts:]
+    service.running()  # the worker alone: there is no door to ask for the way that a read went
+    receipts = receipt_count(service)
+    alone = answered(header)
+    by_the_worker = released(service)[receipts:]
+    assert way == "served" and through_the_door == alone
+    assert (beside_a_collection["linked"] in alone[2]) == (option == "links"), "control"
+    assert by_the_door and by_the_door[-1] == by_the_worker[-1] and '"ref"' in json.dumps(by_the_door)
+    service.running(**SHADOW)
+    # The counts hold the reads of earlier tests too.
+    wrong = lambda: service.door()["door"]["shadow"].get("read_memory", {}).get("differs", {}).get("count", 0)  # noqa: E731
+    before = wrong()
+    found = compared(service, "read_memory", header, "same", "differs")
+    assert wrong() == before, found
+
+
 def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_a_collection):
     """Catches a door that lets go what its owner may not see: a collection, the collection's page alone, or a page whose
     deletion has begun. Each is withheld between the engine's answer and the door's decision, and then before the read."""
@@ -815,6 +846,23 @@ def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_
         assert meanwhile(call, others)[1] == "governance_moved", f"control, {read}: a rule for others withholds nothing"
         reply, way = in_time(service, call)
         assert (way, LEDGER in str(reply)) == ("served", True), read
+
+    # The engine names the pages that link the page. The door decides each of them too.
+    ask, linking = {"page": beside_a_collection["asked for"], "options": {"links": True}}, beside_a_collection["linked"]
+    links = lambda: service.mcp("read_page", ask, service.owner)["links"]["inbound"]  # noqa: E731
+
+    def links_released() -> bool:
+        # The rules are back, but the generated history page can stay unpublished until the store's next look at
+        # its pending views (`runtime.IMPORT_RETRY_SECONDS`). Until then the door hands the read to the worker.
+        found, way = in_time(service, links)
+        if way in ("withheld", "derivation_behind"):
+            return False
+        assert way == "served" and linking in [link["path"] for link in found], (way, found)
+        return True
+
+    service.until(links_released, 120)
+    compared(service, "read_memory", links, "same", "python_cold_titles")
+    assert meanwhile(links, rule("linking", linking.removeprefix("Knowledge Base/"), "owner"))[1] == "withheld"
 
 
 #: When the plays of the next test were played, and how the source of a connected collection can stand: what its last

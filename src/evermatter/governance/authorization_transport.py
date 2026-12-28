@@ -23,6 +23,7 @@ from urllib.parse import quote_plus, unquote_plus
 
 import anyio
 import mcp.types
+from anyio.lowlevel import RunVar
 from fastmcp.exceptions import PromptError, ResourceError, ToolError
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
@@ -907,6 +908,19 @@ def release_receipt(
     return rewrite(apply)
 
 
+_RECALL_CHECK_THREADS = RunVar[anyio.CapacityLimiter]("evermatter_recall_check_threads")
+
+
+def _recall_check_threads() -> anyio.CapacityLimiter:
+    """The threads of the check that follows a recall. A late reply passes that check while stuck recalls may hold
+    every shared worker thread (`late_recall`), so it must not wait for one of those."""
+    limiter = _RECALL_CHECK_THREADS.get(None)
+    if limiter is None:
+        limiter = anyio.CapacityLimiter(4)
+        _RECALL_CHECK_THREADS.set(limiter)
+    return limiter
+
+
 class AuthorizationSessionMiddleware(Middleware):
     """Verify MCP capability context before tracing and FunctionTool validation."""
 
@@ -1041,7 +1055,9 @@ class AuthorizationSessionMiddleware(Middleware):
 
                             result = await anyio.to_thread.run_sync(finish_receipt)
                         else:
-                            final_revision, final_unrestricted = await anyio.to_thread.run_sync(boundary_view)
+                            final_revision, final_unrestricted = await anyio.to_thread.run_sync(
+                                boundary_view, limiter=_recall_check_threads() if name == "activate_context" else None,
+                            )
                             if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
                                 raise AuthorizationContextUnavailable
                     if check is not None and await anyio.to_thread.run_sync(

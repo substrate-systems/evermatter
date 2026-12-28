@@ -331,9 +331,14 @@ def _cancel_connection(connection: http.client.HTTPConnection) -> None:
 
 
 def _bounded_retrieval_call(
-    operation: Callable[[], object], *, deadline: float, cancel: Callable[[], None] | None = None
+    operation: Callable[[], object], *, deadline: float, cancel: Callable[[], None] | None = None,
+    slots: threading.BoundedSemaphore | None = None, longest: float | None = None,
 ) -> object:
-    """Run a blocking HTTP operation within the remaining wall-clock budget."""
+    """Run a blocking HTTP operation within the remaining wall-clock budget.
+
+    A caller with other traffic brings its own `slots`, so that it never holds up the file and link fetches, and
+    `longest` when its peer may take more time than an origin.
+    """
     def timed_out() -> SafeFetchError:
         if cancel is not None:
             try:
@@ -344,8 +349,8 @@ def _bounded_retrieval_call(
 
     try:
         return request_budget.bounded_blocking_call(
-            operation, remaining=lambda: min(_TIMEOUT_SECONDS, deadline - _monotonic()),
-            slots=_RETRIEVAL_WORKERS,
+            operation, remaining=lambda: min(longest or _TIMEOUT_SECONDS, deadline - _monotonic()),
+            slots=slots or _RETRIEVAL_WORKERS,
         )
     except TimeoutError as error:
         raise timed_out() from error
@@ -384,11 +389,12 @@ def validate_redirect_url(current_url: str, location: str):
 
 
 def _bounded_resolve(
-    resolver: Callable[[], list[str]], *, deadline: float
+    resolver: Callable[[], list[str]], *, deadline: float, slots: threading.BoundedSemaphore | None = None
 ) -> list[str]:
     """Bound one blocking resolver call without retaining unbounded workers."""
+    workers = slots or _DNS_WORKERS
     timeout = remaining_retrieval_timeout(deadline)
-    if not _DNS_WORKERS.acquire(timeout=timeout):
+    if not workers.acquire(timeout=timeout):
         raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="timeout")
     result: Queue[tuple[bool, object]] = Queue(maxsize=1)
 
@@ -398,7 +404,7 @@ def _bounded_resolve(
         except Exception as error:  # noqa: BLE001 - normalized below
             result.put((False, error))
         finally:
-            _DNS_WORKERS.release()
+            workers.release()
 
     threading.Thread(target=_resolve, daemon=True).start()
     try:
@@ -416,6 +422,7 @@ def resolve_public_addresses(
     *,
     resolver: Callable[..., list[str]] | None = None,
     deadline: float | None = None,
+    slots: threading.BoundedSemaphore | None = None,
 ) -> tuple[str, ...]:
     """Return DNS answers only when every answer is globally routable."""
     def resolve() -> list[str]:
@@ -424,7 +431,7 @@ def resolve_public_addresses(
         return resolver(host, port)
 
     try:
-        answers = _bounded_resolve(resolve, deadline=deadline) if deadline is not None else resolve()
+        answers = _bounded_resolve(resolve, deadline=deadline, slots=slots) if deadline is not None else resolve()
     except OSError as error:
         raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="dns") from error
     public: list[str] = []
@@ -2603,6 +2610,31 @@ def _commit_staged_sources(
     return out if wrote_import_receipt else _unless_written(out)
 
 
+def _original_beside(vault_root: Path, page: str, stored: str, sha256: object) -> str | None:
+    """Where the original of the card `page` stands when that card records it in another folder.
+
+    None unless the file beside the card holds the recorded bytes and the caller may read it: a card that moved
+    without its original still names the right place.
+    """
+    from . import media_store, reserved_paths, source_corrections
+
+    beside = PurePosixPath(page).with_name(PurePosixPath(stored).name)
+    if (
+        beside.as_posix() == stored
+        or PurePosixPath(page) not in _expected_companion_paths(beside, lane="source")
+        or not source_corrections.may_read(vault_root, beside.as_posix())
+    ):
+        return None
+    digest = hashlib.sha256()
+    try:
+        with media_store.open_original(vault_root, beside.as_posix()) as original:
+            while chunk := original.stream.read(1 << 20):
+                digest.update(chunk)
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
+        return None
+    return beside.as_posix() if digest.hexdigest() == sha256 else None
+
+
 def capture_source_correction(
     vault_root: Path,
     *,
@@ -2638,6 +2670,8 @@ def capture_source_correction(
     if source_fields.get("source_type") is None:
         raise add_module.kind_required(vault_root, supplied=None)
     recorded, stored, filename = (metadata.get(name) for name in ("binary_sha256", "evidence_file", "original_filename"))
+    if isinstance(stored, str) and stored and (place := _original_beside(vault_root, plan.old_path, stored, recorded)):
+        raise source_corrections.card_outdated(plan.old_path, stored, place)
     if (
         not all(isinstance(value, str) and value for value in (recorded, stored, filename))
         # The page is vault data: an original outside its own folder is some other file's bytes.
@@ -2652,6 +2686,13 @@ def capture_source_correction(
         raise source_capture.SourceCaptureError(
             "SOURCE_HASH_MISMATCH: expected_sha256 differs from the stored original this correction reuses"
         )
+    unreadable = (
+        "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
+        "correct it with the corrected file instead"
+    )
+    # The card can be released while its original is not: a copy would then hand out the withheld bytes.
+    if not source_corrections.may_read(vault_root, stored):
+        raise ValueError(unreadable)
     descriptor, name = tempfile.mkstemp(prefix="exomem-correction-", suffix=Path(str(filename)).suffix)
     staged_path = Path(name)
     digest = hashlib.sha256()
@@ -2666,10 +2707,7 @@ def capture_source_correction(
                 size += len(chunk)
     except (OSError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
         staged_path.unlink(missing_ok=True)
-        raise ValueError(
-            "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
-            "correct it with the corrected file instead"
-        ) from None
+        raise ValueError(unreadable) from None
     if digest.hexdigest() != recorded:
         staged_path.unlink(missing_ok=True)
         raise ValueError(
@@ -2691,7 +2729,7 @@ def capture_source_correction(
         correction_speech_original=speech_original,
         source_fields={
             **source_fields,
-            # The plan read above, so `add` commits it without scanning every canonical Source again.
+            # The plan read above, so `add` commits what was checked here.
             "correction": plan,
             # A successor is never less protected than its predecessor.
             "raw_protection": bool(source_fields.get("raw_protection")) or raw_guard.marked(plan.old_path),

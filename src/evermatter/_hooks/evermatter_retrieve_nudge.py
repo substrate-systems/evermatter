@@ -212,8 +212,8 @@ _MCP_ACTIVATION_TAIL = (
 # `balanced` and `maximal` carry it (`light` captures only on request): the full capture rule reaches the agent only through a recall it may no
 # longer hold after a compaction, so this sentence states the rule itself rather than pointing at it.
 _MCP_CAPTURE = (
-    "Whatever the task, save lasting facts the user mentions about their aims, priorities, people they know, belongings "
-    "or past at true strength that turn as capture allows, skipping momentary reactions; a goal you offer as a "
+    "Whatever the task, save lasting facts the user mentions or shows, also in a picture, about their aims, priorities, "
+    "people they know and how to reach them, belongings or past at true strength that turn as capture allows, skipping momentary reactions; a goal you offer as a "
     "profile line is saved when the profiles block says."
 )
 # The balanced/maximal text; `light` uses `_mcp_activation_text()`.
@@ -836,6 +836,14 @@ def _prompt(data: dict) -> str:
     return ""
 
 
+#: How Claude Code hands a helper's report to the session that started it, with or without the client's line above it.
+#: A message from another session has an envelope of its own and may bring a task, so it is not one of these.
+# nosemgrep: ep-regex-over-markup -- the client's flat envelope in plain text, only recognised, never read as markup.
+_HELPER_REPORT = re.compile(
+    r"\A\s*(?:Another Claude session sent a message[^\n<]*\n\s*)?<agent-message from=[^>\n]+>.*</agent-message>", re.DOTALL,
+)
+
+
 def _is_task_control_event(data: dict) -> bool:
     """Recognize hook control envelopes without filtering ordinary questions."""
     event_name = str(
@@ -850,7 +858,7 @@ def _is_task_control_event(data: dict) -> bool:
     if data.get("stop_hook_active") is True or data.get("stopHookActive") is True:
         return True
     prompt = _prompt(data).strip()
-    return bool(re.match(
+    return bool(_HELPER_REPORT.match(prompt) or re.match(
         r"^\s*(?:[<\[](?:task[-_ ]notification|stop[-_ ]hook)[>\]:]|stop hook feedback:)",
         prompt,
         re.IGNORECASE,
@@ -1207,6 +1215,41 @@ def _mcp_activation_text() -> str:
     if level == "light":
         return " ".join((_MCP_ACTIVATION_HEAD, _MCP_ACTIVATION_TAIL))
     return _MCP_ACTIVATION
+
+
+#: How Claude Code and Codex mark a picture that the person pasted into a prompt.
+_PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
+#: Where that mark is only quoted, such as in a report about pictures: code, a pasted text, a line that quotes another
+#: message, and the mark in quotation marks. No picture comes with it. A fence or a paste without its end hides nothing.
+# nosemgrep: ep-regex-over-markup -- quoted stretches of a plain-text prompt; the one tag is the client's flat paste mark.
+_QUOTED_TEXT = re.compile(
+    r"```.*?```|~~~.*?~~~|`[^`\n]*`|<pasted_content\b.*?</pasted_content\b[^>\n]{0,200}>|^[ \t]*>[^\n]*|[\"'“‘«]\[Image #\d+\]",
+    re.DOTALL | re.MULTILINE,
+)
+#: Sent only with a prompt that carries a pasted picture: the client keeps the file in a temporary folder, so a picture
+#: that nobody saves is lost, and its text alone does not say why the person showed it.
+_PICTURE_CAPTURE = (
+    "This message carries a picture that only a temporary folder holds. As capture allows, unless it shows a "
+    "secret: 1. Keep its exact bytes: call save_source with title, source_kind, why and upload {path}, or, for proof "
+    "such as a receipt or label, save_evidence with title, scope, category and upload {path}. Then send it as the "
+    "answer says; until that send reports it, it is not kept. No path? Do only 2 and say the picture was not kept. "
+    "2. When it says something a later session needs, save what it means on the page of each person and work it "
+    "concerns: who is in it, when, why the user showed it, what was decided or promised and what followed. Put a "
+    "[[link]] to the kept picture's page into that text."
+)
+
+
+def _picture_capture(prompt: str) -> str:
+    """The line for a prompt with a pasted picture, or `""`. `light` captures only on request, so it gets none.
+
+    A level that is not known gets it too. The line asks only for what capture allows, and an agent that learned
+    afterwards that it may save can no longer get the picture.
+    """
+    if _prominence() in ("off", "light") or not _PASTED_PICTURE.search(prompt):
+        return ""
+    if not _PASTED_PICTURE.search(_QUOTED_TEXT.sub("", prompt)):
+        return ""
+    return _PICTURE_CAPTURE
 
 
 def _mcp_activation_context() -> str:
@@ -2882,7 +2925,7 @@ def _recent_lines(packet: dict) -> list[str]:
 
 
 def _upkeep_lines(packet: dict) -> list[str]:
-    """The packet's upkeep block as whole lines: a failing-pass status, then the
+    """The packet's upkeep block as whole lines: the worker's health, then the
     one item a session start may carry.
 
     The item line names its label, subject title and closed-template reason,
@@ -2899,9 +2942,11 @@ def _upkeep_lines(packet: dict) -> list[str]:
     if not isinstance(block, dict):
         return []
     lines: list[str] = []
+    since = " ".join(str(block.get("since") or "an unknown time").split())
     if block.get("status") == "failed":
-        since = " ".join(str(block.get("since") or "an unknown time").split())
         lines.append(f"- upkeep: the background pass is failing since {since}; see evermatter status.")
+    elif block.get("status") == "late":
+        lines.append(f"- upkeep: the background pass has made no progress since {since}.")
     for item in block.get("items") or ():
         if not isinstance(item, dict):
             continue
@@ -6185,6 +6230,8 @@ def _fetch_context(
         client_room = HOOK_CONTEXT_MAX_CHARS if client_limit is None else client_limit
         if start_budget is None:
             client_room -= _HOOK_CONTEXT_EXTRAS_CHARS
+            if picture := _picture_capture(_prompt(data)):
+                client_room -= _client_size(picture) + 1
             if session_only:
                 client_room -= _client_size(_mcp_activation_context()) + 2
 
@@ -6677,7 +6724,7 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
     # Explicit env still wins; the prominence level only moves the default.
     mode = _inject_mode()
     if level is None and mode != _MCP_MODE:
-        return ""  # only native activation has a text for a level that is not known
+        return _picture_capture(prompt)  # the other texts of this mode need a level that is known
     preset = _PROMINENCE_PRESETS.get(level) or (0, 0, 0, 0)  # native activation reads no thresholds
     min_chars = _env_int(
         "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]
@@ -6693,7 +6740,9 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
     # gates below drop them — and they are precisely the turns a compiled
     # packet's recent-context block answers. Direct and native activation both
     # include them; the legacy reminder and routing-stub modes stay quiet.
-    referential = mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt)
+    # A pasted picture is a short prompt too, and the only words of a turn that shows one can be its mark.
+    picture = _picture_capture(prompt)
+    referential = bool(picture) or (mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt))
 
     length_gate = not referential or (
         mode == _MCP_MODE and "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS" in os.environ
@@ -6713,21 +6762,22 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
         # reminder, so a second tab opened inside the window does not repeat what
         # another session was just told; that session stays eligible and is reminded
         # once the window passes.
+        # A pasted picture gets its line each time: it says what to do with this one.
         reminded_ok, reminded = _cooldown_ok(session_id, 10**9)
         global_ok, global_stamp = _global_cooldown_ok(global_cooldown)
         if reminded_ok:
             if not global_ok:
-                return ""
+                return picture
             text = REMINDER
         elif _prominence() == "maximal":
             text = REMINDER_POINTER
         else:
-            return ""
+            return picture
         _touch(reminded)
         if text == REMINDER and global_cooldown > 0:
             _touch(global_stamp)
         _log(prompt, "off", 0)
-        return text
+        return f"{text}\n{picture}" if picture else text
     ok, stamp = _cooldown_ok(session_id, cooldown)
     # Native activation is per turn; reminder cooldowns do not apply. Direct
     # working-set mode also exempts referential turns carrying recent context.
@@ -6742,7 +6792,7 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
     # turn; legacy reminder/stub modes stay silent here exactly as before.
     global_ok, global_stamp = _global_cooldown_ok(global_cooldown)
     if not global_ok and mode not in {_WORKING_SET_MODE, _MCP_MODE}:
-        return ""
+        return picture
 
     additional_context = REMINDER
     lane, hit_count, session, policy_text = "off", 0, "", ""
@@ -6796,6 +6846,8 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
         # First, before any retrieved material or reminder: the agent reads its authority before its
         # context, and whatever would have followed is unchanged.
         additional_context = f"{policy_text}\n{additional_context}" if additional_context else policy_text
+    if picture and _picture_capture(prompt):  # asked again: the fetch may have just stored `off` or `light`
+        additional_context = f"{additional_context}\n{picture}" if additional_context else picture
     # Stamped after the transport ran: a hook the client kills mid-ladder must
     # not also burn the session's cooldown and the client-wide one. The session
     # stamp moves after every fetch, printed or not, so an unreachable service

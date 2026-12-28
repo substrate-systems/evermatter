@@ -35,6 +35,7 @@ from evermatter import (
     find,
     kbdir,
     operation_entries,
+    page_ids,
     procedure_approval,
     read_engine_client,
     read_engine_unit_state,
@@ -67,6 +68,8 @@ INSIGHTS = "Knowledge Base/Notes/Insights"
 
 #: The option of a read that returns a page's frontmatter alone.
 HEADER = {"options": {"frontmatter_only": True}}
+#: The page with what links to it and what it links.
+WITH_LINKS = {"options": {"links": True}}
 
 #: The surface that the server in this process answers on.
 SURFACE = capabilities.ActiveSurfaceDescriptor(
@@ -335,6 +338,7 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "ref": {"page": read["ref"]},
                 "short id": {"page": read["id"]},
                 "page without an id, with odd scalars": {"page": odd},
+                "short id of a page without an id": {"page": page_ids.page_id(None, odd, "0" * 64)},
                 "ref no page holds": {"page": missing},
                 "part text, stated": {"page": path, "part": "text"},
                 "title": {"page": "Retry policy"},
@@ -405,15 +409,28 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                         served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
                         same_reply(oracle, served, f"fresh page by {shape} {extra}")
 
+            living = "Knowledge Base/Entities/People/Rin Fallow.md"
+            await asyncio.to_thread(save, vault_root, living, (
+                "---\ntype: entity\nentity_type: person\nexomem_id: 3c9e5a71-2b4d-4f60-8a1c-6d7e8f901234\ntitle: Rin Fallow\n"
+                "status: active\nbirth_date: 2011~\n---\n\n# Rin Fallow\n\nA fictional person.\n"))
+            await derived(vault_root, living)
+            for extra in ({}, HEADER):
+                assert (await python_read(client, {"page": living, **extra}))["age"].startswith("about ")
+
             refused = {
+                "life dates": ({"page": living}, {}, "page_unported"),
+                "life dates in a header read": ({"page": living, **HEADER}, {}, "page_unported"),
                 "missing path": ({"page": f"{INSIGHTS}/No such page.md"}, {}, "name_unresolved"),
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
-                "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
-                "history": ({"page": path, "part": "history"}, {}, "args_unported"),
+                "continuation": ({"page": path, "more": "next"}, {}, "args_unported_more"),
+                "history": ({"page": path, "part": "history"}, {}, "args_unported_history"),
                 "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
                     **state["read"], "units": None}}}, "registry_skew"),
-                "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
-                "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported"),
+                "brief": ({"page": path, "part": "brief"}, {}, "args_unported_brief"),
+                "links beside the frontmatter": (
+                    {"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported_links"),
+                "links that are no yes or no": ({"page": path, "options": {"links": "yes"}}, {}, "args_unported_links"),
+                "options": ({"page": path, "options": {"include_raw": True, "offset": 0}}, {}, "args_unported_options"),
                 "not the owner": ({"page": path}, {"principal": lambda who: {**who, "is_owner": False}}, "not_owner"),
                 "a ceiling": (
                     {"page": path},
@@ -468,7 +485,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
 
 
 def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, engine):  # noqa: F811
-    """An engine that keeps what it read before would show a page that is gone, or its links by a name that no page has."""
+    """An engine that keeps what it read before would show a page that is gone, or name it as one that links another, or show
+    its links by a name that no page has."""
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
@@ -477,7 +495,7 @@ def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, en
     texts = {
         rel: f"---\ntype: insight\ntitle: {title}\nexomem_id: {at:08x}-0000-4000-8000-0000000000e0\n---\n\n{body}\n"
         for at, (rel, title, body) in enumerate((
-            (moved, "Berth plan of the quay", "Three berths."), (chart, "Tide chart of old", "High water at four."),
+            (moved, "Berth plan of the quay", "Three berths."), (chart, "Tide chart of old", f"High water at four, as [[{index}]] says."),
             (index, "Index of the harbour", f"See [[{moved}]], [[Quay berth plan]], [[{chart}]] and [[Tide chart of old]].")), 1)
     }
 
@@ -485,10 +503,10 @@ def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, en
         async with Client(server_module.build_server(require_auth=False)) as client:
 
             async def compared(names: dict[str, str]) -> dict:
-                """Each name read by both, whole and its frontmatter alone: what the engine said to it."""
+                """Each name read by both, whole, its frontmatter alone and with its links: what the engine said to it."""
                 said = {}
                 for shape, name in names.items():
-                    for extra in ({}, HEADER):
+                    for extra in ({}, HEADER, WITH_LINKS):
                         oracle = await python_read(client, {"page": name, **extra}, current=vault_root)
                         served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
                         if served.status == "served":
@@ -497,6 +515,11 @@ def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, en
                             assert served.reply is None, shape
                         said.setdefault(shape, []).append(served.reason or served.reply.get("path") or "served")
                 return said
+
+            async def linking() -> list[str]:
+                """The pages that link the index, as Python names them."""
+                reply = await python_read(client, {"page": index, **WITH_LINKS}, current=vault_root)
+                return [link["path"] for link in reply["links"]["inbound"]]
 
             async def changed(operation: str, *paths: str, **leaf) -> None:
                 await call(client, "manage_memory_file", {"operation": operation, **leaf})
@@ -514,9 +537,10 @@ def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, en
             for rel, title in ((moved, "Berth plan of the quay"), (chart, "Tide chart of old")):
                 reply = await python_read(client, {"page": rel})
                 names[rel] = {"path": rel, "ref": reply["ref"], "id": reply["id"], "title": title}
-                assert set(map(tuple, (await compared(names[rel])).values())) == {(rel, "served")}
+                assert set(map(tuple, (await compared(names[rel])).values())) == {(rel, "served", rel)}
             before = (await python_read(client, {"page": index}, current=vault_root))["body"]
-            assert await compared({"index": index}) == {"index": [index, "served"]}
+            assert await compared({"index": index}) == {"index": [index, "served", index]}
+            assert await linking() == [chart]
 
             await changed("move", moved, now, index, old_path=moved, new_path=now)
             after_move = await compared({**names[moved], "new path": now, "new name": "South berth plan", "index": index})
@@ -524,12 +548,13 @@ def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, en
             after_deletion = await compared({**names[chart], "index": index})
             known = ("ref", "id", "title", "new path", "new name")
             assert (after_move, after_deletion) == ({
-                "path": ["name_unresolved"] * 2, **{shape: [now, "served"] for shape in known}, "index": [index, "served"],
+                "path": ["name_unresolved"] * 3, **{shape: [now, "served", now] for shape in known}, "index": [index, "served", index],
             }, {
-                "path": ["name_unresolved"] * 2, "ref": ["served"] * 2, "id": ["name_unresolved"] * 2,
-                "title": ["name_unresolved"] * 2, "index": [index, "served"],
+                "path": ["name_unresolved"] * 3, "ref": ["served"] * 3, "id": ["name_unresolved"] * 3,
+                "title": ["name_unresolved"] * 3, "index": [index, "served", index],
             })
             assert (await python_read(client, {"page": index}, current=vault_root))["body"] != before
+            assert await linking() == [], "a deleted page links nothing"
 
     asyncio.run(scenario())
 

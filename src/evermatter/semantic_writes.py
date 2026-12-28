@@ -15,7 +15,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -27,6 +27,7 @@ from . import (
     capabilities,
     find_corpus,
     freshness,
+    header_links,
     lifecycle_statuses,
     memory_schema,
     metrics,
@@ -66,6 +67,7 @@ from .mutation_timings import MutationTimings, mutation_timing_span
 from .vault_store import read
 
 if TYPE_CHECKING:
+    from . import profile_lines
     from .vault_store.unit_anchors import AnchorLanding
     from .vault_store.write import Expect as StoreExpectation
     from .vocabulary_auxiliaries import PrimaryAdmission
@@ -137,7 +139,9 @@ def _reject_generic_structured_item_write(path: str, source: str) -> None:
     )
 
 
-def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[str, int]:
+def rewrite_wikilinks_for_move(
+    text: str, old_rel: str, new_rel: str, spellings: Collection[str] = (),
+) -> tuple[str, int]:
     """Pure canonical path-only rewrite shared by move staging and review carry.
 
     It rewrites the links a write reads as live (`vault.rewritable_link_ranges`): a link in code,
@@ -146,6 +150,10 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     The count covers only links whose bytes change. A bare-name link to a file
     that keeps its basename resolves as before and keeps its bytes, so a page
     holding only such links is neither rewritten nor, when append-only, refused.
+    `spellings` are the link keys that name the old path in another letter case
+    (`vault.case_link_keys`, `vault.case_spellings`); they count as its exact path.
+    A link in the header is read and written through its value's YAML quoting (`header_links`), so
+    the header reads as before with the new link; an unquoted value that cannot hold it is quoted.
     """
     old_no_ext = obsidian_links.without_suffix(old_rel)
     # The extensionless original stays distinct from a companion ending in .md.md.
@@ -155,27 +163,31 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     old_stripped = managed_relative(old_full)
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
-    if old_basename not in text:
-        # Each target this move rewrites ends in the old basename, so a text without it holds none.
+    quoting = header_links.LinkQuoting(text)
+    if not (
+        any(form in text for name in (old_basename, *spellings) for form in header_links.written_forms(name))
+        or quoting.holds_escape()
+    ):
+        # Each target this move rewrites ends in the old basename, so a text without it holds none, unless
+        # the header spells it with an escape (`Caf\u00e9`).
         # A batch asks this of every referring page for every move, and the link grammar below
         # costs more than this check.
         return text, 0
     new_basename = new_text.rsplit("/", 1)[-1]
     renamed = obsidian_links.without_suffix(new_rel).rsplit("/", 1)[-1] != old_basename
-    changed = 0
-    pieces: list[str] = []
-    kept = 0
+    edits: list[tuple[int, int, str]] = []
     for start, end in vault.rewritable_link_ranges(text):
         # A link's target holds no `|`, so the first one starts its alias.
-        target, bar, label = text[start + 2 : end - 2].partition("|")
-        alias = bar + label
-        target = target.strip()
+        raw_target = text[start + 2 : end - 2].partition("|")[0]
+        target = quoting.read(start, raw_target).strip()
         target_path, marker, anchor = target.partition("#")
         anchor_suffix = f"#{anchor}" if marker else ""
         target_path = target_path.rstrip()
         target_no_ext = obsidian_links.without_suffix(target_path)
         if target_no_ext in {old_full, old_stripped}:
             replacement = new_full if managed_split(target_path) is not None else new_stripped
+        elif target_no_ext in spellings:
+            replacement = new_full if target_no_ext.casefold() == old_full.casefold() else new_stripped
         elif (
             "/" not in target_no_ext
             and target_no_ext == old_basename
@@ -184,13 +196,9 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
             replacement = new_basename
         else:
             continue
-        rewritten = f"[[{replacement}{anchor_suffix}{alias}]]"
-        if rewritten != text[start:end]:
-            changed += 1
-            pieces += (text[kept:start], rewritten)
-            kept = end
-    pieces.append(text[kept:])
-    return "".join(pieces), changed
+        if replacement + anchor_suffix != quoting.read(start, raw_target):
+            edits.append((start + 2, start + 2 + len(raw_target), replacement + anchor_suffix))
+    return (quoting.splice(edits) if edits else text), len(edits)
 
 
 def _bounded_feedback_text(value: str, truncation: dict[str, int]) -> str:
@@ -1035,6 +1043,8 @@ class CreationPreflight:
     #: The edges a `leave_out_refused` preflight found that the writer must leave out of the draft. A
     #: draft that still holds one never commits (`_refuse_blocked_creation`).
     left_out: tuple[relation_barrier.LeftOutEdge, ...] = ()
+    #: What a profile page's preview says about the lines that are already there (`profile_lines`).
+    existing_lines: profile_lines.Existing | None = None
 
     @property
     def draft_hash(self) -> str | None:
@@ -1075,6 +1085,7 @@ class CreationPreflight:
         if next_action := _review_next_action(self.profile, self.weak_relations):
             value["next_action"] = next_action
             value["review_token"] = creation_review(self.draft_id, self.draft_hash, self.draft_token)
+        value.update(_existing_lines_fields(self.existing_lines, value.get("next_action")))
         value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
@@ -1219,6 +1230,8 @@ class ExistingPreflight:
     #: how many it adds; a commit never carries them, because it refuses or has been reviewed.
     weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
     weak_relation_count: int = 0
+    #: What a profile page's preview says about the lines that are already there (`profile_lines`).
+    existing_lines: profile_lines.Existing | None = None
 
     def primary_write(self, root: Path) -> vault.PlannedWrite:
         return vault.PlannedWrite(root / self.path, self.after_source, guard=self.primary_guard)
@@ -1257,6 +1270,7 @@ class ExistingPreflight:
             value["next_action"] = next_action
             # An in-place change's proof is its transition token alone, so the token is its `review_token`.
             value["review_token"] = self.transition_token
+        value.update(_existing_lines_fields(self.existing_lines, value.get("next_action")))
         value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
@@ -2086,6 +2100,16 @@ def _review_next_action(
     return " ".join(steps) or None
 
 
+def _existing_lines_fields(existing: profile_lines.Existing | None, next_action: str | None) -> dict[str, Any]:
+    """The preview fields that name the lines a profile already has; what they say leads the `next_action`."""
+    if existing is None:
+        return {}
+    fields: dict[str, Any] = {"next_action": f"{existing.say} {next_action}" if next_action else existing.say}
+    if existing.lines:
+        fields["existing_lines"] = list(existing.lines)
+    return fields
+
+
 def _weak_relations_fields(weak: Sequence[relation_barrier.WeakEdge], count: int) -> dict[str, Any]:
     """The preview fields that name the weak relations a write adds; none when it adds none."""
     if not weak:
@@ -2121,8 +2145,7 @@ def _is_profile(vault_root: Path, *page_types: object, basis: note_types.Basis |
 _PROFILE_PREVIEW_STEPS = {
     ("public", "edit"): (
         "preview this exact change first (preview=true), show the owner the resulting lines, then send the same "
-        "call with `review` set to the preview's `review_token`. To remove a line, preview an edit_note change "
-        "that deletes it."
+        "call with `review` set to the preview's `review_token`."
     ),
     ("grouped", "edit"): (
         "preview this exact change first (validate_only=true), show the owner the resulting lines, then send the "
@@ -2133,7 +2156,7 @@ _PROFILE_PREVIEW_STEPS = {
         'preview this exact observation first (operation="validate"), show the owner the resulting lines, '
         "then send the same call with `transition_token` set to the preview's `transition_token`."
     ),
-    # A supersede or an assess previews with `validate_only`; `operation="validate"` would preview another change.
+    # A supersede, an assess or a remove previews with `validate_only`; `operation="validate"` would preview another change.
     ("grouped", "observe_claim"): (
         "preview this exact observation first (validate_only=true), show the owner the resulting lines, "
         "then send the same call with `transition_token` set to the preview's `transition_token`."
@@ -2146,7 +2169,7 @@ _PROFILE_PREVIEW_STEPS = {
         "preview it first by sending the same operation and arguments to inspect_memory. "
         "Follow the preview's `next_action` for when to commit."
     ),
-    # An insert or a remove has no preview of its own.
+    # An insert has no preview of its own.
     ("grouped", "observe_other"): (
         "this observation has no preview of its own: preview the same change as an edit_memory change "
         "(validate_only=true), show the owner the resulting lines, then send that edit_memory call with "
@@ -2352,6 +2375,7 @@ def preflight_existing(
     accepted_relation: tuple[str, str] | None = None,
     profile_step: str | None = None,
     profile_pages: tuple[str, ...] = (),
+    about_unit: semantic_units.SemanticUnit | None = None,
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
@@ -2360,6 +2384,7 @@ def preflight_existing(
     returned payload changes. `accepted_relation` is internal: only the relation
     queue's accept step sets it, never a wire parameter. `profile_pages` names the pages of
     `relationship_plan` that gain relocated content, which the profile guard checks as it checks `path`.
+    `about_unit` is the unit that the change is about, which a profile's preview does not list beside the new one.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     if validate_only:
@@ -2394,6 +2419,13 @@ def preflight_existing(
         # A typed tool's preview refuses what its commit refuses, naming the tool's own retry arguments, so it never
         # reads as a success. Leaf validation keeps reporting the findings: curation sets some aside for a later step.
         raise _contract_blocked(preflight.contract_result)
+    # A relocation can put a line on a profile too, and its preview shows only the changed lines of every page.
+    if validate_only and preflight.profile and profile_step != "relocate":
+        from . import profile_lines
+
+        return replace(preflight, existing_lines=profile_lines.beside_change(
+            Path(vault_root), preflight.before, preflight.after, about_unit,
+        ))
     return preflight
 
 
@@ -4289,7 +4321,7 @@ def _move_dependency_signature(
     path: str,
     *,
     visible: Callable[[str], bool] | None = None,
-    resolver: vault.WikilinkResolver | None = None,
+    view: Mapping[str, Sequence[semantic_contract.RelationFact]] | None = None,
 ) -> tuple[Any, ...]:
     """What a page's standing in a move depends on.
 
@@ -4300,7 +4332,7 @@ def _move_dependency_signature(
     """
     state = corpus.pages[path]
     outbound, inbound, _visible = semantic_contract.writer_view_relations(
-        state, corpus, visible=visible, resolver=resolver
+        state, corpus, visible=visible, view=view
     )
 
     def fact_signature(fact: semantic_contract.RelationFact) -> tuple[Any, ...]:
@@ -4410,22 +4442,18 @@ def _move_evaluation_pairs(
     # A signature already includes authored resolution, identity/status, inbound/outbound
     # qualifying sets, and registry disposition inputs. It reads the two corpora alone and
     # nothing that this function found, so one pass over the pages finds every dependent.
-    # A mover other than the owner is judged over its view, decided once.
+    # A mover other than the owner is judged over its view, decided and derived once.
     visible = vault.writer_link_visibility(after_corpus.vault_root)
-    resolvers: dict[str, vault.WikilinkResolver | None] = {"before": None, "after": None}
-    if visible is not None:
-        resolvers = {
-            "before": before_corpus.link_resolver(),
-            "after": after_corpus.link_resolver(),
-        }
+    before_view = semantic_contract.relations_in_view(before_corpus, visible)
+    after_view = semantic_contract.relations_in_view(after_corpus, visible)
     candidates = after_corpus.eligible_compiled_paths | after_corpus.status_unavailable_paths
     for path in sorted(candidates):
         if path in pairs or path not in before_corpus.pages:
             continue
         if _move_dependency_signature(
-            before_corpus, path, visible=visible, resolver=resolvers["before"]
+            before_corpus, path, visible=visible, view=before_view
         ) != _move_dependency_signature(
-            after_corpus, path, visible=visible, resolver=resolvers["after"]
+            after_corpus, path, visible=visible, view=after_view
         ):
             # A dependent whose standing changes needs its own class to be judged.
             semantic_contract.require_page_status(after_corpus.pages[path])
@@ -4759,6 +4787,7 @@ def preflight_move(
     content_transform: Callable[[str], str] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     adopt: bool = False,
+    spellings: Collection[str] = (),
 ) -> MovePreflight:
     """Evaluate a move and all exact inbound rewrites against one final corpus.
 
@@ -4772,6 +4801,8 @@ def preflight_move(
     The binding stays exact rather than becoming permissive: the moved bytes must
     equal the declared derivation, so an arbitrary edit still cannot ride along,
     and a declared transform cannot be silently skipped either.
+
+    `spellings` are those that the caller's own rewrites took (`rewrite_wikilinks_for_move`).
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
@@ -4788,7 +4819,7 @@ def preflight_move(
             "LIFECYCLE_TRANSITION_MISMATCH",
             "move guards do not bind the exact source and destination",
         )
-    expected_moved_source, _ = rewrite_wikilinks_for_move(source, old_path, new_path)
+    expected_moved_source, _ = rewrite_wikilinks_for_move(source, old_path, new_path, spellings)
     permitted = {source, expected_moved_source}
     if content_transform is not None:
         permitted = {content_transform(candidate) for candidate in permitted}
@@ -4827,7 +4858,7 @@ def preflight_move(
     for rel, before_source in _bound_rewrite_sources(root, before_corpus, rewrite_tuple).items():
         write = next(item for item in rewrite_tuple if item.path == root / rel)
         expected_source, changed_count = rewrite_wikilinks_for_move(
-            before_source, old_path, new_path
+            before_source, old_path, new_path, spellings
         )
         if changed_count and expected_source == write.content:
             pure_path_rewrites.add(rel)
@@ -6116,7 +6147,7 @@ def preflight_creation(
     # A fixed phase label. Its fields split out the two corpus-sized parts as
     # whole milliseconds: `structural_ms` and `relation_review_ms`.
     with call_spans.span("preflight.creation", {}) as measured:
-        return _preflight_creation(
+        preflight = _preflight_creation(
             vault_root,
             measured,
             path=path,
@@ -6139,6 +6170,11 @@ def preflight_creation(
             reviewed_draft_hash=reviewed_draft_hash,
             leave_out_refused=leave_out_refused,
         )
+    if validate_only and preflight.profile:
+        from . import profile_lines
+
+        return replace(preflight, existing_lines=profile_lines.of_domain(Path(vault_root), preflight.semantic_state))
+    return preflight
 
 
 def _preflight_creation(

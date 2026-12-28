@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .page_fields import SHIPPED_LIFE_DATE_FIELDS
+
 #: ``off`` (default), ``shadow`` or ``on``. Any other value is off, and status names it.
 SWITCH_ENV = "EVERMATTER_READ_ENGINE"
 #: The engine's socket. Only the service manager sets it, and only while it supervises an engine.
@@ -241,7 +243,11 @@ class _Connection:
         said = frame
         while True:
             try:
+                # The last receive left its own limit on the socket.
+                self.sock.settimeout(max(0.001, deadline - time.monotonic()))
                 _send(self.sock, said)
+            except TimeoutError as error:
+                raise EngineFailure("engine_timeout") from error
             except OSError as error:
                 raise EngineFailure("engine_exit") from error
             reply = _receive(self.sock, deadline)
@@ -268,7 +274,10 @@ class _Connection:
 
 
 def _connect(path: Path, deadline: float) -> _Connection:
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError as error:  # this process has no descriptor left
+        raise EngineFailure("engine_unavailable") from error
     try:
         sock.settimeout(max(0.001, deadline - time.monotonic()))
         try:
@@ -652,11 +661,13 @@ def status() -> dict[str, Any]:
 #: (`extraction_parts.count_of`). The engine's port boundary, not vocabulary: a page that names one is refused.
 UNPORTED_FRONTMATTER_KEYS = (  # nosemgrep: ep-word-set -- the port's own closed refusal set, see above
     "raw_protection", "container_member", "extraction_parts",
+    *sorted(SHIPPED_LIFE_DATE_FIELDS),
 )
 
-#: Those of them that also change a read of the frontmatter alone: what decides whether the page may be read.
+#: Those of them that also change a read of the frontmatter alone, including the age derived by Python.
 UNPORTED_HEADER_KEYS = (  # nosemgrep: ep-word-set -- a part of the closed set above
     "raw_protection", "container_member",
+    *sorted(SHIPPED_LIFE_DATE_FIELDS),
 )
 
 
@@ -822,6 +833,9 @@ def read_frame_state(
             # The engine reads the worker's mark from this file inside each window; None means none is shared.
             "custody_mark": session_emission.custody_mark_file(root),
             "underived_cap": derivation.UNDERIVED_CAP,
+            "owner_schema_key": rederive.OWNER_SCHEMA,
+            "link_rows": rederive.INBOUND_LINKS_OWNER_VERSION,
+            "linking_pages": picture_pointers.READ_BUDGET.links,
         },
         "names": {
             "device_names": sorted(vault._RESERVED_DEVICE_NAMES),  # noqa: SLF001
@@ -1005,6 +1019,18 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+def name_rules(vault_root: Path) -> dict[str, Any]:
+    """What makes the keys of the row-name index, for a recall and for a title search. The engine reads no index that was
+    made by other rules, or that lacks a table, an index or a trigger."""
+    from . import collection_profiles, row_name_index, row_names
+    from .collection_store import schema
+
+    stops = row_names.stopwords(vault_root)
+    return {"version": row_name_index.SCHEMA_VERSION, "parts": sorted(row_name_index.schema_objects()),
+            "rules": row_name_index.rules(stops), "stops": sorted(stops),
+            "profile": collection_profiles.RECORDS_PROFILE.name, "instance": schema.META_INSTANCE_ID}
+
+
 def records_frame_state(
     vault_root: str | os.PathLike[str], args: Mapping[str, Any], *, flat: bool, pending_saves: int,
     unreflected: dict[str, int | None] | None = None,
@@ -1029,11 +1055,14 @@ def records_frame_state(
         record_currency,
         record_governance,
         record_page,
+        records_rows,
+        row_name_index,
+        row_names,
         vault,
     )
     from . import structured_collections as collections
     from .collection_store import ownership, title_lookup
-    from .governance import artifact_census, lifecycle, policy
+    from .governance import artifact_census, lifecycle
     from .query_engine import ir
     from .vault_store import mode
 
@@ -1055,7 +1084,6 @@ def records_frame_state(
         "store_mode": mode.store_mode_active(root),
         "admitted": sorted(owned.admitted),
         "released": _released_whole(root),
-        "policy_empty": policy.load(root).empty,
         "tombstones": None if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones
         else sorted(value.casefold() for value in tombstones),
         "file_titles": sorted(vault.title_key(manifest.title) for manifest in files
@@ -1063,6 +1091,9 @@ def records_frame_state(
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
         "list": None if members is None else {"members": members, "unreflected": unreflected},
         "titles": {
+            # As `title_lookup.lookup` chooses. The caller grants the engine the file.
+            "names": {"file": row_name_index.SIDECAR_NAME, "rules": name_rules(root)}
+            if row_names.enabled() and records_rows.edits_whole(root) else None,
             "default_rows": ir.Page().limit,
             "max_rows": title_lookup._MAX_PAGE,  # noqa: SLF001
             "max_collections": collections._MAX_DISCOVERY_CANDIDATES,  # noqa: SLF001

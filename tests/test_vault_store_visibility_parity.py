@@ -17,6 +17,7 @@ matches, which task 5.1 fixed.
 from __future__ import annotations
 
 import json
+import time
 from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
@@ -100,7 +101,8 @@ LINEAGE_REFUSALS: dict[str, str] = {
         "create_guarded_note", "edit_memory", "manage_memory_file:append", "manage_memory_file:classify",
         "manage_memory_file:create",
         "manage_memory_file:move", "manage_memory_file:propose-reclassification", "observe_memory:assess",
-        "observe_memory:embed", "observe_memory:move", "observe_memory:supersede", "observe_memory:validate",
+        "observe_memory:embed", "observe_memory:move", "observe_memory:remove", "observe_memory:supersede",
+        "observe_memory:validate",
         "remember", "replace_memory",
         "supersede_guarded_note",
     ), "WRITE_REFUSED"),
@@ -108,6 +110,7 @@ LINEAGE_REFUSALS: dict[str, str] = {
         "episode_memory:candidates", "episode_memory:coverage", "episode_memory:inspect", "episode_memory:material",
     ), "EPISODE_NOT_FOUND"),
     **dict.fromkeys(("get_video_frames", "read_media"), "NOT_A_VIDEO"),
+    "search_public_transcripts": "UNKNOWN_PLATFORM",
     **dict.fromkeys(("govern_memory:vocabulary-request", "govern_memory:vocabulary-status"),
                     "VOCABULARY_AUTHORITY_UNAVAILABLE"),
     **dict.fromkeys(("inspect_capture_erasure_policy", "inspect_captured_sources"), "SOURCE_IDENTITY_FORBIDDEN"),
@@ -230,10 +233,22 @@ def canaries(withheld, visible_titles):
     return found
 
 
+def _writer_after_the_server(root):
+    """The one writer of the store, once a server that ran in this process has let go of its own."""
+    for _ in range(100):
+        try:
+            return connection.open_writer(connection.store_path(root), lease_check=lambda: True)
+        except connection.CollectionStoreError as error:
+            if error.code != "COLLECTION_STORE_WRITER_OPEN":
+                raise
+            time.sleep(0.1)
+    return connection.open_writer(connection.store_path(root), lease_check=lambda: True)
+
+
 def delete_pages(root, paths):
     """Make the vault one that never held `paths`: delete them, derive the commit, and remove their files and the
     folders that held nothing else, so no projection or empty folder of theirs remains."""
-    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+    with _writer_after_the_server(root) as handle:
         bound = CollectionWriter(root, handle)
         write.commit(bound, write.StoreChange(
             write.Origin.GOVERNED, "visibility parity",
@@ -800,3 +815,38 @@ def test_each_operation_under_the_view_answers_as_if_the_outside_pages_were_abse
     twin = view_answers(vault, samples)
     differ = {key: (answer, twin[key]) for key, answer in full.items() if answer != twin[key]}
     assert not differ, json.dumps({f"{key}": value for key, value in differ.items()})[:6000]
+
+
+@pytest.mark.parametrize("layout", ["file", "store"])
+def test_a_statement_hit_of_a_page_with_no_id_stays_under_a_view_that_selects_by_tag(vault, monkeypatch, layout):  # noqa: F811
+    """The path of a page with no id is the address of its statements. The release check looked up the tags of that
+    address, found no page there, and dropped the hit that the first line had counted."""
+    from evermatter import server
+
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    scopes = vault / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "owner-memory.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC0\ntags: [slipway]\nserves_view: owner_memory\n",
+        encoding="utf-8")
+    inside, outside = f"{MEMORY}/Slipway Rules.md", f"{MEMORY}/Quarry Rules.md"
+    write_pages(vault, {
+        path: (f"---\ntitle: {name.title()} Rules\ntype: insight\ntags: [{name}]\n---\n# {name.title()} Rules\n\n"
+               "## Observations\n\n- [finding] The slipway floods at dawn.\n")
+        for path, name in ((inside, "slipway"), (outside, "quarry"))
+    })
+    build_indexes(vault)
+    if layout == "store":
+        assert migrate_apply(vault) == 0
+    samples = {"ask_memory": [("search_memory", {
+        "query": "slipway floods dawn", "detail": "full", "limit": 20, "options": {"categories": ["finding"]}}, None)]}
+
+    beside = view_answers(vault, samples)
+    if layout == "store":
+        delete_pages(vault, {outside})
+    else:
+        (vault / outside).unlink()
+        build_indexes(vault, join_active=False)
+    reply = beside["ask_memory", 0][0]
+    assert ([hit["parent_path"] for hit in reply["hits"]], reply["user_summary"]) == ([inside], "Found 1 match."), reply
+    assert beside == view_answers(vault, samples)

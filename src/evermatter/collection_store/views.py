@@ -2,19 +2,29 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import secrets
 import sqlite3
 import threading
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import held_fs, memory_refs, record_formats, request_budget, reserved_paths, vault
+from .. import (
+    graph_sync,
+    held_fs,
+    memory_refs,
+    record_formats,
+    request_budget,
+    reserved_paths,
+    vault,
+)
 from . import (
     authority,
     capability,
@@ -29,6 +39,73 @@ from . import (
 STAGE_PREFIX = ".exomem-collection-stage-"
 ASIDE_PREFIX = ".exomem-collection-aside-"
 _DESCRIPTOR = "collection-publication"
+
+
+def publication_fault(path: str) -> graph_sync.PathFault | None:
+    """Why no view file can ever be published at ``path`` on this machine, or None when nothing in its name prevents it.
+
+    A view reaches its path through a stage beside it, and the reserved-path rules refuse to register a stage
+    whose folder name they refuse. Trying again cannot change that. Windows itself refuses more names.
+    """
+    return _folder_fault(held_fs.split_relative(path)[0], os.name == "nt")
+
+
+@functools.lru_cache(maxsize=1024)
+def _folder_fault(folder: str, windows: bool) -> graph_sync.PathFault | None:
+    if folder == ".":
+        return None  # the vault's own folder has no name to refuse
+    if windows:
+        portable = graph_sync.relative_path_fault(unicodedata.normalize("NFC", folder))
+        if portable is not None:
+            return portable
+    if not _stage_refused(folder):
+        return None
+    parts = folder.split("/")
+    part = next((part for part in parts if _stage_refused(f"a/{part}")), parts[-1])
+    inside = next((mark for mark in part if _stage_refused(f"a{mark}a")), None)
+    # The graph's rule words the reason. A name refused for no character inside it is refused for its last one.
+    known = graph_sync.relative_path_fault(f"a{inside}a" if inside else f"a{part[-1:]}")
+    reason = known.reason if known else f"a file or folder name cannot {'hold' if inside else 'end with'} this character"
+    return graph_sync.PathFault(part, reason, inside or part[-1:])
+
+
+#: The inspection and doctor code for view files that can never be written, so that the service does not try.
+VIEW_PATH_REFUSED = "VIEW_PATH_REFUSED"
+
+
+def refused_sentence(fault: graph_sync.PathFault) -> str:
+    """What a person reads about a collection whose view files can never be written."""
+    return (f"the rows are saved, but this collection's files cannot be written: {fault.sentence()}. The service does "
+            "not try to write them; to have files, create a collection under another folder name and move the rows there")
+
+
+def _stage_refused(folder: str) -> bool:
+    found = reserved_paths.classify_logical(f"{folder}/{STAGE_PREFIX}{'0' * 32}")
+    return found.disposition is reserved_paths.PathDisposition.INVALID
+
+
+def unpublishable(conn) -> dict[str, tuple[int, graph_sync.PathFault]]:
+    """Each collection whose pending views can never be published, with their number and the first fault.
+
+    It reads every row of the store, so only the owner's own surfaces (`doctor`, the log) may show it.
+    """
+    return pending_views(conn)[1]
+
+
+def pending_views(conn) -> tuple[bool, dict[str, tuple[int, graph_sync.PathFault]]]:
+    """Whether a pending view can be published, and what `unpublishable` answers, from one read."""
+    publishable, faults, stopped = False, [], {}
+    # The idle tick runs this each second, so only the faults are sorted: ORDER BY would walk an index over every row.
+    for cid, path in conn.execute("SELECT collection_id, path FROM projection_state WHERE state='pending'"):
+        fault = publication_fault(path)
+        if fault is None:
+            publishable = True
+        else:
+            faults.append((path, cid, fault))
+    for _path, cid, fault in sorted(faults, key=lambda row: row[:2]):
+        count, first = stopped.get(cid, (0, fault))
+        stopped[cid] = (count + 1, first)
+    return publishable, stopped
 
 
 def _digest(data: bytes) -> str:
@@ -143,6 +220,9 @@ class PublicationBatch:
         self.pending = False
         self.cut = False
         self.committed = False
+        #: Whether the COMMIT marks the caller's save (`mark_active_mutation_committed`), and whether as the save it
+        #: asked for. None marks nothing, as for a held row, a recovered view or a maintenance step.
+        self.marks = None
         self.contexts = {}
         self.history_contexts = {}
         self.precommits = {}
@@ -577,6 +657,10 @@ class PublicationBatch:
             for publication in publications:
                 if self.stopped():
                     break
+                if publication_fault(publication.path) is not None:
+                    # Its stage could not be registered, and that error would take every other view of the batch with it.
+                    self.pending = True
+                    continue
                 if publication.projection["kind"] == "history":
                     # Its prepared policy predates filesystem identity exclusion; do not widen that domain here.
                     version, text = self.history_contexts[publication.context].render_many((publication.path,))[
@@ -804,6 +888,10 @@ class PublicationBatch:
                         self._install(publication)
                     except (held_fs.HeldFsError, OSError):
                         self.pending = True
+        self.tell_pending()
+
+    def tell_pending(self):
+        """Name in each answer the view work that this commit leaves to a later pass."""
         if self.pending:
             for response in self.responses:
                 warnings = response.setdefault("warnings", [])
@@ -1062,7 +1150,8 @@ def drain_pending(writer, *, limit=64, stop=None, missing_ready=None):
     """Install pending collection views and acknowledge their installed bytes."""
     after, passes = None, 0
     while passes < 2 and (stop is None or not stop()):
-        if writer.connection.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None:
+        if not any(publication_fault(path) is None for (path,) in writer.connection.execute(
+                "SELECT path FROM projection_state WHERE state='pending'")):
             return
         after = writer.reconcile_views(
             limit=limit, after=after, pending_only=True, stop=stop, missing_ready=missing_ready,

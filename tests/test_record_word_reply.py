@@ -42,6 +42,12 @@ CHECKS: list[tuple] = []
 SERVED: dict = {}
 
 
+@pytest.fixture(autouse=True)
+def words_alone(monkeypatch):
+    """These assertions isolate the word lookup, including its off switch and its own gaps."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
+
+
 def check(*cases):
     """One statement about the reply. All run on one world, because building it is the slow part."""
     def keep(function):
@@ -495,7 +501,7 @@ def an_empty_turn_looks_nothing_up(world, monkeypatch):
 def a_recall_that_ran_out_of_time_says_so_and_not_that_it_found_nothing(world, _patch):
     cut = {"request_budget": {"skipped": ["working_set.positions"], "truncated": []}}
     packet, _cuts = recalled(world, CABLE, **cut)
-    assert packet["user_summary"].startswith("Memory found rows in Workshop gear"), packet
+    assert packet["user_summary"].startswith(f"{recall_summary._LIMIT_OUT_OF_TIME} Memory found rows in Workshop gear"), packet
     say = packet.get("next_action", {}).get("say", "")
     assert "found no lead" not in say
 

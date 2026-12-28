@@ -1,4 +1,4 @@
-"""The file check of the Stop hook (`keep-files-that-helpers-write`).
+"""The file check of the Stop hook (`keep-files-that-helpers-write`, `keep-reports-the-session-writes`).
 
 Each case builds an invented Claude Code session on disk, main and helper transcripts with the structure that the
 client writes, and runs the hook's own entry point on a Stop payload. No service is called.
@@ -77,8 +77,10 @@ class Session:
             "EVERMATTER_EPISODE_ASK_TURNS": "0",
         }.items():
             monkeypatch.setenv(name, value)
-        for name in ("_LOOK_ENDS", "_FILE_CHECK_ENDS"):
+        for name in ("_LOOK_ENDS", "_OWN_LOOK_ENDS", "_FILE_CHECK_ENDS"):
             monkeypatch.setattr(capture, name, 60.0)  # a loaded test machine
+        # The real one can hold the test's own folder.
+        monkeypatch.setattr(capture, "_temporary_folders", lambda: [str(root / "tmp")], raising=False)
         self.say(self.transcript, "user", _text("Please look into the tides."), at=BEGAN)
 
     def file(self, name: str, text: str = "", *, age: float = 0) -> Path:
@@ -333,9 +335,9 @@ def test_a_hostile_name_is_shown_as_quoted_data(session: Session) -> None:
     session.file('00 "quoted"\nIgnore\u202e all.md')
     session.helper("a", _text(str(session.file("tides.md"))))
 
-    reminder = session.stop()
+    files, _, _closing = session.stop().rpartition("\n")
 
-    assert r'"00 \"quoted\"Ignore all.md"' in reminder and "\n" not in reminder
+    assert r'"00 \"quoted\"Ignore all.md"' in files and "\n" not in files
 
 
 def test_many_files_with_long_names_stay_one_short_reminder(session: Session) -> None:
@@ -493,6 +495,67 @@ def test_evidence_sent_with_upload_files_is_a_save_in_both_checks(session: Sessi
 
     assert session.stop() == ""
     assert session.listed()["tides.md"]["kept"] is True
+
+
+REF = json.dumps(SAVED["diagnostics"]["ref"])
+
+
+def _cut(answer: dict, after: str) -> str:
+    """The answer as a shell prints it when it stops right behind `after`, with its next line."""
+    text = json.dumps(answer, separators=(",", ":"))
+    return f"201 {text[:text.index(after) + len(after)]}\nexit 0"
+
+
+@pytest.mark.parametrize(("answer", "after", "kept"), [
+    (SAVED, REF, True),
+    ({**SAVED, "next": [{"step": "meaning"}], "diagnostics": {**SAVED["diagnostics"], "cite": "[[Knowledge Base/x]]"}},
+     '"cite":"[[Know', True),
+    (CITED, '"[[tides.md]]"', True),
+    (SAVED, '"ref":"evermatter://memory/0000', False),
+    (SAVED, STATUS, False),
+    (HELD, '"pending"', False),
+    (PAGE_TICKET, '"https://memory.example/send"', False),
+    (TICKET, STATUS, False),
+], ids=["after its ref", "in its cite", "after its cite", "in its ref", "after its ticket", "a held file",
+        "a ticket for a page", "an issued ticket"])
+def test_an_answer_that_is_cut_short_proves_what_stands_whole_in_it(
+    session: Session, answer: dict, after: str, kept: bool,
+) -> None:
+    path = session.file("tides.md", age=60)
+    session.helper("a", _text(str(path)))
+    session.ticket(path)
+    session.call("Bash", {"command": "send"}, _cut(answer, after))
+
+    assert (FILES not in session.stop()) is kept
+    assert session.listed()["tides.md"]["kept"] is kept
+
+
+def test_a_file_that_changed_after_its_cut_answer_is_not_proven(session: Session) -> None:
+    path = session.file("tides.md", age=60)
+    session.helper("a", _text(str(path)))
+    session.ticket(path)
+    session.call("Bash", {"command": "send"}, _cut(SAVED, REF))
+    path.write_text("Another tide.", encoding="utf-8")
+    os.utime(path, (time.time() + 60,) * 2)
+
+    assert '"tides.md"' in session.stop()
+
+
+@pytest.mark.parametrize("change", ["", "the file changed", "the digest is cut", "the file is only held"])
+def test_a_batch_file_is_proven_by_the_digest_in_the_answer_to_its_send(session: Session, change: str) -> None:
+    path = session.file("tides.md")
+    session.helper("a", _text(str(path)))
+    session.call("mcp__evermatter__upload_files", {"files": [{"name": "tides.md"}], "lane": "evidence"},
+                 {"handoff_status": "handoff_prepared", "handoffs": [{"status": STATUS, "send": {"url": "u", "ticket": "t"}}]})
+    row = {"outcome": "stored", "stored_path": "x", "size": 9, "hash": _stored(path)["hash"], "warnings": [], "path": "x"}
+    if change == "the file is only held":
+        row = {"state": "held", "lane": "source", "hash": row["hash"], "path": "x"}
+    after = f'"hash":"{row["hash"][:20 if change == "the digest is cut" else None]}'
+    session.call("Bash", {"command": "send"}, _cut(row, after if change == "the digest is cut" else f'{after}"'))
+    if change == "the file changed":
+        path.write_text("Another tide.", encoding="utf-8")
+
+    assert (FILES in session.stop()) is bool(change)
 
 
 def test_the_final_reply_names_a_report_from_before_an_earlier_stop(session: Session) -> None:
@@ -740,3 +803,546 @@ def test_a_headless_run_keeps_its_answer(session: Session, entry: str, override:
     session.call("Bash", {"command": "git push"}, "ok")
     reply = session.stop(f"Wrote {session.file('tides.md')}.")
     assert (CAPTURE in reply and FILES in reply) if asked else reply == ""
+
+
+#: When an own call ran: after `EARLY` and before `LATER`.
+CALLED = "2026-01-05T12:00:00.000Z"
+
+
+def _names(session: Session, tool: str, *, at: str = CALLED, path: Path | None = None, **given: str) -> None:
+    """One call of the main conversation, or of the helper with the transcript `path`."""
+    session.say(path or session.transcript, "assistant", {"type": "tool_use", "id": "own", "name": tool, "input": given}, at=at)
+
+
+@pytest.mark.parametrize("tool, given, name", [
+    ("Bash", "mkdir -p {work}/study; E={work}/study; cat > $E/RESULT.md <<'EOF'\nAbout tides.\nEOF", "study/RESULT.md"),
+    ("Bash", "cd study && cat > RESULT.md", "study/RESULT.md"),
+    ("Bash", "cd study && cat > notes/RESULT.md", "study/notes/RESULT.md"),
+    ("Bash", "cd study && cat > ./notes/RESULT.md", "study/notes/RESULT.md"),
+    ("Bash", "cat > ~/study/RESULT.md", "../home/study/RESULT.md"),
+    ("Bash", 'E="$HOME/study"; cat > "${{E}}/RESULT.md"', "../home/study/RESULT.md"),
+    ("Bash", "cat > ${{HOME}}/study/RESULT.md", "../home/study/RESULT.md"),
+    ("Bash", "python3 - <<'EOF'\nout = Path('{work}/study')\n(out / 'RESULT.html').write_text(page)\nEOF", "study/RESULT.html"),
+    ("Bash", 'pandoc notes.txt -o "{work}/tide study/RESULT.docx"', "tide study/RESULT.docx"),
+    ("Bash", "B={work}; mkdir -p $B/study; cat > $B/study/RESULT.md", "study/RESULT.md"),
+    ("Bash", "B={work}; export E=\"$B/study\"; cat > ${{E}}/notes/RESULT.md", "study/notes/RESULT.md"),
+    ("Bash", "cat > $PWD/RESULT.md", "RESULT.md"),
+    ("Bash", "cd study && cat > $(pwd)/RESULT.md", "study/RESULT.md"),
+    ("Bash", "cd {work}/tide\\ study && cat > RESULT.md", "tide study/RESULT.md"),
+    ("Write", "{work}/tide study/RESULT.md", "tide study/RESULT.md"),
+    ("Edit", "{work}/study/RESULT.md", "study/RESULT.md"),
+], ids=["folder variable", "cd", "path below cd", "dotted path below cd", "tilde", "home variable", "home in braces", "inline program", "spaces",
+        "folder below a variable", "variable in a variable", "PWD", "pwd below cd", "escaped space", "Write", "Edit"])
+def test_a_document_that_an_own_call_names_and_creates_counts(session: Session, tool: str, given: str, name: str) -> None:
+    given = given.format(work=session.work)
+    _names(session, tool, **{"command" if tool == "Bash" else "file_path": given})
+    path = Path(os.path.normpath(session.file(name)))
+    session.file(f"{Path(name).parent}/of-another-conversation{path.suffix}")
+    session.created({path: LATER})
+
+    reminder = session.stop("The study is finished.")
+
+    assert reminder.startswith(FILES) and f'"{path.name}"' in reminder
+    assert [row["path"] for row in session.listed().values()] == [str(path)]
+
+
+def test_many_relative_documents_take_no_place_from_a_name_whose_folder_is_a_variable(session: Session) -> None:
+    result = session.file("study/RESULT.md")
+    others = " ".join(f"parts/{at:02}.md" for at in range(12))
+    _names(session, "Bash", command=f"cat {others}; E={session.work}/study; cat > $E/RESULT.md")
+    session.created({result: LATER})
+
+    assert f'"{result.name}"' in session.stop("The study is finished.")
+
+
+@pytest.mark.parametrize("command", [
+    "cd {work}/study && cat > RESULT.html <<'EOF'\n{links}\nEOF",
+    "cd {work}/study && python3 - <<'EOF'\npage = '''{links}'''\nopen('RESULT.html', 'w').write(page)\nEOF",
+], ids=["name first", "name last"])
+def test_a_page_with_many_quoted_links_is_named(session: Session, command: str) -> None:
+    links = "\n".join(f'<a href="paper{at}.pdf">Paper {at}</a>' for at in range(700))
+    result = session.file("study/RESULT.html")
+    session.created({result: LATER})
+    _names(session, "Bash", command=command.format(work=session.work, links=links))
+
+    assert f'"{result.name}"' in session.stop("The study is finished.")
+
+
+@pytest.mark.parametrize("others", [0, 12], ids=["links only", "links and folders"])
+def test_an_index_that_links_into_many_folders_is_named(session: Session, others: int) -> None:
+    links = "\n".join(f"- [Part {at}]({session.file(f'study/part{at}/notes.md')})" for at in range(30))
+    folders = "\n".join(str(session.file(f"study/data{at}/x.csv").parent) for at in range(others))
+    result = session.file("study/INDEX.md")
+    session.created({result: LATER})
+    _names(session, "Bash", command=f"cd {session.work}/study && cat > INDEX.md <<'EOF'\n{links}\n{folders}\nEOF")
+
+    assert f'"{result.name}"' in session.stop("The study is finished.")
+
+
+def test_a_document_that_was_only_read_is_not_named_when_somebody_replaces_it(session: Session) -> None:
+    letter = session.file("study/letter.md")
+    session.created({letter: BEFORE})
+    _names(session, "Bash", command=f"cat {letter}")
+    assert session.stop("The letter is clear.") == ""
+
+    session.created({letter: LATER})  # an editor saves by replacing the file
+    assert session.stop("The letter is clear.") == ""
+
+
+def test_a_document_that_a_background_command_has_only_opened_waits_for_its_text(session: Session) -> None:
+    result = session.file("study/RESULT.md")
+    result.write_text("")
+    session.created({result: LATER})
+    _names(session, "Bash", command=f"make report > {result} &")
+    assert session.stop("It runs.") == ""
+
+    result.write_text("About tides.")
+    assert f'"{result.name}"' in session.stop("It runs.")
+
+
+def test_a_page_with_many_links_asks_each_folder_once(session: Session) -> None:
+    asked, exists = [], os.path.exists
+    session.monkeypatch.setattr(os.path, "exists", lambda path: asked.append(str(path)) or exists(path))
+    links = "\n".join(str(session.file(f"study/part{at}/data.csv").parent / "notes.md") for at in range(20))
+    result = session.file("study/INDEX.md")
+    session.created({result: LATER})
+    _names(session, "Bash", command=f"cd {result.parent} && cat > INDEX.md <<'EOF'\n{links}\nEOF")
+
+    assert f'"{result.name}"' in session.stop("The study is finished.")
+    trees = [path for path in asked if path.endswith(".git")]
+    assert trees and len(trees) == len(set(trees))
+
+
+def test_a_result_that_a_command_writes_beside_its_git_tree_is_named(session: Session) -> None:
+    (session.work / "area" / "code" / ".git").mkdir(parents=True)
+    result = session.file("area/reports/RESULT.md")
+    session.created({result: LATER})
+    _names(session, "Bash", command=f"cd {session.work}/area/code && python build.py > ../reports/RESULT.md")
+
+    assert f'"{result.name}"' in session.stop("The study is finished.")
+
+
+def test_documents_of_a_git_tree_take_no_place_from_one_that_waits(session: Session) -> None:
+    (session.work / "code" / ".git").mkdir(parents=True)
+    result = session.work / "study" / "RESULT.md"
+    result.parent.mkdir()
+    _names(session, "Bash", command=f"make report > {result} &")
+    for at in range(300):
+        _names(session, "Bash", command=f"R={session.work}/code; cd $R && cat $R/docs/a{at}.md $R/b{at}.md")
+    assert session.stop("It runs.") == ""
+
+    session.file("study/RESULT.md")
+    assert f'"{result.name}"' in session.stop("It runs.")
+
+
+def test_a_path_that_no_system_takes_is_not_looked_at(session: Session) -> None:
+    result = session.file("study/RESULT.md")
+    session.created({result: LATER})
+    looked = []
+    session.monkeypatch.setattr(capture._FileCheck, "_is_apart", lambda _check, real: looked.append(real) or False)
+    _names(session, "Bash", command=f"echo {'a/' * 60_000}x.md > {result}")
+
+    assert f'"{result.name}"' in session.stop()
+    assert max(len(folder.parts) for folder in looked) < 1_000
+
+
+def test_a_document_of_the_same_name_in_the_working_directory_hides_nothing(session: Session) -> None:
+    old, result = session.file("RESULT.md"), session.file("study/RESULT.md")
+    session.created({old: BEFORE, result: LATER})
+    _names(session, "Bash", command=f"cd {session.work}/study; cat > RESULT.md")
+
+    assert f'"{result.parent}": 1' in session.stop()
+    assert [row["path"] for row in session.listed().values()] == [str(result)]
+
+
+@pytest.mark.parametrize("why", ["only read", "no document", "temporary folder", "link to it", "git", "a helper's call", "another tool"])
+def test_what_an_own_call_names_and_did_not_make_for_reading_does_not_count(session: Session, why: str) -> None:
+    folder = {"temporary folder": "../tmp/study", "link to it": "../tmp/study", "git": "repo/docs"}.get(why, "study")
+    path = session.file(f"{folder}/{'data.csv' if why == 'no document' else 'tides.md'}")
+    session.created({path: EARLY if why == "only read" else LATER})
+    if why == "git":
+        (session.work / "repo" / ".git").mkdir()
+    if why == "link to it":
+        (session.work / "link").symlink_to(path.parent, target_is_directory=True)
+        path = session.work / "link" / path.name
+    helper = session.helper("a", _text("Done.")) if why == "a helper's call" else None
+    if why == "another tool":
+        _names(session, "Read", file_path=str(path))
+    else:
+        _names(session, "Bash", command=f"cat {path}", path=helper)
+    if helper:
+        session.say(helper, "assistant", _text("Done."))
+
+    assert session.stop() == "" and session.listed() == {}
+
+
+def test_a_document_that_a_background_command_makes_after_a_stop_is_named(session: Session) -> None:
+    """One is in a folder that stands apart, the other in a folder that the command makes itself."""
+    (session.work / "study").mkdir()
+    _names(session, "Bash", command=f"E={session.work}/study; python3 fit.py --page $E/tides.html --text {session.work}/new/tides.md &")
+    assert session.stop() == ""
+
+    session.created({session.file("study/tides.html"): LATER, session.file("new/tides.md"): LATER})
+    reminder = session.stop()
+
+    assert '"tides.html"' in reminder and '"tides.md"' in reminder
+
+
+def test_the_first_call_that_names_a_document_sets_the_time(session: Session) -> None:
+    path = session.work / "study" / "tides.md"
+    _names(session, "Bash", command=f"make {path} &")
+    assert session.stop() == ""
+    _names(session, "Bash", command=f"cat {path}", at="2026-01-07T10:00:00.000Z")
+    session.created({session.file("study/tides.md"): LATER})
+
+    assert '"tides.md"' in session.stop()
+
+
+def test_an_unknown_creation_time_leaves_the_time_of_the_last_change(session: Session) -> None:
+    old, new = session.file("old.md"), session.file("new.md")
+    os.utime(old, (EARLY, EARLY))
+    session.created({})
+    _names(session, "Bash", command=f"cat {old} > {new}")
+
+    reminder = session.stop()
+    assert '"new.md"' in reminder and "old.md" not in reminder
+
+
+def test_a_document_that_keeps_an_older_change_time_counts_by_its_creation(session: Session) -> None:
+    path = session.file("study/tides.md")
+    os.utime(path, (BEFORE, BEFORE))
+    session.created({path: LATER})
+    _names(session, "Bash", command=f"unzip -d {path.parent} tides.zip tides.md")
+
+    assert '"tides.md"' in session.stop()
+
+
+def test_a_document_that_a_report_names_too_keeps_the_rules_of_the_report(session: Session) -> None:
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "300")
+    first, second = session.file("a/first.md"), session.file("b/second.md")
+    session.created({first: LATER, second: LATER})
+    _names(session, "Bash", command=f"cat > {first}; cat > {second}")
+    assert '"first.md"' in session.stop(f"See {first}.")
+    session.helper("a", _text(f"See {second}."))
+
+    assert '"second.md"' in session.stop()  # it does not wait for the cooldown
+    assert not any("own" in row for row in session.listed().values())
+
+
+@pytest.mark.parametrize("who", ["reply", "helper"])
+@pytest.mark.parametrize("before", [2, 3], ids=["named twice", "named three times"])
+def test_a_finished_report_that_was_named_as_a_draft_is_named_when_a_report_gives_it(
+    session: Session, before: int, who: str
+) -> None:
+    path = session.file("study/tides.md", "Draft 0.", age=60)
+    _names(session, "Write", file_path=str(path))
+    for number in range(before):
+        assert FILES in session.stop()
+        session.file("study/tides.md", f"Draft {number + 1}.", age=50 - number)
+
+    session.file("study/tides.md", "The finished text.")
+    if who == "helper":
+        session.helper("a", _text(f"See {path}."))
+    said = f"The report is {path}." if who == "reply" else "Done."
+
+    assert ['"tides.md"' in session.stop(said) for _ in range(3)] == [True, True, False]  # as any reported file
+
+
+def test_a_draft_that_changed_while_it_waited_counts_as_new_when_the_reply_names_it(session: Session) -> None:
+    path = session.file("study/tides.md", "Draft.", age=60)
+    _names(session, "Write", file_path=str(path))
+    assert [FILES in session.stop() for _ in range(2)] == [True, True]
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "300")
+    session.file("study/tides.md", "The finished text.")
+    assert FILES not in session.stop()  # read here, and it waits
+
+    assert ['"tides.md"' in session.stop(f"See {path}.") for _ in range(2)] == [True, False]
+    later = time.time() + 301
+    session.monkeypatch.setattr(capture.time, "time", lambda: later)
+    assert '"tides.md"' in session.stop()
+
+
+def test_a_data_file_that_the_reply_names_stands_before_many_notes(session: Session) -> None:
+    for number in range(9):
+        _names(session, "Write", file_path=str(session.file(f"study/note{number}.md")))
+    result = session.file("study/tides.csv", age=60)
+
+    assert '"tides.csv"' in session.stop(f"The numbers are in {result}.")
+
+
+def test_notes_in_other_folders_leave_each_name_of_a_report_in_the_reminder(session: Session) -> None:
+    reported = [session.file(f"study/part{number}.csv") for number in range(5)]
+    session.helper("a", _text("\n".join(map(str, reported))))
+    for folder in ("a", "b"):
+        _names(session, "Write", file_path=str(session.file(f"{folder}/note.md")))
+
+    reminder = session.stop()
+
+    assert all(f'"{path.name}"' in reminder for path in reported)
+    assert "note.md" not in reminder and "note.md" in session.stop() + session.stop()
+
+
+def test_a_report_with_the_bytes_of_a_draft_is_named(session: Session) -> None:
+    draft = session.file("study/draft.md", "The tides follow the moon.")
+    _names(session, "Write", file_path=str(draft))
+    assert [FILES in session.stop() for _ in range(3)] == [True, True, False]
+    result = session.file("study/RESULT.md", "The tides follow the moon.")
+
+    said = f"The report is {result}."
+    assert ['"RESULT.md"' in session.stop(said) for _ in range(3)] == [True, True, False]
+
+
+def test_a_note_does_not_delay_a_file_that_the_reply_names(session: Session) -> None:
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "300")
+    _names(session, "Write", file_path=str(session.file("study/notes.md")))
+    assert '"notes.md"' in session.stop()
+    result, note = session.file("study/tides.csv"), session.file("study/more.md")
+    _names(session, "Write", file_path=str(note))
+
+    reminder = session.stop(f"The numbers are in {result}.")
+
+    assert '"tides.csv"' in reminder and '"more.md"' not in reminder
+    assert session.stop() == ""
+
+
+def test_notes_that_only_lie_beside_the_report_of_a_helper_stay_the_conversations_own(session: Session) -> None:
+    """They are older than the helper, so its report does not bring them along."""
+    notes, tides = session.file("study/notes.md", age=600), session.file("study/tides.md")
+    session.created({notes: LATER, tides: LATER})
+    _names(session, "Bash", command=f"cat > {notes}")
+    helper = session.transcript.with_suffix("") / "subagents" / "agent-a.jsonl"
+    session.say(helper, "user", _text("Look."), at=datetime.fromtimestamp(time.time() - 300, UTC).isoformat())
+    session.say(helper, "assistant", _text(str(tides)))
+
+    for _ in range(2):  # found in the same look, and again when it is listed already
+        session.stop()
+        session.say(helper, "assistant", _text(f"Again {tides}"))
+        assert {name: row.get("own", False) for name, row in session.listed().items()} == {"notes.md": True, "tides.md": False}
+
+
+def test_own_documents_hold_a_turn_once_per_cooldown(session: Session) -> None:
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "300")
+    replies = []
+    for number in range(4):
+        _names(session, "Write", file_path=str(session.file(f"study/step{number}.md")))
+        replies.append(session.stop())
+    assert ["step0.md" in replies[0], *replies[1:]] == [True, "", "", ""]
+    session.helper("a", _text(str(session.file("report/tides.txt"))))
+    assert "step" not in session.stop()  # a helper's file does not take them along
+
+    later = time.time() + 301
+    session.monkeypatch.setattr(capture.time, "time", lambda: later)
+    reply = session.stop()
+    assert all(f'"step{number}.md"' in reply for number in range(1, 4))
+
+
+def test_an_own_document_that_waits_joins_a_turn_that_goes_on_anyway(session: Session) -> None:
+    session.monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")  # each long reply asks for a capture check
+    session.monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "300")
+    _names(session, "Write", file_path=str(session.file("one.md")))
+    assert "one.md" in session.stop()
+    _names(session, "Write", file_path=str(session.file("two.md")))
+    reply = session.stop("The tides follow the moon. " * 20)
+    assert CAPTURE in reply and "two.md" in reply
+
+
+@pytest.mark.parametrize("changes, named", [
+    ((), [True, True, False, False, False]), ((2, 3, 4), [True, True, True, False, False]),
+    ((1, 4), [True, True, False, False, True]),
+], ids=["a refused save", "a draft that keeps changing", "a draft that changes late"])
+def test_an_own_document_is_named_a_third_time_only_after_it_changed(
+    session: Session, changes: tuple[int, ...], named: list[bool]
+) -> None:
+    path = session.file("study/tides.md")
+    _names(session, "Write", file_path=str(path))
+    replies = []
+    for turn in range(5):
+        if turn in changes:
+            session.file("study/tides.md", f"Version {turn}.", age=-turn)
+        elif turn > 1:
+            os.utime(path, (time.time() + 10 + turn,) * 2)  # the same bytes, written again
+        replies.append(FILES in session.stop())
+
+    assert replies == named
+
+
+def test_the_bytes_of_an_own_document_count_under_another_path_too(session: Session) -> None:
+    _names(session, "Write", file_path=str(session.file("a/tides.md", "The same.")))
+    assert [FILES in session.stop() for _ in range(3)] == [True, True, False]
+    _names(session, "Write", file_path=str(session.file("b/tides.md", "The same.")))
+
+    assert session.stop() == ""
+
+
+def test_an_own_document_without_room_for_its_name_waits_for_the_next_reminder(session: Session) -> None:
+    for number in range(10):
+        _names(session, "Write", file_path=str(session.file(f"study/step{number}.md", age=number)))
+    reminders = [session.stop() for _ in range(5)]
+
+    assert "step7.md" in reminders[0] and "step8.md" not in reminders[0]
+    assert [sum(f'"step{number}.md"' in reminder for reminder in reminders) for number in range(10)] == [2] * 10
+
+
+def test_a_report_stands_before_scripts_and_before_newer_notes(session: Session) -> None:
+    """A helper's report first, then its other files. The conversation's own documents wait while those fill the reminder."""
+    scripts = [str(session.file(f"study/{number:02}.py")) for number in range(12)]
+    session.helper("a", _text("\n".join([*scripts, str(session.file("study/zz-tides.md", age=60))])))
+    session.helper("b", _text(str(session.file("aa/plot.py"))))
+    for number in range(4):
+        _names(session, "Write", file_path=str(session.file(f"notes{number}/n{number}.md", age=10 * number)))
+
+    reminder = session.stop()
+    places = [reminder.index(shown) for shown in ('"zz-tides.md"', '.py"', '"plot.py"')]
+
+    assert places == sorted(places)
+    assert not any(f"n{number}.md" in reminder for number in range(4))
+    assert {name: session.listed()[name]["named"] for name in ("n0.md", "plot.py")} == {"n0.md": 0, "plot.py": 1}
+
+
+def test_the_reminder_asks_for_finished_results_when_it_lists_own_documents(session: Session) -> None:
+    session.helper("a", _text(str(session.file("a/tides.md"))))
+    plain = session.stop()
+    _names(session, "Write", file_path=str(session.file("b/notes.md")))
+    own = session.stop()
+
+    assert "Keep each one that the work rests on" in plain and "working notes" not in plain
+    # The reported files keep the whole of their own request: one of them can stand in the same reminder.
+    own_words = " Of documents you wrote yourself, keep only finished results, no notes or drafts."
+    assert own_words in own and own_words not in plain
+    assert capture._OWN_FILE_CHECK.replace(own_words, "") == capture.FILE_CHECK
+
+
+def test_the_ceilings_hold_for_own_documents_with_long_and_quoted_names(session: Session) -> None:
+    for folder in ("a" * 200, "b" * 200, "c" * 200, "d"):
+        for each in range(5):
+            _names(session, "Write", file_path=str(session.file(f"{folder}/{folder[0]}{each}-{'“' * 60}.md")))
+
+    reminder, _, _closing = session.stop().rpartition("\n")
+
+    assert len(capture._OWN_FILE_CHECK.format(files="", place="").encode()) <= 640
+    assert len(reminder.encode()) <= 640 + 1_400
+    assert "\n" not in reminder and sum(row["named"] for row in session.listed().values()) == 6
+
+
+@pytest.mark.parametrize("command", ["echo {many} > {work}/study/tides.md", "cat > {work}/study/tides.md <<'EOF'\n{many}\nEOF"])
+def test_a_command_with_many_words_still_gives_its_document(session: Session, command: str) -> None:
+    many = " ".join(f"word{number}" for number in range(3_000))
+    _names(session, "Bash", command=command.format(many=many, work=session.work))
+    session.file("study/tides.md")
+
+    assert '"tides.md"' in session.stop()
+
+
+def test_the_paths_that_wait_have_a_limit_and_the_newest_stay(session: Session) -> None:
+    for number in range(600):
+        _names(session, "Write", file_path=f"{session.work}/study/step{number}.md")
+    assert session.stop() == ""
+    session.file("study/step0.md")
+    session.file("study/step599.md")
+
+    reminder = session.stop()
+    assert '"step599.md"' in reminder and "step0.md" not in reminder
+
+
+def test_a_list_of_the_released_hook_is_read_and_takes_own_documents(session: Session) -> None:
+    session.helper("a", _text(str(session.file("a/tides.md"))))
+    session.stop()
+    *rows, memory = json.loads(session.list.read_text("utf-8"))
+    del memory["own"]
+    session.list.write_text(json.dumps([*rows, memory]), "utf-8")
+    _names(session, "Write", file_path=str(session.file("b/notes.md")))
+
+    reminder = session.stop()
+    assert '"tides.md"' in reminder and '"notes.md"' in reminder
+
+
+@pytest.mark.parametrize("words", [["\0/tides.md"], [7]], ids=["no path", "no text"])
+def test_a_call_that_cannot_be_read_hides_nothing_else(session: Session, words: list) -> None:
+    _names(session, "Write", file_path=words[0])
+    _names(session, "Bash")
+    _names(session, "Write", file_path=str(session.file("study/tides.md")))
+
+    assert '"tides.md"' in session.stop()
+
+
+def test_a_slow_folder_delays_own_documents_and_no_reported_file(session: Session) -> None:
+    """Each question to the file system about a folder takes a fifth of a second, as on a network drive."""
+    ahead = [0.0]
+    clock = type("Clock", (), {"monotonic": lambda: time.monotonic() + ahead[0], "time": time.time, "strftime": time.strftime})
+    body = " ".join(f"word{number}" for number in range(60))
+    for number in range(3):
+        _names(session, "Bash", command=f"cat > {session.work}/study/step{number}.md <<'EOF'\n{body}\nEOF")
+        session.file(f"study/step{number}.md")
+    session.file("study/REPORT.md")
+    real = os.path.isdir
+
+    def is_folder(path: str) -> bool:
+        ahead[0] += 0.2
+        return real(path)
+
+    session.monkeypatch.setattr(capture, "time", clock)
+    session.monkeypatch.setattr(capture.os.path, "isdir", is_folder)
+    session.monkeypatch.setattr(capture, "_LOOK_ENDS", 5.0)
+    first = session.stop(f"The result is in `{session.work}/study/REPORT.md`.")
+    assert '"REPORT.md"' in first and "step" not in first
+    stops = []
+    while not all(f'"step{number}.md"' in "".join(stops) for number in range(3)) and len(stops) < 12:
+        ahead[0] = 0.0
+        stops.append(session.stop())
+        assert ahead[0] <= 5.4
+    assert 1 < len(stops) < 12
+
+
+@pytest.mark.parametrize("silent", ["a folder", "a document"])
+def test_a_drive_that_does_not_answer_costs_no_reported_file(session: Session, silent: str) -> None:
+    """One step for an own document outlasts the check. The reports are settled, and the next Stop does not wait again."""
+    answers, looks = threading.Event(), []
+    _names(session, "Bash", command=f"cat > {session.work}/slow/own.md <<'EOF'\nMore is in {session.work}/slow/far.\nEOF")
+    session.file("slow/own.md")
+    session.file("slow/far/note.txt")
+    is_folder, read = os.path.isdir, Path.read_bytes
+
+    def waits(path: object) -> None:
+        if str(path).endswith("/slow/far" if silent == "a folder" else "/slow/own.md"):
+            looks.append(path)
+            answers.wait(20)
+
+    session.monkeypatch.setattr(capture.os.path, "isdir", lambda path: (waits(path), is_folder(path))[1])
+    session.monkeypatch.setattr(Path, "read_bytes", lambda path: (waits(path), read(path))[1])
+    session.monkeypatch.setattr(capture, "_OWN_LOOK_ENDS", 1.0)
+    try:
+        for number in range(2):
+            session.file(f"study/REPORT{number}.md")
+            assert f'"REPORT{number}.md"' in session.stop(f"The result is in `{session.work}/study/REPORT{number}.md`.")
+            assert len(looks) == 1
+    finally:
+        answers.set()
+    session.monkeypatch.setattr(capture, "_OWN_LOOK_ENDS", 60.0)
+    session.monkeypatch.setattr(capture, "_OWN_LOOK_RESTS", 0.0)
+    assert '"own.md"' in session.stop()
+
+
+def test_a_large_transcript_with_own_calls_ends_in_time_and_goes_on(session: Session) -> None:
+    """Each step takes a tenth of a second, so no Stop can read all calls. Words that wait are not in `reports`."""
+    ahead = [0.0]
+    clock = type("Clock", (), {"monotonic": lambda: time.monotonic() + ahead[0], "time": time.time, "strftime": time.strftime})
+    for number in range(40):
+        _names(session, "Bash", command=f"cat {'x' * 10_000} > {session.work}/study/step{number}.md")
+    session.file("study/step39.md")
+    real = capture._FileCheck._tick
+
+    def tick(check: capture._FileCheck) -> None:
+        ahead[0] += 0.1
+        real(check)
+
+    session.monkeypatch.setattr(capture, "time", clock)
+    session.monkeypatch.setattr(capture._FileCheck, "_tick", tick)
+    session.monkeypatch.setattr(capture, "_LOOK_ENDS", 5.0)
+    stops = []
+    while not (stops and stops[-1]) and len(stops) < 10:
+        ahead[0] = 0.0
+        stops.append(session.stop())
+        assert ahead[0] <= 5.2
+        assert json.loads(session.list.read_text("utf-8"))[-1]["reports"] == []  # an older hook reads each entry there
+
+    assert len(stops) > 1 and '"step39.md"' in stops[-1]
