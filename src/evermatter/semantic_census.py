@@ -18,7 +18,7 @@ from . import (
     semantic_writes,
     vault,
 )
-from .kbdir import managed_root_key, managed_split
+from .kbdir import managed_join, managed_root_key, managed_split
 from .memory_refs import read_identity
 from .vault_store import directory as store_directory
 from .vault_store import mode as store_mode
@@ -628,16 +628,16 @@ def scan(
 
     # The memory's own log and its archives are a record of the saves, not pages to take in. They also grow with
     # every save in a closed folder, so their size and their number would tell a closed folder from none.
-    own_log = {vault.relative_posix(log, root_path) for log in vault._operation_log_paths(root_path)}
+    own_log, own_archives = managed_join("log.md"), managed_join("_archive/logs")
 
     def closed(entry: os.DirEntry[str] | store_directory.Entry) -> bool:
         """A page or a folder that `_access.yaml` excludes is absent for every caller: no count, no example.
 
-        So is a file of the memory's own log.
+        So are the memory's own log and the folder of its archives.
         """
         below = Path(entry.path).relative_to(scan_root)
         places = [(start / below).as_posix() for start in starts]
-        if not own_log.isdisjoint(places):
+        if any(place in (own_log, own_archives) for place in places):
             return True
         return indexable is not None and not all(indexable(place) for place in places)
 
