@@ -365,3 +365,21 @@ def test_repeating_a_shared_title_without_its_article_never_counts_a_row_twice(s
     assert row_name_index.run_pass(root)
     entry, = entries(recall(root, "The North Quay Inn, or North Quay Inn?"))
     assert entry["matched"]["rows"] == 12 and not entry.get("rows")
+
+
+def test_a_leading_stopword_does_not_give_other_spellings_the_five_rows(store, monkeypatch):  # noqa: F811
+    from test_records_title_lookup import TWIN, add, create
+
+    plain, signed = "The Night Tram North Line", "Night Tram: North Line"
+    root = filled(store, monkeypatch, {})
+    create(store, TWIN, "Timetables")
+    for edition, title in enumerate([plain] * 6 + [signed]):
+        add(store, TWIN, str(edition), title)
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    assert row_name_index.run_pass(root)
+    settings = records_digest.settings_for(root)
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, rows=10, max_chars=12000))
+    entry, = entries(recall(root, f"when does the {signed} run?"))
+    assert [row["values"]["work_name"] for row in entry["rows"]] == [signed, *[plain] * 4]
+    assert list(entry["matched"]["counts"].values()) == [1, 6]
+    assert entry["matched"]["rows"] == 7
