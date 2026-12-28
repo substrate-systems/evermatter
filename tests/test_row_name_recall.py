@@ -237,6 +237,8 @@ def test_a_recall_without_time_for_the_rows_gives_the_call_that_finds_them(libra
     assert entry["state"] == ("header" if unread == "skipped" else "unavailable") and "rows" not in entry
     assert entry["collection"]["title"] == "Shelf" and "The Lantern's Hour" in entry["summary"]
     assert [(cut.arguments["action"], cut.arguments["title"]) for cut in cuts] == [("find_title", "The Lantern's Hour")]
+    recall_summary.attach(packet)
+    assert packet["user_summary"].startswith("Memory found rows in Shelf"), packet["user_summary"]
 
 
 @pytest.mark.parametrize("left, lookup", [(9.0, 1.0), (1.9, 0.5), (1.2, 0.06)])
