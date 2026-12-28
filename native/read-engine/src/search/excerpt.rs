@@ -68,12 +68,18 @@ fn preview(
 type Proposal = (String, bool, bool);
 
 /// `_offer_trim`: compare literal and stem evidence only when there is a readable, whole proposal.
+/// `query`: None for a preview that no words were asked for, whose proposal is not weighed.
 fn offer_trim(
     body: &[char],
     span: (usize, usize),
+    whole_links: bool,
     query: Option<&Query>,
     focus: impl FnOnce() -> Result<Option<(usize, usize)>, Unported>,
 ) -> Result<Option<Proposal>, Unported> {
+    // `_preview`: the trim is the admitted owner's alone. Any other caller keeps the cut that the release gate reads.
+    if !whole_links {
+        return Ok(None);
+    }
     let Some(trim) = preview_links::trim(body, span.0, span.1) else { return Ok(None) };
     let (left, right) = (trim.left, trim.right);
     let Some(shown) = trim.text(focus()?) else { return Ok(None) };
@@ -110,7 +116,7 @@ fn offer_trim(
 }
 
 fn searched(body: &[char], span: (usize, usize), query: &Query, right: bool) -> Result<String, Unported> {
-    let proposed = offer_trim(body, span, Some(query), || match_in(body, span, query))?;
+    let proposed = offer_trim(body, span, query.whole_links, Some(query), || match_in(body, span, query))?;
     Ok(preview(body, span, (false, right), proposed))
 }
 
@@ -124,9 +130,10 @@ fn match_in(
 }
 
 /// `leading_excerpt`. Like every lane, it hands the page over when a trim holds words that this build cannot read.
-pub fn leading(body: &[char], query: Option<&Query>) -> Result<String, Unported> {
+/// `whole_links` is the query's own (`Query::whole_links`); a preview without a query names it alone.
+pub fn leading(body: &[char], query: Option<&Query>, whole_links: bool) -> Result<String, Unported> {
     let span = (0, body.len().min(MAX));
-    let proposed = offer_trim(body, span, query, || Ok(None))?;
+    let proposed = offer_trim(body, span, whole_links, query, || Ok(None))?;
     Ok(preview(body, span, (false, false), proposed))
 }
 
@@ -134,7 +141,7 @@ fn around(body: &[char], at: usize, length: usize, query: &Query) -> Result<Stri
     let end = body.len().min(at + length + RADIUS);
     let start = at.saturating_sub(RADIUS).min(end);
     let span = (start, end);
-    let proposed = offer_trim(body, span, Some(query), || Ok(Some((at, at + length))))?;
+    let proposed = offer_trim(body, span, query.whole_links, Some(query), || Ok(Some((at, at + length))))?;
     Ok(preview(body, span, (start > 0, end < body.len()), proposed))
 }
 
@@ -146,7 +153,8 @@ pub fn collapsed(text: &str, query: &Query) -> Result<String, Unported> {
         // The links are read in the text itself, which still has its lines.
         let text: Vec<char> = text.chars().collect();
         if let Some(span) = collapsed_span(&text, shown) {
-            if let Some((trimmed, _, _)) = offer_trim(&text, span, Some(query), || match_in(&text, span, query))? {
+            let found = || match_in(&text, span, query);
+            if let Some((trimmed, _, _)) = offer_trim(&text, span, query.whole_links, Some(query), found)? {
                 return Ok(collapse(trimmed.trim_end_matches(space).chars().chain(['\u{2026}'])));
             }
         }
@@ -227,7 +235,7 @@ pub fn literal(text: &Text, query: &Query) -> Result<Option<String>, Unported> {
     });
     Ok(Some(match anchor {
         Some((at, length)) => around(&text.body, at, length, query)?,
-        None => leading(&text.body, Some(query))?,
+        None => leading(&text.body, Some(query), query.whole_links)?,
     }))
 }
 
@@ -242,7 +250,7 @@ pub fn by_stem(text: &Text, query: &Query) -> Result<String, Unported> {
     let span = if ascii { ascii_span(body, &stems) } else { words::first_span(body, &stems)? };
     match span {
         Some((at, length)) => around(body, at, length, query),
-        None => leading(body, Some(query)),
+        None => leading(body, Some(query), query.whole_links),
     }
 }
 
@@ -295,7 +303,8 @@ pub fn compact(excerpt: &str, query: &Query) -> Result<String, Unported> {
     if preview_links::near(&body, end) {
         let original: Vec<char> = excerpt.chars().collect();
         if let Some(span) = collapsed_span(&original, &body[..end]) {
-            if let Some((trimmed, _, _)) = offer_trim(&original, span, Some(query), || match_in(&original, span, query))? {
+            let found = || match_in(&original, span, query);
+            if let Some((trimmed, _, _)) = offer_trim(&original, span, query.whole_links, Some(query), found)? {
                 return Ok(format!("{} \u{2026}", collapse(trimmed.chars())));
             }
         }
@@ -315,7 +324,15 @@ mod tests {
         }
     }
 
+    /// The query of the owner that a search admitted.
     fn query(text: &str) -> Query {
+        let mut query = restricted(text);
+        query.whole_links = true;
+        query
+    }
+
+    /// The query as it is parsed, before a search admits its caller.
+    fn restricted(text: &str) -> Query {
         Query::parse(text, 15, 0).unwrap()
     }
 
@@ -353,9 +370,28 @@ mod tests {
         assert_eq!(by_stem(&text("Workshop", &page), &query("stonewares")).unwrap(), kept);
         assert_eq!(of_chunk(&page, "Workshop", &page), kept);
         assert_eq!(collapsed(&page, &query("stoneware")).unwrap(), kept);
-        assert_eq!(leading(&page.chars().collect::<Vec<_>>(), None).unwrap(), kept);
+        assert_eq!(leading(&page.chars().collect::<Vec<_>>(), None, true).unwrap(), kept);
         // This lane ends at a space, here the one in the label.
         assert_eq!(compact(&page, &query("stoneware")).unwrap(), kept.replace("notes\u{2026}", "\u{2026}"));
+    }
+
+    /// Catches a lane that trims for a caller whom no search admitted as the owner: the release gate reads the plain cut.
+    #[test]
+    fn a_caller_that_no_search_admitted_keeps_the_plain_cut_in_every_lane() {
+        let page = format!("stoneware {} [glaze notes](Notes/{}.md) after", "x".repeat(80), "Workshop".repeat(40));
+        let body: Vec<char> = page.chars().collect();
+        let cut = |end: usize| body[..end].iter().collect::<String>();
+        let asked = restricted("stoneware");
+        let at = "stoneware".len() + RADIUS;
+        assert_eq!(literal(&text("Workshop", &page), &asked).unwrap().unwrap(), cut(at) + "\u{2026}");
+        assert_eq!(by_stem(&text("Workshop", &page), &restricted("stonewares")).unwrap(), cut(at) + "\u{2026}");
+        let holder = Holder { title: "Workshop", body: &body };
+        assert_eq!(chunk(&page, &holder, &asked).unwrap(), cut(MAX) + "\u{2026}");
+        assert_eq!(collapsed(&page, &asked).unwrap(), cut(MAX));
+        assert_eq!(leading(&body, Some(&asked), asked.whole_links).unwrap(), cut(MAX));
+        assert_eq!(leading(&body, None, false).unwrap(), cut(MAX));
+        let end = body[..COMPACT_MAX].iter().rposition(|c| *c == ' ').unwrap();
+        assert_eq!(compact(&page, &asked).unwrap(), cut(end) + " \u{2026}");
     }
 
     #[test]
@@ -399,7 +435,7 @@ mod tests {
             let plain = format!("{}{cut}\u{2026}", if start > 0 { "\u{2026}" } else { "" });
             assert_eq!(literal(&text("Workshop", &body), &query(asked)).unwrap().unwrap(), plain);
             assert_eq!(collapsed(&body, &query(asked)).unwrap(), body.chars().take(MAX).collect::<String>());
-            assert_eq!(leading(&body.chars().collect::<Vec<_>>(), None).unwrap(), body.chars().take(MAX).collect::<String>());
+            assert_eq!(leading(&body.chars().collect::<Vec<_>>(), None, true).unwrap(), body.chars().take(MAX).collect::<String>());
         }
     }
 
@@ -447,7 +483,7 @@ mod tests {
             let served = [
                 literal(&page, &query).unwrap_or_else(|_| panic!("literal: {line}")),
                 Some(by_stem(&page, &query).unwrap_or_else(|_| panic!("stem: {line}"))),
-                Some(leading(&page.body, None).unwrap_or_else(|_| panic!("start: {line}"))),
+                Some(leading(&page.body, None, true).unwrap_or_else(|_| panic!("start: {line}"))),
                 Some(chunk(&stored, &holder, &query).unwrap_or_else(|_| panic!("chunk: {line}"))),
                 Some(collapsed(&body, &query).unwrap_or_else(|_| panic!("rows: {line}"))),
                 Some(compact(&body, &query).unwrap_or_else(|_| panic!("compact: {line}"))),
@@ -473,9 +509,9 @@ mod tests {
         assert_eq!(literal(&text("Workshop", &page), &query("stoneware")), Err(Unported));
         assert_eq!(by_stem(&text("Workshop", &page), &query("stonewares")), Err(Unported));
         let page = format!("{words} {} [glaze notes](Notes/{}.md) after", "x".repeat(190), "Workshop".repeat(40));
-        assert_eq!(leading(&page.chars().collect::<Vec<_>>(), Some(&query("stoneware"))), Err(Unported));
+        assert_eq!(leading(&page.chars().collect::<Vec<_>>(), Some(&query("stoneware")), true), Err(Unported));
         // Without a query nothing is weighed, and without a cut link nothing is trimmed.
-        assert!(leading(&page.chars().collect::<Vec<_>>(), None).is_ok());
+        assert!(leading(&page.chars().collect::<Vec<_>>(), None, true).is_ok());
         let whole = format!("stoneware {words} [glaze notes](Notes/Workshop.md) after");
         assert!(literal(&text("Workshop", &whole), &query("stoneware")).is_ok());
     }

@@ -929,6 +929,33 @@ def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, en
     asyncio.run(scenario())
 
 
+def test_the_engine_answers_no_search_of_a_caller_with_restrictions(vault_root, engine):  # noqa: F811
+    """Catches an engine that answers a caller other than the unrestricted owner. Its previews leave half a link out,
+    and such a caller must get the plain cut, which the worker makes and the release gate reads."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    args = {"query": "breakwater"}
+
+    def asked(change) -> read_engine_client.EngineReply:
+        frame = owner_frame(vault_root)
+        frame["state"]["search"] = read_engine_search_state.search_frame_state(vault_root)
+        return engine_client.request("search", args, **{**frame, "principal": change(frame["principal"])})
+
+    async def scenario():
+        async with serving() as client:
+            await settled(vault_root, [(await call(client, *PAGES[0]))["path"]])
+            control = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            assert (control.status, control.reason) == ("served", None)
+            for change, reason in (
+                (lambda who: {**who, "is_owner": False}, "not_owner"),
+                (lambda who: {**who, "ceiling": {**who["ceiling"], "denied_scope_ids": ["s"]}}, "connector_boundary"),
+            ):
+                refused = await asyncio.to_thread(asked, change)
+                assert (refused.status, refused.reason, refused.reply) == ("not_served", reason, None)
+
+    asyncio.run(scenario())
+
+
 def entity_page(at: int, title: str, kind: str = "person", **front) -> str:
     fields = {"type": "entity", "entity_type": kind, "title": title, "exomem_id": f"00000000-0000-4000-8000-{at:012d}",
               "updated": "2025-02-04", **front}

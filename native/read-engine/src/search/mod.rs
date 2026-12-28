@@ -285,6 +285,8 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     query.full = asked.full;
     query.vault = asked.vault;
     query.filters = asked.filters;
+    // `open` admitted the vault's owner, whom no connector and no rule limits. No other caller's preview is trimmed.
+    query.whole_links = true;
     // A shorter question is reranked when its word and vector ranks disagree, so vectors make each one a case.
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
@@ -1103,7 +1105,7 @@ impl Run<'_> {
                 };
                 Some(match lent {
                     Some(lent) => lent,
-                    None => excerpt::leading(&stored.text.body, Some(query)).map_err(unported)?,
+                    None => excerpt::leading(&stored.text.body, Some(query), query.whole_links).map_err(unported)?,
                 })
             }
             None => None,
