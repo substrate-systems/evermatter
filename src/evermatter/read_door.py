@@ -387,7 +387,8 @@ def log_marks(intent: Mapping[str, Any]) -> list[str]:
     digest = mark(intent)
     if "top_k" not in intent:
         return [digest]
-    rows = [[_line_digest(row["path"]), row["signals"]] for row in intent["top_k"]]
+    # The row of a semantic unit names no page.
+    rows = [[_line_digest(row["path"] or ""), row["signals"]] for row in intent["top_k"]]
     return [digest, QUERY_ROWS + json.dumps(rows, separators=(",", ":"), sort_keys=True)]
 
 

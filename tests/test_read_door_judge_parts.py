@@ -488,6 +488,17 @@ def test_a_changed_order_tells_a_tie_from_two_pages_whose_scores_lie_apart(score
     assert ("$.intents.query_log.hits[].signals.vector_score:value" in verdict.classes) is not tied
 
 
+def test_a_search_for_units_is_compared_though_its_log_names_no_page():
+    """Catches a mark that cannot be made of such a row: the search then loses its log, and nothing compares it."""
+    def log(score):
+        return read_door.log_marks({"kind": "query_log", "n_results": 1, "top_k": [
+            {"path": None, "type": None, "signals": {"vector_rank": 1, "vector_score": score}}]})
+
+    assert compare(found(), found(), log(0.8123), log(0.8123)).verdict == "same"
+    apart = compare(found(), found(), log(0.8123), log(0.7))
+    assert apart.verdict == "differs" and "$.intents.query_log.hits[].signals.vector_score:value" in apart.classes
+
+
 def test_a_declared_fit_cannot_hide_a_changed_nested_row_or_warning():
     cut = [read_door.mark({"kind": read_door.FIT_CUT})]
     old = {"records": {"entries": [{"id": "agate", "values": {"mass": 4}}]},
