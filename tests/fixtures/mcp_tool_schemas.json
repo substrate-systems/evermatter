@@ -1876,6 +1876,10 @@
           "description": "The note to replace.",
           "type": "string"
         },
+        "by": {
+          "type": "string",
+          "description": "Existing note that replaces it: path, reference or short id, no title."
+        },
         "title": {
           "type": "string"
         },
@@ -1955,8 +1959,6 @@
       },
       "required": [
         "note",
-        "title",
-        "content",
         "why"
       ],
       "type": "object"

@@ -121,7 +121,12 @@ def new_id() -> str:
     return value
 
 
+_NORMALIZED_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
 def normalize_id(value: object) -> str | None:
+    if type(value) is str and _NORMALIZED_ID.fullmatch(value) is not None:
+        return value  # The text that the parse below gives back.
     try:
         parsed = uuid.UUID(str(value or "").strip())
     except (ValueError, AttributeError, TypeError):

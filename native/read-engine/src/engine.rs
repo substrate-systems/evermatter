@@ -249,6 +249,7 @@ impl Engine {
 }
 
 /// An operation whose decisions before any store work are taken.
+#[allow(clippy::large_enum_variant, reason = "a request holds one, on its own stack")]
 enum Admitted {
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
