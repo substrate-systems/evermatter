@@ -16748,7 +16748,7 @@ class LexicalStore:
         from . import semantic_language_registry
 
         selected = view.interpretations.snapshots(registry_scope)
-        if selected is None or view.interpretations.configuration() is not None:
+        if selected is None or view.interpretations.selection.configuration() is not None:
             return None
         language = selected["snapshots"]["categories"].typed
         if language._has_error_findings() or any(
@@ -16892,7 +16892,7 @@ class LexicalStore:
         from .vocabulary import registry
 
         selected = view.interpretations.snapshots(None)
-        if selected is None or view.interpretations.configuration() is not None:
+        if selected is None or view.interpretations.selection.configuration() is not None:
             return None
         language = selected["snapshots"]["categories"].typed
         asked = view.plans(categories=seek.asked, kinds=None, clauses=None, registry_scope=None) or []
