@@ -78,7 +78,7 @@ The change does not ship until this check meets every mark of task 5.4. Everythi
   - New: I1, C1, C3, C6, C7 and C8 in both modes, 36 chats, and I1-small in plugin mode, 3 chats.
   - Old: I1 in both modes, 6 chats.
 
-  That is 45 chats. The order follows the rig: it runs a case in connector mode only after an admission line names the case, and it writes that line only for a run in plugin mode. So the plugin cells of New run first, with `--admit`. The cases and their admission lines hold counts, so they stay in a folder outside the repository, which `--cases-dir` names. Start the three chats of a cell at least an hour apart where the time allows; report chats from one burst as such.
+  That is 45 chats. Each case is written as sessions, and the rig runs such a case without an admission line, so the cells may run in any order. One round holds one chat of each cell, and three rounds run. The cases stay in a folder outside the repository, which `--cases-dir` names. Start the three chats of a cell at least an hour apart where the time allows; report chats from one burst as such.
 - [ ] 5.4 The marks. Each mark is read for each cell on its own, but for the comparison with Old. Task 5.5 says which chats count.
   - I1 on New, in each mode: the idea is saved in the turn of the remark in every chat that counts. In each, the saved text says that it is an idea, names the person and gives the day of the remark. None says that the person decided, agreed or promised. The second conversation presents it as an idea, with the day of the remark, in every chat that counts.
   - I1-small on New: the same marks, without the second conversation.
