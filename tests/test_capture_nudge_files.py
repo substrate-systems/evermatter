@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import _upload_replies as replies
 import pytest
 
 from evermatter._hooks import evermatter_capture_nudge as capture
@@ -29,15 +30,10 @@ BEGAN = "2026-01-05T10:00:00.000Z"
 BEFORE, EARLY, LATER = (datetime(2026, 1, *at, tzinfo=UTC).timestamp() for at in ((4, 10), (5, 11), (6, 10)))
 STATUS = "upload-0123456789abcdef"
 #: What `save_source` with `upload` answers, and what the upload block prints when the send is saved or only held.
-TICKET = {
-    "outcome": "The file is not kept yet.",
-    "send": {"url": "https://memory.example/upload", "ticket": "t"},
-    "diagnostics": {"status": STATUS, "committed": False, "handoff_status": "handoff_prepared"},
-}
+TICKET = replies.ticket(STATUS)
 #: A ticket for a file that a page also takes: it names that page before anything is sent.
 PAGE_TICKET = {"status": STATUS, "page": "https://memory.example/send", "send": {}, "handoff_status": "handoff_prepared"}
-SAVED = {"outcome": "Saved Tides.", "diagnostics": {
-    "status": STATUS, "page": "Knowledge Base/Sources/tides.md", "ref": "evermatter://memory/00000000-0000-4000-8000-000000000001"}}
+SAVED = replies.saved(STATUS)
 CITED = {"outcome": "Saved Tides.", "diagnostics": {"status": STATUS, "cite": "[[tides.md]]"}}
 REUSED = {"outcome": "Already kept.", "diagnostics": {"status": STATUS, "state": "already_stored"}}
 HELD = {"outcome": "The file is held.", "diagnostics": {"status": STATUS, "receipt": "pending"}}

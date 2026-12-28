@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
+import _upload_replies as replies
 import pytest
 
 from evermatter._hooks import evermatter_capture_nudge as capture
@@ -166,10 +167,10 @@ def test_a_ticket_and_its_receipt_are_paired(session, monkeypatch, capsys):
     })
     session.row("tool_call_update", log=child, toolCallId="save", status="completed", rawOutput={
         "type": "MCP", "tool_name": "save_source", "server_name": "evermatter",
-        "output": {"OkayOutput": json.dumps({"handoff_status": "handoff_prepared", "status": STATUS})},
+        "output": {"OkayOutput": json.dumps(replies.ticket(STATUS))},
     })
     assert FILE_CHECK in session.stop(monkeypatch, capsys)
-    session.bash({"status": STATUS, "ref": "kept"})
+    session.bash(replies.saved(STATUS))
     assert session.stop(monkeypatch, capsys) == ""
     assert session.files()[str(report)]["kept"]
 

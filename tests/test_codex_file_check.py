@@ -26,14 +26,15 @@ from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
+import _upload_replies as replies
 import pytest
+from _upload_replies import URL
 
 from evermatter._hooks import evermatter_capture_nudge as capture
 
 BEGAN = "2026-01-05T10:00:00.000Z"
 STOPPED = "2026-01-05T12:00:00.000Z"
 ROOT = str(UUID(int=1))
-URL = "https://memory.example/upload"
 FIRST, SECOND = "upload-0123456789abcdef", "upload-fedcba9876543210"
 
 
@@ -52,14 +53,13 @@ def item(**fields: object) -> str:
 
 
 def ticket(name: str) -> dict:
-    """What a save that names a file answers. The file is not sent yet."""
-    text = json.dumps({"handoff_status": "handoff_prepared", "status": name, "send": {"url": URL, "ticket": "secret"}})
-    return {"content": [{"type": "text", "text": text}]}
+    """What a save that names a file answers, as the client wraps the server's reply. The file is not sent yet."""
+    return {"content": [{"type": "text", "text": json.dumps(replies.ticket(name, credential="secret"))}]}
 
 
 def saved(name: str) -> str:
     """What the upload block prints after the file is kept."""
-    return json.dumps({"outcome": "Kept.", "status": name, "ref": "stored.md"})
+    return json.dumps(replies.saved(name))
 
 
 def append(path: Path, text: str) -> None:
@@ -184,15 +184,13 @@ def test_a_save_receipt_suppresses_only_its_report(session: Session, receipt: st
     if receipt == "digest":
         proof = {"stored_path": "stored.md", "hash": hashlib.sha256(kept.read_bytes()).hexdigest()}
     else:
-        status = "upload-0123456789abcdef"
         append(helper, line("response_item", type="function_call", call_id="upload",
                             name="mcp__evermatter__save_source", arguments=json.dumps({"upload": {"path": kept.name}})))
-        ticket = {"handoff_status": "handoff_prepared", "status": status, "send": {}}
         append(helper, line("response_item", type="function_call_output", call_id="upload",
-                            output=[{"type": "input_text", "text": json.dumps(ticket)}]))
+                            output=[{"type": "input_text", "text": json.dumps(replies.ticket(FIRST))}]))
         written = datetime.fromisoformat("2026-01-05T11:00:00+00:00").timestamp()
         os.utime(kept, (written, written))
-        proof = {"status": status, "ref": "stored.md"}
+        proof = replies.saved(FIRST)
     append(session.root, line("response_item", type="custom_tool_call_output", call_id="send",
                               output=f"Output:\n{json.dumps(proof)}"))
     session.finish(helper, f"Reports: `{kept.name}` and `{missing.name}`.")
