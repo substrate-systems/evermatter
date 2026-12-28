@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -34,7 +35,15 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 from test_vault_store_rollback_stops import compactions, later_writes
 
-from evermatter import cell_lease, cell_store, epistemic_graph, lexstore, vault, writer_lease
+from evermatter import (
+    cell_backup_store,
+    cell_lease,
+    cell_store,
+    epistemic_graph,
+    lexstore,
+    vault,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -191,6 +200,50 @@ def test_a_rollback_keeps_every_row_with_those_saved_in_store_mode(cell, monkeyp
 
     everything = before | {"in-the-store", "after-the-way-back"}
     assert served(root, monkeypatch, save="after-the-way-back") == everything
+
+
+def test_a_collection_created_after_the_way_back_is_backed_up_and_moves_again(cell, monkeypatch):
+    """Defect: a rolled back cell takes a new collection into its store, and a backup or the next move leaves it out."""
+    root, host = cell
+    state = host / ".local/state/evermatter/state"
+    state.parent.mkdir(parents=True)
+    Path(os.environ["EVERMATTER_STATE_ROOT"]).rename(state)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+
+    def daily(*, create: bool = False) -> list[str]:
+        _own_process(monkeypatch)
+        cell_store.embed_for_serving(root)
+        availability.require_servable(root)
+        service = Service(root, writer_lease.start_server_lifecycle())
+        runtime.serve(root, service.manager)
+        try:
+            if create:
+                call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                     why="a new list after the way back", idempotency_key="after-the-way-back")
+                append_once_served(root, DAILY, why="its first row", item={"title": "Daily row"})
+            return [row["title"] for row in call(root, "record_memory", action="query", collection=DAILY)["rows"]]
+        finally:
+            service.stop()
+
+    before = served(root, monkeypatch)
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["last_outcome"] == cell_store.ROLLED_BACK
+    assert daily(create=True) == ["Daily row"]
+
+    # What a backup of this cell holds, read from a copy of the volume.
+    store = connection.store_path(root)
+    assert str(store) in cell_backup_store.members(root.parent, root)
+    copy = root.parent.with_name(f"{root.parent.name}-copy")
+    shutil.copytree(root.parent, copy, symlinks=True)
+    cell_backup_store.check_restore(copy, root)
+    with closing(sqlite3.connect(copy / store.relative_to(root.parent))) as restored:
+        assert restored.execute("SELECT count(*) FROM items WHERE collection_id = ?", (DAILY,)).fetchone() == (1,)
+
+    block = step(root, host, "migrate:89ab4567", monkeypatch)
+    assert (block["mode"], block["last_outcome"]) == (mode.STORE_MODE, cell_store.MIGRATED)
+    assert daily() == ["Daily row"]
+    assert served(root, monkeypatch) == before
 
 
 def test_a_cell_does_not_compact_its_store_again_after_its_rollback(cell, monkeypatch):
