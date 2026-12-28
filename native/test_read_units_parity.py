@@ -31,7 +31,7 @@ from test_read_page_parity import (  # noqa: F401
     vault_root,
 )
 
-from evermatter import extraction_parts, read_engine_client
+from evermatter import extraction_parts, read_engine_client, vault
 from evermatter import server as server_module
 from evermatter.collection_store import connection
 from evermatter.semantic_unit_read import PARENT_CONTEXT_MAX_CHARS
@@ -663,7 +663,7 @@ def test_a_stored_link_to_a_replaced_source_shows_the_one_that_speaks_now(linked
         broken = [await asyncio.to_thread(correction_fixture, vault_root, serial, fault=fault)
                   for serial, fault in enumerate(("moved", "moved", "unreadable", "predecessor"), 2)]
         shared, twin = broken[1][-1][0], "Knowledge Base/Sources/Fenmere copy.md"
-        save(vault_root, twin, (vault_root / shared).read_text(encoding="utf-8"))
+        save(vault_root, twin, vault.read_guarded_text(vault_root, vault_root / shared)[0])
         await derived(vault_root, twin)
         for path, _ in (*chain, *(page for pages in broken for page in pages)):
             await derived(vault_root, path)

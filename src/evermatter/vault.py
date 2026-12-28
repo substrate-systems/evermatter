@@ -13367,6 +13367,28 @@ def _normalize_wikilink(
     return fallback + anchor, (f"wikilink {target!r} does not resolve to any file in the vault"), None
 
 
+#: The opening line of a fenced code block (``` or ~~~), with up to 3 leading spaces per CommonMark.
+_CODE_FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})[^\n]*$", re.MULTILINE)
+#: A single-line span between equal runs of backticks.
+_INLINE_CODE = re.compile(r"(`+)([^\n`]+?)\1")
+
+
+def _blanked(text: str, spans: Iterable[tuple[int, int]], check: Callable[[], None] | None) -> str:
+    """`text` with every character of `spans` but a line feed turned into a space.
+
+    It writes into one buffer: a list of characters takes some 70 bytes for each one outside Latin-1.
+    """
+    out, done = io.StringIO(), 0
+    for start, end in spans:
+        if check is not None:
+            check()
+        out.write(text[done:start])
+        out.write("\n".join(" " * len(line) for line in text[start:end].split("\n")))
+        done = end
+    out.write(text[done:])
+    return out.getvalue()
+
+
 def _mask_code_spans(text: str, *, check: Callable[[], None] | None = None) -> str:
     """Replace code-block and inline-code regions with spaces, preserving offsets.
 
@@ -13376,46 +13398,19 @@ def _mask_code_spans(text: str, *, check: Callable[[], None] | None = None) -> s
     """
     if check is not None:
         check()
-    # Every region below opens with one of these, so a text without them is its own mask.
     if "`" not in text and "~~~" not in text:
         return text
-    out = list(text)
-    # Fenced code blocks (``` or ~~~), allowing up to 3 leading spaces per CommonMark.
-    fence_open = re.compile(r"^( {0,3})(`{3,}|~{3,})[^\n]*$", re.MULTILINE)
-    pos = 0
-    while True:
-        if check is not None:
-            check()
-        m = fence_open.search(text, pos)
-        if not m:
-            break
-        fence = m.group(2)
-        char = fence[0]
-        length = len(fence)
-        close_re = re.compile(
-            rf"^ {{0,3}}{re.escape(char)}{{{length},}}\s*$",
-            re.MULTILINE,
-        )
-        close_m = close_re.search(text, m.end())
-        end = close_m.end() if close_m else len(text)
-        for i in range(m.start(), end):
-            if check is not None and i % 4096 == 0:
-                check()
-            if text[i] != "\n":
-                out[i] = " "
-        pos = end
-    # Inline code: single-line backtick-delimited spans.
-    inline_re = re.compile(r"(`+)([^\n`]+?)\1")
-    masked_str = "".join(out)
-    for m in inline_re.finditer(masked_str):
-        if check is not None:
-            check()
-        for i in range(m.start(), m.end()):
-            if check is not None and i % 4096 == 0:
-                check()
-            if out[i] != "\n":
-                out[i] = " "
-    return "".join(out)
+
+    def fences() -> Iterator[tuple[int, int]]:
+        pos = 0
+        while opened := _CODE_FENCE_OPEN.search(text, pos):
+            char, length = opened.group(2)[0], len(opened.group(2))
+            closed = re.compile(rf"^ {{0,3}}{re.escape(char)}{{{length},}}\s*$", re.MULTILINE).search(text, opened.end())
+            pos = closed.end() if closed else len(text)
+            yield opened.start(), pos
+
+    masked = _blanked(text, fences(), check)
+    return _blanked(masked, (match.span() for match in _INLINE_CODE.finditer(masked)), check)
 
 
 def find_body_wikilinks(text: str) -> list[re.Match[str]]:
