@@ -482,6 +482,18 @@ def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, tr
 _KEPT_WHEN_UNFINISHED = frozenset({"method_reset", "review_due", RECORDS_QUERY, "method_selected", "skill_check"})
 
 
+def search_instead() -> dict[str, Any] | None:
+    """The move of a recall that checked nothing before its time ran out, or None where no search is offered."""
+    if not _callable("search_memory"):
+        return None
+    search = capabilities.active_call_text("search_memory", {})
+    return {
+        "state": "unfinished",
+        "say": f"Use {search} with the names or key words in the message as the query before you say what memory holds.",
+        "tool": capabilities.active_spell_call("search_memory", {})[0],
+    }
+
+
 def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> None:
     """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
 
