@@ -1244,6 +1244,11 @@ def _survivors_only(
     }
 
 
+def _utc_today() -> dt.date:
+    """The day that every bucket and rotation goes by when the caller gives none. The machine's zone has no say."""
+    return dt.datetime.now(dt.UTC).date()
+
+
 def _bucket(
     entries: list[dict[str, Any]], today: dt.date, *, now: dt.datetime | None = None
 ) -> dict[str, list[dict[str, Any]]]:
@@ -2203,7 +2208,7 @@ def reconcile(
         return due_state_queue.rebuild(vault_root, lambda: _rebuilt(vault_root, today=today, now=now))
     existing = load(vault_root) or _UNPERSISTED.get(str(vault_root))
     # Before the recompute, so the rebuilt projection already holds today's ownership items.
-    _rotate_ownership(vault_root, today=today or dt.date.today(), deltas=False)
+    _rotate_ownership(vault_root, today=today or _utc_today(), deltas=False)
     payload = recompute(vault_root, today=today, now=now)
     # The projection is derived and rebuilt from authored state; the emission
     # ledger is a MEASUREMENT of what this vault has told its callers, and a
@@ -2225,7 +2230,7 @@ def _rebuilt(
     vault_root: Path, *, today: dt.date | None = None, now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """The S1 arm's build: `reconcile` without its save."""
-    _rotate_ownership(vault_root, today=today or dt.date.today(), deltas=False)
+    _rotate_ownership(vault_root, today=today or _utc_today(), deltas=False)
     payload = recompute(vault_root, today=today, now=now)
     payload["emission"] = _ledger_section(vault_root, None)
     return payload
@@ -2395,7 +2400,7 @@ def apply_ownership_delta(
     from . import audit as audit_module
     from . import due_state_queue
 
-    today = today or dt.date.today()
+    today = today or _utc_today()
     if not pages or _load_shared(vault_root) is None:
         return
     root = Path(vault_root)
@@ -2466,7 +2471,7 @@ def refresh_name_drift(vault_root: Path, *, today: dt.date | None = None) -> Non
     from . import due_state_queue
     from .vault import kb_root
 
-    today = today or dt.date.today()
+    today = today or _utc_today()
     root = Path(vault_root)
     if _load_shared(root) is None:
         return
@@ -2910,7 +2915,7 @@ def apply_write_deltas(
     from . import audit as audit_module
     from . import find as find_module
 
-    today = today or dt.date.today()
+    today = today or _utc_today()
     payload = _load_shared(vault_root)
     if payload is None:
         return None
@@ -3743,7 +3748,7 @@ def apply_record_write_delta(
     from . import audit as audit_module
     from . import due_state_queue
 
-    today = today or dt.date.today()
+    today = today or _utc_today()
     # A cheap existence probe, not a parse: the only question before the lock is
     # "is there a projection at all?", and answering it by decoding a 100 KB file
     # doubled the write's JSON cost to skip a lock nobody else is holding.
@@ -3927,7 +3932,7 @@ def apply_plan_write_delta(
     """
     from . import audit as audit_module
 
-    today = today or dt.date.today()
+    today = today or _utc_today()
     # A cheap existence probe, not a parse: the only question before the lock is
     # "is there a projection at all?", and answering it by decoding a 100 KB file
     # doubled the write's JSON cost to skip a lock nobody else is holding.
@@ -5982,7 +5987,7 @@ def served(
     asked about yet, with the day it counted them. It is the rotation's own count, taken
     once a day, and it appears only once the rotation has run.
     """
-    _schedule_ownership_rotation(vault_root, today=today or dt.date.today())
+    _schedule_ownership_rotation(vault_root, today=today or _utc_today())
     rows = served_entries(
         vault_root, today=today, principal=principal, purpose=purpose, include_triaged=True
     )
