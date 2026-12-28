@@ -11,7 +11,8 @@ pages whose identity changed, and runs the cross-page half of the sweep
 The store is read through and exact at call time:
 
 * Writers do not maintain it. An edit made by any program counts on the next sweep.
-* The audience's egress checks run on every walked page before its row is read. Only
+* The audience's release decision for a walked page is known before its row is read: one
+  read decides the pages that the store holds, and any other page is checked alone. Only
   file-identity columns load first. After egress admits a page and its identity holds,
   one query bound to the verified row reads the page's head and facts. If a concurrent
   worker replaced that row, the page is read live and its evidence is used wholly.
@@ -419,9 +420,11 @@ def _release(vault_root: Path) -> Callable[[str], bool]:
     """Whether this audience may read the text of a page, for each page of one walk.
 
     The release filter holds the content floors too, so a caller that has one is asked once for each page. For a
-    page that the store holds, one read answers: the caller's page cut (`egress.cut_release_filter`), or the list of
-    held pages for a caller that the store releases every page to.
+    page that the store holds, one read answers: the caller's page cut (`egress.cut_release_filter`), or, for a
+    caller that the store releases every page to, the list of pages that make no container claim. A container
+    member keeps its floors for that caller as well, because a changed parent withholds it from everyone.
     """
+    from . import document_containers
     from .governance import egress
     from .governance.principal import effective_principal
     from .vault_store import read as store_read
@@ -432,9 +435,8 @@ def _release(vault_root: Path) -> Callable[[str], bool]:
     floors = egress.content_permits_filter(vault_root, effective_principal())
     if not store_read.caller_unfiltered(vault_root):
         return floors
-    with store_read.snapshot(vault_root) as view:
-        held = view.page_paths()
-    return lambda rel: rel in held or floors(rel)
+    unclaimed = document_containers.stored_unclaimed_pages(vault_root)
+    return lambda rel: rel in unclaimed or floors(rel)
 
 
 def _walk(vault_root: Path, rows: Mapping[str, _Row]) -> tuple[list[_Visible], bool, set[str]]:

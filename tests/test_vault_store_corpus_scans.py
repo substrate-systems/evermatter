@@ -365,6 +365,63 @@ def test_the_listing_of_repeated_names_decides_its_stored_pages_in_one_read(vaul
     assert decided == []
 
 
+def test_the_listing_of_repeated_names_withholds_a_member_whose_container_changed(vault):  # noqa: F811
+    """Fails when the owner's list reads a stored page that its container's changed original withholds from everyone."""
+    from test_document_containers import _capture, container_bytes
+
+    from evermatter import document_containers, entity_evidence, find, state_paths
+    from evermatter.governance import egress
+    from evermatter.governance.principal import effective_principal
+
+    source = _capture(vault, container_bytes([("one.pdf", b"neutral document")]))
+    member = source.document_container["payloads"][0] + ".md"
+    (vault / member).write_text((vault / member).read_text() + "\nCobalt Works is an organization.\n")
+    claim = "Knowledge Base/Notes/claim.md"
+    head = "---\ntype: insight\ntitle: {0}\nstatus: active\nsources:\n  - Report {0}\n{1}---\n# {0}\n\n{2}\n"
+    write_pages(vault, {
+        **{f"Knowledge Base/Notes/cobalt-{number}.md": head.format(f"Cobalt {number}", "", body)
+           for number, body in enumerate(
+               ("Cobalt Works is an organization.", "organization: Cobalt Works.", "Membership: Cobalt Works."))},
+        claim: head.format("Claim", "container_member: {version: 2}\n", "Cobalt Works is an organization."),
+        "Knowledge Base/Notes/names-it.md": head.format("Names it", "topic: container_member\n", "Plain text."),
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    def released():
+        """The pages the list may read, the pages the content floors permit, and the pages decided by one read."""
+        with state_paths.resolution_scope(), read.request_snapshot(vault), read.snapshot(vault) as view:
+            assert read.caller_unfiltered(vault)
+            admits, who = entity_evidence._release(vault), effective_principal()
+            held = view.page_paths()
+            return (
+                {rel for rel in held if admits(rel)},
+                {rel for rel in held if egress.content_permits(vault, rel, who)},
+                document_containers.stored_unclaimed_pages(vault),
+            )
+
+    def findings():
+        find.clear_cache()
+        kb = kb_root(vault)
+        with read.request_snapshot(vault):
+            swept = audit._check_entity_recurrence_from_store(vault, kb)
+            whole = audit._entity_recurrence_findings(vault, audit._parse_all(kb, vault))
+        assert swept == whole
+        return json.dumps([vars(item) for item in swept], default=str)
+
+    listed, permitted, unclaimed = released()
+    assert listed == permitted and member in listed and claim not in listed
+    assert "Knowledge Base/Notes/cobalt-0.md" in unclaimed and not {member, claim} & unclaimed
+    findings()
+
+    (vault / source.path).write_bytes(b"different original")
+
+    listed, permitted, _ = released()
+    assert listed == permitted and member not in listed
+    after = findings()
+    assert "Cobalt Works" in after and member not in after
+
+
 def test_tag_preview_batches_canonical_metadata_and_bodies(vault, record_property):  # noqa: F811
     """Tag maintenance must not issue one metadata or body query per candidate page."""
     from test_vault_store_readers import EXTERNAL, restrict_external
