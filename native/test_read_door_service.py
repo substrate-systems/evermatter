@@ -846,6 +846,8 @@ def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_
     # The engine names the pages that link the page. The door decides each of them too.
     ask, linking = {"page": beside_a_collection["asked for"], "options": {"links": True}}, beside_a_collection["linked"]
     links = lambda: service.mcp("read_page", ask, service.owner)["links"]["inbound"]  # noqa: E731
+    # The door keeps back a page of a collection while the collection's own store cannot decide it. The rules have just moved.
+    service.until(lambda: in_time(service, links)[1] != "withheld", 60)
     found, way = in_time(service, links)
     assert way == "served" and linking in [link["path"] for link in found], (way, found)
     compared(service, "read_memory", links, "same", "python_cold_titles")
