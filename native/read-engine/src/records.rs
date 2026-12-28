@@ -185,7 +185,8 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         return Ok(Admitted { state, today, work: Work::List });
     }
     if args.action == "find_title" {
-        if state.titles.as_ref().is_some_and(|titles| titles.row_names) {
+        // A token that goes on with a page is Python's own, and so is the next one.
+        if args.continuation.is_some() && state.titles.as_ref().is_some_and(|titles| titles.names.is_some()) {
             return Err(Reason::TitleNames);
         }
         let title = args.title.take().ok_or(Reason::ArgsUnported)?;
@@ -1064,15 +1065,16 @@ impl Query<'_> {
         self.conn
             .prepare(&format!(
                 "SELECT i.item_key,i.row_version,i.payload_hash,t.committed_at,\
-                 t.operation='legacy_import' AND t.legacy_event_json IS NULL,i.view_path,{} \
+                 t.operation='legacy_import' AND t.legacy_event_json IS NULL,i.view_path,{},{} \
                  FROM {} JOIN txns t ON t.txn_id=i.updated_txn WHERE i.row_id=?",
+                collection.stored.current(),
                 collection.stored.row_columns(),
                 collection.stored.join()
             ))
             .map_err(|error| self.failed(error))
     }
 
-    /// A row as the store holds it.
+    /// A row as the store holds it. The stored cells must be of the row's own version.
     fn stored_row(&self, statement: &mut Statement, collection: &Collection, row_id: i64) -> Result<(Head, J), Reason> {
         let mut rows = statement.query([row_id]).map_err(|error| self.failed(error))?;
         let row = rows.next().map_err(|error| self.failed(error))?.ok_or(Reason::PageUnported)?;
@@ -1087,9 +1089,12 @@ impl Query<'_> {
             })
         };
         let head = head().map_err(|error| self.failed(error))?;
+        if row.get::<_, Option<bool>>(6).map_err(|error| self.failed(error))? != Some(true) {
+            return Err(Reason::PageUnported);
+        }
         let stored = collection
             .stored
-            .row(self.conn, &self.memo, row, 6, self.state.limits.max_row_bytes)
+            .row(self.conn, &self.memo, row, 7, self.state.limits.max_row_bytes)
             .map_err(|fault| self.fault(fault))?;
         if !read::canonical_uuid(&head.key) || !bounded_json(&stored) {
             return Err(Reason::PageUnported);
@@ -1473,8 +1478,24 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         Work::List => list::serve(&admitted.state, window)?,
         work => {
             let control = window.control();
+            let names = match (work, &admitted.state.titles) {
+                (Work::Title(_), Some(titles)) => titles.names.as_ref().map(|names| Path::new(&names.file)),
+                _ => None,
+            };
+            if let Some(names) = names {
+                if !window.granted(names) {
+                    return Err(Reason::TitleNames);
+                }
+                // A file that is no index is made anew once Python reads it.
+                window.read(names).map_err(|reason| match reason {
+                    Reason::StoreError => Reason::TitleNames,
+                    reason => reason,
+                })?;
+            }
+            window.read(Path::new(STORE_FILE))?;
+            let window = &*window;
             let query = Query {
-                conn: window.read(Path::new(STORE_FILE))?,
+                conn: window.opened(Path::new(STORE_FILE))?,
                 control: &control,
                 memo: Memo::default(),
                 links: Links::default(),
@@ -1484,7 +1505,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             match work {
                 Work::Query { args, collection } => page_of(&query, args, collection)?,
                 Work::Title(wanted) => {
-                    titles::serve(&query, admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?, wanted)?
+                    let lookup = admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?;
+                    titles::serve(&query, lookup, wanted, names.map(|names| window.opened(names)).transpose()?)?
                 }
                 Work::List => unreachable!("a list opens its own reads"),
             }

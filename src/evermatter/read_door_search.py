@@ -52,33 +52,40 @@ def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
                     *([images["file"]] if images else [])]
 
 
-def hits(answer: read_engine_client.EngineReply) -> list[str]:
-    """The page or dataset of each hit, as the search's log row names them. That row names no page for a semantic unit, so
-    the hit itself does. Passes a reply that shows a hit that no record names: nothing here could decide its release. A
-    search that finds nothing has none, and leaves."""
-    logged = [row["path"] for intent in answer.intents if intent["kind"] == "query_log" for row in intent["top_k"]]
-    found = answer.reply["hits"]
-    if len(logged) != len(found):
-        raise Pass("unrecorded")
-    shown = [hit["parent_path"] if hit.get("result_type") == "semantic_unit" else path
-             for path, hit in zip(logged, found, strict=True)]
-    if not {record["path"] for record in answer.records}.issuperset(shown):
-        raise Pass("unrecorded")
-    return shown
+def logged_paths(answer: read_engine_client.EngineReply) -> list[str] | None:
+    """The page or dataset of each hit in the order the search logged it. The log's row names no page for a semantic unit,
+    so the hit itself does. None when the log and the hits do not belong together."""
+    logs = [intent for intent in answer.intents if isinstance(intent, dict) and intent.get("kind") == "query_log"]
+    if len(logs) != 1 or not isinstance(top := logs[0].get("top_k"), list) or logs[0].get("n_results") != len(top):
+        return None
+    hits = answer.reply.get("hits")
+    if not isinstance(hits, list) or len(hits) != len(top):
+        return None
+    paths = [hit.get("parent_path") if isinstance(hit, dict) and hit.get("result_type") == "semantic_unit"
+             else row.get("path") if isinstance(row, dict) else None for hit, row in zip(hits, top, strict=True)]
+    return paths if all(isinstance(path, str) for path in paths) else None
+
+
+def commits_in(view: Any) -> tuple[int, int]:
+    """The last commit of a page and of a collection in one opened store, which counts them apart. The engine's own
+    revision is the second."""
+    from .collection_store import schema
+
+    [collections] = view.connection.execute(
+        "SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = ?", (schema.META_COMMIT_SEQ,)).fetchone()
+    return view.revision, collections
 
 
 def commits(root: Path) -> tuple[int, int] | None:
-    """The last commit of a page and of a collection, which the store counts apart. None when the vault is in files."""
-    from .collection_store import connection, schema
+    """``commits_in`` the current store. None when the vault is in files."""
+    from .collection_store import connection
     from .vault_store import mode, read
 
     try:
         if not mode.store_mode_for_reads(root):
             return None
         with read.snapshot(root) as view:
-            [collections] = view.connection.execute(
-                "SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = ?", (schema.META_COMMIT_SEQ,)).fetchone()
-            return view.revision, collections
+            return commits_in(view)
     except connection.CollectionStoreError:
         raise Pass("store_closed") from None
 

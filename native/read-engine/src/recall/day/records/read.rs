@@ -12,7 +12,7 @@ use crate::links;
 use crate::operand;
 use crate::protocol::{Reason, Record};
 use crate::read::{canonical_uuid, part_id, Reader};
-use crate::rows::Stored;
+use crate::rows::{self, Stored};
 use crate::sha256;
 
 use super::super::agenda;
@@ -63,6 +63,9 @@ pub struct Row {
     pub changed: String,
     pub bound: bool,
     pub id: String,
+    /// The key and the version of the row in the store, which its record names.
+    pub item: String,
+    pub version: i64,
     pub values: Vec<(String, J)>,
     /// The dates of the row, its key's included, as a note reads them.
     pub dates: Vec<(String, String)>,
@@ -159,6 +162,16 @@ pub fn read(
             fragment: String::new(),
             whole: false,
         });
+        // A row can stand in the block with its short id alone, so the door needs the row that the id is made of.
+        if let Found::Rows(page) = &found {
+            records.extend(page.rows.iter().map(|row| Record {
+                path: source.path.clone(),
+                unit: row.item.clone(),
+                revision: row.version,
+                fragment: String::new(),
+                whole: false,
+            }));
+        }
         reads.push(Some(Read { title: manifest.title.clone(), found }));
     }
     Ok((reads, records))
@@ -418,35 +431,9 @@ impl Plan {
 /// The terms of the key at `place` of an index with `keys` keys, for the newest first: the ranks of a missing and of a
 /// strange value go up in every order, and the value goes down.
 fn newest(made: &str, keys: usize, place: usize) -> Option<String> {
-    let list = made.split_once(" ON ")?.1.split_once('(')?.1.strip_suffix(')')?;
-    let mut parts = Vec::new();
-    let (mut depth, mut text, mut from) = (0, false, 0);
-    for (at, byte) in list.bytes().enumerate() {
-        match byte {
-            b'\'' => text = !text,
-            _ if text => {}
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            b',' if depth == 0 => {
-                parts.push(list[from..at].trim());
-                from = at + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(list[from..].trim());
-    // Each key has as many terms, and the row's own key ends the list.
-    let (own, terms) = parts.split_last()?;
-    let each = terms.len() / keys;
-    if *own != "item_key ASC" || each * keys != terms.len() || !(3..=4).contains(&each) {
-        return None;
-    }
-    let mut sorted = Vec::new();
-    for (at, term) in terms[place * each..][..each].iter().enumerate() {
-        let (term, _) = term.rsplit_once(' ').filter(|(_, way)| matches!(*way, "ASC" | "DESC"))?;
-        sorted.push(format!("{term} {}", if at < 2 { "ASC" } else { "DESC" }));
-    }
-    Some(sorted.join(",") + ",item_key ASC")
+    let terms = rows::index_terms(made, keys)?.swap_remove(place);
+    let sorted = terms.iter().enumerate().map(|(at, term)| format!("{term} {}", if at < 2 { "ASC" } else { "DESC" }));
+    Some(sorted.collect::<Vec<_>>().join(",") + ",item_key ASC")
 }
 
 /// The bytes of one selected value as Python's engine decodes it, at most.
@@ -489,7 +476,7 @@ fn served(
             return Err(Reason::PageUnported);
         }
         let (version, payload): (i64, String) = (row.get(2).map_err(&fail)?, row.get(3).map_err(&fail)?);
-        let version = ["exomem-collection-row:v1", id, &item, &version.to_string(), &payload].join("\0");
+        let named = ["exomem-collection-row:v1", id, &item, &version.to_string(), &payload].join("\0");
         let cells = stored.cells(row, 7, &fields, DECODED).map_err(&fault)?;
         let mut values = Vec::with_capacity(fields.len());
         for (at, name) in fields.iter().enumerate() {
@@ -523,7 +510,9 @@ fn served(
             reference: links::row_ref("records", id, &item),
             changed: row.get(4).map_err(&fail)?,
             bound: held(5).map_err(&fail)?,
-            id: part_id(&item, &sha256::hex_digest(version.as_bytes())),
+            id: part_id(&item, &sha256::hex_digest(named.as_bytes())),
+            item,
+            version,
             values: told,
             dates,
         };

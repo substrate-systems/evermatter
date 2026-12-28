@@ -23,6 +23,7 @@ mod paging;
 mod parents;
 mod passage;
 mod pointers;
+mod preview_links;
 pub mod query;
 pub mod rank;
 mod referents;
@@ -391,6 +392,8 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     query.full = asked.full;
     query.vault = asked.vault;
     query.filters = asked.filters;
+    // `open` admitted the vault's owner, whom no connector and no rule limits. No other caller's preview is trimmed.
+    query.whole_links = true;
     // A shorter question is reranked when its word and vector ranks disagree, so vectors make each one a case.
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
@@ -1265,13 +1268,20 @@ impl Run<'_> {
         let transcript = self.transcript(path, &page, &stored)?;
         let recording = page.media_type.as_ref().is_some_and(|kind| search.recordings.kinds.contains(kind));
         let by_stem = || excerpt::by_stem(&stored.text, query).map_err(|_| Reason::PageUnported);
-        let literal = excerpt::literal(&stored.text, query);
+        let unported = |_| Reason::PageUnported;
+        let literal = excerpt::literal(&stored.text, query).map_err(unported)?;
         let matched = match &literal {
             Some(excerpt) => Some(excerpt.clone()),
             None if !vouched => Some(by_stem()?),
             None if bare => {
-                let lent = lent.as_ref().and_then(|lent| excerpt::literal(&lent.stored.text, query));
-                Some(lent.unwrap_or_else(|| excerpt::leading(&stored.text.body)))
+                let lent = match lent.as_ref() {
+                    Some(lent) => excerpt::literal(&lent.stored.text, query).map_err(unported)?,
+                    None => None,
+                };
+                Some(match lent {
+                    Some(lent) => lent,
+                    None => excerpt::leading(&stored.text.body, Some(query), query.whole_links).map_err(unported)?,
+                })
             }
             None => None,
         };
@@ -1279,7 +1289,7 @@ impl Run<'_> {
         let shown = |chunk: Option<&str>, own: bool| -> Result<Shown, Reason> {
             if let Some(text) = &transcript {
                 if let Some(passage) = search.passages.quote(text, &page.title, chunk, &query.text)? {
-                    let excerpt = excerpt::collapse(passage.text.chars()).chars().take(excerpt::MAX).collect();
+                    let excerpt = excerpt::collapsed(&passage.text, query).map_err(|_| Reason::PageUnported)?;
                     return Ok(Shown { excerpt, said: passage.time, passage: Some(passage), quoted: true });
                 }
             }
@@ -1288,7 +1298,13 @@ impl Run<'_> {
                 (literal, _) if stored.cut => {
                     literal.clone().filter(|literal| !literal.is_empty()).map_or_else(by_stem, Ok)?
                 }
-                (_, Some(chunk)) => semantic::excerpt(chunk, &page.title, matched.as_deref()),
+                (_, Some(chunk)) => {
+                    let holder = match lent.as_ref().filter(|_| !own) {
+                        Some(lent) => excerpt::Holder { title: &lent.page.title, body: &lent.stored.text.body },
+                        None => excerpt::Holder { title: &page.title, body: &stored.text.body },
+                    };
+                    semantic::excerpt(chunk, &page.title, matched.as_deref(), &holder, query)?
+                }
                 _ => matched.clone().unwrap_or_default(),
             };
             let (matched, text, number, start) = match lent.as_ref().filter(|_| !own) {
@@ -1459,6 +1475,14 @@ impl Run<'_> {
                 Place::Page(page) => &selected[*page],
                 Place::Dataset(found) => {
                     let (hit, record, row) = self.dataset(&self.found[*found])?;
+                    let card = self.found[*found].card.clone();
+                    records.push(Record {
+                        path: card.clone(),
+                        unit: card,
+                        revision: record.revision,
+                        fragment: String::new(),
+                        whole: false,
+                    });
                     hits.push(hit);
                     records.push(record);
                     logged.push(row);
@@ -1687,10 +1711,12 @@ impl Run<'_> {
     /// empty.
     fn excerpt(&self, excerpt: &str, links: &mut links::Links) -> Result<Option<String>, Reason> {
         if self.query.full {
+            links.render(excerpt, self.query.whole_links)?;
             return Ok(Some(excerpt.to_owned()));
         }
-        let shown = excerpt::compact(excerpt);
-        let shown = if self.reader.state.surface.links_by_title { links.render(&shown)? } else { shown };
+        let shown = excerpt::compact(excerpt, self.query).map_err(|_| Reason::PageUnported)?;
+        let rendered = links.render(&shown, self.query.whole_links)?;
+        let shown = if self.reader.state.surface.links_by_title { rendered } else { shown };
         Ok(Some(shown).filter(|shown| !shown.is_empty()))
     }
 
@@ -1713,7 +1739,11 @@ impl Run<'_> {
             ("updated".to_owned(), J::str(&page.updated)),
         ];
         // It quotes a value of the dataset, so a link in it stays as it is written there.
-        let excerpt = if self.query.full { found.excerpt.clone() } else { excerpt::compact(&found.excerpt) };
+        let excerpt = if self.query.full {
+            found.excerpt.clone()
+        } else {
+            excerpt::compact(&found.excerpt, self.query).map_err(|_| Reason::PageUnported)?
+        };
         hit.push(("excerpt".to_owned(), J::Str(excerpt)));
         hit.push(("passage".to_owned(), J::obj([("text", J::Str(passage.join("\n\n")))])));
         if let Some(status) = facts.status.as_deref().filter(|status| *status != "active") {

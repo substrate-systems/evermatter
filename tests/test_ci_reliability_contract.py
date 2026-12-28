@@ -1027,6 +1027,13 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
     assert sorted(path for path in paths if not path.startswith(prefixes)) == [], "add these to NATIVE_PATHS"
 
 
+def test_a_change_to_either_reader_of_the_shared_link_cases_builds_the_engine() -> None:
+    """Catches a change to the worker's reader of links that no build of the engine's reader is compared with."""
+    prefixes = _load_change_scope().NATIVE_PATHS
+    for path in ("src/evermatter/preview_links.py", "tests/fixtures/preview_links.json"):
+        assert (ROOT / path).is_file() and path.startswith(prefixes), path
+
+
 def _imported_modules(path: Path) -> set[str]:
     """Each module of the package that the file at ``path`` imports anywhere, by its place in the repository."""
     found = set()

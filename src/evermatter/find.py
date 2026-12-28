@@ -2729,6 +2729,7 @@ def find(
             _origin_view(vault_root),
             _release_identity(vault_root),
             source_corrections.silence(vault_root),
+            find_results.whole_links_for_caller(vault_root),
         )
         with _span(timings, "freshness"):
             fresh = _freshness_key(
@@ -7687,6 +7688,7 @@ def _browse_hits(
         selected_paths = select_pages([item.path for item in head])
         emitted_pages = iter([item for item in head if item.path in selected_paths])
     pages = page_memo if page_memo is not None else {}
+    whole_links = find_results.whole_links_for_caller(vault_root)
 
     def resolve(path: str) -> ParsedPage | None:
         if path not in pages:
@@ -7744,7 +7746,7 @@ def _browse_hits(
             scope=page.scope_under(type_basis),
             title=page.title,
             updated=page.updated,
-            excerpt=_make_excerpt(candidate, "") or "",
+            excerpt=_make_excerpt(candidate, "", whole_links=whole_links) or "",
             media_type=page.media_type,
             media_file=page.media_file,
             capture_date_source=page.capture_date_source_under(type_basis),
@@ -7917,7 +7919,7 @@ def _frame_image_page(frame_image: str) -> str:
 def _keyword_hit(
     vault_root: Path, page: ParsedPage, query_norm: str, excerpt: str,
     *, type_basis: note_types.Basis, scene_frame: str | None = None, scene_frame_ts: float | None = None,
-    part_match: dict[str, object] | None = None,
+    part_match: dict[str, object] | None = None, whole_links: bool = False,
 ) -> Hit:
     """The keyword result projection, including its parent-first frame fallback."""
     hit = Hit(
@@ -7932,7 +7934,7 @@ def _keyword_hit(
     if transcript is not None:
         hit.passage = transcript.passage()
         hit.matched_part = 1
-        hit.excerpt = _collapse(transcript.text)[:EXCERPT_MAX_LEN]
+        hit.excerpt = find_results.collapsed_excerpt(transcript.text, query_norm, whole_links=whole_links)
     hit.transcript_ts = transcript.timestamp if transcript else _transcript_ts_for_hit(
         page, None, query_norm, passage_ts=(part_match or {}).get("transcript_ts"),
     )
@@ -7991,6 +7993,7 @@ class _KeywordReader:
         self._pending = pending
         self._pages = pages
         self._view = lexstore._admitted_catalog_view(vault_root)
+        self.whole_links = find_results.whole_links_for_caller(vault_root)
 
     def page(self, path: str) -> ParsedPage | None:
         if path not in self._pages:
@@ -8033,10 +8036,11 @@ class _KeywordReader:
         source = self._proved(group.source_path, group.hashes[group.source_path])
         if source is None or (source.part_of and not _listed_part(self.vault_root, source)):
             return None
-        excerpt = _make_excerpt(source, self.query_norm)
+        excerpt = _make_excerpt(source, self.query_norm, whole_links=self.whole_links)
         literal = excerpt is not None
         if not literal and (group.path in ranked or group.path in linked):
-            excerpt = _stem_anchored_excerpt(source, find_policy.question_words(self.query_norm) or self.query_norm)
+            asked = find_policy.question_words(self.query_norm) or self.query_norm
+            excerpt = _stem_anchored_excerpt(source, asked, whole_links=self.whole_links)
         if excerpt is None or not self.keeps(page):
             self._lose_evidence()
             return None
@@ -8047,6 +8051,7 @@ class _KeywordReader:
             scene_frame=source.media_file if child else None,
             scene_frame_ts=source.frame_ts if child else None,
             part_match=_part_match(self.vault_root, page, source, self.query_norm),
+            whole_links=self.whole_links,
         )
         hit.bm25_rank = ranked.get(group.path)
         if not literal:
@@ -8467,7 +8472,7 @@ def _find_keyword(
             continue
         if eligible_paths is not None and page.rel_path not in eligible_paths:
             continue
-        excerpt = _make_excerpt(page, query_norm)
+        excerpt = _make_excerpt(page, query_norm, whole_links=reader.whole_links)
         if query_norm and excerpt is None:
             continue
         # A scene-frame child groups under its parent video: the parent becomes
@@ -8519,6 +8524,7 @@ def _find_keyword(
             type_basis=type_basis,
             scene_frame=scene_frame, scene_frame_ts=scene_frame_ts,
             part_match=part_match or _part_match(vault_root, page, page, query_norm),
+            whole_links=reader.whole_links,
         )
         if child is not None:
             hit.lend(child)
@@ -8624,6 +8630,7 @@ def _find_semantic(
             pending_paths = frozenset(pending.current_paths() & snapshot.recall_paths(scope))
         if page_memo is None:
             page_memo = {}
+        whole_links = find_results.whole_links_for_caller(vault_root)
 
         lexical_freshness = snapshot.for_scope(scope)
         lexical_repair = _bounded_lexical_repair_allowed(lexical_freshness)
@@ -9022,7 +9029,7 @@ def _find_semantic(
                 exclude_file_types=exclude_file_types,
             ):
                 return None
-            keyword_excerpt = _make_excerpt(page, query_norm)
+            keyword_excerpt = _make_excerpt(page, query_norm, whole_links=whole_links)
             if needs_corroboration and keyword_excerpt is None:
                 # No literal match, not a graph hop, not vector-ranked, not in
                 # the keyword scan. Try stem match before dropping — recovers
@@ -9033,7 +9040,7 @@ def _find_semantic(
                 # phrasing without function-word overlap alone retaining junk.
                 if not _supported_stems(page):
                     return None
-                keyword_excerpt = _stem_anchored_excerpt(page, query_norm)
+                keyword_excerpt = _stem_anchored_excerpt(page, query_norm, whole_links=whole_links)
             elif (
                 rel_path in graph_set or rel_path in clip_set or rel_path in frame_attribution
             ) and keyword_excerpt is None:
@@ -9046,10 +9053,11 @@ def _find_semantic(
                 if child_path is not None:
                     fpage = _page_of(child_path)
                     if fpage is not None:
-                        keyword_excerpt = _make_excerpt(fpage, query_norm)
+                        keyword_excerpt = _make_excerpt(fpage, query_norm, whole_links=whole_links)
                 if keyword_excerpt is None:
-                    body = page.body_stripped
-                    keyword_excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
+                    keyword_excerpt = find_results.leading_excerpt(
+                        page.body_stripped, whole_links=whole_links, query_norm=query_norm,
+                    )
             return rel_path, page, keyword_excerpt
 
         built_rows: dict[str, tuple[str, ParsedPage, str | None] | None] = {}
@@ -9178,6 +9186,7 @@ def _find_semantic(
         for rel_path, page, keyword_excerpt in selected:
             sources = {page.rel_path: page.snapshot_hash}
             ref = chunk_refs.get(rel_path)
+            chunk_page = None
             if ref is not None:
                 if rel_path not in chunk_text_by_path:
                     incomplete()
@@ -9196,7 +9205,10 @@ def _find_semantic(
                     continue
                 sources[frame_page.rel_path] = frame_page.snapshot_hash
             chunk = chunk_text_by_path.get(rel_path)
-            excerpt = _semantic_excerpt(page, query_norm, chunk, keyword_excerpt)
+            excerpt = _semantic_excerpt(
+                page, query_norm, chunk, keyword_excerpt,
+                chunk_page=chunk_page or frame_page, whole_links=whole_links,
+            )
             is_graph_only = (
                 rel_path in graph_set
                 and rel_path not in vector_rank_by_path
@@ -9220,7 +9232,7 @@ def _find_semantic(
             if transcript is not None:
                 verified_transcripts.add(page.rel_path)
                 part_match = {"matched_part": 1, "passage": transcript.passage()}
-                excerpt = _collapse(transcript.text)[:EXCERPT_MAX_LEN]
+                excerpt = find_results.collapsed_excerpt(transcript.text, query_norm, whole_links=whole_links)
             else:
                 # Read evidence under selection. Only the passage scan can wait for placement:
                 # reranking and unit filters need the hit, and video needs its time to select a frame.
@@ -9932,6 +9944,7 @@ def _find_outside_kb(
         catalog_view.capture_page_hashes(candidates)
 
     selected_ranks: dict[str, int] = {}
+    whole_links = find_results.whole_links_for_caller(vault_root)
 
     def select(exclude_paths: set[str]) -> list[str] | None:
         if catalog_view is None or any((types, projects, tags, speakers, file_types, exclude_file_types)):
@@ -10010,7 +10023,7 @@ def _find_outside_kb(
             # keyword fallback path needs this explicit check.
             if not _any_stem_present(page, query_norm):
                 continue
-            excerpt = _stem_anchored_excerpt(page, query_norm)
+            excerpt = _stem_anchored_excerpt(page, query_norm, whole_links=whole_links)
             hits.append(
                 Hit(
                     path=page.rel_path,
@@ -11015,10 +11028,23 @@ def borrow_query_resolver(
     by pages that reader may not see is current for it and is not a miss.
     Set `schedule_rebuild=False` for an advisory read that must not start a rebuild.
     Writers and explicit operations keep `_get_query_resolver`.
+    A miss leaves the shadow's mark of a reader without titles here, so no reader has to think of it.
     """
-    from . import lexstore
+    from . import read_door
 
     root = Path(vault_root)
+    resolver = _resident_query_resolver(root, visible)
+    if resolver is None:
+        if not read_door.has_left(read_door.COLD_LEADS):
+            read_door.left_to_record(read_door.COLD_LEADS)
+        if schedule_rebuild:
+            _schedule_query_resolver_rebuild(root)
+    return resolver
+
+
+def _resident_query_resolver(root: Path, visible: Callable[[str], bool] | None = None):
+    from . import lexstore
+
     # A store-mode resolver is keyed on the snapshot's revision (`FreshnessSnapshot._scope_key`), which no
     # file registry holds; the revision moves with every commit, so a resolver that a commit passed is a miss.
     if lexstore.store_rows_serve(root):
@@ -11039,8 +11065,6 @@ def borrow_query_resolver(
             and view_lag.consumer_lag_only_withheld(root, checkpoint, visible)
         ):
             return cached[1]
-    if schedule_rebuild:
-        _schedule_query_resolver_rebuild(root)
     return None
 
 
@@ -11076,7 +11100,8 @@ def await_query_resolver_build(vault_root: Path, seconds: float):
     return None
 
 
-#: How long a page read that only compares the two readers waits for a current table of titles. Nobody waits for its reply.
+#: How long a page read or a recall that only compares the two readers waits for a current table of titles. Nobody waits for its
+#: reply.
 COMPARED_TITLES_SECONDS = 5.0
 
 
@@ -11096,6 +11121,20 @@ def borrow_page_titles(vault_root: Path, visible: Callable[[str], bool] | None =
     if find_corpus.store_serves(root) and semantic_contract.corpus_context_cache_enabled():
         return await_store_title_resolver(root, COMPARED_TITLES_SECONDS)
     return await_query_resolver_build(root, COMPARED_TITLES_SECONDS)
+
+
+def await_compared_titles(vault_root: Path) -> None:
+    """Before a recall that only compares the two readers (`read_door.asked_again`), wait once for the table of titles.
+
+    `COMPARED_TITLES_SECONDS` bounds the wait, which comes before the recall's own time begins, so it cuts nothing. A
+    caller's own recall never waits. Each part of the recall then borrows the table as ever (`borrow_query_resolver`).
+    """
+    from . import read_door
+
+    if read_door.asked_again() and _resident_query_resolver(Path(vault_root)) is None:
+        began = time.monotonic()
+        await_query_resolver_build(vault_root, COMPARED_TITLES_SECONDS)
+        read_door.left_waited((time.monotonic() - began) * 1000)
 
 
 def await_store_title_resolver(vault_root: Path, seconds: float):

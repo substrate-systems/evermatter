@@ -65,7 +65,13 @@ from .query_compat import (
 from .query_compat import (
     match as _match,
 )
-from .vault import VaultPathError, VaultPathResolution, missing_path_reason, resolve_under_vault
+from .vault import (
+    VaultPathError,
+    VaultPathResolution,
+    missing_path_reason,
+    resolve_under_vault,
+    yaml_text,
+)
 
 log = logging.getLogger(__name__)
 
@@ -520,8 +526,8 @@ def build_dataset_card(profile: dict, *, title: str | None = None) -> str:
     lines = [
         "---",
         "type: dataset",
-        f"title: {title}",
-        f"data_file: {data_file}",
+        f"title: {yaml_text(title)}",
+        f"data_file: {yaml_text(data_file)}",
         f"format: {profile['format']}",
         f"rows: {profile['total_rows']}",
         "---",

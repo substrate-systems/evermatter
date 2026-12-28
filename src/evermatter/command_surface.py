@@ -1656,6 +1656,33 @@ def mcp_session_id() -> str | None:
         return None
 
 
+def mcp_session_is_per_call() -> bool:
+    """Whether the active MCP call's session id stands for this one call alone.
+
+    The service runs stateless HTTP. FastMCP then makes a new id for each request that brings no session header, so
+    such an id names a request and never a conversation.
+    """
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return False
+    headers = dependencies.get_http_headers(include_all=True)
+    return _mcp_transport(headers) == "http" and not str(headers.get("mcp-session-id") or "").strip()
+
+
+#: Where ChatGPT names the conversation of a tool call: an id without a name, the same for each call of one conversation.
+_CONVERSATION_META = "openai/session"
+
+
+def mcp_conversation_id() -> str | None:
+    """The conversation that the client's app names in the `_meta` of the active MCP call, or None."""
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    request = dependencies.get_context().request_context
+    value = ((request.meta if request is not None else None) or {}).get(_CONVERSATION_META)
+    return value if isinstance(value, str) and value else None
+
+
 def mcp_retry_scope() -> str | None:
     """Return a stable, privacy-safe principal scope for bounded MCP replay."""
     dependencies = _request_dependencies()
@@ -2145,7 +2172,7 @@ def fitted_recall(
         write_intake,
         write_intake_recall,
     )
-    from .read_door import in_door, left_out
+    from .read_door import fit_basis, in_door, left_out, note_fit
 
     whole, added = reply, {key: reply[key] for key in appended}
     pending = None
@@ -2171,6 +2198,7 @@ def fitted_recall(
         policy_in_full=policy_in_full,
     )
     size_left = size - reporting_detail.room(vault_root)
+    proof = fit_basis(released, added, size_left)
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
@@ -2196,6 +2224,8 @@ def fitted_recall(
         left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
+    # Before the notices: they and the transport's last login check differ between two readers, and the fit does not.
+    note_fit(proof, reply, bool(fitted.cut))
     return notices.send(reply, form)
 
 
