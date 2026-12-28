@@ -2,7 +2,7 @@
 
 ### Requirement: A short reply keeps the turn's own skills while they fit after the leads
 
-Without room for the catalogue, a compact connector reply SHALL keep in `turn_items`, while they fit, the turn's items: those the engine named, then, within `skills_turn_max_chars`, those whose page it reached or that share its words. From the default size up, it SHALL name others within 600 characters or a smaller `skills_names_max_chars`. `note` SHALL count the rest and how to find them. `turn_items` SHALL yield before anything the turn reached and before `user_summary` or `limits` shorten.
+Without room for the catalogue, a compact reply SHALL keep in `turn_items`, while they fit, the turn's items: those the engine named, then, within `skills_turn_max_chars`, those whose page it reached or that share its words. From the default size, it SHALL name others to an unrestricted caller, within 600 characters or `skills_names_max_chars`. `note` SHALL count the rest and how to find them. `turn_items` SHALL yield before what the turn reached and before `user_summary` or `limits` shorten.
 
 #### Scenario: Names cost no find
 
@@ -27,10 +27,10 @@ Without room for the catalogue, a compact connector reply SHALL keep in `turn_it
 #### Scenario: No skill fits the turn
 
 - **WHEN** no listed or named item fits the turn
-- **THEN** below the default size the block holds the count and the two calls, and from the default size up the names that fit their bound, the count and the search call
+- **THEN** below the default size, and for a caller with limited access, the block holds the count and the two calls, and from the default size up the names that fit their bound, the count and the search call
 
 #### Scenario: Skills without a description
-- **WHEN** a reply of the default size has no room for the skills' lines
+- **WHEN** a reply of the default size to a caller with unrestricted source access has no room for the skills' lines
 - **THEN** it names them, and one of the names opens the skill in `read_page`
 
 #### Scenario: A skill in a closed folder

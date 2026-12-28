@@ -9,19 +9,19 @@ A connector recall has three steps. A packet is compiled, by the read engine for
 
 ## Goals / Non-Goals
 
-**Goals:** when a message selects a product, an assistant that has only the connector gets every goal of that product that the budget holds, at its first recall of the default size. It learns that goals are missing when the budget does not hold them. It knows the names of the person's skills.
+**Goals:** when a message selects a product, an assistant that has only the connector, and from which nothing is withheld, gets every goal of that product that the budget holds, at its first recall of the default size. It learns that goals are missing when the budget does not hold them. It knows the names of the person's skills.
 
-**Non-goals:** the profile before the first recall. A client without hooks then reads only the server's opening text, which has a fixed length and comes before any product is known. Which products a message selects, and how many, stays as it is, except for a caller with limited access (decision 7).
+**Non-goals:** the profile before the first recall. A client without hooks then reads only the server's opening text, which has a fixed length and comes before any product is known. Which products a message selects, and how many, stays as it is. The recall of a caller with limited access stays as it is too (decision 7).
 
 ## Decisions
 
 ### 1. The packet serves the whole profile, with a budget of the request
 
-A connector recall of at least the default size has a larger budget: the vault setting `connector_profiles_max_chars`, 12,000 by default and at most 16,000. It is higher than the 8,000 of a session start because this budget counts the reference of each line too. For each of the two ordinary budgets the larger value holds, so the setting never lowers what an owner set. A vault that switched its profiles off with a budget of 0 stays without them. With the setting at 0, the ordinary budgets hold.
+A connector recall of at least the default size, by a caller with unrestricted access (decision 7), has a larger budget: the vault setting `connector_profiles_max_chars`, 12,000 by default and at most 16,000. It is higher than the 8,000 of a session start because this budget counts the reference of each line too. For each of the two ordinary budgets the larger value holds, so the setting never lowers what an owner set. A vault that switched its profiles off with a budget of 0 stays without them. With the setting at 0, the ordinary budgets hold.
 
 So one place decides which lines are served, released, counted and recorded. An edit of any line within the budget changes the generation, so the profile is sent again. So does a line that is added or removed past the budget, because the count of missing lines changes. An edit of a line past the budget does not.
 
-Python and the read engine use the same numbers and give one reply. The numbers depend on the request, so they go into the part of the engine's settings that is made for each request, not into the part that is kept for the vault. The budget also bounds the definitions of the categories that the served lines use.
+Python and the read engine are written to use the same numbers and to give one reply. The engine's half was never compiled, tested or timed, so nothing proves it yet (decision 11). The numbers depend on the request, so they go into the part of the engine's settings that is made for each request, not into the part that is kept for the vault. The budget also bounds the definitions of the categories that the served lines use.
 
 **Alternative:** complete the profile after the packet. It was designed first and rejected. The token would call the short form delivered, so a second product and an edit past the cut would never arrive. The added lines would also need a second release and a second read.
 
@@ -64,33 +64,37 @@ The key `domain_profiles` stands last in the text that the server sends, after e
 
 Inside the block, `profiles` stands after the definitions and `about`. A profile with lines states how many lines it shows before them. Only the names of the profiles that are left out follow. A client that cuts a long reply then loses those names first, then the end of the profiles, and the assistant can see that lines are missing and read the page.
 
-A compact connector recall of any size names at most 3 of the profiles that it leaves out, and `omitted_more` counts the others. The order is that of the packet's list: first the profiles that had no room, each selected product before the wider ones above it, and then those past a cap: the selected products past `profile_domains_max` and a bound project's own past `profile_subject_domains_max`. Without that bound the list holds one name for each product that matched. It then grows with the memory: at the default size nothing counts it, and below that size it takes the room of the goals. The read engine gets the bound with each request and cuts the list itself. The bound is a constant and not a vault setting: the list is a pointer to further reading, and a search finds the same pages. Full detail, REST, the CLI and the hooks name every such profile, as before.
+A compact connector recall of any size, by a caller with unrestricted access, names at most 3 of the profiles that it leaves out, and `omitted_more` counts the others. The order is that of the packet's list: first the profiles that had no room, each selected product before the wider ones above it, and then those past a cap: the selected products past `profile_domains_max` and a bound project's own past `profile_subject_domains_max`. Without that bound the list holds one name for each product that matched. It then grows with the memory: at the default size nothing counts it, and below that size it takes the room of the goals. The read engine gets the bound with each request and is written to cut the list itself (untested, decision 11). The bound is a constant and not a vault setting: the list is a pointer to further reading, and a search finds the same pages. Full detail, REST, the CLI and the hooks name every such profile, as before. So does every recall of a caller with limited access.
 
 ### 5. The missing count travels
 
-A compact reply dropped the count of lines that a profile left out. It now keeps that count when it is not 0 and the profile is shown, at any size, so the assistant can say that goals are missing and read the page. The packets of REST, the CLI and the hooks always held it. A smaller recall can still omit the profile block when the reply is fitted, and the reply says which block it cut.
+A compact reply dropped the count of lines that a profile left out. It now keeps that count when it is not 0 and the profile is shown, at any size and for every caller, so the assistant can say that goals are missing and read the page. The packets of REST, the CLI and the hooks always held it. A smaller recall can still omit the profile block when the reply is fitted, and the reply says which block it cut.
 
 ### 6. A line as its author wrote it
 
-A connector recall of the default size or more serves each profile line with its tags and with the remark in brackets at its end. The parser takes both off a sentence. `Never ship on a Friday (except a security fix)` then reads as a rule without its exception. The session start already prints the line whole, through the same function (`session_units.authored_text`). Every other recall keeps the shorter text, so its packets do not change.
+A connector recall of the default size or more, by a caller with unrestricted access, serves each profile line with its tags and with the remark in brackets at its end. The parser takes both off a sentence. `Never ship on a Friday (except a security fix)` then reads as a rule without its exception. The session start already prints the line whole, through the same function (`session_units.authored_text`). Every other recall keeps the shorter text, so its packets do not change.
 
 ### 7. A caller with limited access
 
-Two rules changed on every surface, REST, the CLI and the hooks included. The read engine answers only callers with unrestricted access, so both live in Python.
+**It keeps the recall that it had.** A caller from whom the release rules may withhold a page or a line gets none of decisions 1 to 4, 6 and 8. Its profiles are chosen as before this change, by the meaning of each profile page that it may see and by keywords. They fit the two ordinary budgets, count in `max_chars`, and hold the shorter text of a line. Every profile without room is named, and no skill is named. Only the pages of the chosen products are read and decided.
 
-**The choice of profiles.** A caller from whom the release rules may withhold a page or a line had its profiles chosen like the owner: by the meaning of each profile page that it may see, and by keywords over the whole text of those pages. Both follow every word of a page, a withheld line included, so a message could show that a withheld line exists. Now every profile page is decided line by line first. The keyword reading then scores the page's title, its topic and the lines that were admitted, with statistics over that text alone. The reading by meaning does not run for such a caller, because the stored vectors cover the whole page. `selection` is `lexical` for it, and never `semantic`.
+The connector's seam asks once for each recall whether anything can be withheld from the caller (`egress.caller_restricted`). It opens the larger forms only when nothing can. When the answer cannot be read, the caller gets the ordinary recall. Decisions 5 and 10 hold for such a caller too: they change the shape of the reply and read no page.
 
-This has three costs:
+The read engine answers only callers with unrestricted access. Its source holds no rule for limited access, so this decision changes nothing there.
 
-- A message that names a product in other words than its profile no longer brings the profile to such a caller.
-- In a memory with few profiles, the product's own name is often not enough either. The keyword score of a rare word grows with the number of profile pages. A word that stands on one page of `n` adds at most `2.5 * ln((n - 0.5) / 1.5)`. One such word therefore reaches the shipped `profile_lexical_floor` of 8.5 only from 46 profile pages on, and two together from 9 on. The keyword reading had the same statistics before, but the reading by meaning then chose the profile in its place. A bound project's own products do not depend on the score. An owner can lower the floor, for every caller at once.
-- The deciding of every profile page now happens on each recall with a message, where before it covered only the chosen ones.
+**What left this change.** An earlier state chose such a caller's profiles by keywords alone, over the text that the caller may see. The reason was that the reading by meaning and the keyword query follow every word of a page, a withheld line included, so the choice of a profile can show that a withheld line exists. That is so before this change, and it stays so. The rule left because of what it cost such a caller:
 
-**The release check.** The terminal check decides the units that a block was made from, right before the reply leaves. It decided only the lines that were shown, and nothing for a profile that the token holds. It now decides every admitted line of a profile whose missing or expired lines are counted, every line behind an `unchanged` profile, and every listed, named or counted skill, also behind an `unchanged` list. Each count and each generation rests on those. When one of them may no longer be released, the whole block is withheld as `unavailable`, and the next recall compiles it anew.
+- A message that names a product in other words than its profile no longer brought the profile.
+- In a memory with few profiles, the product's own name seldom reached the keyword floor, because the keyword score of a rare word grows with the number of profile pages.
+- Every profile page was decided on each recall, where before only the chosen ones were.
+
+A change of its own designs and times that rule, together with a keyword floor that follows the number of pages and with a store of the admitted text (task 3.1).
+
+**The release check.** The terminal check decides the units that a block was made from, right before the reply leaves. It decided only the lines that were shown, and nothing for a profile that the token holds. It now decides every admitted line of a profile whose missing or expired lines are counted, every line behind an `unchanged` profile, and every listed, named or counted skill, also behind an `unchanged` list. Each count and each generation rests on those. When one of them may no longer be released, the whole block is withheld as `unavailable`, and the next recall compiles it anew. This rule holds on every surface, REST, the CLI and the hooks included, and for every caller. It can only withhold more.
 
 ### 8. Skills by name
 
-When a compact reply of the default size or more describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. A vault that sets `skills_names_max_chars` lower keeps its own bound, and 0 turns the names off here too. All that the names add stands beside the size: the sentence that opens a skill by its name, and the whole block where it holds nothing else. Otherwise a tight reply gives up a page that it found, or the reason of a failed save, for names that nobody asked for. Below the default size it keeps the count alone, as before. A name works in place of a ref in `read_page`. Collections stay a count.
+When a compact reply of the default size or more, to a caller with unrestricted access, describes only some skills, it names the others, up to 600 characters, beside the size as well, and counts what is left. A vault that sets `skills_names_max_chars` lower keeps its own bound, and 0 turns the names off here too. All that the names add stands beside the size: the sentence that opens a skill by its name, and the whole block where it holds nothing else. Otherwise a tight reply gives up a page that it found, or the reason of a failed save, for names that nobody asked for. Below the default size it keeps the count alone, as before. A name works in place of a ref in `read_page`. Collections stay a count.
 
 A page in an `excluded` folder is no page for any caller, the owner included, so such a skill is neither named nor counted. That rule existed before this change (`CallerView.sees`).
 
@@ -110,7 +114,7 @@ The text of the reply is also written in lines: every part of more than 200 char
 
 ### 11. Proof
 
-Free tests, on both engines where recall has two:
+Free tests. The ones that Python answers ran. The ones that compare the read engine with Python are written and never ran, because the engine's half was never compiled (tasks 1.12 and 2.1). The list names what the tests cover:
 
 - A profile longer than the ordinary budget arrives whole at the default size, also when save notices fill much of the reply, and in full detail.
 - Two products in one message: the first whole, the second in its short form with its count, also when the first fills the larger budget. It is only named when the short form has no room. Then a message about the second alone: its whole profile arrives.
@@ -118,7 +122,8 @@ Free tests, on both engines where recall has two:
 - An edited last line within the budget arrives with the next recall. Past the budget, the count of missing lines stays.
 - A small recall first, then a default one: the whole profile arrives.
 - No token: each recall holds the profile.
-- A caller with limited access sees no trace of a withheld line, also when its page holds one of the lines past the ordinary budget. A withheld line cannot select a profile. A line or a skill that is only counted, and is then withheld before the reply leaves, withholds the block.
+- A caller with limited access sees no trace of a withheld line, also when its page holds one of the lines past the ordinary budget. A line or a skill that is only counted, and is then withheld before the reply leaves, withholds the block.
+- A caller with limited access gets the same profiles through the connector as on the other surfaces: the same choice, by meaning too, the same lines, the same counts and every name of a profile without room. No profile page is read for it beyond the pages that the other surfaces read.
 - The other parts of the packet are equal with the larger and the ordinary budgets, with three exceptions: the registers follow the profiles that are served, `continuity` holds their generations, and `budget.serialized_chars` counts their text.
 - 20 and 80 matching products, at the default size and one character below: three names and a count, after the goals, within the size and, from the default size up, the profiles' budget.
 - In the text that the server sends, the profiles stand last, also beside a save notice, unsettled saves and the reporting detail.
@@ -131,12 +136,17 @@ Free tests, on both engines where recall has two:
 - A cut at a line end before the last goal keeps every goal before it and the count.
 - Over a range of sizes, the text with its line ends stays within `max_chars`.
 
-Checks with a real assistant ran on an earlier state of this change, with the deciding goal in the last line of the reply, which is the easiest place. They do not cover the final code. Task 2.8 names the ones to run before the merge. They run in a coding client with the connector alone. No run in a chat app is part of the proof: its own memory and its changing limits would decide the result.
+One check with a real assistant ran on an earlier commit of this change, on 25 December, in a coding client with the connector alone and a few draws. The deciding goal stood in the last line of the reply, which is the easiest place, and the assistant weighed it. That check does not cover the final code. Task 2.8 names the ones to run before the merge. They run in a coding client with the connector alone. No run in a chat app is part of the proof: its own memory and its changing limits would decide the result.
+
+**The time of a recall.** The time of an owner's recall that Python answers was compared with the state before this change, on an earlier commit (task 2.3). Python answers such a recall when the read engine hands it back, and on an install without the engine. The read engine, which answers the others, was not timed (task 2.9). The recall of a caller with limited access runs the code of the state before this change. It was not timed again: the test above shows that it reads no further profile page.
+
+**Before the merge.** The read engine answers every recall of a caller with unrestricted access, and this change serves those callers alone. So the change cannot merge before the engine's half is built and compared with Python (task 1.12), the comparison tests pass (task 2.1) and the engine is timed (task 2.9).
 
 ## Risks / Trade-offs
 
 - **Longer replies.** Decision 4 bounds them, and the assistant's context and the person's usage pay for them. With the token, a conversation pays once for each product, and again after an edit or a smaller recall. Without it, it pays on every recall about the product. No count of the clients that drop the token exists. An owner can lower the setting.
 - **A chat app may cut a long reply on its side.** This is not measured. The outcome stands first, the profiles stand last, each goal stands in a line of its own, and an owner can lower the setting. After the release, one recall is read back whole in a client without hooks, which shows what the server sends and not what a chat app keeps.
 - **A weakly related product may also arrive whole.** A product that a message selects by mistake cost at most 1,200 characters and can now cost 12,000. The strongest comes first, `profile_domains_max` ends the list of selected products, and the budget ends what is served of them.
-- **A caller with limited access gets fewer profiles.** Decision 7 takes the reading by meaning away from it. The products of a bound project still arrive. One that only the message names arrives when its words reach the keyword floor, which they seldom do in a memory with few profiles. A floor that follows the number of pages would repair that. It is a decision of its own, because it also moves what every other caller gets for a page without a stored meaning.
+- **A caller with limited access gains nothing.** An assistant that works for such a caller still gets the short profile, and may miss a goal past the cut. The reply counts the missing lines, so the assistant can read the page.
+- **The read engine's half is unproven.** It decides what every caller with unrestricted access gets. Decision 11 says what must happen before the merge.
 - **A third product of one message is only named.** Raising `connector_profiles_max_chars` does not change that; `profile_domains_max` does.
