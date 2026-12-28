@@ -558,6 +558,8 @@ def test_a_line_that_both_releases_took_out_is_no_leak_of_a_cut_recall():
     ({"generation": {"semantic_evidence": "warming"}}, True),
     ({"turn_slice": {"state": "ready", "items": [], "semantic_evidence": "busy"}}, True), ({"generation": {"semantic_evidence": "unavailable"}}, False),
     (context_views.unavailable_map_packet(summary_packet()), True), ({"abstained": True, "abstention": {"reason": "unresolved"}}, False),
+    ({"generation": {"record_words": "incomplete"}}, True), ({"generation": {"row_names": "incomplete"}}, True),
+    ({"generation": {"record_words": "uncovered", "row_names": "complete"}}, False),
     ({}, False),
 ])
 def test_the_worker_marks_a_recall_that_it_cut_short(said, cut):

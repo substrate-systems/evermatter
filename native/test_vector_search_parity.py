@@ -35,6 +35,7 @@ from test_read_page_parity import (  # noqa: E402
     save,
     vault_root,  # noqa: F401
 )
+from test_search_paging_parity import same_list  # noqa: E402
 from test_search_parity import (  # noqa: E402
     PAGES,
     engine_search,
@@ -56,6 +57,7 @@ from evermatter import (  # noqa: E402
     embeddings,
     media_models,
     ranking_config,
+    read_door_search,
     read_engine_client,
     read_engine_search_state,
     readiness,
@@ -270,7 +272,7 @@ def scores(name: str, ours: list[dict], theirs: list[dict]) -> list[list[float |
     rank = name.replace("score", "rank")
     for at, pair in enumerate(zip(ours, theirs, strict=False)):
         alike = max(sum(None not in (side[at], other) and abs(side[at] - other) <= 1e-6 for other in side) for side in found)
-        alike = max(alike, 2 * (" copy/" in pair[0]["path"]))
+        alike = max(alike, 2 * (" copy/" in (pair[0]["path"] or "")))
         places = [hit["signals"].get(rank) for hit in pair]
         if alike > 1 and None not in places and abs(places[0] - places[1]) < alike:
             for hit in pair:
@@ -319,7 +321,12 @@ async def compared(client, engine_client, root: Path, log: Path, args: dict) -> 
         ours, theirs = scores(name, served.intents[0]["top_k"], row["top_k"])
         assert [score is None for score in ours] == [score is None for score in theirs], (args, name)
         assert all(a is None or abs(a - b) <= 2e-4 for a, b in zip(ours, theirs, strict=True)), (args, name)
-    same_search(oracle, served, row, str(args))
+    options = args.get("options", {})
+    if {"categories", "kinds", "result_level"} & options.keys():
+        assert read_door_search.known_refusal({**args, **options}) is None, args
+        same_list(oracle, served, row, root, str(args))
+    else:
+        same_search(oracle, served, row, str(args))
     return row
 
 
@@ -405,6 +412,135 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
         await compared(client, engine_client, vault_root, log, {"query": "lantern pilot"})
         await embedded(vault_root)
         await compared(client, engine_client, vault_root, log, {"query": "lantern pilot"})
+
+    owners_searches(scenario)
+
+
+def statements() -> dict[str, str]:
+    """Pages of statements over the encoder's own words. Each has a number of its own, so no two score alike."""
+    rng = random.Random(31)
+    numbers = iter(range(100))
+
+    def said() -> str:
+        return " ".join([*rng.choices(WORDS, k=rng.choice((2, 6, 18))), str(next(numbers))])
+
+    texts = {}
+    for at in range(24):
+        lines = [f"- [{rng.choice(('finding', 'risk'))}] {said()}" for _ in range(3)]
+        if at == 5:
+            lines[0] += " beside [[Tally 6]]"
+        # A page without an id goes by its path.
+        name = f"exomem_id: 00000000-0000-4000-8000-{at:012d}\n" if at % 2 else ""
+        texts[f"{INSIGHTS}/Tally {at}.md"] = (
+            f"---\n{name}type: {'pattern' if at % 4 else 'insight'}\nstatus: {'superseded' if at % 6 == 1 else 'active'}\n"
+            f"updated: 2025-02-{at + 1:02}\n---\n\n# Tally {at}\n\n## Observations\n\n" + "\n".join(lines)
+            + f"\n\n## Decision\n\n{said()}\n")
+    return texts
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_statements_of_a_category_rank_by_vectors_as_python_does(vault_root, owners_searches, monkeypatch):  # noqa: F811
+    """Catches statements that only their words place, a lane with the weight of the other one, and a statement without a
+    vector that sinks below the others or that the reply does not mention. Among all statements it catches one that the
+    vectors propose and that keeps the score of the word index, which Python then gives to none."""
+    rng = random.Random(37)
+
+    async def scenario(client, engine_client, log):
+        texts = statements()
+        for path, text in texts.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, list(texts))
+        await embedded(vault_root)
+        await warmed(client, engine_client, vault_root)
+
+        async def drawn(times: int) -> tuple[list[dict], list[dict]]:
+            """The rows of the hits that both sides gave to these searches, and the searches that went back."""
+            rows, back = [], []
+            for _ in range(times):
+                options = rng.choice(({"categories": ["finding"]}, {"categories": ["finding", "risk"]}, {"kinds": ["decision"]},
+                                      {"kinds": ["observation"], "categories": ["risk"]}, *[{"result_level": "unit"}] * 3))
+                query = " ".join(rng.choices([*WORDS, "absent", "zzz", "Stra\u00dfe"], k=rng.choice((1, 2, 4))))
+                args = {"query": query, "limit": rng.choice((1, 3, 10, 40)), "options": options}
+                args |= rng.choice(({}, {}, {"types": ["insight"]}, {"filters": {"page.status": {"$ne": "superseded"}}}))
+                more = {}
+                for _ in range(2):
+                    reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args | more)
+                    if reply.reason == "vector_lane":
+                        back.append(args | more)
+                        break
+                    if reply.reason == "unit_search_unported":
+                        # Python then says that a statement can be missing.
+                        assert "result_level" in options and "notice" in await python_search(client, args | more), args | more
+                        back.append(args | more)
+                        break
+                    rows += (await compared(client, engine_client, vault_root, log, args | more))["top_k"]
+                    if "continuation" not in reply.reply:
+                        break
+                    more = {"more": reply.reply["continuation"]}
+            return rows, back
+
+        rows, back = await drawn(90)
+        assert len(back) < 20, back
+        lanes = [{name for name in ("bm25_rank", "vector_rank") if name in row["signals"]} for row in rows]
+        assert {"vector_rank"} in lanes and {"bm25_rank", "vector_rank"} in lanes, "control: both lanes rank"
+        among_all = {"query": "kelp harbor", "limit": 40, "options": {"result_level": "unit"}}
+        rows = (await compared(client, engine_client, vault_root, log, among_all))["top_k"]
+        lanes = [{"bm25_rank", "vector_rank"} & row["signals"].keys() for row in rows]
+        assert {"vector_rank"} in lanes and {"bm25_rank", "vector_rank"} in lanes, "control: both lanes propose"
+
+        # One page waits for its vectors, and one has the vectors of its last text.
+        monkeypatch.setattr(vectors, "drain", lambda *_args, **_options: vectors.Drained(blocked="held by this test"))
+        fresh, edited = f"{INSIGHTS}/Fresh tally.md", next(iter(texts))
+        waiting = {
+            fresh: "# Fresh tally\n\n- [finding] kelp harbor kelp 97\n- [risk] rope pilot 98\n- [omen] kelp stone 99\n",
+            edited: texts[edited].replace("- [", "- [finding] kelp tide wall\n- [", 1),
+        }
+        for path, text in waiting.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, list(waiting))
+        await drawn(40)
+        kelp = {"query": "kelp", "options": {"categories": ["finding"]}}
+        rows = (await compared(client, engine_client, vault_root, log, kelp))["top_k"]
+        assert any("vector_rank" not in row["signals"] for row in rows), "control: a statement without a vector is shown"
+        said = await python_search(client, kelp)
+        assert "matched by their words" in said["notice"] and "continuation" not in said, said
+        # No statement of this category has a vector.
+        omen = {"query": "kelp", "options": {"categories": ["omen"]}}
+        await compared(client, engine_client, vault_root, log, omen)
+        assert "One search method failed" in (await python_search(client, omen))["notice"]
+
+    owners_searches(scenario)
+
+
+#: Words of other scripts, letters whose case folds to several, and a mark beside a word. No page holds one.
+OTHERS = ("Stra\u00dfe", "cafe\u0301", "\ufb01n", "\uff2b\uff25\uff2c\uff30", "\u6f6e\u6c50\u8a18\u9332", "\u05d2\u05d0\u05d5\u05ea", "kelp\u00b2",
+          "\u0130sland", "latest\u0301")
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_long_questions_and_other_scripts_rank_by_vectors_as_python_does(vault_root, owners_searches):  # noqa: F811
+    """Catches an encoder that cuts a long question elsewhere than the worker's, or reads another script as other tokens."""
+    rng = random.Random(23)
+    questions = ["kelp " * 300, " ".join(WORDS * 14), *(f"{word} harbor" for word in OTHERS)]
+    questions += [" ".join(rng.choices([*WORDS, *OTHERS], k=rng.choice((2, 9, 60, 400)))) for _ in range(30)]
+
+    async def scenario(client, engine_client, log):
+        texts = pages()
+        for path, text in texts.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, list(texts))
+        await embedded(vault_root)
+        await warmed(client, engine_client, vault_root)
+        back = []
+        for query in questions:
+            args = {"query": query, "limit": rng.choice((0, 1, 3, 10))}
+            reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            # Two pages that score alike send a search back, as they do for an ordinary question.
+            if reply.reason == "vector_lane":
+                back.append(args)
+                continue
+            await compared(client, engine_client, vault_root, log, args)
+        assert len(back) < len(questions) // 4, back
 
     owners_searches(scenario)
 
