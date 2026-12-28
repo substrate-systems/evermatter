@@ -45,7 +45,7 @@ def archive_refusal(arguments: Mapping[str, object]) -> OpError | None:
 class Resolution:
     pages: tuple[page_names.PageIdentity, ...]
     missed: tuple[str, ...]
-    bindings: dict[str, str]
+    bindings: dict[str, str | list[str]]
     #: The caller's words for each page, as the reply shows them.
     shown: tuple[str, ...] = ()
 
@@ -116,6 +116,15 @@ def _display(value: str) -> str:
     return f"“{line[:_VALUE_LIMIT]}{'…' if len(line) > _VALUE_LIMIT else ''}”"
 
 
+def _bound_words(entry: object) -> tuple[str, str | None] | None:
+    """The caller's words that a ticket bound, and the page's title then when the ticket bound a path."""
+    if isinstance(entry, str):
+        return entry, None
+    if isinstance(entry, list | tuple) and len(entry) == 2 and all(isinstance(part, str) for part in entry):
+        return entry[0], entry[1]
+    return None
+
+
 def _missing(shown: str) -> str:
     return f"{shown} named no page that could take a link"
 
@@ -155,7 +164,7 @@ def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bo
     """Resolve each exact name in the caller's view, in call order, once per page."""
     found: dict[str, page_names.PageIdentity] = {}
     missed: list[str] = []
-    bindings: dict[str, str] = {}
+    bindings: dict[str, str | list[str]] = {}
     # Bound refs and stored paths have already been chosen. Only a new list can name pages by title.
     bound = isinstance(values, dict) and not ticket
 
@@ -163,7 +172,7 @@ def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bo
         not (bound or isinstance(values, list))
         or len(values) > MAX_PAGES
         or not all(isinstance(value, str) for value in values)
-        or (bound and not all(isinstance(word, str) for word in values.values()))
+        or (bound and not all(_bound_words(entry) for entry in values.values()))
     ):
         raise OpError("INVALID_ARGUMENT", f"Give belongs_to as a list of up to {MAX_PAGES} page names.")
 
@@ -177,7 +186,9 @@ def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bo
         named = value.strip()
         if named.startswith("[[") and named.endswith("]]"):
             named = named[2:-2].strip()
-        shown = _display(values[value] if bound else value)
+        # A page without a stored id is bound by its path, with the title that it had at the ticket.
+        said, titled = _bound_words(values[value]) if bound else (value, None)
+        shown = _display(said)
         missing = _missing(shown)
         try:
             # A path stays literal, even if another page has that title.
@@ -195,11 +206,13 @@ def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bo
                 continue
             raw = reserved_paths.read_generic_bytes(root, path).data
             identity = page_names.identity_from_bytes(root, path, raw)
-            if identity is None:
+            if identity is None or titled is not None and vault.title_key(identity.title) != vault.title_key(titled):
+                # No page, or another page at the bound path: the one that was named is gone.
                 missed.append(missing)
             else:
                 if ticket:
-                    bindings.setdefault(memory_refs.ref_from_markdown(raw.decode("utf-8")) or path, value)
+                    ref = memory_refs.ref_from_markdown(raw.decode("utf-8"))
+                    bindings.setdefault(ref or path, value if ref else [value, identity.title])
                 found.setdefault(path, identity)
                 words.setdefault(path, shown)
         except page_names.AmbiguousTitle as error:

@@ -22,6 +22,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [ ] 1.16 In `native/test_page_links_parity.py`, add a page with a frontmatter link in `belongs_to`, and compare the page's links in both engines.
 - [ ] 1.17 In `tests/test_belongs_to.py`, test "Another save arrives while page titles load" with two callers through the dispatcher, for a file, for Evidence text and for Source text. Keep the title index loading for the whole test. Assert both saves, one sentence per title, and one wait for the index in the call, which a file save spends before it holds the write boundary.
 - [ ] 1.18 Test "A link that would not read back" by title and by path, for a file name with a quotation mark and one that ends in a blank. Assert the reply, the file's page and the inbound read of both pages.
+- [ ] 1.19 In `tests/test_one_step_upload.py`, test "Another page stands at the path of a page without a stored id" for each tool: delete two named pages without ids between issue and arrival, make one again with another title and one with the same title.
 
 ## 2. Code
 

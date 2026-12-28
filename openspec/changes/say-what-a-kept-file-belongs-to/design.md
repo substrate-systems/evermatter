@@ -86,7 +86,7 @@ The settled outcome keeps the whole reply up to a size limit. Above it, one of t
 
 This is the rule of "An upload checks its names twice", and the code that carries it.
 
-1. **At issue,** both upload branches (`op_capture_source` and `op_preserve_artifacts`) resolve the values before they build the arguments that the ticket holds. The ticket keeps the ref of each page, or its path when the page stores no id. Beside each it keeps the words of the call (to be built).
+1. **At issue,** both upload branches (`op_capture_source` and `op_preserve_artifacts`) resolve the values before they build the arguments that the ticket holds. The ticket keeps the ref of each page, or its path when the page stores no id. Beside each it keeps the words of the call, and beside a path also the title that the page had then (to be built).
 2. **At arrival,** the save command runs with these refs, as the ticket's caller. The function of D2 judges each again.
 
 | Between issue and arrival, the page | The arriving save |
@@ -94,8 +94,12 @@ This is the rule of "An upload checks its names twice", and the code that carrie
 | moved or got a new title | links it at its new place, because a ref follows its page |
 | moved, and stores no id | links nothing. A write never follows an earlier path |
 | was deleted or withheld | links nothing, in the words for a missing page |
+| stores no id, was deleted, and another page now stands at its path | links nothing, in the words for a missing page, when the page there has another title |
+| stores no id and got a new title at its path | links nothing, in the same words. The save cannot tell it from the row above |
 | was merged into another page | links the page that its ref names then. This change adds no rule for it |
 | lost its title to a new page | does not link the new page, because the title is not looked up again |
+
+A page without a stored id has nothing that follows it, so the title is what the arrival compares, apart from case and outer spaces (`vault.title_key`). One limit remains: a page that is deleted and made again at the same path with the same title is linked. It has the name and the place that the caller chose, and nothing stored could tell the two apart. Comparing the content instead was rejected, because an edit of the page before the file arrives would then lose the link.
 
 Three places would lose the field without an error. `_save_on_arrival` copies a fixed set of keys from the ticket. For Evidence and, in `_save_source_on_arrival`, for a Source, the arrival takes only the first file row of the reply. All three must carry the new keys. `_saved_answer` then puts each sentence of `not_linked` among the steps in `next`.
 
@@ -223,6 +227,7 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | | The status of an upload is read later | 1.9 |
 | | A large file is sent in parts | 1.9 |
 | | A page without a stored id moves | 1.9 |
+| | Another page stands at the path of a page without a stored id | 1.19 |
 | A: A file that is stored already gains no link | The same file for another person | 1.10 |
 | | The same file for the same person | 1.10 |
 | | The stored page links a hidden page | 1.10 |

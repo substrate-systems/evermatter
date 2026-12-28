@@ -2098,6 +2098,41 @@ def test_ticket_rechecks_the_page_not_its_former_title(upload_env, tmp_path, mon
         assert sentence in [step["text"] for step in answer["next"]]
 
 
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+def test_a_page_made_again_at_the_same_path_before_arrival_is_not_linked(upload_env, tmp_path, monkeypatch, tool):  # noqa: F811
+    from test_belongs_to import FIRST, SECOND, note
+
+    from evermatter import vault as pages
+
+    vault = upload_env[0]
+    replaced = note(vault, "pilot", FIRST)
+    same = note(vault, "crew", SECOND)
+    args = ({"title": "Chart", "source_kind": "session"} if tool == "save_source"
+            else {"scope": "Test", "category": "Images"})
+    args["upload"] = {"path": "/data/chart.png"}
+    args["belongs_to"] = [FIRST, SECOND]
+    reply = _over_mcp(upload_env, monkeypatch, tmp_path, tool, args)
+    assert "not_linked" not in reply, reply
+    for path in (replaced, same):
+        (vault / path).unlink()
+    # Neither page stores an id. Another page now stands at the first path; the second page came back as it was.
+    note(vault, "pilot", "Harbour Master")
+    note(vault, "crew", SECOND)
+
+    sent = _send(upload_env, _ticket(reply), b"\x89PNG\r\n\x1a\nChart", name="chart.png")
+
+    assert sent.status_code == 201, sent.text
+    answer = sent.json()
+    assert answer["linked_to"] == [SECOND], answer
+    status = _released_status(upload_env, reply["diagnostics"]["status"])
+    receipt = status["receipt"]
+    page = receipt.get("sidecar_path") or receipt["page"]
+    assert pages.parse_frontmatter((vault / page).read_text())[0]["belongs_to"] == [f"[[{same[:-3]}]]"]
+    [sentence] = receipt["not_linked"]
+    assert FIRST in sentence and "named no page that could take a link" in sentence
+    assert "Harbour Master" not in str([answer, status])
+
+
 @pytest.mark.usefixtures("duplicate_index")
 def test_repeated_upload_with_links_reports_unchanged_details(upload_env, source_schema):  # noqa: F811
     from test_belongs_to import FIRST, note

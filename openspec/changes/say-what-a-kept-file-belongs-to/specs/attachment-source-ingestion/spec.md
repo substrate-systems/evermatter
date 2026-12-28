@@ -239,6 +239,12 @@ A save with `upload` SHALL resolve `belongs_to` before it issues the ticket. Its
 - **WHEN** a named page that stores no id moves before the file arrives
 - **THEN** the save treats it as gone
 
+#### Scenario: Another page stands at the path of a page without a stored id
+
+- **WHEN** a named page that stores no id is deleted, and a page with another title is made at its path before the file arrives
+- **THEN** the save does not link the new page, and the sentence has the words for a missing page
+- **AND** a page that is made again at its path with the same title is linked
+
 ### Requirement: A file that is stored already gains no link
 
 When the vault already holds the same bytes or text, the save SHALL write no link. When the call names a page that the stored file's page does not link, `fields_not_applied` SHALL list `belongs_to`. Its `kept` value SHALL name only pages that the caller may read in full. A stored link that the caller may not see SHALL NOT change the reply.
