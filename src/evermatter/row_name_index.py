@@ -127,7 +127,8 @@ def _objects(db: sqlite3.Connection) -> frozenset[tuple[str, str]]:
 
 
 @lru_cache(maxsize=1)
-def _schema_objects() -> frozenset[tuple[str, str]]:
+def schema_objects() -> frozenset[tuple[str, str]]:
+    """Every table, index and trigger of a whole index, by its type and name."""
     with closing(sqlite3.connect(":memory:")) as db:
         for statement in _SCHEMA:
             db.execute(statement)
@@ -136,7 +137,7 @@ def _schema_objects() -> frozenset[tuple[str, str]]:
 
 def _readable(db: sqlite3.Connection) -> bool:
     """Whether the file is of this version and holds every table, index and trigger of it."""
-    return db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION and _schema_objects() <= _objects(db)
+    return db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION and schema_objects() <= _objects(db)
 
 
 @contextmanager

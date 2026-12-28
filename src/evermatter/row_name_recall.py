@@ -81,6 +81,8 @@ def _leaves_rows_out(session, index, until):
     Each collection is asked, not only those with a hit, so the answer does not tell that a withheld row matched. The
     read engine needs no such question: it serves no vault with a policy, an excluded folder or a tombstone.
     """
+    if session.authorization.access_blocked:
+        return True  # The access rules cannot be read, so the lookup served no row at all.
     if session.authorization.uniform_release():
         return False
     for cid in sorted(index.current):
@@ -137,7 +139,7 @@ def _choose(root, session, index, texts, stretches, until, state):
     def choose(rare):
         """The names, with these words as the uncommon ones, the likely names that failed their test, and whether the time
         was enough. A cut keeps each name that was finished."""
-        taken, later, done, unproven = [], [], [], []
+        taken, later, fallbacks, done, unproven = [], [], [], [], []
         # By collection, the spellings served so far, each by its field, with the key that found it.
         placed = {}
         # By collection and name, the rows shown so far.
@@ -178,12 +180,12 @@ def _choose(root, session, index, texts, stretches, until, state):
                     continue
                 _in_time(until)
                 strong = span.real >= 3 or span.real == 2 and bool(stems[key].intersection(rare or ()))
-                told = []
+                told, written = [], False
                 if strong or span.weak:
                     if key not in stored:
                         stored[key] = {(cid, name): _spellings(index.db, key, cid, name, until)
                                        for cid, held in hits[key].items() for name, *_ in held}
-                    told = row_names.meant(texts[span.source], span, key, set().union(*stored[key].values()), strong=strong)
+                    told, written = row_names.meant(texts[span.source], span, key, set().union(*stored[key].values()), strong=strong)
                 if not told:
                     if span.likely:
                         unproven.append(span)
@@ -192,10 +194,14 @@ def _choose(root, session, index, texts, stretches, until, state):
                 core = row_names.keys(span.text, index.stops)[-1] if strong else key
                 if not around:
                     taken.append((span, core if core != key else None))
-                serve((not strong, span.source, span.start), key, core, *told[0], fresh=not around)
-                later += [((2, span.source, span.start), key, core, *name) for name in told[1:]]
+                if core != key and not written:
+                    # The stretch without the leading stopwords can still have a written spelling.
+                    fallbacks.append(((2, span.source, span.start), key, core, *told[0]))
+                else:
+                    serve((not strong, span.source, span.start), key, core, *told[0], fresh=not around)
+                    later += [((2, span.source, span.start), key, core, *name) for name in told[1:]]
             # No spelling that the turn does not write takes the time or the place of one that it does.
-            for name in later:
+            for name in chain(later, fallbacks):
                 serve(*name, fresh=False)
         except _Late:
             return done, unproven, False
