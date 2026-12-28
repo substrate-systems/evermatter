@@ -791,6 +791,11 @@ The judge SHALL verify that each recall ID names the receipt for its own reply. 
 - **WHEN** a returned ID does not bind to the receipt for that recall
 - **THEN** the judge reports a difference
 
+#### Scenario: The receipt of a served recall is still on its way
+
+- **WHEN** the core's reply left, and Python has not written its receipt yet
+- **THEN** the judge waits for that row for a bounded time, and reports a difference when it does not come
+
 #### Scenario: Python could not write its own receipt
 
 - **WHEN** Python failed to write or to amend the receipt of its reply

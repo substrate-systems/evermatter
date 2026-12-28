@@ -111,19 +111,21 @@ class Service:
         attempt = read_door.ATTEMPT.get()
         attempt.owners = True
         if scope["path"] != "/mcp":
-            attempt.command = read_door.RECALL_REST
+            attempt.command = read_door.RECALL_REST if scope["path"] == HOOK else read_door.RECORDS_REST
         attempt.served = await self._answer(scope, self.in_door, receive, send, self.engine, attempt)
 
     async def _worker(self, scope, receive, send):
         await self._answer(scope, self.in_worker, receive, send, self.worker)
 
     async def read(self, tool: str = "read_page", release: str = "1.0.0", gets: dict | bytes = REPLY, client: str = "a-client",
-                   path: str = "/mcp", turn: str = "", headers: tuple[str, ...] = ()) -> str:
-        """One request of a caller's: ``served``, or why the worker answered it. The caller gets the whole reply."""
+                   path: str = "/mcp", turn: str = "", headers: tuple[str, ...] = (), asks: object = None) -> str:
+        """One request of a caller's: ``served``, or why the worker answered it. The caller gets the whole reply. ``asks``
+        is the body of a request over REST that is no recall."""
         door = read_door_process.DOOR
         self.door.advertise(door.routes, door.shadowed, release)  # as the manager's probe does, once the door answers it again
         before = self.door.status()
-        asked = [{"type": "http.request", "more_body": False, "body": json.dumps({"turn": turn} if path != "/mcp" else {
+        over_rest = {"turn": turn} if asks is None else asks
+        asked = [{"type": "http.request", "more_body": False, "body": json.dumps(over_rest if path != "/mcp" else {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": tool, "arguments": {"page": PAGE},
                 "_meta": {"io.modelcontextprotocol/clientInfo": {"name": client, "version": "1"}}}}).encode()}]
@@ -191,10 +193,11 @@ async def out_of_time(_attempt=None):
     (["deadline", "args_unported", "deadline", "late"], None),
     (["deadline", "slots", "deadline", "door_unreachable", "late"], "deadlines"),
     (["deadline", "full_list", "late", "saves_unknown", "gate_closed", "engine_off", "no_lease", "late"], "deadlines"),
+    (["deadline", "search_more_unported", "deadline", "people_store", "late"], "deadlines"),
     (["memory"], "memory"),
     (["deadline", "late", "deadline", None], "deadlines"),
 ], ids=["two", "three", "an answer between them", "a refusal between them", "no engine asked between them",
-        "handed back before the engine between them", "memory", "an answer that began before the rest"])
+        "handed back before the engine between them", "a search the door hands back between them", "memory", "an answer that began before the rest"])
 def test_three_deadlines_in_a_row_or_short_memory_begin_a_rest(ends, rests):
     """Catches a rest that one slow read begins, one that never begins because each second read asks no engine, and one
     that a reply from before it ends."""
@@ -378,6 +381,30 @@ def test_a_hook_that_asks_for_the_saved_level_alone_never_waits_for_the_door(hoo
                 assert await hooks.read(path=HOOK, gets=PACKET, **more) == "served", more
             hooks.door._rests[read_door.RECALL_REST].ended("deadline")
             assert await hooks.read(path=HOOK, gets=PACKET, headers=(session, alone)) == "level_alone", "a rest is not its reason"
+
+    asyncio.run(scenario())
+
+
+def test_a_save_of_a_record_never_goes_to_the_door_and_a_query_does(on, monkeypatch):
+    """Catches a save that the switch for queries over REST offers to the door, because both have one path. The save would
+    wait for a door that hangs."""
+    path = "/api/record_memory"
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_RECORD_MEMORY_REST", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door_serve.routes())
+    on.worker = lambda: PACKET
+    others = (*({"action": action, "collection": "Tides"} for action in ("append", "update", "create", "inspect", ["query"])),
+              {"collection": "Tides"}, ["query"], "query")
+
+    async def scenario():
+        async with on:
+            on.engine = out_of_time
+            for asks in others:
+                assert await on.read(path=path, gets=PACKET, asks=asks) == "", asks
+            assert on.in_door == [] and on.in_worker == [path] * len(others), "the worker alone was asked"
+            on.engine = lambda attempt: PACKET
+            for action in ("query", "find_title"):
+                assert await on.read(path=path, gets=PACKET, asks={"action": action, "collection": "Tides"}) == "served"
+            assert on.in_door == [path] * 2
 
     asyncio.run(scenario())
 
@@ -1409,6 +1436,27 @@ def test_a_build_between_two_answers_takes_no_recall_from_the_door(on, recalls, 
     found = recalls(older, EARLIER, LATER, meanwhile=lambda: rows.write_bytes(b"the rows of the new page"), path=path)
     assert found["same"] == found["differs"] == 0 and sum(found.values()) == 1, found
     assert DOOR.status()["withdrawn"] == {}
+
+
+@pytest.mark.parametrize("built", [False, True], ids=["nothing new", "a build since"])
+@pytest.mark.parametrize("ever", [False, True], ids=["once", "in every reply"])
+def test_an_engine_that_calls_its_rows_older_needs_a_reason(on, recalls, monkeypatch, built, ever):
+    """Catches an engine that says that it may miss recent changes when nothing changed, and one that goes on saying it.
+    One that says it before a build of the rows, and not after, was right at both times."""
+    # The rows change between the engine's first reply and the worker's first one, and then no more.
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("rows", 0, built and bool(on.in_worker)),))
+    older = mapped(MOORINGS, FOG, stale=True)
+    found = recalls(older, LATER, LATER, later=older if ever else LATER)
+    right = built and not ever
+    assert found == {"same": 0, "differs": int(not right), **({"store_moved": 1} if right else {})}
+    assert list(DOOR.status()["withdrawn"]) == (["activate_context"] if ever else [])
+
+
+def test_an_engine_that_calls_its_rows_older_shows_no_page_that_its_caller_may_not_see(on, recalls, monkeypatch):
+    """Catches a hidden page that a build of the rows excuses because the reply says that it may be behind."""
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("rows", 0, bool(on.in_worker)),))
+    now = mapped(FOG)
+    assert recalls(mapped(MOORINGS, FOG, stale=True), now, now, lets_go=(FOG,), later=now) == {"same": 0, "differs": 1}
 
 
 def test_who_only_reads_the_index_changes_nothing_between_two_recalls(vault):

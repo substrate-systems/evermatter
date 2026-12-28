@@ -130,11 +130,6 @@ def written(root: Path) -> None:
     raise AssertionError("the store did not write the files of the pages")
 
 
-def left_to_python(query: str) -> bool:
-    """Whether the engine refuses the words: an accent of its own, or a capital whose lower case is two characters."""
-    return "İ" in query or any(map(unicodedata.combining, query))
-
-
 def test_a_search_folds_the_names_of_pages_as_python_does(vault_root, engine, tmp_path, monkeypatch):  # noqa: F811
     """Catches a link that stays as it was written because its page was not found, and a word or a person's name that is
     found in one spelling only."""
@@ -168,10 +163,6 @@ def test_a_search_folds_the_names_of_pages_as_python_does(vault_root, engine, tm
                 before = len(logged_searches(log))
                 oracle = replies[query] = await python_search(client, {"query": query})
                 [row] = logged_searches(log)[before:]
-                if left_to_python(query):
-                    if (served.reason, served.reply) != ("args_unported", None):
-                        wrong[query] = f"answered or refused for another reason: {served}"[:1500]
-                    continue
                 try:
                     same_search(oracle, served, row, query)
                 except AssertionError as error:
@@ -227,11 +218,10 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
                     wrong[query] = str(error)[:1500]
             print(refused, found)
             assert not wrong, "\n\n".join(f"{query}: {error}" for query, error in wrong.items())
-            # Recall and the store disagree on a folder in wide letters, and the matcher of the words that ask for recent
-            # pages takes no dotless i for an i. The store never writes the file of a page whose folder stands on disk in
-            # another spelling. The engine leaves all three to Python.
+            # Recall and the store disagree on a folder in wide letters, on one path. The store never writes the file of a page whose folder
+            # stands on disk in another spelling. Both still need Python.
             assert refused == {
-                "fulmar": "projection_behind", "whimbrel": "page_unported", "kelp kit ton\u0131ght": "args_unported",
+                "fulmar": "projection_behind", "whimbrel": "page_unported",
             }, refused
             missing = [query for query in ("fulmar", "phalarope", *known) if not found[query]]
             assert not missing and "referents" in oracle, f"Python finds nothing for {missing} in {found}"
