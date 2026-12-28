@@ -47,6 +47,7 @@ from evermatter import (
     kbdir,
     measurement_units,
     query_data,
+    read_door_records,
     read_engine_client,
     record_currency,
     record_page,
@@ -361,9 +362,13 @@ def engine_query(engine_client, root: Path, args: dict, *, change=lambda state: 
     def governed(sent: dict) -> dict:
         return {**sent, "governance": read_engine_client.governance_digest(root)}
 
-    return engine_read(
+    reply = engine_read(
         engine_client, root, leaf(args), "records", state=lambda _state: {"records": change(state)},
         digests=digests or governed, **frame)
+    # The door asks nobody about a call that it knows to go back, so it must know no call that the engine answers.
+    known = read_door_records.known_refusal(leaf(args))
+    assert known in (None, "full_list", reply.reason), (args, known, reply.reason)
+    return reply
 
 
 async def python_query(client, args: dict) -> dict:
@@ -632,6 +637,20 @@ def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell
             assert await asker.agree({"collection": VOYAGED, **args}) == "args_unported", args
         for name, value in (("expand_child", "stops"), ("expand_children", True)):
             assert await asker.agree({"collection": VOYAGED, "options": {name: value}}) == f"args_unported_{name}"
+
+    ask(scenario)
+
+
+def test_the_door_knows_each_argument_that_the_engine_never_reads(ask):
+    """A door that asks the engine first lets the caller wait for a save and a place, and then for Python all the same."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        for option in ({"view": "slack"}, {"output_format": "csv"}, {"query": {"version": 1, "sql": "SELECT 1"}},
+                       {"include_agent_history": True}, {"expand_child": "stops"}, {"timeline": {}}, {"item_key": ""},
+                       {"detail": "brief"}):
+            args = {"collection": CID, "options": option}
+            served = await asyncio.to_thread(asker.query, args)
+            assert served.reason == read_door_records.known_refusal(leaf(args)) == f"args_unported_{next(iter(option))}"
 
     ask(scenario)
 
