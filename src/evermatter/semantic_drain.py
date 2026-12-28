@@ -46,7 +46,7 @@ def preparation_policy(root: Path) -> str:
     from . import embeddings, recall_space, semantic_index
 
     values = (
-        "service-semantic-preparation-v1", runtime_resources.SEMANTIC_PREPARATION_BYTES,
+        "service-semantic-preparation-v2", runtime_resources.SEMANTIC_PREPARATION_BYTES,
         runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES, runtime_resources.SEMANTIC_SOURCE_MAX_BYTES,
         semantic_index.PARSER_VERSION, recall_space.configured_recall_model(),
         recall_space.current_dim(), embeddings.get_embedding_index(root).identity,
@@ -71,7 +71,7 @@ def _small_parent(root: Path, path: Path) -> bool:
     try:
         if path.stat().st_size > 1024:
             return False
-        with runtime_resources.semantic_preparation(root, path) as prepared:
+        with runtime_resources.semantic_preparation(root, path, vectors=True) as prepared:
             page = find_corpus.parse_page(
                 path, path.stat().st_mtime, root,
                 content=prepared.source.encode("utf-8"),
