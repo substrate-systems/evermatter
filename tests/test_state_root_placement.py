@@ -54,6 +54,7 @@ def _constructor_map():
         record_word_index,
         release_notes,
         review_state,
+        row_name_index,
         served_context,
         source_imports,
         state_paths,
@@ -119,6 +120,7 @@ def _constructor_map():
         "review-state": (review_state.state_path,),
         "brief-watermarks": (brief_watermarks.sidecar_path,),
         "record-words": (record_word_index.sidecar_path,),
+        "row-names": (row_name_index.sidecar_path,),
         "served-context": (served_context.sidecar_path,),
         "read-door-shadow": (lambda root: state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME,),
         "source-import-intents": (source_import._pending_path,),
@@ -199,6 +201,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "voice-prints",
     "brief-watermarks",
     "record-words",
+    "row-names",
     "write-intake-store",
 }
 
