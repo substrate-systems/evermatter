@@ -12,11 +12,15 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
+import json
 import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from evermatter import read_engine_recall_state
+from evermatter.vocabulary import registry
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 RUST = REPOSITORY / "native/read-engine/src"
@@ -274,9 +278,32 @@ def test_a_bar_or_a_quote_inside_a_text_joins_no_words() -> None:
     assert [one.words for one in characters] == [{'"', "'", "\u2018"}]
 
 
+def _fields(path: Path, name: str) -> dict[str, str]:
+    """What a struct of the engine's reads of the worker's words, each field with its type."""
+    text = _COMMENT.sub(lambda found: found["kept"] or "", path.read_text(encoding="utf-8"))
+    [body] = re.findall(rf"^(?:pub )?struct {name} \{{\n(.*?)^\}}", text, re.MULTILINE | re.DOTALL)
+    read = re.sub(r"#\[serde\(skip\)\]\s*\w+: [^\n]*\n", "", body)
+    return dict(re.findall(r"^\s*(?:pub )?(\w+): (.+),$", read, re.MULTILINE))
+
+
+def test_a_recall_sends_each_word_class_that_the_engine_reads(tmp_path: Path) -> None:
+    """Catches a class or a cue that changes in Python alone: the engine then refuses every recall, or does not learn of
+    the new class."""
+    sent = json.loads(read_engine_recall_state._language(tmp_path))
+    grammar, fields = sent["grammar"], _fields(RUST / "recall/anaphora.rs", "Grammar")
+    assert sent.keys() == _fields(RUST / "recall/turn.rs", "Sent").keys()
+    assert grammar.keys() == fields.keys()
+    pack = json.loads(registry.pack_text("recall-grammar.json"))
+    unsent = [name for name, words in pack.items() if sorted(words) != sorted(grammar.get(name, ()))]
+    assert pack and not unsent, "the pack has words that no recall sends"
+    pairs = [name for name, kind in fields.items() if kind == "Vec<[String; 2]>"]
+    assert pairs and all(len(words) == 2 for name in pairs for words in grammar[name]), pairs
+    # A cue with other flags is sent as none.
+    assert sent["deadline"] == _pythons("working_set_currency", "_DEADLINE_CUE")[1].pattern
+
+
 def test_the_reading_of_a_turns_references_has_pythons_words() -> None:
-    """The word lists that the module names go to the engine with each request. Those that a function writes in place are
-    written again in the engine."""
+    """The module sends its word classes in each request. The inline punctuation and inflection rules agree."""
     python, lists = _inline(PYTHON / "working_set_anaphora.py")
     path = RUST / "recall/anaphora.rs"
     texts, characters = _alternatives(path, path.read_text(encoding="utf-8"))
