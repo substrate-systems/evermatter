@@ -57,6 +57,8 @@ from evermatter.vault_store import (
     write,
 )
 
+pytestmark = pytest.mark.timeout(300)  # each test first moves a vault into the store, which is slow on Windows
+
 NOTES = "Knowledge Base/Notes"
 SPLIT_UPPER, SPLIT_LOWER = f"{NOTES}/Garden/a.md", f"{NOTES}/garden/b.md"
 PAIR_UPPER, PAIR_LOWER = f"{NOTES}/X.md", f"{NOTES}/x.md"
