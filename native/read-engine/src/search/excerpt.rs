@@ -123,18 +123,19 @@ fn match_in(
     Ok(anchor(&body[start..end], query)?.map(|(at, length)| (start + at, start + at + length)))
 }
 
-pub fn leading(body: &[char], query: Option<&Query>) -> String {
+/// `leading_excerpt`. Like every lane, it hands the page over when a trim holds words that this build cannot read.
+pub fn leading(body: &[char], query: Option<&Query>) -> Result<String, Unported> {
     let span = (0, body.len().min(MAX));
-    let proposed = offer_trim(body, span, query, || Ok(None)).ok().flatten();
-    preview(body, span, (false, false), proposed)
+    let proposed = offer_trim(body, span, query, || Ok(None))?;
+    Ok(preview(body, span, (false, false), proposed))
 }
 
-fn around(body: &[char], at: usize, length: usize, query: &Query) -> String {
+fn around(body: &[char], at: usize, length: usize, query: &Query) -> Result<String, Unported> {
     let end = body.len().min(at + length + RADIUS);
     let start = at.saturating_sub(RADIUS).min(end);
     let span = (start, end);
-    let proposed = offer_trim(body, span, Some(query), || Ok(Some((at, at + length)))).ok().flatten();
-    preview(body, span, (start > 0, end < body.len()), proposed)
+    let proposed = offer_trim(body, span, Some(query), || Ok(Some((at, at + length))))?;
+    Ok(preview(body, span, (start > 0, end < body.len()), proposed))
 }
 
 /// `collapsed_excerpt`: the start of a dataset's rows or of a transcript passage, without extra white space.
@@ -216,18 +217,18 @@ fn spread(source: &[char], mut at: usize, words: &[&[char]]) -> Option<usize> {
 }
 
 /// `make_excerpt`: around the first needle that the body holds; None when the page lacks one.
-pub fn literal(text: &Text, query: &Query) -> Option<String> {
+pub fn literal(text: &Text, query: &Query) -> Result<Option<String>, Unported> {
     if !query.literal_in(&text.title_norm, &text.body_norm) {
-        return None;
+        return Ok(None);
     }
     let anchor = query.needles.iter().find_map(|needle| {
         let at = text.body_norm.find(needle.as_str())?;
         Some((text.body_norm[..at].chars().count(), needle.chars().count()))
     });
-    Some(match anchor {
-        Some((at, length)) => around(&text.body, at, length, query),
-        None => leading(&text.body, Some(query)),
-    })
+    Ok(Some(match anchor {
+        Some((at, length)) => around(&text.body, at, length, query)?,
+        None => leading(&text.body, Some(query))?,
+    }))
 }
 
 /// `stem_anchored_excerpt`: around the first word of the body that carries a stem of the query.
@@ -239,10 +240,10 @@ pub fn by_stem(text: &Text, query: &Query) -> Result<String, Unported> {
     let ascii = query.norm.is_ascii() && body.iter().all(char::is_ascii);
     let stems = stems(query)?;
     let span = if ascii { ascii_span(body, &stems) } else { words::first_span(body, &stems)? };
-    Ok(match span {
+    match span {
         Some((at, length)) => around(body, at, length, query),
         None => leading(body, Some(query)),
-    })
+    }
 }
 
 /// `_query_stems_for_anchor`.
@@ -329,10 +330,10 @@ mod tests {
     fn an_excerpt_is_cut_by_characters_around_the_first_needle() {
         let query = query("harbor");
         let body = format!("{} Harbor {}", "\u{e9}".repeat(150), "x".repeat(150));
-        let found = literal(&text("T", &body), &query).unwrap();
+        let found = literal(&text("T", &body), &query).unwrap().unwrap();
         assert_eq!(found, format!("\u{2026}{} Harbor {}\u{2026}", "\u{e9}".repeat(99), "x".repeat(99)));
-        assert_eq!(literal(&text("T", "no such word"), &query), None);
-        assert_eq!(literal(&text("Harbor", " a\n\nb"), &query).as_deref(), Some("a b"));
+        assert_eq!(literal(&text("T", "no such word"), &query), Ok(None));
+        assert_eq!(literal(&text("Harbor", " a\n\nb"), &query).unwrap().as_deref(), Some("a b"));
     }
 
     #[test]
@@ -348,11 +349,11 @@ mod tests {
     fn a_cut_link_keeps_its_label_in_every_lane() {
         let page = format!("stoneware {} [glaze notes](Notes/{}.md) after", "x".repeat(80), "Workshop".repeat(40));
         let kept = format!("stoneware {} \u{2026}glaze notes\u{2026}", "x".repeat(80));
-        assert_eq!(literal(&text("Workshop", &page), &query("stoneware")).unwrap(), kept);
+        assert_eq!(literal(&text("Workshop", &page), &query("stoneware")).unwrap().unwrap(), kept);
         assert_eq!(by_stem(&text("Workshop", &page), &query("stonewares")).unwrap(), kept);
         assert_eq!(of_chunk(&page, "Workshop", &page), kept);
         assert_eq!(collapsed(&page, &query("stoneware")).unwrap(), kept);
-        assert_eq!(leading(&page.chars().collect::<Vec<_>>(), None), kept);
+        assert_eq!(leading(&page.chars().collect::<Vec<_>>(), None).unwrap(), kept);
         // This lane ends at a space, here the one in the label.
         assert_eq!(compact(&page, &query("stoneware")).unwrap(), kept.replace("notes\u{2026}", "\u{2026}"));
     }
@@ -378,7 +379,7 @@ mod tests {
     #[test]
     fn a_trim_keeps_secondary_matches() {
         let body = format!("zovrel {} [label](https://a.example/pevran/{})", "x".repeat(60), "q".repeat(80));
-        let shown = literal(&text("", &body), &query("zovrel pevran")).unwrap();
+        let shown = literal(&text("", &body), &query("zovrel pevran")).unwrap().unwrap();
         assert_eq!(shown, format!("{}…", &body[..106]));
     }
 
@@ -396,16 +397,16 @@ mod tests {
             let start = at.saturating_sub(RADIUS);
             let cut: String = body.chars().skip(start).take(end - start).collect();
             let plain = format!("{}{cut}\u{2026}", if start > 0 { "\u{2026}" } else { "" });
-            assert_eq!(literal(&text("Workshop", &body), &query(asked)).unwrap(), plain);
+            assert_eq!(literal(&text("Workshop", &body), &query(asked)).unwrap().unwrap(), plain);
             assert_eq!(collapsed(&body, &query(asked)).unwrap(), body.chars().take(MAX).collect::<String>());
-            assert_eq!(leading(&body.chars().collect::<Vec<_>>(), None), body.chars().take(MAX).collect::<String>());
+            assert_eq!(leading(&body.chars().collect::<Vec<_>>(), None).unwrap(), body.chars().take(MAX).collect::<String>());
         }
     }
 
     #[test]
     fn a_combining_mark_alone_is_unreadable() {
         let body = format!("\u{0345} [](https://a.example/{})", "q".repeat(300));
-        let shown = literal(&text("Zovrel", &body), &query("zovrel")).unwrap();
+        let shown = literal(&text("Zovrel", &body), &query("zovrel")).unwrap().unwrap();
         assert_eq!(shown, body.chars().take(MAX).collect::<String>());
     }
 
@@ -444,9 +445,9 @@ mod tests {
             let page = text(&title, &body);
             let holder = Holder { title: &title, body: &page.body };
             let served = [
-                literal(&page, &query),
+                literal(&page, &query).unwrap_or_else(|_| panic!("literal: {line}")),
                 Some(by_stem(&page, &query).unwrap_or_else(|_| panic!("stem: {line}"))),
-                Some(leading(&page.body, None)),
+                Some(leading(&page.body, None).unwrap_or_else(|_| panic!("start: {line}"))),
                 Some(chunk(&stored, &holder, &query).unwrap_or_else(|_| panic!("chunk: {line}"))),
                 Some(collapsed(&body, &query).unwrap_or_else(|_| panic!("rows: {line}"))),
                 Some(compact(&body, &query).unwrap_or_else(|_| panic!("compact: {line}"))),
@@ -461,5 +462,21 @@ mod tests {
     fn a_match_that_this_build_cannot_seek_hands_the_page_over() {
         let page = format!("{} gla\u{437}e [glaze notes](Notes/{}.md)", "x".repeat(120), "Workshop".repeat(40));
         assert!(compact(&page, &query("stoneware")).is_err());
+    }
+
+    /// The page lanes hand such a page over too, as the chunk, the rows and the compact cut do: served here, its
+    /// preview would be the plain cut while the worker serves the trim.
+    #[test]
+    fn a_page_whose_trim_this_build_cannot_weigh_is_handed_over() {
+        let words = "\u{441}\u{43c}\u{43e}\u{442}\u{440}\u{438}";
+        let page = format!("stoneware {} {words} [glaze notes](Notes/{}.md) after", "x".repeat(70), "Workshop".repeat(40));
+        assert_eq!(literal(&text("Workshop", &page), &query("stoneware")), Err(Unported));
+        assert_eq!(by_stem(&text("Workshop", &page), &query("stonewares")), Err(Unported));
+        let page = format!("{words} {} [glaze notes](Notes/{}.md) after", "x".repeat(190), "Workshop".repeat(40));
+        assert_eq!(leading(&page.chars().collect::<Vec<_>>(), Some(&query("stoneware"))), Err(Unported));
+        // Without a query nothing is weighed, and without a cut link nothing is trimmed.
+        assert!(leading(&page.chars().collect::<Vec<_>>(), None).is_ok());
+        let whole = format!("stoneware {words} [glaze notes](Notes/Workshop.md) after");
+        assert!(literal(&text("Workshop", &whole), &query("stoneware")).is_ok());
     }
 }

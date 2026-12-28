@@ -401,6 +401,11 @@ def kept_pages() -> dict[str, str]:
         "Velnari shows `[[Harbor album]]` and [[Harbor album|Sovren]] before firing.",
         "Brickwork " + "check the clay. " * 5 + "Check [[Harbor album before firing.",
     )) + "\n"
+    # A cut link beside words of a script that the engine does not read: no lane of the engine weighs such a trim.
+    pages[f"{FOLDER}/Tile checklist.md"] = (
+        "# Tile checklist\n\nTilework " + "check the clay. " * 5
+        + "\u0421\u043c\u043e\u0442\u0440\u0438 [the old ledger](Notes/Ledger.md) before firing.\n"
+    )
     # Pages that another page replaces, one of them by a page that is gone.
     for name, front in (("Quay rule", ""), ("Quay rule of 2023", 'status: superseded\nsuperseded_by: "[[Quay rule]]"\n'),
                         ("Quay rule of 2022", f'superseded_by: ["[[{FOLDER}/Quay rule of 2023|later]]", "[[{LOST}]]"]\n')):
@@ -516,6 +521,7 @@ KEPT_SEARCHES = (
     ({"query": "millrace paddles"}, "page_unported"),
     ({"query": "eel ladders"}, "page_unported"),
     ({"query": "penstock turns"}, "page_unported"),
+    ({"query": "tilework"}, "page_unported"),
     # A page leads the dataset that ranks with it, and takes the only place.
     ({"query": "winch oiled spring"}, None),
     ({"query": "winch oiled spring", "limit": 1}, None),

@@ -1091,13 +1091,20 @@ impl Run<'_> {
         let transcript = self.transcript(path, &page, &stored)?;
         let recording = page.media_type.as_ref().is_some_and(|kind| search.recordings.kinds.contains(kind));
         let by_stem = || excerpt::by_stem(&stored.text, query).map_err(|_| Reason::PageUnported);
-        let literal = excerpt::literal(&stored.text, query);
+        let unported = |_| Reason::PageUnported;
+        let literal = excerpt::literal(&stored.text, query).map_err(unported)?;
         let matched = match &literal {
             Some(excerpt) => Some(excerpt.clone()),
             None if !vouched => Some(by_stem()?),
             None if bare => {
-                let lent = lent.as_ref().and_then(|lent| excerpt::literal(&lent.stored.text, query));
-                Some(lent.unwrap_or_else(|| excerpt::leading(&stored.text.body, Some(query))))
+                let lent = match lent.as_ref() {
+                    Some(lent) => excerpt::literal(&lent.stored.text, query).map_err(unported)?,
+                    None => None,
+                };
+                Some(match lent {
+                    Some(lent) => lent,
+                    None => excerpt::leading(&stored.text.body, Some(query)).map_err(unported)?,
+                })
             }
             None => None,
         };
