@@ -608,7 +608,10 @@ jobs:
           tests/test_derivative_links.py::test_a_box_link_returns_the_exact_pixels_of_its_box
           tests/test_derivative_links.py::test_a_box_link_deadline_releases_capacity
       - name: Native held-filesystem gate
-        env:
+        # A failed test runs once more, as in core-tests: some of these tests wait for the disk of the runner. Here a
+        # pull request does the same, because the list of tests is fixed. This step runs in PowerShell, which reads
+        # `$NAME` as its own variable, so the path of the reran tests comes from the expression.
+        env: &held-filesystem-env
           EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           EVERMATTER_DISABLE_CLIP: "1"
           # The service fixture must not start model loading or cache warmup.
@@ -652,6 +655,15 @@ jobs:
           tests/test_collection_store_runtime.py::test_external_sql_during_publication_invalidates_warm_data_without_a_head_change
           tests/test_collection_store_runtime.py::test_failed_publication_transaction_returns_foreground_ownership_and_keeps_rows
           --session-timeout=600
+          ${{ github.run_attempt == '1' && format('-p rerunfailures --reruns 1 --rerun-show-tracebacks --reran-tests-file={0}', env.EXOMEM_RERAN_TESTS) || '' }}
+      - name: Native held-filesystem gate (reran tests, each in a new process)
+        if: github.run_attempt == '1'
+        timeout-minutes: 6
+        env: *held-filesystem-env
+        run: >-
+          uv run --frozen --python 3.13 python scripts/ci_rerun_check.py "${{ env.EXOMEM_RERAN_TESTS }}"
+          test-results/junit-held-filesystem
+          -- uv run --frozen --python 3.13 python -m pytest -q
       - name: Native reserved-path compatibility gate
         env:
           EVERMATTER_DISABLE_EMBEDDINGS: "1"

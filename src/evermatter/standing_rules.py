@@ -232,8 +232,9 @@ def _compile(
             entry["date"] = item.updated
         entry.update(
             ref=item.ref, title=item.title, page_ref=leads[item.path],
-            # The unit's own words only: every unit of a page would share its title's terms.
-            shares_turn_terms=bool(wanted & set(working_set_runtime.content_stems(item.text))),
+            # The unit's own sentence only: every unit of a page would share its title's terms, and the tags and the
+            # context after the sentence are served with it without being what the rule says.
+            shares_turn_terms=bool(wanted & set(working_set_runtime.content_stems(item.sentence))),
         )
         bare = {**entry, "replaced": None}
         earlier, *others = predecessors.get((item.path, item.ref)) or (None,)
