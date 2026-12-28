@@ -497,6 +497,20 @@ def test_audit_fix_repairs_a_header_link_whose_target_holds_the_end_of_its_value
     assert (fixed["sources"], fixed["mine"]) == ([f"[[Knowledge Base/Notes/Insights/{folder}/tide-gauge]]"], "kept")
 
 
+@pytest.mark.parametrize("folder", ["hill-road", "hill, road", "hill road #2"])
+def test_audit_fix_repairs_the_links_of_a_header_that_holds_one_without_quotes(vault: Path, folder: str) -> None:
+    _seed(vault / "Knowledge Base" / "Notes" / "Insights" / folder / "tide-gauge.md", "---\ntype: insight\n---\n\n# Gauge\n")
+    path = vault / "Knowledge Base" / "Notes" / "Patterns" / "tide-table.md"
+    links = 'related: [[tide-gauge]]\nseen:\n  - [[tide-gauge|the gauge]]\nsources:\n  - "[[tide-gauge]]"'
+    _seed(path, f"---\ntype: pattern\n{links}\nmine: kept\n---\n\n# Tide table\n")
+
+    audit_fix_module.audit_fix(vault, today=dt.date(2026, 5, 18))
+
+    text = path.read_text(encoding="utf-8")
+    assert text.count(f"[[Knowledge Base/Notes/Insights/{folder}/tide-gauge") == 3
+    assert parse_frontmatter(text, strict=True)[0]["mine"] == "kept"
+
+
 @pytest.mark.timeout(20)
 def test_a_header_check_reads_long_values_once() -> None:
     header = f"mine: '{'[' * 200_000}'"

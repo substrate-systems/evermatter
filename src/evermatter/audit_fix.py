@@ -363,7 +363,11 @@ def _changes_only(before: str, after: str, fields: set[str]) -> bool:
             return replace_matches(value, iter_wikilinks(_YAML_WIKILINK, value), lambda _link: "[[]]")
         if isinstance(value, dict):
             return [(shown(name), shown(item)) for name, item in value.items()]
-        return [shown(item) for item in value] if isinstance(value, list) else (type(value), value)
+        if not isinstance(value, list):
+            return type(value), value
+        if len(value) == 1 and isinstance(value[0], list) and not any(isinstance(item, list) for item in value[0]):
+            return "[[]]"  # YAML reads a link without quotes as a list in a list; its repair can put it in quotes.
+        return [shown(item) for item in value]
 
     return old.keys() - fields == new.keys() - fields and all(
         shown(old[name]) == shown(new[name]) for name in old.keys() - fields)
