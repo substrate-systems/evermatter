@@ -2957,7 +2957,9 @@ def test_a_waiting_save_that_the_caller_may_see_is_told_with_no_trace_of_a_withh
 
 
 def _looks_at_a_waiting_place(served, writer, monkeypatch, label):  # noqa: F811
-    """Withhold a place by its `label` and let it wait. The list grows with each look through the waiting pages."""
+    """Withhold a place by its `label` and let it wait. The list grows with each look through the waiting pages.
+
+    The place links a page: while such a page of a class waits, no verdict about another page may be kept."""
     from test_vault_store_graph_readers import run_owed_work
 
     restrict_external(served, label)
@@ -2967,7 +2969,10 @@ def _looks_at_a_waiting_place(served, writer, monkeypatch, label):  # noqa: F811
         parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
         write.commit(writer, write.StoreChange(
             write.Origin.GOVERNED, "Record a place.",
-            puts=(write.PagePut("Knowledge Base/Notes/Observations/Quay.md", f"---\n{label}\n---\n\n# Quay\n".encode()),),
+            puts=(write.PagePut(
+                "Knowledge Base/Notes/Observations/Quay.md",
+                f"---\n{label}\n---\n\n# Quay\n\nIt lies beside [[Pier 00]].\n".encode(),
+            ),),
         ))
     looks = []
     waiting_pages = derivation.waiting_pages
@@ -2978,6 +2983,8 @@ def _looks_at_a_waiting_place(served, writer, monkeypatch, label):  # noqa: F811
         return waiting_pages(conn, after=after, limit=limit)
 
     monkeypatch.setattr(derivation, "waiting_pages", counted)
+    # A service reads beside the store's thread, so with no writer bound. The end of `served` takes this back too.
+    preview._BOUND.set(None)
     return looks
 
 
@@ -3001,7 +3008,7 @@ def test_a_kept_look_at_the_waiting_pages_answers_its_own_caller_only(served, wr
     looks = _looks_at_a_waiting_place(served, writer, monkeypatch, "tags: [secret]")
     with request_scope(EXTERNAL), store_read.request_snapshot(served):
         assert store_read.request_registry_notice(served, restricted=True) is None
-        with library_scope():
+        with request_scope(owner_principal(surface="library")):
             told = store_read.request_registry_notice(served, restricted=True)
         assert "recently saved" in told["notice"], "the owner may see the page that waits"
         assert store_read.request_registry_notice(served, restricted=True) is None
