@@ -281,7 +281,7 @@ entries:
           text: What to sort by
           values: [latest, popular]
         region: {text: 'Country code passed to the profile-feed source. Defaults to US. If a profile should have videos but returns none, try another relevant two-letter country code.'}
-        include_pinned: {text: 'Whether to include pinned posts. Defaults to true. Set to false to exclude posts marked as pinned.', type: boolean}
+        include_pinned: {text: Whether to include pinned posts. Defaults to true. Set to false to exclude posts marked as pinned., type: boolean}
         trim: {text: Set to true for a trimmed down version of the response, type: boolean, closed: a trimmed reply can leave out values that a further read needs}
         max_cursor: {text: Cursor to get more videos. Get 'max_cursor' from previous response.}
       items: [aweme_list]
