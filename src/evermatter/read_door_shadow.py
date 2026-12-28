@@ -508,7 +508,7 @@ def _no_measure(verdict: str, ours: Answer, theirs: Answer, known: list[str], ke
 
 
 def _one_fit(ours: Any, theirs: Any, known: list[str], kept: list[str], *, cut: bool, vocabulary: bool) -> bool:
-    """Whether both wire replies are what one input became, ``cut`` in at least one of them, but for what came after the
+    """Whether both wire replies are what one input became, ``cut`` or reworded in at least one of them, but for what came after the
     fit (``read_door.since_fit``). Without ``vocabulary`` the input counts less its new vocabulary."""
     if cut and not any(read_door.mark({"kind": read_door.FIT_CUT}) in side for side in (known, kept)):
         return False

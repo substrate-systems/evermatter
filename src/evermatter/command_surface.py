@@ -2196,7 +2196,7 @@ def fitted_recall(
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
     # Before the notices: they and the transport's last login check differ between two readers, and the fit does not.
-    note_fit(proof, reply, bool(fitted.cut))
+    note_fit(proof, reply, fitted.shortened)
     return notices.send(reply, form)
 
 

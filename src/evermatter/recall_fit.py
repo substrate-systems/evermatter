@@ -169,13 +169,15 @@ class Fitted(NamedTuple):
 
     `packet` is what the delivery records read, so that nothing cut counts as delivered. `cut` names each block that
     the reply holds in part or not at all. `lacks` compares the replies of one packet: the less is the better one, and
-    nothing is one that lacks no find and no owed line.
+    nothing is one that lacks no find and no owed line. `shortened` says that the reply is not the released one, also
+    where only its words are shorter or only names of lists left it, which `cut` does not tell.
     """
 
     packet: dict[str, Any]
     reply: dict[str, Any]
     cut: tuple[str, ...] = ()
     lacks: tuple[int, ...] = ()
+    shortened: bool = False
 
 
 def text_chars(reply: Any, most: float = math.inf) -> int:
@@ -216,7 +218,7 @@ def fit(
     for form in (packet, _worded(packet)):
         reply = recall_summary.project(form) | dict(appended)
         if text_chars(reply) <= limit:
-            return Fitted(packet, reply)
+            return Fitted(packet, reply, shortened=form is not packet)
     # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
     bare = recall_summary.without_lists(packet)
     work = _Cutting(bare, reply, dict(appended), limit, turn=turn, own_chars=own_chars, stance_half=stance_half,
@@ -494,7 +496,8 @@ class _Cutting:
             trimmed["limits"] = [*(trimmed.get("limits") or ()), _LIMIT_RULES]
         named = {OMITTED: cut} if cut else {}
         # The short words stand in the reply alone: the delivery records read each line's own reference, and each lead's path.
-        return Fitted(trimmed, recall_summary.project(_worded(trimmed, self.opens)) | named | appended, tuple(cut))
+        return Fitted(trimmed, recall_summary.project(_worded(trimmed, self.opens)) | named | appended, tuple(cut),
+                      shortened=True)
 
     def _kept(self, name: str, block: Any, levels: Mapping[str, int], form: int) -> Any:
         """What is left of a field of the packet at these `levels`; None for a block that is gone."""

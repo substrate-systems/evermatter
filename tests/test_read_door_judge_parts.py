@@ -529,6 +529,21 @@ def test_the_same_released_packet_can_prove_two_different_fits():
     assert compare(smaller.reply, {**full.reply, "limits": ["Wrong warning."]}, left, right, recall=True).verdict == "differs"
 
 
+def test_a_reply_that_only_the_short_words_made_fit_is_told_apart_from_the_whole_one(monkeypatch):
+    """Catches a right engine that counts as wrong because its save notices left another room: the short words name nothing
+    as omitted, so without a mark of their own the two replies looked like two answers."""
+    lines = [{"ref": A_REF, "text": f"Wish {number}: no exclamation marks in letters."} for number in range(4)]
+    packet = {"user_summary": "One lead.", "stance": {"items": lines},
+              "task_context": {"candidates": [{"ref": B_REF, "title": "Agate"}]}}
+    size = recall_fit.text_chars(recall_summary.project(packet))
+    (whole, left), (short, right) = fitted(monkeypatch, packet, size), fitted(monkeypatch, packet, size - 1)
+
+    assert whole != short and "omitted" not in short
+    assert compare(short, whole, right, left, recall=True).verdict == "told_apart"
+    assert compare(whole, short, left, right, recall=True).verdict == "told_apart"
+    assert compare(short, {**whole, "user_summary": "Two leads."}, right, left, recall=True).verdict == "differs"
+
+
 NOON = 1_900_000_020  # The start of a minute.
 REACHED = dict.fromkeys(("agenda", "task_context", "positions"))  # Little else than the rows is left to cut.
 NEW_WORDS = {"new": 1, "entries": [{"registry": "relations", "key": "vault.moors", "label": "Moors"}]}
@@ -543,7 +558,7 @@ def fitted(monkeypatch, packet, room, second=0):
         with monkeypatch.context() as clock:
             clock.setattr(read_door.time, "time", lambda: NOON + second + 0.9)
             found = recall_fit.fit(packet, {}, room)
-            read_door.note_fit(read_door.fit_basis(packet, {}, 6000), found.reply, bool(found.cut))
+            read_door.note_fit(read_door.fit_basis(packet, {}, 6000), found.reply, found.shortened)
             read_door.left_out(packet, found.reply)
     finally:
         read_door._BEGAN.reset(began)
