@@ -57,6 +57,7 @@ _LINE_CHARS = 160
 #: The machine-readable descriptions of a video, in the two formats that players read: how one starts, and what it then holds.
 _MANIFESTS = (("#EXTM3U", "\n#EXT"), ("<?xml", "<MPD"), ("<MPD", "</MPD>"))
 #: The first tag of a text that is markup, after what may stand before it. A comment can start with "<T>" and be none.
+# nosemgrep: ep-regex-over-markup -- it only decides whether a text is markup; the parser in html_text reads it.
 _FIRST_TAG = re.compile(r"(?s)(?>\s+|<\?xml[^>]*>|<!--.*?-->|<!doctype[^>]*>)*+<([a-z][\w:-]*)(?=[\s/>])", re.IGNORECASE)
 _COUNT = re.compile(r"\d[\d.,\s]*[a-z]?", re.IGNORECASE)
 _SIGNATURE_MARKS = str.maketrans("", "", "-_=.+/")
@@ -655,6 +656,7 @@ def _visible(value: Any, path: _Path, *, mapped: bool) -> str | None:
 def _is_markup(text: str) -> bool:
     """Whether the first tag is closed later on. Words in angle brackets are words."""
     first = _FIRST_TAG.match(text) if text.startswith("<") else None
+    # nosemgrep: ep-regex-over-markup -- it only looks for the closing tag; the parser in html_text reads the markup.
     return first is not None and re.search(rf"</{re.escape(first[1])}\s*>", text[first.end():]) is not None
 
 
