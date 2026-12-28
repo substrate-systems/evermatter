@@ -135,24 +135,27 @@ def test_csv_numeric_gt(vault: Path) -> None:
     assert r.total_matched == 1 and r.rows[0]["value"] == "276"
 
 
-def test_a_row_without_a_value_is_not_before_any_bound(vault: Path) -> None:
-    """Defect: an empty value compared as empty text, so asking what is due by a date returned every undated row."""
-    rel = _write(vault, "Knowledge Base/Evidence/Test/due.csv", "name,due\npaint,2026-03-01\nsand,\nprime,2026-05-01\n")
-
-    def names(**args):
-        return [row["name"] for row in qd.query_data(vault, path=rel, **args).rows]
-
-    for op, expected in (("lt", []), ("lte", ["paint"]), ("gt", ["prime"]), ("gte", ["paint", "prime"])):
-        assert names(filters=[{"column": "due", "op": op, "value": "2026-03-01"}]) == expected, op
-    assert names(date_column="due", date_to="2026-04-01") == ["paint"]
-    assert names(filters=[{"column": "due", "op": "missing"}]) == ["sand"]
-
-
 def test_csv_date_range(vault: Path) -> None:
     rel = _write(vault, "Knowledge Base/Evidence/Test/labs.csv", CSV)
     r = qd.query_data(vault, path=rel, date_from="2024-01", date_to="2024-12")
     assert r.total_matched == 2
     assert {row["date"] for row in r.rows} == {"2024-07"}
+
+
+@pytest.mark.parametrize("op", ["gt", "gte", "lt", "lte"])
+@pytest.mark.parametrize("empty", [{}, {"due": None}, {"due": ""}], ids=["absent", "null", "blank"])
+def test_an_order_filter_leaves_out_a_row_without_the_value(op: str, empty: dict) -> None:
+    for value, held in (("2026-12-28", "2026-12-28"), (3, 3), ("m", "m")):
+        filt = {"column": "due", "op": op, "value": value}
+        assert not qd._match(empty, filt)
+        assert not qd._match(empty, filt, as_string=True)
+        assert qd._match({"due": held}, filt) is op.endswith("e")
+
+
+def test_a_last_day_leaves_out_rows_without_a_date(vault: Path) -> None:
+    rel = _write(vault, "Knowledge Base/Evidence/Test/jobs.csv", "job,date\nsaw,2026-12-01\nsand,\npaint,2027-01-02\n")
+    r = qd.query_data(vault, path=rel, date_to="2026-12-31")
+    assert [row["job"] for row in r.rows] == ["saw"]
 
 
 def test_csv_columns_projection(vault: Path) -> None:

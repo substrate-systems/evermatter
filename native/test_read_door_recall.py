@@ -46,7 +46,6 @@ from evermatter import (
     served_context,
 )
 from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.read_door_shadow import TOLD_ONCE
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -55,6 +54,8 @@ SETTING = "EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT"
 SHADOW, ON = {SETTING: "shadow"}, {SETTING: "on"}
 PERSON = "Orrin Vale"
 SAID = "How often the invented ferry retries its mooring"
+#: The parts of a recall that its caller is told once.
+TOLD_ONCE = ("episode_due", "upkeep", "vocabulary_delta")
 #: How old the door's copy of what the worker counts can be (design D10), and a moment more.
 BEHIND_SECONDS = 4
 

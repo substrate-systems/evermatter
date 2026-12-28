@@ -90,7 +90,7 @@ impl Filter {
             Op::Startswith => lower(&shown(actual)?)?.starts_with(&self.lowered),
             Op::Eq => self.equals(actual)?,
             Op::Ne => !self.equals(actual)?,
-            // An empty value has no order: a row without a date is not due by any date.
+            // An empty field, by the meaning of `missing`, is neither before nor after anything.
             Op::Gt | Op::Gte | Op::Lt | Op::Lte if empty => false,
             Op::Gt | Op::Gte | Op::Lt | Op::Lte => {
                 let left = if self.as_string { None } else { number(actual)? };
@@ -285,11 +285,11 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_value_has_no_order() {
+    fn an_empty_field_is_neither_before_nor_after_a_value() {
         for op in [Op::Gt, Op::Gte, Op::Lt, Op::Lte] {
-            for bound in [J::str("2026-01-02"), J::Int(5), J::str("")] {
-                assert_eq!(matches(op, bound.clone(), J::Null), Ok(false));
-                assert_eq!(matches(op, bound, J::str("")), Ok(false));
+            for value in [J::str("2026-12-28"), J::Int(3), J::str("m")] {
+                assert_eq!(matches(op, value.clone(), J::Null), Ok(false));
+                assert_eq!(matches(op, value, J::str("")), Ok(false));
             }
         }
     }
