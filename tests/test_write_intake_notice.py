@@ -1946,7 +1946,7 @@ def test_a_failed_save_beside_an_unconfirmed_one_is_still_only_its_senders_to_re
     assert write_intake_notice.read_recall_lines("\n".join([*recalled[:-1], "Tell the person what failed and why."])) is None
 
 
-def _unconfirmed(*marks: bool, queued: bool = True) -> write_intake_notice.Counts:
+def _unconfirmed_counts(*marks: bool, queued: bool = True) -> write_intake_notice.Counts:
     """One save that is not confirmed for each mark, which says whether its settle step asks the person first."""
     named = tuple(replace(_named_save(write_intake_notice.NOT_CONFIRMED, f"save-{number}"), label=f"Kiln notes {number}",
                           read_first=mark, queued=queued) for number, mark in enumerate(marks))
@@ -1967,7 +1967,7 @@ def _stepped(counts: write_intake_notice.Counts, *, refusals: bool) -> list[str]
 @pytest.mark.parametrize("refusals", (True, False))
 def test_the_settle_step_of_several_unconfirmed_saves_stands_once_and_is_for_each_of_them(refusals: bool) -> None:
     """Defect: a recall said the same three sentences once for each save, and the wishes of the person gave way."""
-    found = _recalled(_unconfirmed(True, True, True), refusals=refusals)
+    found = _recalled(_unconfirmed_counts(True, True, True), refusals=refusals)
 
     step = write_intake_settle.unknown_step(None, read_first=True)
     assert found[2] == f"For each of these 3 saves, one by one: {step}"
@@ -1976,12 +1976,12 @@ def test_the_settle_step_of_several_unconfirmed_saves_stands_once_and_is_for_eac
         assert line.startswith(f'Not confirmed: "Kiln notes {number}". It may have landed.')
         assert f"evermatter://queued-write/save-{number}" in line and "settle it" not in line
     # A form without the steps has no lead-in either.
-    assert not any("one by one" in line for line in _recalled(_unconfirmed(True, True, True), refusals=False, steps=False))
+    assert not any("one by one" in line for line in _recalled(_unconfirmed_counts(True, True, True), refusals=False, steps=False))
 
 
 def test_kept_saves_that_share_their_step_keep_the_warning_of_a_later_save() -> None:
     """Defect: the shared step left out that a later save to the same place may hold the input, and an agent could send it twice."""
-    kept, queued = (_recalled(_unconfirmed(True, True, queued=queued), refusals=False) for queued in (False, True))
+    kept, queued = (_recalled(_unconfirmed_counts(True, True, queued=queued), refusals=False) for queued in (False, True))
 
     warning = "A later save to the same place may already include this input. Compare the two before you send it again."
     assert kept[2].startswith(f"For each of these 2 saves, one by one: {warning} ") and "\n".join(kept).count(warning) == 1
@@ -1989,7 +1989,7 @@ def test_kept_saves_that_share_their_step_keep_the_warning_of_a_later_save() -> 
 
 
 def test_each_of_two_settle_steps_stands_once_before_its_own_saves() -> None:
-    found = _recalled(_unconfirmed(True, False, True), refusals=False)
+    found = _recalled(_unconfirmed_counts(True, False, True), refusals=False)
 
     steps = {mark: write_intake_settle.unknown_step(None, read_first=mark) for mark in (True, False)}
     assert found[2] == f"For each of these 2 saves, one by one: {steps[True]}"
@@ -2000,7 +2000,7 @@ def test_each_of_two_settle_steps_stands_once_before_its_own_saves() -> None:
 
 @pytest.mark.parametrize("read_first", (True, False))
 def test_one_unconfirmed_save_keeps_its_settle_step_in_its_own_line(read_first: bool) -> None:
-    counts = _unconfirmed(read_first)
+    counts = _unconfirmed_counts(read_first)
     beside = replace(counts, failed=1, named=(_named_save(write_intake_notice.NOT_SAVED), *counts.named))
 
     for found in (_recalled(counts, refusals=False), _recalled(beside, refusals=False)):
@@ -2016,7 +2016,7 @@ def test_a_notice_with_the_step_once_reads_back_as_one_that_repeats_it(
     marks: tuple[bool, ...], queued: bool, refusals: bool,
 ) -> None:
     """Catches a comparison that takes the shorter words for other saves, and one that no longer reads the step at all."""
-    counts = _unconfirmed(*marks, queued=queued)
+    counts = _unconfirmed_counts(*marks, queued=queued)
     found = _recalled(counts, refusals=refusals)
 
     once, each = (write_intake_notice.read_recall_lines("\n".join(lines))
@@ -2030,7 +2030,7 @@ def test_a_notice_with_the_step_once_reads_back_as_one_that_repeats_it(
 
 def test_a_shared_step_that_does_not_fit_its_saves_is_not_read() -> None:
     """Catches a reader that excuses a step for the wrong number of saves, in other words, or before a refused save."""
-    found = "\n".join(_recalled(_unconfirmed(True, True), refusals=False))
+    found = "\n".join(_recalled(_unconfirmed_counts(True, True), refusals=False))
     assert write_intake_notice.read_recall_lines(found) is not None
 
     for old, new in (("each of these 2 saves", "each of these 3 saves"), ("each of these 2 saves", "each of these 1 saves"),
