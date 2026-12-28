@@ -229,7 +229,7 @@ def test_a_recall_short_of_time_names_the_collection_of_a_name_it_found(library,
         packet = packet_of()
         records_digest.for_packet(library, packet, None, turn=turn, names=names)
     [entry] = entries(packet)
-    assert entry["title"] == "Shelf" and not entry.get("rows")
+    assert entry["state"] == "header" and "Shelf" in json.dumps(entry) and "rows" not in entry
 
 
 @pytest.mark.parametrize("left, lookup", [(9.0, 1.0), (1.9, 0.5), (1.2, 0.06)])

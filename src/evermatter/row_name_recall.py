@@ -13,8 +13,8 @@ from . import bm25, record_word_recall, record_words, records_rows, row_name_ind
 from .query_engine.errors import QueryError
 
 log = logging.getLogger(__name__)
-#: The lookup has a time of its own, apart from the block's. Its work is a few seeks, so only a slow service meets the end
-#: of it, and there a name that the turn writes must still be found.
+#: The lookup has a time of its own, apart from the block's. Its own work is a few seeks, so only a slow service or
+#: a slow count of the pages meets the end of it, and there a name that the turn writes must still be found.
 SECONDS = 1.0
 #: The share of that time by which the walk over the message must end. The choice among its hits has the rest, so a walk
 #: that was cut still gives what it found.
