@@ -264,6 +264,17 @@ from pathlib import Path
 from evermatter.collection_store import connection
 print(connection.store_path(Path("/data/vault")).resolve())
 """
+# A way back empties the store of its pages. Free pages that stay in the file mean that it was not compacted.
+FREE_PAGES = """
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from evermatter.collection_store import connection
+store = connection.store_path(Path("/data/vault")).resolve()
+with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as database:
+    print(database.execute("PRAGMA freelist_count").fetchone()[0])
+"""
+COMPACTION_FAILED = "vault_store_compaction_failed"
 # Run by root on the runner. A save publishes a copy of the collection store into the vault, and moves the copy before it
 # aside for a moment. Freeze the server in that moment, copy what a backup reads, and let the server go on.
 COPY_DURING_A_SAVE = """
@@ -810,6 +821,19 @@ class StoreMove:
                                       "python3", "-c", script, *arguments)
         return ran.stdout
 
+    async def compacted(self, record: StepRecord, tenant: Tenant) -> None:
+        """Read right after a way back, before a save can free a page. The count is evidence; only the cell's own
+        report of a failed compaction fails the step, because a server at work can free a page by itself."""
+
+        pages = int((await self.run_in(tenant, FREE_PAGES)).strip())
+        pod = await asyncio.to_thread(self.ctx.runtime_pod, tenant.cell_id)
+        logs = await asyncio.to_thread(self.ctx.kubectl, "logs", pod["metadata"]["name"], "--namespace",
+                                       namespace_name(tenant.cell_id), "--all-containers", "--tail=-1")
+        failed = sum(COMPACTION_FAILED in line for line in logs.stdout.splitlines())
+        record.evidence["after_the_way_back"] = {"free_pages": pages, "failed_compactions": failed}
+        if failed:
+            raise StepFailure(f"cell {tenant.label} says that its store was not compacted after the way back")
+
     async def index_place(self, tenant: Tenant) -> dict[str, str]:
         """The cell's volume on the runner, and its word index on that volume. Only a serving pod can tell the second."""
 
@@ -1212,6 +1236,7 @@ class StoreMove:
         await self.name_cells(back=(c,))
         await self.open_window(c, record)
         await self.one_hold(record, c, 1, image=ctx.images.cell_v2, keeps_image=True, action="rollback")
+        await self.compacted(record, c)
         await self.expect(record, c, mode="file", outcome="CELL_STORE_ROLLED_BACK", stage="after the way back")
         await self.close_windows()
 
@@ -1359,6 +1384,7 @@ class StoreMove:
         await self.name_cells(back=(c,))
         await self.open_window(c, record)
         await self.one_hold(record, c, upgrades[c.label], image=ctx.images.cell_v2, keeps_image=True, action="rollback")
+        await self.compacted(record, c)
         await self.expect(record, c, mode="file", outcome="CELL_STORE_ROLLED_BACK", stage="before a move without cellctl")
         await self.close_windows()
         record.evidence["way_back"] = {"hold": record.evidence.pop("C_holds")[0], "seconds": record.evidence.pop("C_hold_seconds")}

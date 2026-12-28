@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import json
 import os
 import sqlite3
 import subprocess
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
@@ -103,6 +104,34 @@ def test_a_hold_says_how_long_a_ready_cell_could_still_be_restored() -> None:
     assert later.ended_at is None
     watch.end_others("B", None, at(112))
     assert later.seconds_from_ready_to_safe() == 2.0
+
+
+@pytest.mark.parametrize("line", ["the cell is ready", "WARNING vault_store_compaction_failed code=X"])
+def test_a_way_back_that_was_not_compacted_fails(line) -> None:
+    cluster = SimpleNamespace(
+        runtime_pod=lambda _cell: {"metadata": {"name": "cell-0"}}, exec_in=lambda *_args: SimpleNamespace(stdout="0\n"),
+        kubectl=lambda *_args: SimpleNamespace(stdout=f"started\n{line}\n"))
+    moves, record = store_move.StoreMove(cluster, store_move.HoldWatch(cluster)), StepRecord(22, "check")
+    failed = "compaction" in line
+    with pytest.raises(StepFailure) if failed else contextlib.nullcontext():
+        asyncio.run(moves.compacted(record, SimpleNamespace(label="C", cell_id="c")))
+    assert record.evidence["after_the_way_back"] == {"free_pages": 0, "failed_compactions": int(failed)}
+
+
+def test_the_free_pages_script_reads_the_store_and_changes_nothing(tmp_path, monkeypatch, capsys) -> None:
+    store = tmp_path / "store.sqlite"
+    with sqlite3.connect(store) as database:
+        database.execute("CREATE TABLE pages (body TEXT)")
+        database.executemany("INSERT INTO pages VALUES (?)", [("x" * 4000,)] * 50)
+    with sqlite3.connect(store) as database:
+        database.execute("DROP TABLE pages")
+    package = ModuleType("evermatter.collection_store")
+    package.connection = SimpleNamespace(store_path=lambda _vault: store)
+    monkeypatch.setitem(sys.modules, "evermatter", ModuleType("evermatter"))
+    monkeypatch.setitem(sys.modules, "evermatter.collection_store", package)
+    before = store.read_bytes()
+    exec(store_move.FREE_PAGES, {})  # noqa: S102 - the script that the rehearsal runs in the pod
+    assert int(capsys.readouterr().out) > 0 and store.read_bytes() == before
 
 
 @pytest.mark.parametrize(("env", "checked"), [
