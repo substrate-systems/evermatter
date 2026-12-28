@@ -7,10 +7,14 @@ store and names the defect only it catches.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sqlite3
 from contextlib import closing
 
 import pytest
+from _public_call import public_call
+from fastmcp import Client
 from test_collection_query_index_migrations import indexed_text
 from test_collection_rollups import by_bucket, reduce, request
 from test_collection_rollups import manifest as rollup_manifest
@@ -42,6 +46,7 @@ from test_collection_store_importer import (
     summarized,
     write_source,
 )
+from test_collection_store_service import call as served_call
 from test_collection_store_summary import bulk, create, pages, summary_text
 from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
@@ -57,7 +62,9 @@ from evermatter import (
     page_ids,
     record_history,
     records,
+    writer_lease,
 )
+from evermatter import server as server_module
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
@@ -416,6 +423,179 @@ def test_a_file_canonical_collection_refuses_retraction(tmp_path):
         record_memory(tmp_path, "retract", collection=CID, item_key=ABSENT_KEY, why="try",
                       expected_container_hash="0" * 64, expected_item_version="0" * 64)
     assert error.value.code == "RETRACT_UNAVAILABLE"
+
+
+ITEMS_PATH = "Knowledge Base/Records/Items-w/_collection.md"
+LOG_PATH = "Knowledge Base/Records/Log-w/_collection.md"
+DATA_PATH = "Knowledge Base/Records/Data-w/_collection.md"
+DATA_ID = "4db90f18-70df-4e41-986e-2d7d7db1caca"
+
+
+def _file_vault(root):
+    """A vault with one file collection that keeps a page per row."""
+    (root / "Knowledge Base").mkdir()
+    (root / "Knowledge Base/log.md").write_text("# Log\n")
+    records.create_collection(root, "Knowledge Base/Records/Work/_collection.md", manifest_text(),
+                              why="file collection", scaffold=True)
+
+
+@pytest.mark.parametrize("arguments", [
+    {}, {"why": "w"}, {"item_id": "nope"}, {"why": "w", "item_key": ABSENT_KEY},
+], ids=["nothing", "no-row", "unknown-id", "no-guards"])
+def test_a_file_collection_refuses_retraction_before_it_judges_the_other_arguments(tmp_path, arguments):
+    """An agent asked to complete arguments that can never run repeats the call two or three times."""
+    _file_vault(tmp_path)
+    with pytest.raises(OpError) as error:
+        record_memory(tmp_path, "retract", collection=CID, **arguments)
+    assert error.value.code == "RETRACT_UNAVAILABLE"
+
+
+def test_the_grouped_call_refuses_a_file_collection_retract_ahead_of_the_argument_rules(tmp_path):
+    """REST and the command line judge a write's arguments before the leaf runs."""
+    _file_vault(tmp_path)
+    with pytest.raises(OpError) as error:
+        served_call(tmp_path, "record_memory", action="retract", collection=CID)
+    assert error.value.code == "RETRACT_UNAVAILABLE"
+
+
+def test_an_absent_and_a_withheld_collection_answer_a_retract_alike(tmp_path):
+    """The earlier refusal must neither confirm that a collection exists nor name a withheld row's page."""
+    _file_vault(tmp_path)
+    key = record_memory(tmp_path, "append", collection=CID, item={"title": WRONG, "count": 1}, why="w")["item_key"]
+
+    def answer(collection, **arguments):
+        with pytest.raises(OpError) as error:
+            record_memory(tmp_path, "retract", collection=collection, **arguments)
+        return error.value.code, error.value.message
+
+    page = f"Knowledge Base/Records/Work/Items/{key}.md"
+    write_scope(tmp_path, paths=page.removeprefix("Knowledge Base/"))
+    write_rule(tmp_path, ceiling=0)
+    assert page in answer(CID, item_key=key)[1]
+    with request_scope(_external()):
+        code, message = answer(CID, item_key=key)
+    assert code == "RETRACT_UNAVAILABLE" and key not in message and "/Items/<row page>.md" in message
+
+    write_scope(tmp_path, paths="Records/**")
+    assert answer(CID)[0] == "RETRACT_UNAVAILABLE"
+    with request_scope(_external()):
+        for withheld, absent in ((CID, ABSENT_KEY), ("Work", "Nothing by this name")):
+            assert answer(withheld) == answer(absent)
+            assert answer(withheld)[0] == "INVALID_RECORD_ARGUMENTS"
+
+
+def _agent_session(monkeypatch, scenario):
+    """Run `scenario` against the built MCP server, calling its tools as an agent does."""
+    monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+
+    async def run():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            async def call(tool, /, **wire):
+                result = await client.call_tool(*public_call(tool, wire), raise_on_error=False)
+                return result.structured_content
+
+            await scenario(call)
+
+    try:
+        asyncio.run(run())
+    finally:
+        writer_lease.reset_managers_for_tests()
+
+
+async def _retract_refusal(call, collection, **arguments):
+    reply = await call("manage_memory", operation="records.retract",
+                       arguments={"collection": collection, **arguments})
+    assert reply["error"]["code"] == "RETRACT_UNAVAILABLE", reply["error"]
+    assert "kept" not in reply["error"]
+    return reply["error"]["message"]
+
+
+async def _two_rows(call, collection):
+    for title in (WRONG, KEPT):
+        await call("add_record", collection=collection, why="observe", item={"title": title, "count": 1})
+
+
+async def _listed(call, collection):
+    return (await call("query_records", collection=collection))["rows"]
+
+
+async def _rebaseline_as_told(call, collection, message):
+    """The refusal's last sentence: without it the next write leaves a gap that nothing can close."""
+    assert "inspect_memory records.inspect reports a gap, run manage_memory records.rebaseline" in message
+    seen = await call("inspect_memory", operation="records.inspect", arguments={"collection": collection})
+    await call("manage_memory", operation="records.rebaseline", arguments={
+        "collection": collection, "why": "row removed", "acknowledged_gap_codes": seen["audit"]["gaps"],
+        **seen["lifecycle_guards"],
+    })
+    await call("add_record", collection=collection, why="observe", item={"title": "Later entry", "count": 1})
+    seen = await call("inspect_memory", operation="records.inspect", arguments={"collection": collection})
+    assert (seen["audit"]["status"], seen["audit"]["gaps"]) == ("acknowledged_gap", [])
+
+
+def test_an_agent_retract_on_a_page_per_row_collection_names_the_call_that_removes_the_row(vault, monkeypatch):
+    async def scenario(call):
+        records.create_collection(vault, ITEMS_PATH, manifest_text(), why="file collection", scaffold=True)
+        await _two_rows(call, ITEMS_PATH)
+        [wrong] = [row for row in await _listed(call, ITEMS_PATH) if row["title"] == WRONG]
+        folder = vault / "Knowledge Base/Records/Items-w/Items"
+        [page] = [path for path in folder.glob("*.md") if WRONG in path.read_text(encoding="utf-8")]
+        named = page.relative_to(vault).as_posix()
+
+        bare = await _retract_refusal(call, ITEMS_PATH)
+        assert bare.startswith("This collection cannot retract a row, but deleting the row's page removes it.")
+        assert "/Items/<row page>.md'" in bare
+        message = await _retract_refusal(call, ITEMS_PATH, item_id=wrong["id"])
+        assert f"manage_memory files.delete with path '{named}' and confirm=true" in message
+
+        await call("manage_memory", operation="files.delete", arguments={"path": named, "confirm": True})
+        assert [row["title"] for row in await _listed(call, ITEMS_PATH)] == [KEPT]
+        await _rebaseline_as_told(call, ITEMS_PATH, message)
+
+    _agent_session(monkeypatch, scenario)
+
+
+def test_an_agent_retract_on_a_log_collection_is_told_to_keep_the_log_file(vault, monkeypatch):
+    """Deleting the log would remove every row, so the refusal names the one entry to cut."""
+    async def scenario(call):
+        records.create_collection(vault, LOG_PATH, log_manifest(), why="log collection", scaffold=True)
+        await _two_rows(call, LOG_PATH)
+        log = vault / "Knowledge Base/Records/Log-w/Log.md"
+        message = await _retract_refusal(call, LOG_PATH)
+        assert "files.delete" not in message
+        assert "'Knowledge Base/Records/Log-w/Log.md', so keep that file" in message and "with edit_note." in message
+
+        [entry] = [block for block in log.read_text(encoding="utf-8").split("\n### ")[1:] if WRONG in block]
+        await call("edit_note", note="Knowledge Base/Records/Log-w/Log.md", why="remove row", action="replace_text",
+                   old_text=f"### {entry.rstrip()}\n", new_text="")
+        assert [row["title"] for row in await _listed(call, LOG_PATH)] == [KEPT]
+        await _rebaseline_as_told(call, LOG_PATH, message)
+
+    _agent_session(monkeypatch, scenario)
+
+
+def test_an_agent_retract_on_a_dataset_collection_is_told_that_no_call_removes_one_row(vault, monkeypatch):
+    async def scenario(call):
+        folder = vault / "Knowledge Base/Records/Data-w"
+        folder.mkdir(parents=True)
+        kept = {"title": KEPT, "count": 1}
+        (folder / "rows.json").write_text(json.dumps([{"title": WRONG, "count": 1}, kept]))
+        (vault / DATA_PATH).write_text(
+            f"---\ntype: collection\nexomem_id: {DATA_ID}\ntitle: Data\nsemantic_profile: records\n"
+            "collection_version: 1\nschema_version: 1\nlifecycle: active\nstorage:\n  strategy: dataset\n"
+            "  source: rows.json\n  format_version: 1\nitem_schema:\n  natural_key: [title]\n  fields:\n"
+            "    title: {type: string, required: true}\n    count: {type: integer}\n---\n"
+        )
+        message = await _retract_refusal(call, DATA_PATH)
+        assert "cannot remove a single row" in message and "files.delete" not in message
+        assert "manage_memory files.create and overwrite=true" in message
+
+        await call("manage_memory", operation="files.create", arguments={
+            "path": "Knowledge Base/Records/Data-w/rows.json", "content": json.dumps([kept]), "overwrite": True,
+        })
+        assert [row["title"] for row in await _listed(call, DATA_PATH)] == [KEPT]
+
+    _agent_session(monkeypatch, scenario)
 
 
 # --- T5 derived state ---------------------------------------------------------------------------

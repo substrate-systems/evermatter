@@ -1578,6 +1578,7 @@ jobs:
     permissions:
       actions: write
       contents: write
+      pull-requests: read
       statuses: write
     steps:
       # The verdict runs main's script, so a candidate that breaks it still gets a verdict.
