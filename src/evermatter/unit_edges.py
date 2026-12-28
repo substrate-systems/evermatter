@@ -572,10 +572,13 @@ def _counted_paths(root, snapshot, paths, *, follow_corrections):
         if (follow_corrections and replaced and fields[path].get("supersedes")
                 and basis.selects(fields[path].get("type"), note_types.captured_source)
                 and (page := lookup(path)) is not None):
-            result.update(
-                earlier for earlier in source_coverage._corrected_paths(page, lookup=lookup, find=replaced_source)
-                if replaced.covers(earlier)
-            )
+            waiting, walked = [page], set()
+            while waiting:
+                earlier = source_coverage._corrected_paths(waiting.pop(), lookup=lookup, find=replaced_source)
+                result.update(path for path in earlier if replaced.covers(path))
+                # Each page that could be the replaced one can have replaced a Source itself.
+                waiting.extend(page for path in sorted(alike - walked) if (page := lookup(path)) is not None)
+                walked |= alike
     return result, alike
 
 

@@ -2203,7 +2203,8 @@ def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_s
         )
         before = commands.op_read_memory(served, path=old.path)
         current = add.add(
-            served, source_schema, title="Revised quay survey", source_type="session", content="Use the west quay.",
+            served, source_schema, title="Revised quay survey", source_type="session",
+            content="- [rule] Use the west quay. ^west-quay",
             correction={"supersedes": old.ref, "expected_hash": before["content_hash"], "reason": "The quay changed."},
         )
         assert commands.op_read_memory(served, path=current.path)["stored_links"]["incoming"]["total"] == 1
@@ -2214,7 +2215,21 @@ def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_s
             correction={"supersedes": plain.ref, "expected_hash": before["content_hash"], "reason": "One was missed."},
         )
 
+        first = second = add.add(served, source_schema, title="Tide log", source_type="session", content="Low at six.")
+        commands.op_observe_memory(
+            served, path=SIGNAL, operation="assess", unit="lamp", reason="Keep the tide log.",
+            relations=[{"kind": "supports", "target": first.ref}],
+        )
+        for title in ("Second tide log", "Third tide log"):
+            middle, before = second, commands.op_read_memory(served, path=second.path)
+            second = add.add(
+                served, source_schema, title=title, source_type="session", content=f"{title}: low at seven.",
+                correction={"supersedes": middle.ref, "expected_hash": before["content_hash"], "reason": "A late tide."},
+            )
+        third = second
+
     copy, plain_copy = "Knowledge Base/Sources/Quay survey copy.md", "Knowledge Base/Sources/Buoy count copy.md"
+    middle_copy = "Knowledge Base/Sources/Tide log copy.md"
     restrict_external(served, f'paths: ["{copy}"]')
 
     def replies():
@@ -2225,20 +2240,34 @@ def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_s
         alone = replies()
         assert alone[0]["stored_links"]["incoming"]["total"] == 1
     with store_read.snapshot(served) as view:
-        bodies = {copy: view.page(old.path).body, plain_copy: view.page(plain.path).body}
+        bodies = {name: view.page(page.path).body
+                  for name, page in ((copy, old), (plain_copy, plain), (middle_copy, middle))}
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Keep a copy of the survey.",
         puts=tuple(write.PagePut(path, body) for path, body in bodies.items()),
     ))
     derivation.drain(served, writer)
+    with request_scope(EXTERNAL):
+        assert replies() == alone
     with library_scope():
-        for reply in (replies()[0], replies()[2]):
+        served_page, _, inbound = replies()
+        for reply in (served_page, inbound, commands.op_read_memory(served, path=third.path)):
             assert reply.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED
             assert "stored_links" not in reply
         quiet = commands.op_read_memory(served, path=unlinked.path)
         assert not {"stored_links", "stored_links_unchecked"} & quiet.keys(), "nothing links the two pages"
-    with request_scope(EXTERNAL):
-        assert replies() == alone
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Link a line of the revised survey.",
+        relationship_change=relationships.Change(
+            actor="owner", identities=(relationships.UnitIdentity("quay", current.path, "west-quay", current.ref),),
+            added=(relationships.Relationship("quay-link", "quay", "supports", target_page_path=SIGNAL),),
+        ),
+    ))
+    with library_scope():
+        links = commands.op_read_memory(served, path=current.path)["stored_links"]
+        assert links["incoming"] == {"status": "unavailable"}
+        assert [link["target_path"] for link in links["outgoing"]["items"]] == [SIGNAL]
 
 
 def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(

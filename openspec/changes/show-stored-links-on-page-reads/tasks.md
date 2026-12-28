@@ -42,7 +42,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 2.25 In the same file, count how often one request looks through the waiting pages. Assert one look, with a page that its tag withholds and with one that its class withholds. Let a second caller ask in the same request, and assert that it gets its own answer.
 - [x] 2.26 In the same file, let more withheld saves wait than one look takes. Assert that a visible page is named when its save is the newest, and that nothing is said when it is older. Count the pages that are decided. Assert that a caller with full access is told with no look. Read the query plan, and assert that it uses the index and does not sort.
 - [x] 2.27 In the same file, let the time of the request end during the look. Assert that no further page is decided, and that neither the notice nor the budget tells of it.
-- [ ] 2.28 In the same file, give a second page the id of a replaced Source. Assert the sentence on the read of the successor and on its inbound read. Withhold that page, and assert that a restricted caller's read equals the one from a vault without it. Assert that a successor that nothing links gets no sentence.
+- [ ] 2.28 In the same file, give a second page the id of a replaced Source. Assert the sentence on the read of the successor and on its inbound read. Withhold that page, and assert that a restricted caller's read equals the one from a vault without it. Assert that a successor that nothing links gets no sentence, that one gets it when only the first of three versions is linked, and that a link which starts at the successor still shows.
 
 ## 3. Code for the readers
 

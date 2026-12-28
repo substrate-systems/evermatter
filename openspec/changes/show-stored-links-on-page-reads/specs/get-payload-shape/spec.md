@@ -249,7 +249,7 @@ A link to a replaced Source belongs to the page that answers for that Source. It
 
 ### Requirement: A shared id hides which Source was replaced
 
-When several pages that the caller may see have the id of a replaced Source, each could be that Source. The links that end on the page that answers for it SHALL then count as not checked, and those that start there SHALL be read as usual. A caller with full access SHALL get no notice when neither that page nor any of the others has a stored link.
+When several pages that the caller may see have the id of a replaced Source, each could be that Source. The links that end on the page that answers for it SHALL then count as not checked, and those that start there SHALL be read as usual. A caller with full access SHALL get no notice when neither that page, nor any of the others, nor an earlier version of one has a stored link.
 
 #### Scenario: Two pages have the id of a replaced Source
 
@@ -259,7 +259,7 @@ When several pages that the caller may see have the id of a replaced Source, eac
 
 #### Scenario: Two pages have the id of a replaced Source that nothing links
 
-- **WHEN** a second page has the id of a replaced Source, and no stored link touches those two pages or the successor
+- **WHEN** a second page has the id of a replaced Source, and no stored link touches those two pages, the successor or an earlier version
 - **THEN** the read of the successor carries neither `stored_links` nor `stored_links_unchecked`
 
 #### Scenario: A withheld page has the id of a replaced Source
