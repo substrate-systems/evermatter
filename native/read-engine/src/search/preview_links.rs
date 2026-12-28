@@ -15,14 +15,6 @@ pub const REACH: usize = 2048;
 const BRACKETS: usize = 16;
 const ENDS: usize = 4;
 
-/// An address, after a character that cannot belong to its scheme.
-static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?:^|[^A-Za-z0-9+.\-])((?:[A-Za-z][A-Za-z0-9+.\-]*://|(?i:mailto:|file:/))",
-        r#"(?:[^\s"'<>\[\]()]|\([^\s"'<>\[\]()]*\))+)"#,
-    ))
-    .expect("a constant pattern")
-});
 static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n *\n").expect("a constant pattern"));
 
 /// Where a link stands, and the label that a reader sees of it; empty when it has none.
@@ -108,12 +100,9 @@ pub fn near(text: &[char], cut: usize) -> bool {
     let opening = text[low..high.min(cut + 2)].windows(2).rposition(|pair| pair == ['[', '[']);
     let closing = text[cut - 1..high].windows(2).position(|pair| pair == [']', ']']);
     if let (Some(opening), Some(closing)) = (opening, closing) {
-        if !text[low + opening..cut - 1 + closing].contains(&'\n') {
-            return true;
-        }
+        return !text[low + opening..cut - 1 + closing].contains(&'\n');
     }
-    let (first, last) = word(text, cut, low, high);
-    first < cut && cut < last && text[first..last].contains(&':')
+    false
 }
 
 /// The run of characters around `cut` that no white space breaks.
@@ -133,9 +122,9 @@ fn half(text: &[char], cut: usize, start: usize, end: usize) -> Vec<(usize, usiz
         let (first, last) = word(text, cut, inner.label, inner.label_end);
         let rest =
             if cut == end { start.max(inner.label)..first } else { last..end.min(inner.label_end) };
-        // Without another word of the label the broken one stays, as in any text. An address does not.
+        // Without another word of the label the broken one stays, as in any text.
         let more = text.get(rest).is_some_and(|rest| rest.iter().any(|c| !space(*c)));
-        if first < cut && cut < last && (more || ADDRESS.is_match(text[first..last].iter().collect::<String>().as_bytes())) {
+        if first < cut && cut < last && more {
             spans.push((first, last));
         }
     }
@@ -165,10 +154,7 @@ fn across(text: &[char], cut: usize) -> Vec<Link> {
         }
         blank_inline_code(&mut region);
     }
-    let mut links = bracketed(&region, cut - low);
-    if links.is_empty() {
-        links.extend(address(&region, cut - low, high < text.len()));
-    }
+    let links = bracketed(&region, cut - low);
     match links.first() {
         Some(link) if !fenced(text, low + link.start, low + link.end) => {}
         _ => return Vec::new(),
@@ -340,29 +326,6 @@ fn opens_wikilink(text: &[u8]) -> bool {
 /// 1 when a link that opens here is a picture, else 0.
 fn image(text: &[u8], opening: usize) -> usize {
     usize::from(text[..opening].ends_with(b"!"))
-}
-
-/// The address around `cut`; `more` text follows the end of `text`.
-fn address(text: &[u8], cut: usize, more: bool) -> Option<Link> {
-    let first = text[..cut].iter().rposition(u8::is_ascii_whitespace).map_or(0, |at| at + 1);
-    let last = text[cut..].iter().position(u8::is_ascii_whitespace).map_or(text.len(), |at| cut + at);
-    let word = &text[first..last];
-    if !word.contains(&b':') {
-        return None;
-    }
-    ADDRESS.captures_iter(word).filter_map(|found| found.get(1)).find_map(|found| {
-        let (mut start, mut end) = (first + found.start(), first + found.end());
-        if more && end == text.len() {
-            return None; // Its end is out of reach.
-        }
-        if text[..start].ends_with(b"<") && text[end..].starts_with(b">") {
-            (start, end) = (start - 1, end + 1);
-        } else {
-            let stop = |byte: &u8| matches!(byte, b'.' | b',' | b';' | b':' | b'!' | b'?');
-            end = start + found.as_bytes().iter().rposition(|byte| !stop(byte)).map_or(0, |at| at + 1);
-        }
-        (start < cut && cut < end).then_some(Link { start, label: end, label_end: end, end })
-    })
 }
 
 #[cfg(test)]

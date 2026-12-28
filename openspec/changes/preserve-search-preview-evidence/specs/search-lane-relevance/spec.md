@@ -4,9 +4,9 @@
 
 For an unrestricted owner, a search preview SHALL serve a link trim only when it preserves every literal and stem match in the plain window, contains a Unicode letter or number, and leaves no half of a recognised link. Otherwise it SHALL serve the plain preview byte for byte. Python and the read engine SHALL use the same rule.
 
-#### Scenario: An address supplies a second match
+#### Scenario: A link target supplies a second match
 
-- **WHEN** a plain preview contains two query matches and trimming a cut address removes one
+- **WHEN** a plain preview contains two query matches and trimming a cut link target removes one
 - **THEN** the preview returns the original plain bytes
 
 #### Scenario: A trim leaves only punctuation or marks

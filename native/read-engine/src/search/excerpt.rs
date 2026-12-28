@@ -159,7 +159,7 @@ pub fn chunk(body: &str, holder: &Holder, query: &Query) -> Result<String, Unpor
     let more = body.chars().count() > MAX;
     let body: Vec<char> = body.trim_matches(space).chars().take(MAX + REACH).collect();
     let end = body.len().min(MAX);
-    if body.iter().take(REACH).any(|c| matches!(c, '[' | ']' | ')' | ':')) {
+    if body.iter().take(REACH).any(|c| matches!(c, '[' | ']' | ')')) {
         // The preview of a parent can start with the title that the index gave the part.
         let title = holder.title.trim_matches(space);
         let prefix: Vec<char> = title.chars().chain("\n\n".chars()).collect();
@@ -382,9 +382,29 @@ mod tests {
         assert_eq!(shown, format!("{}…", &body[..106]));
     }
 
+    /// An address runs to the next white space. In text without spaces the words after it would go with it.
+    #[test]
+    fn a_cut_in_a_bare_address_is_the_plain_cut() {
+        let chinese = format!(
+            "\u{70bb}\u{5668}\u{7684}\u{8bb0}\u{5f55}\u{3002}https://example.com/kiln{}",
+            "\u{91c9}\u{6599}\u{70e7}\u{5236}\u{ff0c}".repeat(60)
+        );
+        let row = format!("2026-01-01,GET,https://a.example/api/orders,200,stoneware-order,{}done", "kiln-shelf-4,".repeat(20));
+        for (body, asked) in [(chinese, "\u{70bb}\u{5668}"), (row, "stoneware")] {
+            let at = body.find(asked).map_or(0, |at| body[..at].chars().count());
+            let end = at + asked.chars().count() + RADIUS;
+            let start = at.saturating_sub(RADIUS);
+            let cut: String = body.chars().skip(start).take(end - start).collect();
+            let plain = format!("{}{cut}\u{2026}", if start > 0 { "\u{2026}" } else { "" });
+            assert_eq!(literal(&text("Workshop", &body), &query(asked)).unwrap(), plain);
+            assert_eq!(collapsed(&body, &query(asked)).unwrap(), body.chars().take(MAX).collect::<String>());
+            assert_eq!(leading(&body.chars().collect::<Vec<_>>(), None), body.chars().take(MAX).collect::<String>());
+        }
+    }
+
     #[test]
     fn a_combining_mark_alone_is_unreadable() {
-        let body = format!("\u{0345} https://a.example/{}", "q".repeat(300));
+        let body = format!("\u{0345} [](https://a.example/{})", "q".repeat(300));
         let shown = literal(&text("Zovrel", &body), &query("zovrel")).unwrap();
         assert_eq!(shown, body.chars().take(MAX).collect::<String>());
     }

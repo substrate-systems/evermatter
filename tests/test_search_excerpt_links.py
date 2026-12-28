@@ -168,6 +168,7 @@ def test_every_lane_keeps_the_label_and_drops_the_address(lane):
 @pytest.mark.parametrize("text", [
     "[[Glaze table and more", "[glaze table](Notes/Glaze table and more", "`[glaze table](Notes/Glaze.md)`",
     "`visible: Callable[[str], bool]`", "[glaze\n\ntable](Notes/Glaze table.md)",
+    "https://example.com/glaze-table/and-more-rooms", "<mailto:workshop@example.com>",
 ])
 def test_every_lane_keeps_the_cut_in_text_that_is_no_link(lane, text):
     cut, mark, show = LANES[lane]
@@ -191,14 +192,33 @@ def test_every_lane_keeps_the_cut_in_text_that_is_no_link(lane, text):
     ("[the workshop table](Notes/Handbook.md)", "Hand", "…the workshop table"),
     ("[the workshop table](Notes/Handbook.md)", "the work", "…the"),
     ("[workshop](Notes/Handbook.md)", "work", "…work"),
-    ("[https://example.com/room](https://example.com/room)", "[https://example.com/ro", ""),
-    ("https://example.com/stoneware/guide", "stoneware", "…stoneware"),
+    ("[https://example.com/room](https://example.com/room)", "[https://example.com/ro", "…https://example.com/ro"),
 ])
 def test_the_label_and_the_matching_words_stay(link, token, expected):
     prefix = "x" * (LIMIT - link.index(token) - len(token) - 1) + " "
     body = prefix + link + " after"
     shown = excerpts.semantic_excerpt(page(body), MATCH, body, None, whole_links=True)
-    assert shown == (prefix + expected if expected else prefix.rstrip()) + "…"
+    assert shown == prefix + expected + "…"
+
+
+@pytest.mark.parametrize(("body", "query"), [
+    ("炻器的烧成记录。请访问https://example.com/kiln了解更多信息。" + "釉料需要在一千二百度以上烧制，" * 20 + "然后慢慢冷却。", "炻器"),
+    ("2026-01-01,GET,https://a.example/api/orders,200,stoneware-order,warehouse-7," + "kiln-shelf-4," * 20 + "done",
+     "stoneware"),
+    ("| stoneware | https://a.example/orders|" + "|".join(["kiln-shelf-4"] * 20) + "| done |", "stoneware"),
+])
+def test_a_cut_in_a_bare_address_is_todays_cut(body, query):
+    """An address runs to the next white space. In text without spaces the words after it would go with it."""
+    source = page(body)
+    hit = Hit(path="Notes/guide.md", type="insight", scope=None, title="Workshop", updated="2026-01-01", excerpt=body)
+    assert excerpts.make_excerpt(source, query, whole_links=True) == excerpts.make_excerpt(source, query)
+    assert excerpts.stem_anchored_excerpt(source, query, whole_links=True) == excerpts.stem_anchored_excerpt(source, query)
+    assert excerpts.make_excerpt(source, "", whole_links=True) == excerpts.make_excerpt(source, "")
+    assert excerpts.semantic_excerpt(source, query, body, None, whole_links=True) == excerpts.semantic_excerpt(
+        source, query, body, None)
+    assert excerpts.collapsed_excerpt(body, query, whole_links=True) == excerpts.collapsed_excerpt(body, query)
+    compact = egress.project(hit, egress.LEVEL_FULL, compact=True, query_norm=query)["excerpt"]
+    assert compact == egress.project(hit, egress.LEVEL_FULL, compact=True)["excerpt"]
 
 
 def test_a_preview_of_nothing_but_a_link_stays_as_it_is():
@@ -374,7 +394,7 @@ def test_a_restricted_reader_sees_no_piece_of_a_hidden_link(vault, monkeypatch):
 
 @pytest.mark.parametrize(("body", "query", "title"), [
     ("zovrel " + "x" * 60 + " [label](https://a.example/pevran/" + "q" * 80 + ")", "zovrel pevran", ""),
-    ("\u0345 https://a.example/" + "q" * 300, "zovrel", "Zovrel"),
+    ("\u0345 [](https://a.example/" + "q" * 300 + ")", "zovrel", "Zovrel"),
     ("start [label](Notes/" + "İ" * 18 + "pevran/" + "q" * 300 + ")", "pevran", ""),
 ])
 def test_a_trim_keeps_the_matches_and_readability_of_the_plain_window(body, query, title):

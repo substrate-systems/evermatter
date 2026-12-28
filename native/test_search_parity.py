@@ -391,7 +391,7 @@ def kept_pages() -> dict[str, str]:
                                        "The foreman hoist waits. The hoist costs. The foreman wants a second hoist.\n",
     }
     pages[f"{FOLDER}/Winch notes.md"] = WINCH
-    # One paragraph for each kind of cut: in a wikilink, an address, code, a link's target, and a link that never closes.
+    # One paragraph for each kind of cut: in a wikilink, a bare address (which is text), code, a link's target, and a link that never closes.
     pages[f"{FOLDER}/Kiln checklist.md"] = "\n\n".join((
         "# Kiln checklist",
         "Glazework " + "check the clay. " * 5 + "Check [[Harbor album|the pictures]] before firing.",

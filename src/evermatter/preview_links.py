@@ -1,8 +1,9 @@
 """Leave half a link out at the cuts of a search preview.
 
-Only a link that closes is a link here: a wikilink as `vault.iter_body_wikilinks` reads it, a
-`[label](target)` with its closing parenthesis, and an address after its scheme, each in one
-paragraph and outside code. Anything else is text, and a cut in it stays as it is.
+Only a link that closes is a link here: a wikilink as `vault.iter_body_wikilinks` reads it and a
+`[label](target)` with its closing parenthesis, each in one paragraph and outside code. Anything
+else is text, and a cut in it stays as it is. A bare address is text too: nothing but white space
+ends it, so in a table or in writing without spaces it would take the words after it along.
 `tests/fixtures/preview_links.json` holds the cases that this module, that reader and
 `native/read-engine/src/search/preview_links.rs` share.
 """
@@ -30,12 +31,6 @@ _WIKILINK = re.compile(r"\[\[[^\]\n|][^\]\n]*+\]\]")
 _ESCAPED = re.compile(rf"\\(?!{_WIKILINK.pattern})[\\!\[\]()]")
 #: The rest of a target, which may hold one level of its own parentheses, and its end.
 _TARGET = re.compile(r"(?:[^()\n]++|\([^()\n]*+\))*+\)")
-#: An address, after a character that cannot belong to its scheme.
-# nosemgrep: ep-lexical-intent -- The pattern reads the fixed syntax of an address, not a meaning.
-_ADDRESS = re.compile(
-    r"(?:^|[^A-Za-z0-9+.-])((?:[A-Za-z][A-Za-z0-9+.-]*+://|(?ai:mailto:|file:/))"
-    r"(?:[^\s\"'<>\[\]()]++|\([^\s\"'<>\[\]()]*+\))++)"
-)
 
 
 class _Link(NamedTuple):
@@ -97,10 +92,7 @@ def near(text: str, cut: int) -> bool:
         if text.rfind("[", low, cut + 1) >= 0 and text.find(")", cut, high) >= 0:
             return True
     opening, closing = text.rfind("[[", low, cut + 2), text.find("]]", cut - 1, high)
-    if opening >= 0 and closing >= 0 and text.find("\n", opening, closing) < 0:
-        return True
-    first, last = _word(text, cut, low, high)
-    return first < cut < last and text.find(":", first, last) >= 0
+    return opening >= 0 and closing >= 0 and text.find("\n", opening, closing) < 0
 
 
 def _word(text: str, cut: int, low: int, high: int) -> tuple[int, int]:
@@ -124,8 +116,8 @@ def _half(text: str, cut: int, start: int, end: int) -> list[tuple[int, int]]:
     if label < cut < label_end:
         first, last = _word(text, cut, label, label_end)
         rest = text[max(start, label):first] if cut == end else text[last:min(end, label_end)]
-        # Without another word of the label the broken one stays, as in any text. An address does not.
-        if first < cut < last and (rest.strip() or _ADDRESS.search(text[first:last])):
+        # Without another word of the label the broken one stays, as in any text.
+        if first < cut < last and rest.strip():
             spans.append((first, last))
     return spans
 
@@ -138,7 +130,7 @@ def _across(text: str, cut: int) -> list[_Link]:
     region = text[low:cut + REACH]
     if "`" in region:
         region = _without_code(text, low, region)
-    links = _bracketed(region, cut - low) or _address(region, cut - low, cut + REACH < len(text))
+    links = _bracketed(region, cut - low)
     if not links or _fenced(text, low + links[0].start, low + links[0].end):
         return []
     return [_Link(*(low + place for place in link)) for link in links]
@@ -242,19 +234,3 @@ def _opening(text: str, at: int) -> int:
             depth, at = depth - 1, opening
     return -1
 
-
-def _address(text: str, cut: int, more: bool) -> list[_Link]:
-    first, last = _word(text, cut, 0, len(text))
-    if ":" not in text[first:last]:
-        return []
-    for match in _ADDRESS.finditer(text[first:last]):
-        start, end = first + match.start(1), first + match.end(1)
-        if more and end == len(text):
-            continue  # Its end is out of reach.
-        if text[start - 1:start] == "<" and text.startswith(">", end):
-            start, end = start - 1, end + 1
-        else:
-            end = start + len(text[start:end].rstrip(".,;:!?"))
-        if start < cut < end:
-            return [_Link(start, end, end, end)]
-    return []

@@ -449,7 +449,7 @@ def _chunk_preview(body: str, page: ParsedPage, query_norm: str, *, whole_links:
     more = len(body) > EXCERPT_MAX_LEN
     body = body.strip()
     end = min(len(body), EXCERPT_MAX_LEN)
-    if whole_links and any(mark in body[: preview_links.REACH] for mark in "[]):"):
+    if whole_links and any(mark in body[: preview_links.REACH] for mark in "[])"):
         # The preview of a parent can start with the title that the index gave the part.
         prefix = (page.title or "").strip() + "\n\n"
         titled = len(prefix) if prefix.strip() and body.startswith(prefix) else 0
