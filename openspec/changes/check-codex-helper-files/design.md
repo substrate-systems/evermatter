@@ -69,6 +69,14 @@ and the path of its log, so it needs no search. It also needs a new
 registration in every installed copy, and today's registrations already reach
 every Stop.
 
+A `codex exec` run gets no held turn from this check, as `claude -p` gets none
+from the hook. The root's first row says so in
+[`source`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L3331-L3344).
+A script that started the run takes the last message as its result, and a held
+turn could put the answer to a reminder there. The source did not settle whether
+it does, so the check stays out. The person whose scripted run leaves a helper's
+report unsaved pays: that run gets no reminder.
+
 Discover helpers from rollout metadata within the local sessions directory from
 the root's rollout date onwards. Inspect unrelated rollout headers for
 provenance and read tool results and terminal events only from rollouts that

@@ -32,6 +32,11 @@ contents.
 - **WHEN** a helper's log starts with rows that it inherits from its parent
 - **THEN** a file that only those rows name is not treated as the helper's report
 
+#### Scenario: A script runs the session
+
+- **WHEN** the root session's first row gives `exec` as its source
+- **THEN** the file check holds no turn and sends no reminder
+
 #### Scenario: A Stop is already continuing
 
 - **WHEN** Codex runs the Stop with `stop_hook_active` set

@@ -2929,6 +2929,8 @@ def _file_check(data: dict, level: str, *, continuing: bool, pace: float = 0.0, 
         files: _FileCheck
         if client == "codex":
             files = _CodexFileCheck(path, data)
+            if files.root.get("source") == "exec":
+                return ""  # `codex exec`: a script takes the last message as its result, so no turn is held for a file
         elif client == "grok":
             files = _GrokFileCheck(path, data)
         elif client == "antigravity":

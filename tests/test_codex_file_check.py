@@ -200,6 +200,16 @@ def test_a_save_receipt_suppresses_only_its_report(session: Session, receipt: st
     assert kept.name not in reason
 
 
+def test_a_scripted_run_is_held_for_no_file(session: Session) -> None:
+    """`codex exec` hands its last message to a script. A held turn would put the answer to a reminder there."""
+    session.root = session.rollout(ROOT, source="exec")
+    report = session.file("tides.md")
+    session.finish(session.helper(2), report.name)
+    assert session.stop() == ""
+    session.root = session.rollout(ROOT)
+    assert report.name in session.stop()
+
+
 def test_only_new_named_files_outside_excluded_folders_count(session: Session, tmp_path: Path) -> None:
     older = session.file("older.md")
     new = session.file("brief.md")
