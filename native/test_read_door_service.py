@@ -466,6 +466,7 @@ def test_a_records_query_gets_the_workers_reply(service, query):
             "read_page", {"page": service.page["path"]}, service.owner)),
     }, ready=named)
     assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
+    assert "evermatter://record/" in replies["title"][2] and "evermatter://record/" not in replies["title miss"][2]
     assert "Publications ledger" in replies["list"][2]
     assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
 
