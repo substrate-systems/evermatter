@@ -4337,15 +4337,17 @@ def _validate_query_projection_fields(
         if raw is None:
             continue
         if type(raw) is not str or not raw or raw.split(".", 1)[0] not in allowed:
-            shown = raw if type(raw) is str else type(raw).__name__
-            raise collections.CollectionError(
-                "INVALID_RECORD_QUERY_FIELD",
-                f"query field {shown[:64]!r} is not available in the safe projection",
-            )
+            raise undeclared_field(raw if type(raw) is str else type(raw).__name__)
     # After every name passed, so a withheld name still reads as an absent one whichever argument holds it.
     for raw in requested:
         if type(raw) is str and "." in raw:
             _refuse_a_link_path(manifest, raw, typed_follows=typed_follows)
+
+
+def undeclared_field(name: str) -> collections.CollectionError:
+    """The refusal of a query that names a field which the collection does not declare."""
+    return collections.CollectionError(
+        "INVALID_RECORD_QUERY_FIELD", f"query field {name[:64]!r} is not available in the safe projection")
 
 
 def _refuse_a_link_path(manifest: collections.CollectionManifest, raw: str, *, typed_follows: bool) -> None:

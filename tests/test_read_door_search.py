@@ -22,6 +22,7 @@ from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
 from test_read_door_shadow import halves, mcp, shadow  # noqa: F401 - the fixtures are used by name
 
 from evermatter import (
+    capabilities,
     commands,
     find,
     read_door,
@@ -32,6 +33,7 @@ from evermatter import (
     read_engine_client,
     read_engine_search_state,
     reply_judge,
+    server_rest,
     source_corrections,
     writer_lease,
 )
@@ -513,3 +515,47 @@ def test_a_unit_is_logged_by_the_page_that_it_names():
     for unnamed in (answer({"title": "Tide"}, logged=[None]), answer(unit, logged=[]),
                     answer({"result_type": "semantic_unit"}, logged=[PAGE])):
         assert read_door_search.logged_paths(unnamed) is None
+
+
+@pytest.mark.parametrize(("arguments", "refused"), [
+    ({"query": "Veldrin"}, False), ({"query": "Veldrin", "mode": "hybrid", "limit": 3, "detail": "compact"}, False),
+    ({"query": "Veldrin", "mode": "keyword"}, True), ({"query": "Veldrin", "detail": "full"}, True),
+    ({"query": "Veldrin", "limit": 0}, True), ({"query": "Veldrin", "limit": True}, True),
+    ({"query": "Veldrin", "graph": False}, True), ({"query": " "}, True), ({"limit": 3}, True),
+])
+def test_a_rest_search_of_another_form_asks_no_engine(monkeypatch, arguments, refused):
+    """The same forms as in ``native/read-engine/src/search/rest.rs``, so none waits for a refusal that is known."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", "on")
+    monkeypatch.setattr(find, "auto_rerank_allowed_by_policy", lambda: False)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == read_door.SEARCH)
+    attempt = read_door.Attempt()
+    with principal.request_scope(principal.owner_principal(surface="rest")), capabilities.active_surface(server_rest.surface()):
+        if refused:
+            with pytest.raises(read_door_serve.Pass) as passed:
+                read_door_serve._owners_read(attempt, command, arguments)
+            assert passed.value.reason == "search_rest_args_unported"
+        else:
+            read_door_serve._owners_read(attempt, command, arguments)
+    assert attempt.command == "ask_memory_rest" and attempt.owners
+
+
+def test_the_rehearsal_of_a_rest_search_has_the_form_of_the_hook():
+    """A rehearsal that asks no engine would keep the door from ever being ready."""
+    assert not read_door_search.unported_over_rest(read_door_serve._OPERATIONS[read_door.SEARCH][1])
+
+
+@pytest.mark.parametrize(("mcp", "rest"), [("off", "off"), ("on", "off"), ("off", "on"),
+                                           ("on", "shadow"), ("shadow", "on"), ("shadow", "shadow")])
+def test_rest_search_switch_routes_and_counts_only_its_own_path(monkeypatch, mcp, rest):
+    if mcp != "off":
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY", mcp)
+    if rest != "off":
+        monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", rest)
+    tool = {"search_memory": "ask_memory"}
+    path = {"/api/search_memory": "ask_memory_rest"}
+    assert read_door_serve.routes() == read_door.Routes(tool if mcp == "on" else {}, path if rest == "on" else {})
+    copied = {"/api/ask_memory": "ask_memory"} if mcp == "shadow" else {}
+    assert read_door_serve.shadowed() == read_door.Routes(
+        tool if mcp == "shadow" else {}, copied | (path if rest == "shadow" else {}))
+    if rest == "on":
+        assert read_door_serve.shadowed(["ask_memory_rest"]).paths == copied | path
