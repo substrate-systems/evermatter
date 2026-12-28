@@ -116,6 +116,113 @@ def test_a_later_value_in_another_unit_is_stored_in_the_field_unit_and_the_recei
     assert {row["run"]: row.get("final") for row in rows(served, cid)} == {"r1": None, "r2": 900}
 
 
+def test_a_first_pressure_reading_sets_the_fields_unit(served):
+    receipt = create_child(served, {"run": "r1", "pressure": {"value": 145, "unit": "mmHg"}},
+                           collection="Pressure readings")
+
+    assert receipt["outcome"] == "committed"
+    found = served_call(served, "record_memory", action="query", collection=receipt["collection_id"])
+    assert found["units"]["pressure"] == "mmHg"
+    assert [row["pressure"] for row in found["rows"]] == [145]
+
+
+def test_each_health_unit_and_its_spellings_resolve_to_the_same_symbol():
+    spellings = {
+        "mmHg": ("mm Hg",), "psi": (),
+        "bpm": ("beats per minute", "beats/min", "BPM"), "breaths/min": ("breaths per minute",),
+        "mmol/L": ("mmol/l",), "µmol/L": ("umol/L", "umol/l", "µmol/l", "μmol/L"),
+        "nmol/L": ("nmol/l",), "pmol/L": ("pmol/l",),
+        "g/L": ("g/l",), "g/dL": ("g/dl",), "mg/L": ("mg/l",), "mg/dL": ("mg/dl",), "mg/mL": ("mg/ml",),
+        "µg/L": ("µg/l", "ug/L", "ug/l", "mcg/L", "mcg/l", "μg/L", "μg/l"), "ng/mL": ("ng/ml",),
+        "mmol/mol": (), "IU": ("iu",), "mIU": (), "IU/L": ("IU/l",), "mIU/L": ("mIU/l",),
+        "U/L": ("U/l",), "kg/m²": ("kg/m2",),
+    }
+
+    assert {
+        (symbol, written): measurement_units.resolve(None, written).symbol
+        for symbol, variants in spellings.items() for written in (symbol, *variants)
+    } == {(symbol, written): symbol for symbol, variants in spellings.items() for written in (symbol, *variants)}
+
+
+def test_a_vaults_own_concentration_scale_never_converts_with_the_shipped_one(file_vault):
+    # The vault named the quantity before the pack did, with mg/dL as its reference: 1 mg/mL is 100 of it, never 1.
+    overlay(file_vault, {"mg-dl": vault_unit("mg/dL", quantity="mass-concentration")})
+    manifest = manifest_text().replace("    count: {type: integer}\n", "    level: {type: number, unit: mg-dl}\n")
+    commands.op_record_memory(file_vault, "create", manifest_path=manifest_path(), manifest_text=manifest, why=WHY)
+
+    def add(title, unit):
+        return commands.op_record_memory(file_vault, "append", collection="Work", why=WHY,
+                                         item={"title": title, "level": {"value": "1.00", "unit": unit}})
+
+    add("own", "mg/dL")
+    with pytest.raises(OpError) as refused:
+        add("shipped", "mg/mL")
+
+    assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
+    answer = commands.op_record_memory(file_vault, "query", collection="Work")
+    assert {row["title"]: row["level"] for row in answer["rows"]} == {"own": 1}
+
+
+@pytest.mark.parametrize("own", [
+    {"torr": ("mmHg", "1")}, {"cmh2o": ("cmH2O", "1"), "torr": ("mmHg", "1.36")}, {"cmh2o": ("cmH2O", "1")},
+    {"torr": ("mmHg", "0.133322")}, {"torr": ("mmHg", "133")},
+], ids=["its-reference", "beside-its-reference", "another-unit", "kilopascal-reference-unsaid", "rounded-pascal"])
+def test_a_vaults_own_pressure_units_never_convert_with_the_pressure_units_shipped_later(tmp_path, own):
+    # Defect: 120 mm Hg, a spelling that only the shipped unit has, was stored as 15999 or 120000 in a vault's mmHg.
+    overlay(tmp_path, {key: vault_unit(symbol, quantity="pressure", factor=factor) for key, (symbol, factor) in own.items()})
+
+    for symbol, _factor in own.values():
+        local = measurement_units.resolve(tmp_path, symbol)
+        assert local.key in own and measurement_units.convert(120, local, local).stored == 120
+        for written in ("mm Hg", "psi"):
+            with pytest.raises(measurement_units.UnitError) as refused:
+                measurement_units.convert(120, measurement_units.resolve(tmp_path, written), local)
+            assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
+
+
+def test_a_vaults_own_pressure_unit_converts_with_the_older_shipped_units_as_before(tmp_path):
+    overlay(tmp_path, {"torr": vault_unit("mmHg", quantity="pressure", factor="133")})
+
+    torr, kilopascal = (measurement_units.resolve(tmp_path, name) for name in ("mmHg", "kPa"))
+    assert measurement_units.convert(133, kilopascal, torr).stored == 1000
+
+
+def test_the_shipped_pressure_units_of_health_convert_with_each_other():
+    mercury, inch = (measurement_units.resolve(None, name) for name in ("mmHg", "psi"))
+    assert measurement_units.convert("1.00", inch, mercury).stored == 51.715
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_a_concentration_the_vocabulary_lacks_is_never_sent_as_its_amount_alone(tmp_path, own):
+    if own:
+        overlay(tmp_path, {"unit-of-activity": vault_unit("IU", quantity="activity")})
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(tmp_path, "IU/mL")
+
+    assert "send the unit IU" not in refused.value.reason
+    assert "measurement-units.yaml" in refused.value.reason
+
+
+def test_mass_and_amount_of_substance_in_a_volume_do_not_convert():
+    amount = measurement_units.resolve(None, "mmol/L")
+    mass = measurement_units.resolve(None, "mg/dL")
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.convert(5, amount, mass)
+
+    assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
+
+
+@pytest.mark.parametrize("key", ["local-pressure", "millimetre-of-mercury"])
+def test_a_vault_pressure_unit_keeps_its_key_and_meaning_after_the_pack_adds_it(tmp_path, key):
+    overlay(tmp_path, {key: vault_unit("mmHg", quantity="local-pressure", factor="2")})
+
+    loaded = registry.load(measurement_units.SPEC, tmp_path)
+    assert any(finding["code"] == "core_shadowed" for finding in loaded.findings)
+    local = measurement_units.resolve(tmp_path, "mmHg")
+    assert (local.key, local.quantity, local.factor) == (key, "local-pressure", 2)
+    assert measurement_units.shown(tmp_path, {"pressure": local.key}) == {"units": {"pressure": "mmHg"}}
+
+
 def test_a_value_of_another_quantity_is_refused_and_nothing_is_written(served):
     cid = create_child(served, {"run": "r1", "salt": {"value": 27, "unit": "g"}})["collection_id"]
 
@@ -236,6 +343,18 @@ def test_a_flat_total_keeps_the_unit_and_a_count_has_none(served):
     assert asked(served, cid, aggregate="sum:salted_gross")["units"] == {"sum": "g"}
     assert asked(served, cid, aggregate="latest:salted_gross")["units"] == {"salted_gross": "g"}
     assert "units" not in asked(served, cid, aggregate="count")
+
+
+def test_a_total_that_did_not_read_every_value_whole_reaches_the_caller_with_its_note(served):
+    # Defect: the check of the reply's shape refused a note beside a number, so the whole query was withheld.
+    cid = create_child(served, {"run": "r1", "kind": "45 min"})["collection_id"]
+
+    for function in ("sum", "avg"):
+        found = once_published(served, action="query", collection=cid, aggregate=f"{function}:kind")["aggregate"]
+        assert (found[function], found["n"]) == (45.0, 1)
+        assert "0 left out, 1 read only in part" in found["note"]
+    assert asked(served, cid, aggregate="max:kind")["aggregate"] == {"max": 45.0, "n": 1}
+    assert "1 read only in part" in asked(served, cid, aggregate="profile")["aggregate"]["dataset_card"]
 
 
 def test_a_typed_query_names_the_unit_of_its_rows_and_its_totals_and_not_its_counts(served):
@@ -583,7 +702,7 @@ def test_the_refusal_of_an_unknown_unit_names_the_row_that_lands():
 @pytest.mark.parametrize(("text", "says"), [
     ("€/month", "send the unit EUR"), ("EUR/month", "send the unit EUR"), ("€ per month", "send the unit EUR"),
     ("euros/month", "send the unit EUR"), ("EUR per month", "send the unit EUR"), ("km per day", "send the number alone"),
-    ("12€", "send the unit EUR"), ("km/day", "send the number alone"), ("mg/dL", "send the number alone"),
+    ("12€", "send the unit EUR"), ("km/day", "send the number alone"),
     ("CUP/month", "send the number alone"), ("metres²", "not a known unit"), ("½ hour", "not a known unit"),
     ("$/year", "three-letter code"), ("$", "three-letter code"), ("£/week", "three-letter code"), ("%month", "not a known unit"),
 ])
@@ -600,6 +719,16 @@ def test_a_sign_names_its_currency_beside_a_vault_unit_of_the_same_quantity(tmp_
 
     with pytest.raises(measurement_units.UnitError, match="send the unit EUR alone"):
         measurement_units.resolve(tmp_path, "€/month")
+
+
+@pytest.mark.parametrize("written", ["dollars/month", "dollars per month"])
+def test_an_unknown_unit_for_each_of_something_says_how_to_add_it_and_how_to_write_money(written):
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, written)
+
+    assert refused.value.code == "UNIT_UNKNOWN"
+    assert "three-letter code" in refused.value.reason and "price_per_month" in refused.value.reason
+    assert "measurement-units.yaml" in refused.value.reason
 
 
 def test_a_unit_whose_symbol_or_label_has_a_sign_overlaps_no_word_in_it(tmp_path):
@@ -633,6 +762,17 @@ def test_a_vault_unit_answers_to_a_name_with_a_sign(tmp_path):
     overlay(tmp_path, {"request-rate": {**vault_unit("rps", quantity="rate"), "aliases": ["requests/s"]}})
 
     assert measurement_units.resolve(tmp_path, "Requests/s").key == "request-rate"
+
+
+def test_two_signed_symbols_with_distinct_case_each_resolve_to_their_own_unit(tmp_path):
+    overlay(tmp_path, {
+        "first-rate": vault_unit("MB/s", aliases=["mb/s"]),
+        "second-rate": vault_unit("Mb/s"),
+    })
+
+    assert registry.load(measurement_units.SPEC, tmp_path).findings == ()
+    assert measurement_units.resolve(tmp_path, "MB/s").key == "first-rate"
+    assert measurement_units.resolve(tmp_path, "Mb/s").key == "second-rate"
 
 
 def test_a_case_variant_of_a_symbol_never_reaches_another_unit():

@@ -159,16 +159,21 @@ fn lower(text: &str) -> Decided<String> {
 
 /// `query_compat.coerce_num`: a number, or the one that text starts with after a comparison sign.
 pub fn number(value: &J) -> Decided<Option<f64>> {
+    Ok(read_number(value)?.map(|(number, _, _)| number))
+}
+
+/// `query_compat._read_number`: that number, the text that follows it, and whether it is all of the value.
+fn read_number(value: &J) -> Decided<Option<(f64, &str, bool)>> {
     let text = match value {
-        J::Int(value) => return Ok(Some(*value as f64)),
-        J::Float(value) => return Ok(Some(*value)),
+        J::Int(value) => return Ok(Some((*value as f64, "", true))),
+        J::Float(value) => return Ok(Some((*value, "", true))),
         // Python raises for a whole number past the largest float.
         J::Big(_) => return Err(Undecided),
         J::Str(text) => text,
         J::Null | J::Bool(_) | J::Arr(_) | J::Obj(_) => return Ok(None),
     };
-    let text = text
-        .trim_matches(fold::is_space)
+    let all = text.trim_matches(fold::is_space);
+    let text = all
         .trim_start_matches(|character| fold::is_space(character) || "<>≤≥=~".contains(character));
     if date_like(text)? || is_uuid(text) {
         return Ok(None);
@@ -184,8 +189,43 @@ pub fn number(value: &J) -> Decided<Option<f64>> {
             end += 1 + more;
         }
     }
-    let found = &text[..text.len() - whole.len() + end];
-    found.replace(',', ".").parse().map(Some).or(Err(Undecided))
+    let (found, rest) = text.split_at(text.len() - whole.len() + end);
+    let plain = found == all && !grouped(found);
+    found.replace(',', ".").parse().map(|number| Some((number, rest, plain))).or(Err(Undecided))
+}
+
+/// `query_compat._GROUPED` over the text of a number: 1,234 can mean 1.234 or 1234, and 0,125 only 0.125.
+fn grouped(found: &str) -> bool {
+    let whole = found.strip_prefix(['+', '-']).unwrap_or(found);
+    whole.split_once(',').is_some_and(|(first, group)| !first.starts_with('0') && first.len() <= 3 && group.len() == 3)
+}
+
+/// `query_compat.Totalled`: the numbers that a total reads, and how many of the values it could not read whole.
+#[derive(Debug, Default, PartialEq)]
+pub struct Totalled {
+    pub numbers: Vec<f64>,
+    pub left_out: usize,
+    pub in_part: usize,
+}
+
+impl Totalled {
+    pub fn add(&mut self, value: &J) -> Decided<()> {
+        let read = match read_number(value)? {
+            // The first number of a time or a duration, such as 1:30:00, is not its amount.
+            Some((_, rest, _)) if rest.strip_prefix(':').map(digits).transpose()?.is_some_and(|run| run > 0) => None,
+            read => read,
+        };
+        match (read, value) {
+            (Some((number, _, plain)), _) => {
+                self.numbers.push(number);
+                self.in_part += usize::from(!plain);
+            }
+            (None, J::Null) => {}
+            (None, J::Str(text)) if text.trim_matches(fold::is_space).is_empty() => {}
+            (None, _) => self.left_out += 1,
+        }
+        Ok(())
+    }
 }
 
 /// How many digits `text` starts with. Python also reads the digits of other scripts, and this port does not.
@@ -251,6 +291,31 @@ mod tests {
                 assert_eq!(matches(op, bound.clone(), J::Null), Ok(false));
                 assert_eq!(matches(op, bound, J::str("")), Ok(false));
             }
+        }
+    }
+
+    #[test]
+    fn a_total_leaves_a_clock_time_out_and_counts_what_it_reads_in_part() {
+        let mut totalled = Totalled::default();
+        for value in ["1:30:00", "45 min", "<5,0", "oak", " ", "5: late"] {
+            totalled.add(&J::str(value)).unwrap();
+        }
+        totalled.add(&J::Null).unwrap();
+        totalled.add(&J::Bool(true)).unwrap();
+        totalled.add(&J::Int(2)).unwrap();
+        assert_eq!(totalled, Totalled { numbers: vec![45.0, 5.0, 5.0, 2.0], left_out: 3, in_part: 3 });
+        assert_eq!(totalled.add(&J::str("1:\u{0665}")), Err(Undecided));
+    }
+
+    #[test]
+    fn a_total_counts_a_bound_and_a_comma_that_may_group_thousands_as_read_in_part() {
+        for (value, in_part) in [
+            ("1,234", 1), ("-12,500", 1), ("1,234,567", 1), (">= 2", 1), ("~7", 1),
+            ("5,0", 0), ("1234,567", 0), ("0.125", 0), ("0,125", 0), ("-0,125", 0), (" -3 ", 0), ("1,2345", 0),
+        ] {
+            let mut totalled = Totalled::default();
+            totalled.add(&J::str(value)).unwrap();
+            assert_eq!((totalled.numbers.len(), totalled.in_part), (1, in_part), "{value}");
         }
     }
 
