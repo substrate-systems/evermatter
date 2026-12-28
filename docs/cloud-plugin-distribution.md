@@ -110,7 +110,8 @@ hooks run the canonical scripts with `--client codex --activation-mode mcp`, kee
 lifecycle hooks, so the `openai` edition stays without them.
 At `balanced` and `maximal`, the Codex `Stop` hook also checks local rollouts
 for files that finished helpers named and no recorded save covers. The hook
-keeps its private file list beside the root rollout.
+keeps its private file list beside the root rollout. The check has not run on a released client yet,
+and no user note announces it until task 1.5 of `check-codex-helper-files` passes.
 The README and the assistant guide name this edition only after its real-client proof has passed; until
 then its setup steps live here and in its own readme.
 Codex installs from the repository, not from a release asset. `.agents/plugins/marketplace.json`

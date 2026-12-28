@@ -12,9 +12,13 @@ helper's final text and the tool results that can prove the report was kept.
 - Give up to two reminders through the existing capture channel at `balanced`
   and `maximal`. The assistant decides which reports the work rests on.
 - Keep the existing hook registrations for both Codex installs.
+- Announce the check to users once a run on a real client has shown it. Until
+  then it is unverified end to end: the format was read in the client's source,
+  the tests write invented logs, and no released client has run it with real
+  helpers. The guides say that it exists and that nobody should count on it.
 
 ## Impact
 
 - Adds a requirement to `agent-bootstrap-contract`.
 - Updates the standalone capture hook and its packaged copies.
-- Updates the Codex hook guides and the Cloud edition README.
+- Updates the Codex hook guides and the Cloud edition README. No user note.

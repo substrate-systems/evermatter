@@ -2743,8 +2743,10 @@ class _CodexFileCheck(_FileCheck):
         """Note the tickets for the file at `path`, and what the answer proves saved, whatever failed after it."""
         if path:
             self.memory["tickets"].update(dict.fromkeys(_issued_tickets(answer), path))
-        issued = [found for found in _reply_objects(answer) if found.get("handoff_status") == "handoff_prepared"]
-        sends = [row["send"] for row in _nested(issued) if isinstance(row, dict) and isinstance(row.get("send"), dict)]
+        # The server puts `send` at the top of a reply, beside each of several tickets, or beside the status itself.
+        parts = [*_reply_objects(answer)]
+        issues = any(found.get("handoff_status") == "handoff_prepared" for found in parts)
+        sends = [found["send"] for found in parts if issues and isinstance(found.get("send"), dict)]
         self.urls.update(dict.fromkeys((url for send in sends if isinstance(url := send.get("url"), str) and url), 1))
         proofs = self.memory["proofs"]
         for proof in _proofs(answer):

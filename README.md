@@ -289,7 +289,7 @@ uv run evermatter demo
 | Client | How |
 | --- | --- |
 | Claude Code | `evermatter setup` registers it for you (see above) |
-| Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` for recall, capture, helper-file reminders and continuation. [Setup](docs/ai-assistant-guide.md#codex-cli) |
+| Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` for recall, capture and continuation. [Setup](docs/ai-assistant-guide.md#codex-cli) |
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
 | Gemini CLI (Evermatter Cloud) | The extension: the Cloud server and the skills - see "Evermatter Cloud in Gemini CLI" below |
 | Google Antigravity (Evermatter Cloud) | The `antigravity` plugin: the Cloud server, the skills, an always-on rule for recall and hooks that ask for saves - see "Evermatter Cloud in Antigravity" below |

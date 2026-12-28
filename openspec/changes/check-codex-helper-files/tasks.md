@@ -8,3 +8,8 @@
 - [x] 1.6 Judge saves inside a cell by what each kind of log can tell, and leave a file out where it cannot.
 - [x] 1.7 Pass over finished rows that are too long or no JSON and over what a forked helper inherits, leave out every temporary folder, and remember the logs of other sessions.
 - [x] 1.8 Give the tests' rows the fields of the client's structs, and replay the check read-only over logs of the released client.
+- [x] 1.9 Withdraw the user note and the guides' claims until a real client has run the check.
+
+## 2. Released client
+
+- [ ] 2.1 After 1.5 passes, announce the check in a user note, the README and the guides, and name there the client versions that the run covered.
