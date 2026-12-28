@@ -8,6 +8,7 @@ its header are stubbed. Every account, identifier and listen is invented.
 # ruff: noqa: F811 - fixtures imported from other modules are redefined as test arguments
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 import time
@@ -29,6 +30,7 @@ from test_connected_sources import (  # noqa: F401 - the provider origin and cap
     T0,
     declared,
     evidence,
+    existing_plays,
     listen,
     origin,
     plays,
@@ -327,6 +329,26 @@ def test_the_same_account_in_another_letter_case_starts_and_takes_the_providers_
     assert refresh(service.root, provider=PROVIDER, account=ACCOUNT)["account"] == spelled
 
 
+def test_a_schedule_that_stopped_for_an_unknown_account_waits_for_a_newer_connection(
+        service, cloud, origin, substrate, silent, monkeypatch):
+    collection = connected_with(cloud, origin, service.root, listen(T0, "m0"))
+    monkeypatch.setattr(test_connected_sources, "ACCOUNT", NEW_NAME)
+    due(service.root)
+    source_schedule.tick(service.root)
+
+    # The same connection still names the account that is gone.
+    refused(refresh, service.root, provider=PROVIDER)
+    assert source_schedule.status(service.root, PROVIDER)["reason"] == "account_unknown"
+
+    substrate.connections[OTHER_ID] = live(NEW_NAME, CELL, earlier_account=ACCOUNT)
+    cloud.header = f"v1.{OTHER_ID}"
+    origin.listens.append(listen(T0 + 60, "m1"))
+    refresh(service.root, provider=PROVIDER)
+
+    assert (saved_schedule(service.root)["state"], saved_schedule(service.root)["connection"]) == ("on", OTHER_ID)
+    assert msids(service.root, collection) == ["m0", "m1"]
+
+
 def test_an_account_that_the_provider_no_longer_knows_stops_the_schedule_and_names_home(
         service, cloud, origin, silent, monkeypatch):
     connected_with(cloud, origin, service.root, listen(T0, "m0"))
@@ -386,6 +408,26 @@ def test_a_broker_that_cannot_ask_substrate_holds_the_run_and_ends_nothing(
     record = saved_schedule(service.root)
     assert (record["state"], record["failures"]) == ("on", 0) and len(origin.requests) == sent
     assert 30 < record["next_due"] - time.time() <= 60
+
+
+def test_a_broker_that_is_away_holds_the_run_and_ends_nothing(service, cloud, origin, silent, monkeypatch):
+    connected_with(cloud, origin, service.root, listen(T0, "m0"))
+
+    class Away(cloud_artifact_transport._PrivateConnection):
+        def connect(self) -> None:
+            raise ConnectionRefusedError("no broker listens here")
+
+    monkeypatch.setattr(cloud_artifact_transport, "_PrivateConnection", Away)
+    sent = len(origin.requests)
+    due(service.root)
+
+    source_schedule.tick(service.root)
+    reply = refresh(service.root, provider=PROVIDER)
+
+    record = saved_schedule(service.root)
+    assert (record["state"], record["failures"]) == ("on", 0) and 30 < record["next_due"] - time.time() <= 60
+    assert reply["outcome"] == "retry_later" and "could not check" in reply["message"], reply
+    assert len(origin.requests) == sent
 
 
 def test_a_disconnect_in_home_stops_the_schedule_and_keeps_the_rows(service, cloud, origin, substrate, silent):
@@ -475,7 +517,7 @@ def test_a_connection_that_ends_between_two_pages_keeps_the_pages_and_then_stops
     source_schedule.tick(service.root)
 
     assert msids(service.root, collection) == ["seed", "n1", "n2"]
-    assert saved_schedule(service.root)["next_due"] - time.time() <= 60
+    assert 30 < saved_schedule(service.root)["next_due"] - time.time() <= 60
     due(service.root)
     source_schedule.tick(service.root)
     assert source_schedule.status(service.root, PROVIDER)["reason"] == "connection_ended"
@@ -564,8 +606,37 @@ def test_a_refresh_that_the_queue_cuts_short_saves_its_pages_and_says_when_more_
     assert msids(service.root, collection) == ["seed", "n1", "n2"]
 
 
+def test_a_provider_that_asks_to_wait_says_so_through_the_broker(service, cloud, origin, silent):
+    connected_with(cloud, origin, service.root, listen(T0, "m0"))
+    origin.listens.append(listen(T0 + 60, "m1"))
+    origin.next = [(429, {"X-RateLimit-Reset-In": "9"}, b"{}")]
+
+    reply = refresh(service.root, provider=PROVIDER)
+
+    assert (reply["outcome"], reply["retry_after_seconds"], reply["more_available"]) == ("retry_later", 9, True), reply
+    assert "asked to wait 9 seconds" in reply["message"]
+
+
+def test_a_cell_leaves_the_pace_between_pages_to_the_broker(service, cloud, origin, silent, monkeypatch):
+    collection = connected_with(cloud, origin, service.root, listen(T0, "seed"))
+    origin.listens += [listen(T0 + 10 * n, f"n{n}") for n in range(1, 5)]
+    paced = tuple(dataclasses.replace(row, interval_ms=200) for row in connected_sources.rows())
+    monkeypatch.setattr(connected_sources, "rows", lambda: paced)
+    slept = []
+    clock = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if not name.startswith("_")})
+    clock.sleep = slept.append  # of this module alone: other threads keep their own
+    monkeypatch.setattr(source_refresh, "time", clock)
+
+    refresh(service.root, provider=PROVIDER)
+
+    assert msids(service.root, collection) == ["seed", "n1", "n2", "n3", "n4"] and slept == []
+
+
 @pytest.mark.parametrize("reply, seconds, failures", [
     ({"outcome": "refreshed", "diagnostics": {"stopped": "time", "pages": 2}}, 60, 0),
+    ({"outcome": "refreshed", "diagnostics": {"stopped": "cap", "pages": 5}}, 60, 0),
+    # A failed import would fail again a minute later, so it is a failure whatever ended its fetch.
+    ({"outcome": "import_failed", "diagnostics": {"stopped": "time", "pages": 2}}, 4 * 3600, 2),
     ({"outcome": "refreshed", "retry_after_seconds": 90, "diagnostics": {"stopped": "held", "pages": 2}}, 90, 0),
     ({"outcome": "retry_later", "retry_after_seconds": 90, "diagnostics": {"stopped": "held"}}, 90, 1),
     ({"outcome": "retry_later", "diagnostics": {"cause": "MUTATION_BUSY"}}, 600, 1),
@@ -665,6 +736,50 @@ def test_a_file_collection_with_the_title_is_refused_in_homes_call_with_a_code_o
     assert error.code == "CONNECTED_SOURCE_TITLE_TAKEN" == answers["a file collection has the title"]["error"]["code"]
     assert "Rename that collection" in error.remediation and HOME_URL in error.remediation
     assert saved_schedule(service.root) is None and origin.requests == []
+
+
+def _collection(**changed):
+    """The front matter of a "Music Plays" collection of the person's own, as the template's but for `changed`."""
+    row = connected_sources.provider(PROVIDER, "source")
+    fields = {name: {key: value for key, value in spec.items() if key != "required"}
+              for name, spec in row.item_schema["fields"].items()}
+    parts = {"fields": fields, "key": list(row.item_schema["natural_key"]), "imports": None, **changed}
+    return automatic_collection._minimal_front(
+        row.collection_title, automatic_collection.memory_refs.new_id(), "sqlite", parts["key"], parts["fields"],
+        **({"imports": parts["imports"]} if parts["imports"] else {}))
+
+
+def _own_import():
+    row = connected_sources.provider(PROVIDER, "source")
+    return {PROVIDER: {key: value for key, value in source_refresh._saved_import(row, ACCOUNT).items()
+                       if key != "connection"}}
+
+
+@pytest.mark.parametrize("changed, code", [
+    (lambda: {"fields": {"listened_at": "datetime", "recording_msid": "string"}}, "CONNECTED_SOURCE_FIELDS_MISSING"),
+    (lambda: {"key": ["recording_msid"]}, "CONNECTED_SOURCE_FIELDS_MISMATCH"),
+    (lambda: {"imports": _own_import()}, "CONNECTED_SOURCE_IMPORT_TAKEN"),
+], ids=["fields missing", "another key", "import name taken"])
+def test_a_collection_that_cannot_take_the_plays_is_refused_in_homes_call(
+        service, cloud, origin, silent, changed, code):
+    path = automatic_collection.manifest_path("Music Plays")
+    existing_plays(service.root, path, _collection(**changed()))
+    origin.listens = [listen(T0, "m0")]
+
+    error = refused(from_home, service.root)
+
+    answers = json.loads(CONTRACT.read_text(encoding="utf-8"))["home_call"]["answers"]
+    assert error.code == code and code in answers["the collection cannot take the items"]["error"]["codes"]
+    assert saved_schedule(service.root) is None and origin.requests == []
+
+
+def test_a_collection_of_the_persons_own_that_fits_is_connected(service, cloud, origin, silent):
+    path = automatic_collection.manifest_path("Music Plays")
+    existing_plays(service.root, path, _collection())
+
+    collection = connected_with(cloud, origin, service.root, listen(T0, "m0"))
+
+    assert collection == path and "m0" in msids(service.root, path)
 
 
 @pytest.mark.parametrize("code", sorted(source_refresh.WAITS_FOR_CHANGE))

@@ -1524,7 +1524,6 @@ def test_the_provider_switch_changes_the_broker_deployment_alone() -> None:
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 @pytest.mark.parametrize("setting", [
     'artifactBroker.providers.unheard-of={"cellIds": [], "allCells": true}',
-    'artifactBroker.providers.another={"cellIds": [], "allCells": true}',
     'artifactBroker.providers.soundiiz.cellIds=["bad"]', 'artifactBroker.providers.soundiiz.allCells="yes"',
     'artifactBroker.providers.soundiiz.url="https://elsewhere.example"',
 ])

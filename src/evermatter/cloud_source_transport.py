@@ -151,7 +151,8 @@ def _ask(provider: str, connection: str, ask: str, after: int | None, *, seconds
     address = os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "")
     if not address:
         raise SwitchedOff
-    named = max(1, min(MAX_SECONDS, int(seconds)))
+    # The way there and back takes its part of the caller's time, so the broker is given the rest.
+    named = max(1, min(MAX_SECONDS, int(seconds - _GRACE_SECONDS)))
     body = json.dumps({"provider": provider, "connection": connection, "ask": ask, "after": after, "seconds": named},
                       separators=(",", ":")).encode("ascii")
     status, raw = cloud_list_transport.exchange(address, SOURCE_PATH, body, headers={}, seconds=named + _GRACE_SECONDS,

@@ -75,8 +75,8 @@ REPLY_RESERVE_SECONDS = 2.0
 BUSY_RETRY_SECONDS = 30
 #: The wait a reply asks for while another refresh runs or a collection's index builds.
 WORK_RETRY_SECONDS = 60
-#: On Cloud, the longest that a refresh waits for the broker's word about its connection.
-LOOK_UP_SECONDS = 5.0
+#: On Cloud, the longest that a refresh waits for the broker's word about its connection, with the way there and back.
+LOOK_UP_SECONDS = 10.0
 #: From this long before a connection runs out, each reply says so.
 EXPIRY_NOTICE_SECONDS = 30 * 86_400
 _SLUG = re.compile(r"[^a-z0-9]+")
@@ -105,13 +105,16 @@ ACCOUNT_NOT_FOUND = "CONNECTED_SOURCE_ACCOUNT_NOT_FOUND"
 NEEDS_STORE = "CONNECTED_SOURCE_NEEDS_STORE"
 #: On Cloud, a file collection holds the template's title. Its own code, because Home tells the person to rename it.
 TITLE_TAKEN = "CONNECTED_SOURCE_TITLE_TAKEN"
+#: The collection with the template's title cannot take the source's items as it is.
+FIELDS_MISSING, FIELDS_MISMATCH = "CONNECTED_SOURCE_FIELDS_MISSING", "CONNECTED_SOURCE_FIELDS_MISMATCH"
+IMPORT_TAKEN = "CONNECTED_SOURCE_IMPORT_TAKEN"
 #: The refusals that stop a schedule on Cloud until the person connects the account in Home again, with its reason.
 # nosemgrep: ep-word-dict -- closed refusal codes of this module
 STOPS_SCHEDULE = {NOT_CONNECTED: source_schedule.CONNECTION_ENDED, ACCOUNT_NOT_FOUND: source_schedule.ACCOUNT_UNKNOWN}
 #: The refusals on Cloud that no further run can change by itself; the schedule looks again a cadence later.
 # nosemgrep: ep-word-set -- closed refusal codes of this module
 WAITS_FOR_CHANGE = frozenset({"CONNECTED_SOURCE_OFF", NEEDS_STORE, TITLE_TAKEN, "COLLECTION_AMBIGUOUS",
-                              "CONNECTED_SOURCE_ACCOUNT_CHANGED"})
+                              "CONNECTED_SOURCE_ACCOUNT_CHANGED", FIELDS_MISSING, FIELDS_MISMATCH, IMPORT_TAKEN})
 
 
 def _refuse(code: str, message: str, remediation: str, **details: Any) -> OpError:
@@ -789,15 +792,28 @@ def _create(vault_root: Path, row: connected_sources.Provider, account: str, key
 def _adopt(vault_root: Path, row: connected_sources.Provider, account: str, entry: Mapping[str, Any],
            key: str) -> _Connected:
     front, text, drafted_from = _saved(vault_root, entry["collection_id"])
-    declared = ((front.get("item_schema") or {}).get("fields") or {})
+    connected = _adoptable(row, account, front, entry)
+    if connected is not None:
+        return connected
+    # One revise saves the import and completes the connection (`_completed_text`).
+    revised = _completed_text(automatic_collection.with_saved_import(text, row.key, _saved_import(row, account)),
+                              front, row)
+    _revise(vault_root, row, entry["collection_id"], revised, drafted_from, f"{key}:connect")
+    return _Connected(entry["collection_id"], entry["manifest_path"], account)
+
+
+def _adoptable(row: connected_sources.Provider, account: str, front: Mapping[str, Any],
+               entry: Mapping[str, Any]) -> _Connected | None:
+    """Refuse a collection that cannot take the source's items as it is; else the connection that it already holds."""
     connected = _claimed(row, account, front, entry)
     if connected is not None:
         return connected
+    declared = ((front.get("item_schema") or {}).get("fields") or {})
     mapping = row.import_spec["mapping"]
     targets = {*(mapping.get("fields") or {}), *(value for name, value in (mapping.get("time") or {}).items()
                                                  if name != "from")}
     if missing := sorted(name for name in targets if name not in declared):
-        raise _refuse("CONNECTED_SOURCE_FIELDS_MISSING",
+        raise _refuse(FIELDS_MISSING,
                       f"The {entry.get('title')} collection lacks fields that {row.label} fills.",
                       "Add these fields to the collection with a revise, then refresh again.",
                       missing=missing, collection=entry["collection_id"])
@@ -808,17 +824,13 @@ def _adopt(vault_root: Path, row: connected_sources.Provider, account: str, entr
                    and declared[name].get("type") != template["fields"][name].get("type"))
     natural = list((front.get("item_schema") or {}).get("natural_key") or ())
     if natural != list(template["natural_key"]) or wrong:
-        raise _refuse("CONNECTED_SOURCE_FIELDS_MISMATCH",
+        raise _refuse(FIELDS_MISMATCH,
                       f"The {entry.get('title')} collection does not identify {row.label} items as the template does.",
                       "Revise the collection so its natural key and these field types match the template, then "
                       "refresh again.", natural_key=list(template["natural_key"]), declared_natural_key=natural,
                       types={name: template["fields"][name].get("type") for name in wrong},
                       collection=entry["collection_id"])
-    # One revise saves the import and completes the connection (`_completed_text`).
-    revised = _completed_text(automatic_collection.with_saved_import(text, row.key, _saved_import(row, account)),
-                              front, row)
-    _revise(vault_root, row, entry["collection_id"], revised, drafted_from, f"{key}:connect")
-    return _Connected(entry["collection_id"], entry["manifest_path"], account)
+    return None
 
 
 def _account_changed(row: connected_sources.Provider, collection_id: str | None) -> OpError:
@@ -848,7 +860,7 @@ def _claimed(row: connected_sources.Provider, account: str, front: Mapping[str, 
         if not row.same_account(saved, account):
             raise _account_changed(row, entry["collection_id"])
         return _Connected(entry["collection_id"], entry["manifest_path"], saved, complete=False)
-    raise _refuse("CONNECTED_SOURCE_IMPORT_TAKEN",
+    raise _refuse(IMPORT_TAKEN,
                   f"The {entry.get('title')} collection already has its own saved import named {row.key}.",
                   f"Rename that saved import in a revise of the collection, then refresh again; {row.label} saves "
                   "its own import under that name.", collection=entry["collection_id"])
@@ -1075,7 +1087,7 @@ def busy(reply: Mapping[str, Any]) -> bool:
 def _again(seconds: int) -> str:
     """When to refresh again, in words, from the reply's own `retry_after_seconds`, so the two never disagree."""
     if seconds % 60:
-        return f"in {seconds} seconds"
+        return "in a second" if seconds == 1 else f"in {seconds} seconds"
     return "in a minute" if seconds == 60 else f"in {seconds // 60} minutes"
 
 
@@ -1234,6 +1246,8 @@ def _scheduled(vault_root: Path, row: connected_sources.Provider, connection: Ma
 
     try:
         connected, titled = _served(vault_root, lambda: _lookup(vault_root, row))
+        target = _candidate(row, titled) if connected is None else None
+        front = _saved(vault_root, target["collection_id"])[0] if target is not None else None
     except OpError as refusal:
         if refusal.code not in write_intake.ACCEPTED_REFUSALS:
             raise
@@ -1242,13 +1256,14 @@ def _scheduled(vault_root: Path, row: connected_sources.Provider, connection: Ma
                 "message": "Evermatter was busy, so the schedule was not saved. Send it again "
                            f"{_again(BUSY_RETRY_SECONDS)}.",
                 "diagnostics": {"provider": row.key, "cause": refusal.code}}
-    if connected is None:
-        _candidate(row, titled)
     if not identifier:
         raise _not_connected(row)
     # When the broker cannot tell, this waits too and saves nothing: a schedule for another account or for a source that is
     # off would show as connected in Home and never fetch.
-    _agreed(row, _look_up(row, identifier), connection.get("account"), connected)
+    live = _look_up(row, identifier)
+    _agreed(row, live, connection.get("account"), connected)
+    if target is not None:
+        _adoptable(row, live.account, front, target)
     if schedule.get("every") is None:
         # Home sends no cadence: "start again" keeps the one that the person chose.
         cadence = max(source_schedule.cadence_seconds(vault_root, row.key), source_schedule.cadences(row)[1])

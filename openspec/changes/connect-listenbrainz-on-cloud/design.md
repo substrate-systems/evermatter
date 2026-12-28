@@ -12,7 +12,7 @@ So the proof protects no secret of the provider. It keeps the service from colle
 
 Substrate keeps one row for each connection: a secret random identifier, the person's tenant, the provider, the account name, when it was made, when it runs out and when it ended. The person enters the token in Home. One request does everything: Substrate sends the token to `validate-token` over TLS, takes the account name from the answer, makes the row and drops the token. When Home must ask about a new account name (D3), this request makes nothing and returns the question. The answer sends the token again from the open form, and Substrate checks it again. The browser never sends an account name. The token enters no log, error, row or analytics event. It is never a tool argument, because a chat provider keeps its transcript.
 
-One tenant has at most one live connection for each provider. A new check ends the old row and makes a new identifier. A connection runs out after one year. Home and the refresh replies say so from 30 days before. The row names the tenant and not the cell, so it stays right when a person moves to a new cell. Until a move is through, an answer can name the other cell. The cell then fetches nothing, asks again after five minutes, and does not call the connection ended.
+One tenant has at most one live connection for each provider. A new check of the same account renews the row for another year. It keeps the identifier while more than ten minutes are left, so a schedule goes on without a gap. In every other case it ends the old row and makes a new identifier. A connection runs out after one year. Home and the refresh replies say so from 30 days before. The row names the tenant and not the cell, so it stays right when a person moves to a new cell. Until a move is through, an answer can name the other cell. The cell then fetches nothing, asks again after five minutes, and does not call the connection ended.
 
 ### D2: The cell holds only the identifier, and Home can end it at once
 
@@ -35,6 +35,8 @@ This settles these cases:
 
 After the row is made, Home sends one short call through the gateway, the way in that Home already uses. The cell stores the identifier with a schedule that is due now and answers. Its schedule worker makes the collection, if there is none, and fetches. So the call is over before Home's time limit, and a slow provider cannot make it fail. The history arrives without a word in a chat. The call starts a schedule again that stopped because its connection ended.
 
+Home says "connected" on that answer. So the cell refuses there, and saves nothing, whenever no play could ever arrive: the vault keeps files, or the collection with the template's title is a file collection, lacks a mapped field, has another key or holds an import of its own under the provider's name. Home then names the list to rename.
+
 Connecting in Home is the person's own request. The collection is therefore made as asked for, and no engagement level holds it back as an automatic one.
 
 When the cell is stopped or the call fails, Home says that the account is connected and that the fetch has not started. The button "Start again" stays beside a connection at all times. It also serves a vault that was restored from before the connection.
@@ -55,7 +57,7 @@ All cells share one address and one start of a request for each second, so the b
 
 - The cell names the time that its refresh has left. When a request cannot go out within it, the broker sends nothing and names the seconds to wait.
 - A refresh that stops there saves the pages that it has. The reply says that more plays will follow and when to ask again.
-- A scheduled run that the broker cut short or held back runs again after the named wait, not a whole cadence later, and counts no failure. A run that its own time limit ends runs again after a minute. On Cloud the cell adds no pause of its own between pages, because the broker keeps the pace. This holds for the way through the broker only. A personal server keeps its rules, and so does the provider's own 429.
+- A scheduled run that the broker cut short or held back runs again after the named wait, not a whole cadence later, and counts no failure. A run that its own time or page limit ends after it saved pages runs again after a minute. A run whose import failed counts as a failure, whatever ended its fetch. On Cloud the cell adds no pause of its own between pages, because the broker keeps the pace. This holds for the way through the broker only. A personal server keeps its rules, and so does the provider's own 429.
 - On Cloud the default cadence is six hours and the shortest is one hour, as attributes of the row.
 
 An ordinary refresh has two requests. A full one has eleven and is rare after the first day. The provider's pace allows 21,600 requests in six hours. The broker reports the length of its queue as a metric without content. The design is opened again when a schedule waits longer than one hour.
@@ -70,7 +72,7 @@ An import that was pending when the vault was backed up may finish after a resto
 
 No part changes how pages and records are saved. The cell's part calls the saving commands as they are. The order live is: Substrate, the broker with the provider off, the cells, the test cell, then all cells. Home shows ListenBrainz only to a person whose cell is on.
 
-MetaBrainz runs ListenBrainz and asks companies to support it with a monthly amount by their size. Its page names datasets and not the API, and its API page names no rule for companies. The operator settles this with MetaBrainz before the switch. The broker's `User-Agent` names Evermatter, its version and a contact address, as the API requires.
+MetaBrainz runs ListenBrainz and asks companies to support it with a monthly amount by their size. Its page names datasets and not the API, and its API page names no rule for companies. Support is therefore a choice of its own and holds no switch. The broker's `User-Agent` names Evermatter, its version and a contact address, as the API requires.
 
 ## Risks / Trade-offs
 
@@ -80,4 +82,4 @@ MetaBrainz runs ListenBrainz and asks companies to support it with a monthly amo
 
 ## Open Questions
 
-None that hold the design. The rules on old names and on commercial use are named above with their owner.
+None that hold the design. The missing rule on old names is named above as a risk.

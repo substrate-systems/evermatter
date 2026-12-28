@@ -343,10 +343,12 @@ def _next_on_cloud(record: Mapping[str, Any], started: float, reply: Any,
     if source_refresh.busy(reply):
         return {"next_due": time.time() + BUSY_SECONDS, "failures": failures}
     diagnostics = reply.get("diagnostics") if isinstance(reply.get("diagnostics"), Mapping) else {}
-    failures = 0 if reply.get("outcome") in source_refresh.SUCCEEDED else failures
+    succeeded = reply.get("outcome") in source_refresh.SUCCEEDED
+    failures = 0 if succeeded else failures
     if diagnostics.get("stopped") == source_refresh.HELD:
         return {"next_due": time.time() + int(reply["retry_after_seconds"]), "failures": failures}
-    if diagnostics.get("stopped") in (source_refresh.ENDED, "time") and diagnostics.get("pages"):
+    # A run whose import failed is a failure, however much it fetched.
+    if succeeded and diagnostics.get("stopped") in (source_refresh.ENDED, "time", "cap") and diagnostics.get("pages"):
         return {"next_due": time.time() + CONTINUE_SECONDS, "failures": failures}
     return None
 

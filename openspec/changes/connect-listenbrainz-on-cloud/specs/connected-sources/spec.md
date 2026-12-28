@@ -64,6 +64,18 @@ A later call SHALL find the collection by its saved import and need no `account`
 - **WHEN** the row says that the provider ignores case, and the connected, named or live account differs from another only in letter case
 - **THEN** the refresh goes on and the rows stay, and on Cloud the collection takes the provider's spelling
 
+### Requirement: The contract states the refresh's limits
+
+The published contract SHALL state that items sharing one second beyond one page stall paging at that second, that an overlap holding more items than one call fetches is fetched again by every call, that a call sent again with the same items repeats its import's count, and that a call can end before its import settles. A refresh SHALL adopt only a store collection, and SHALL refuse a file collection under the template's title with its fix.
+
+#### Scenario: A file collection holds the title
+- **WHEN** the template's title names a collection that keeps its rows as files
+- **THEN** the refresh refuses with `CONNECTED_SOURCE_NEEDS_STORE`, fetches nothing and says to retitle that collection
+
+#### Scenario: A file collection holds the title on Cloud
+- **WHEN** Home sends its call to a Cloud vault where a file collection holds the template's title
+- **THEN** the call refuses with `CONNECTED_SOURCE_TITLE_TAKEN`, stores nothing and names the rename in Home
+
 ## ADDED Requirements
 
 ### Requirement: A person connects a source account in Home
@@ -126,6 +138,10 @@ When the owner connects an account in Home, the service SHALL start a refresh an
 - **WHEN** Home sends its call to a vault where a file collection holds the template's title
 - **THEN** the call refuses with `CONNECTED_SOURCE_TITLE_TAKEN`, stores no connection and no schedule, and tells the owner to rename that collection
 
+#### Scenario: The collection cannot take the items
+- **WHEN** Home sends its call to a vault whose collection with the template's title lacks a mapped field, has another natural key or field type, or holds an own import under the provider's name
+- **THEN** the call refuses with the code of that reason, stores no connection and no schedule, and Home tells the owner to rename that collection
+
 #### Scenario: Home sends its call again
 - **WHEN** Home sends the same call for a connection whose schedule is saved
 - **THEN** the schedule is due now again and keeps its cadence
@@ -162,6 +178,22 @@ The broker MAY keep an answer about a connection in memory for five minutes, wit
 - **WHEN** five minutes have passed after the last fetch for a connection
 - **THEN** the broker holds nothing about that connection
 
+### Requirement: A person turns on each service in Home
+
+On Cloud, the service SHALL send a list to a destination only while the owner has that destination turned on in Home. It SHALL be off until the owner turns it on. The platform SHALL check this before it signs a grant, so no cell and no tool can turn it on or go around it. Turning it off SHALL stop every later delivery at once. A refusal SHALL say that the owner turns it on in Home and give the address.
+
+#### Scenario: The destination was never turned on
+- **WHEN** an agent calls `deliver_list` on Cloud and the owner has not turned the destination on
+- **THEN** nothing is sent, and the reply gives the address in Home where the owner turns it on
+
+#### Scenario: The owner turns it off
+- **WHEN** the owner turns the destination off in Home and an agent then calls `deliver_list`
+- **THEN** nothing is sent
+
+#### Scenario: The setting cannot be read
+- **WHEN** the platform cannot tell whether the destination is on
+- **THEN** nothing is sent, and the reply says to try again and does not say that it is off
+
 ### Requirement: Cells take turns at a source
 
 The broker SHALL pace all cells together at the row's interval, and cells SHALL take turns request by request. A request that cannot go out within the time that its refresh has left SHALL get the seconds to wait. A scheduled run that waits so SHALL run again after that time and count no failure. The row SHALL declare the default and the shortest cadence on Cloud.
@@ -173,6 +205,10 @@ The broker SHALL pace all cells together at the row's interval, and cells SHALL 
 #### Scenario: One cell asks for many pages
 - **WHEN** one cell fetches ten pages while another cell asks for one
 - **THEN** the other cell waits for at most one of those pages
+
+#### Scenario: A scheduled run ends at its own limit
+- **WHEN** a scheduled run saved pages and then reached its time or page limit
+- **THEN** it runs again after a minute, and a run whose import failed waits as after any other failure
 
 #### Scenario: A refresh is cut short
 - **WHEN** the queue leaves no time for the next page
