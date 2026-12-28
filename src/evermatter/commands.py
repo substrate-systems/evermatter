@@ -7905,16 +7905,19 @@ def op_get_video_frames(
     Returns:
         A metadata block {path, duration_sec, start_sec, end_sec,
         frame_count, frames: [{index, timestamp_sec}], candidates,
-        dedup_dropped, max_frames_effective, max_side_effective, and
-        not_shown when the call's byte limit left frames out} followed by
+        dedup_dropped, max_frames_effective, max_side_effective,
+        not_shown when the call's byte limit left frames out, and for a
+        window `spoken`, the words said in it (`before_window` marks a line that
+        began earlier and may have ended), or why there are none, and
+        `pictures_start_late` when none of them shows its start} followed by
         one JPEG image content block per frame in `frames[].index` order.
 
     Errors:
         INVALID_PATH (escapes vault or empty); NOT_FOUND (no such file);
         NOT_A_VIDEO (not a video extension); BAD_RANGE (invalid window);
         VIDEO_DEPS_MISSING (server installed without the media extra);
-        NO_DECODABLE_FRAMES (corrupt/streamless video, or a window on a
-        video of unknown duration); IMAGE_MAX_SIDE_INVALID (bad max_side);
+        NO_DECODABLE_FRAMES (corrupt/streamless video, or a window without
+        timed words on a video of unknown duration); IMAGE_MAX_SIDE_INVALID (bad max_side);
         FRAME_TOO_LARGE (one frame exceeds the call's byte limit).
     """
     return _video_frames_result(vault_root, path, max_frames=max_frames, start_sec=start_sec, end_sec=end_sec,
@@ -7937,6 +7940,12 @@ def _released_frame_source(vault_root: Path, path: str) -> str:
     return stored
 
 
+#: The failures of a windowed video read that end it whole: a call to correct, and a read with no time left. After any
+#: other one the window's words still answer.
+_NO_WORDS_AFTER = frozenset({  # nosemgrep: ep-word-set -- closed error codes that video_frames raises.
+    "BAD_RANGE", "INVALID_PATH", "NOT_FOUND", "NOT_A_FILE", "NOT_A_VIDEO", "IMAGE_MAX_SIDE_INVALID", "VIDEO_TIMEOUT"})
+
+
 def _video_frames_result(
     vault_root: Path,
     path: str,
@@ -7953,6 +7962,9 @@ def _video_frames_result(
     if not cloud_cell_module.cloud_mode_enabled():
         path = _released_frame_source(vault_root, path)
     video_frames_module = _video_frames_module()
+    window_of_words = (start_sec is not None or end_sec is not None) and not cloud_cell_module.cloud_mode_enabled()
+    if window_of_words:
+        from . import video_speech
     try:
         result = video_frames_module.get_frames(
             vault_root,
@@ -7964,7 +7976,19 @@ def _video_frames_result(
             at_sec=at_sec,
         )
     except video_frames_module.VideoFramesError as e:
-        raise ValueError(f"{e.code}: {e.reason}") from e
+        reason = f"{e.code}: {e.reason}"
+        if window_of_words and e.code not in _NO_WORDS_AFTER:
+            words = video_speech.in_window(vault_root, path, start_sec, end_sec, sound_starts=e.sound_starts_sec)
+            if words.get("spoken"):
+                held = {"outcome": f"These are the words of the window, without pictures: {e.reason}", "path": path, "start_sec": start_sec,
+                        "end_sec": end_sec, "frame_count": 0, "frames": [], **words}
+                return fastmcp_types.ToolResult(
+                    content=[fastmcp_types.TextContent(type="text", text=json.dumps(held, ensure_ascii=False))],
+                    structured_content=held,
+                )
+            if words:
+                reason += f" No words come either: {words.get('spoken_unavailable', 'nobody speaks in this window')}."
+        raise ValueError(reason) from e
     meta = {
         "path": result.path,
         "duration_sec": result.duration_sec,
@@ -7979,6 +8003,15 @@ def _video_frames_result(
         "max_frames_effective": result.max_frames_effective,
         "max_side_effective": result.max_side_effective or "original",
     }
+    if window_of_words:
+        meta.update(video_speech.in_window(vault_root, result.path, start_sec, end_sec,
+                                           sound_starts=result.sound_starts_sec))
+        if result.first_picture_late_sec is not None:
+            call = capabilities_module.active_call_text(
+                "read_media", {"media": "video", "path": result.path, "at_sec": start_sec or 0.0})
+            meta["pictures_start_late"] = (
+                f"The first of these pictures is from {result.first_picture_late_sec:g} s. This read does not show what "
+                f"was on screen before that; see the window's start with {call}.")
     if result.requested_sec is not None:
         # `timestamp_sec` is the frame's own time; this is the time asked for.
         meta["requested_sec"] = result.requested_sec
