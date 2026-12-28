@@ -594,6 +594,7 @@ _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 # An empty YAML block shares the opening fence's newline with the closing fence.
 _FM_CLOSE = r"(?:\r?\n|(?<=\n))---(?:\r?\n|\Z)"
 _FM_PATTERN = re.compile(r"^" + _FM_OPEN + r"(.*?)" + _FM_CLOSE + r"(.*)", re.DOTALL)
+_FM_OPEN_TEXT = re.compile(r"^" + _FM_OPEN)
 
 
 @functools.lru_cache(maxsize=1)
@@ -9549,6 +9550,14 @@ class FrontmatterError(ValueError):
         ValueError.__init__(self, f"{self.code}: {self.reason}")
 
 
+class UnterminatedFrontmatter(FrontmatterError):
+    """A header that opens and never closes. `header` is everything the reader read: the whole file, never a part."""
+
+    def __init__(self, header: bytes) -> None:
+        super().__init__("INVALID_FRONTMATTER", "frontmatter block is not terminated")
+        self.header = header
+
+
 # PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
 MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError, OverflowError)
 # Catch the loader's index error for an empty tagged integer or recursion error for deeply nested construction here.
@@ -9648,7 +9657,7 @@ def read_frontmatter_header(
         if closing is not None and (not chunk or header.endswith(b"\n")):
             return bytes(header[:closing.end()])
         if not chunk:
-            raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter block is not terminated")
+            raise UnterminatedFrontmatter(bytes(header))
 
 
 def frontmatter_line_break(text: str, match: re.Match[str]) -> str:
@@ -9746,6 +9755,17 @@ def parse_frontmatter(
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter root must be a mapping")
         fm = {}
     return fm, body, fm_text
+
+
+def refused_header(text: str) -> str | None:
+    """The header text of a page that the custody parser refused, or None when its fence leaves no certain extent.
+
+    A header that never closes is the whole text. A fence behind repeated byte-order marks or with an unsupported line
+    ending gives None, because no reader of this format can say where that header ends.
+    """
+    if closed := _FM_PATTERN.match(text):
+        return closed.group(1)
+    return text if _FM_OPEN_TEXT.match(text) else None
 
 
 def _frontmatter_line(mark: yaml.Mark | None) -> str:
@@ -13985,12 +14005,15 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
     surfacing history is best-effort. Each entry is
     ``{"date": "2026-06-23", "op": "edit", "summary": "<rationale + what changed>"}``.
     """
-    from .vault_store import read as store_read
+    title = managed_relative(rel_path_no_ext.removesuffix(".md"))
+    return [
+        {key: entry[key] for key in ("date", "op", "summary")} for entry in read_log(vault_root) if entry["title"] == title
+    ]
 
-    title = rel_path_no_ext
-    if title.endswith(".md"):
-        title = title[: -len(".md")]
-    title = managed_relative(title)
+
+def read_log(vault_root: Path) -> list[dict[str, str]]:
+    """Return every change entry of `log.md`, newest first, each with the `title` that it stands under."""
+    from .vault_store import read as store_read
 
     log_file = kb_root(vault_root) / "log.md"
     if not store_read.page_exists(vault_root, relative_posix(log_file, vault_root)):
@@ -14005,14 +14028,13 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
     matches = list(_LOG_ENTRY_HEADER_RE.finditer(text))
     entries: list[dict[str, str]] = []
     for i, m in enumerate(matches):
-        if m.group(3).strip() != title:
-            continue
         body_start = m.end()
         body_end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         entries.append(
             {
                 "date": m.group(1),
                 "op": m.group(2),
+                "title": m.group(3).strip(),
                 "summary": text[body_start:body_end].strip(),
             }
         )

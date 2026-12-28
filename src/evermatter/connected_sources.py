@@ -8,14 +8,18 @@ a vault overlay changes nothing.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from . import link_providers
 from .vocabulary import registry
+
+if TYPE_CHECKING:
+    from .cli_ops import OpError
 
 PACK = "connected-sources.yaml"
 # nosemgrep: ep-word-set -- the closed roles that `record_memory` implements: refresh_source and deliver_list.
@@ -40,7 +44,7 @@ _SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "du
 _EXPORT_FORMATS = ("ndjson", "json-array")
 #: The longest duplicate window a row may name: a day.
 MAX_DUPLICATE_WINDOW_SECONDS = 86_400
-_DESTINATION = _COMMON | {"request", "item_keys", "max_items", "answer"}
+_DESTINATION = _COMMON | {"request", "item_keys", "max_items", "answer", "cloud_limits"}
 #: The largest answer a row may allow the service to read in memory.
 MAX_ROW_BYTES = 16 * 1024 * 1024
 
@@ -69,6 +73,15 @@ class Duplicates:
     counted: str
     #: The field that a marked row gets its counted partner's item key in.
     of: str
+
+
+@dataclass(frozen=True, slots=True)
+class CloudLimits:
+    """How many requests the platform sends: to the provider for all cells together, and for one cell."""
+
+    per_minute: int
+    cell_per_minute: int
+    cell_per_day: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +127,8 @@ class Provider:
     max_items: int = 0
     answer: Mapping[str, str] | None = None
     answer_per_second: int = 1
+    #: The limits on Cloud; None for a row that is off there.
+    cloud_limits: CloudLimits | None = None
 
     def state(self, column: str) -> str:
         return dict(self.deployments)[column]
@@ -165,7 +180,7 @@ def _row(entry: registry.Entry) -> Provider:
     allowed = _SOURCE if role == "source" else _DESTINATION
     if unknown := set(attributes) - allowed:
         raise _invalid(key, f"remove the attribute {sorted(unknown)[0]}")
-    if missing := (allowed - {"reason", "wait_header"} - _SOURCE_OPTIONAL) - set(attributes):
+    if missing := (allowed - {"reason", "wait_header", "cloud_limits"} - _SOURCE_OPTIONAL) - set(attributes):
         raise _invalid(key, f"a {role} row names {sorted(missing)[0]}")
     if attributes["credential"] not in CREDENTIALS:
         raise _invalid(key, f"credential must be one of {', '.join(CREDENTIALS)}")
@@ -326,13 +341,52 @@ def _destination(key: str, attributes: Mapping[str, Any], common: dict[str, Any]
     answer = attributes["answer"]
     if not isinstance(answer, Mapping) or set(answer) != {"link", "expires_at", "unit"} or answer["unit"] not in UNITS:
         raise _invalid(key, f"answer is {{link, expires_at, unit}} with unit one of {', '.join(UNITS)}")
+    limits = _cloud_limits(key, attributes.get("cloud_limits"))
+    if any(_state_on_for_cloud(state, column) for column, state in common["deployments"]):
+        if limits is None:
+            raise _invalid(key, "a destination that is on for Cloud names its cloud_limits")
+        from .cloud_list_transport import TRACK_FIELDS
+
+        if set(keys) - set(TRACK_FIELDS):
+            # A grant binds only these, so no other key could leave Cloud.
+            raise _invalid(key, f"item_keys of a row that is on for Cloud are among {', '.join(TRACK_FIELDS)}")
     return Provider(
-        **common, interval_ms=0, request=request, item_keys=tuple(keys),
+        **common, cloud_limits=limits, interval_ms=0, request=request, item_keys=tuple(keys),
         max_items=_whole(key, attributes, "max_items", 1, 10_000),
         answer={"link": _text(key, answer["link"], "answer.link"),
                 "expires_at": _text(key, answer["expires_at"], "answer.expires_at")},
         answer_per_second=UNITS[answer["unit"]],
     )
+
+
+def _cloud_limits(key: str, raw: Any) -> CloudLimits | None:
+    """A destination row's limits on Cloud, which the platform's broker keeps."""
+    if raw is None:
+        return None
+    names = ("per_minute", "cell_per_minute", "cell_per_day")  # nosemgrep: ep-word-set -- the attribute's own keys
+    if not isinstance(raw, Mapping) or set(raw) != set(names):
+        raise _invalid(key, f"cloud_limits names exactly {', '.join(names)}")
+    limits = CloudLimits(*(_whole(key, raw, name, 1, 10_000) for name in names))
+    if limits.cell_per_minute > min(limits.per_minute, limits.cell_per_day):
+        raise _invalid(key, "cloud_limits.cell_per_minute is at most per_minute and cell_per_day")
+    return limits
+
+
+def _state_on_for_cloud(state: str, column: str) -> bool:
+    """Whether a deployment column with `state` lets a shared service reach the provider."""
+    return state == "on" and column not in _OWNER_ONLY_COLUMNS
+
+
+def on_for_cloud(row: Provider, column: str) -> bool:
+    """Whether the row is on for a Cloud cell of `column`; a column of a personal server never is."""
+    return _state_on_for_cloud(row.state(column), column)
+
+
+def through_broker() -> bool:
+    """Whether this deployment reaches a provider only through the platform's broker: every column but a personal one."""
+    from . import acquisition_policy
+
+    return acquisition_policy.load_setting().column not in _OWNER_ONLY_COLUMNS
 
 
 def parse(entries: Sequence[registry.Entry]) -> tuple[Provider, ...]:
@@ -360,17 +414,24 @@ def on_here(row: Provider) -> bool:
     from . import acquisition_policy
 
     setting = acquisition_policy.load_setting()
+    if through_broker() and not os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL"):
+        return False  # the platform has not enrolled this cell with its broker, so nothing can leave it
     return row.state(setting.column) == "on" and acquisition_policy.host_override(row.host, setting) is None
 
 
 def available(row: Provider) -> None:
     """Refuse a row that is off in this deployment's column, or whose host the deployment setting turns off."""
+    if not on_here(row):
+        raise off(row)
+
+
+def off(row: Provider) -> OpError:
+    """The refusal of a provider that is off here, whether this server or the platform turned it off."""
     from .cli_ops import OpError
 
-    if not on_here(row):
-        raise OpError("CONNECTED_SOURCE_OFF", f"{row.label} is not available on this service.",
-                      row.reason or f"{row.label} is turned off here; nothing was sent.",
-                      details={"committed": False, "provider": row.key})
+    return OpError("CONNECTED_SOURCE_OFF", f"{row.label} is not available on this service.",
+                   row.reason or f"{row.label} is turned off here; nothing was sent.",
+                   details={"committed": False, "provider": row.key})
 
 
 def require_owner(vault_root: Any, row: Provider) -> None:
@@ -391,6 +452,9 @@ def contract(role: str) -> dict[str, Any]:
         if row.role != role:
             continue
         entry: dict[str, Any] = {"provider": row.key, "name": row.label, "available_here": on_here(row)}
+        if entry["available_here"] and through_broker():
+            # The cell cannot see the platform's switch, so the agent hears of it before it offers a delivery.
+            entry["condition"] = "The platform switches this provider on for each vault. A refused call sends nothing."
         if role == "source":
             entry.update({"account": row.account, "collection": row.collection_title})
             if row.export_spec is not None:
