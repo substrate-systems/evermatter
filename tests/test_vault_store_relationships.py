@@ -2978,6 +2978,8 @@ def _looks_at_a_waiting_place(served, writer, monkeypatch, label):  # noqa: F811
         return waiting_pages(conn, after=after, limit=limit)
 
     monkeypatch.setattr(derivation, "waiting_pages", counted)
+    # A service reads beside the store's thread, so with no writer bound. The end of `served` takes this back too.
+    preview._BOUND.set(None)
     return looks
 
 
@@ -3001,7 +3003,7 @@ def test_a_kept_look_at_the_waiting_pages_answers_its_own_caller_only(served, wr
     looks = _looks_at_a_waiting_place(served, writer, monkeypatch, "tags: [secret]")
     with request_scope(EXTERNAL), store_read.request_snapshot(served):
         assert store_read.request_registry_notice(served, restricted=True) is None
-        with library_scope():
+        with request_scope(owner_principal(surface="library")):
             told = store_read.request_registry_notice(served, restricted=True)
         assert "recently saved" in told["notice"], "the owner may see the page that waits"
         assert store_read.request_registry_notice(served, restricted=True) is None
