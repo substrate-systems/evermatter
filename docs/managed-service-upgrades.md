@@ -343,8 +343,9 @@ exits 1.
 
 The script verifies the user unit's loaded stop helper. For an existing managed unit, the refresh can install its helper and
 reload the unit definition while the supervisor serves. The script then reserves the stop.
-A running matrix load or a lexical repair can hold the reservation, so the script keeps
-the worker serving and reports the hold.
+A matrix load gives up for the stop unless a search waits for it. A lexical rebuild can
+drop its temporary catalogue and keep the serving one. If work outlasts the wait, the
+script keeps the worker serving and names the hold.
 
 1. Read the unit's control group. A value that cannot prove the stop afterwards ends the run,
    and nothing stops.
@@ -463,15 +464,20 @@ job must read them.
 ### A busy service defers the run
 
 Before a stop, the stopper holds new background work back and waits up to 60 s for the
-running units to end. If the work still runs after the wait, the stopper lets it resume
-and changes nothing. An unattended run then ends with exit status 75, and its report
-says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
+running units to end. A matrix load gives up unless a search waits for it. A passage-terms
+backfill or an in-place repair ends after the batch or pass it is writing. A full lexical rebuild
+can give up between pages, or before or after copying and checking its temporary catalogue.
+The next worker retries it. An in-place reconcile can give up during its read-only walk.
+The stop waits once the reconcile begins to write. The stop does not wait for a picture
+or recording that is being read: its job goes back to the queue, and the next worker reads the
+file again. If work still runs after the wait,
+the stopper lets it resume and changes nothing. An unattended run then ends with exit
+status 75, and its report says `deferred` with `unit_state` `unchanged` or `serving`. The run is not broken: the
 next scheduled run retries, systemd records the transient unit as succeeded, and
 `evermatter doctor` reports `pass`. The report's `deferred_since` keeps the start of a
 run of deferrals. After 24 hours of deferrals, doctor reports `warn`: run the install at
-a quiet time. A failed handoff
-names the work that held the stop, where the worker can name it, under
-`last_transition.handoff.background_work` in `--status`.
+a quiet time. The report's `detail` names the work that held the stop, and so does a failed
+handoff, under `last_transition.handoff.background_work` in `--status`.
 
 A report with `unit_state: stopped` means the service is down. Read the journal of the
 service id named in the report, then follow `next_step`.
@@ -967,6 +973,7 @@ list after a promotion means the worker is paying the whole warm again.
 | Cutover (pause to the stop's first signal) | 40 s | supervisor `transition_timeout` |
 | Drain of active finite requests | 30 s per attempt, up to 3 attempts | within the cutover budget |
 | Drain retries (patience window) | the standby warm budget | `EVERMATTER_STANDBY_WARM_SECONDS` |
+| Wait for background work, before the stop | 60 s | none |
 | Stop grace (SIGTERM to SIGKILL) | what remains of the cutover, never under 10 s | `EVERMATTER_UPGRADE_STOP_GRACE_SECONDS` sets the floor, 5 to 120 |
 | Stop proof window (after SIGKILL) | 60 s | `EVERMATTER_UPGRADE_STOP_PROOF_SECONDS`, 10 to 600 |
 | Held-upload cleanup, and the offline migrator | 15 s each, from the start of its step | none |
@@ -1687,6 +1694,9 @@ It removes every other release-named environment in the same directory that it c
 Such an environment is an owned directory, never a symlink, with a `pyvenv.cfg` and an installed, noneditable package that reports the directory's own release.
 It keeps any other release-named directory and names it, with its reason, under `retention` in the result.
 It never touches a name that is not a release, such as the case files.
+Before a removal it renames the environment to `.removing-<release>`; the next refresh removes such a leftover without a new proof.
+It starts no further removal after a time limit and names the rest under `later`; the next refresh goes on with them.
+It removes nothing when the unit already used the target environment, because no earlier one is named then.
 A removal failure appears under `retention` too and never fails the refresh.
 It skips retention when the unit's two environments do not share one directory that only its owner can write.
 

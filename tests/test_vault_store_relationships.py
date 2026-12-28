@@ -20,6 +20,7 @@ from evermatter import (
     commands,
     context_refs,
     context_views,
+    curation,
     entity_types,
     epistemic_graph,
     find,
@@ -1277,6 +1278,367 @@ def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcom
     assert rows(stored, "SELECT relation_type FROM store_relationships WHERE retired_revision IS NULL") == [
         ("supports",),
     ]
+
+
+_TIDE = "Knowledge Base/Notes/Observations/Tide.md"
+_PIER = "Knowledge Base/Entities/Concepts/Old pier.md"
+_TIDE_PAGES = {
+    _TIDE: (
+        "---\ntitle: Tide\ntype: insight\nstatus: active\nexomem_id: 00000000-0000-4000-8000-000000000101\n"
+        'updated: 2026-07-15\nsources: ["[[Knowledge Base/Sources/tide-export]]"]\n---\n\n# Tide\n\n'
+        "## Observations\n\n- [rule] Check the tide. ^check\n\n- [rule] Read the log. ^log\n\n"
+        "## Claim\n- category: rule\n- id: pier\n\nThe pier floods.\n"
+    ),
+    "Knowledge Base/Notes/Observations/Harbour.md": (
+        "---\ntitle: Harbour\ntype: insight\nstatus: active\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000102\n---\n\n# Harbour\n\nThe pier floods at spring tide.\n"
+    ),
+    "Knowledge Base/Sources/tide-export.md": (
+        "---\ntype: source\ntitle: Tide export\ningested_into: []\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000103\n---\n\n# Tide export\n\nTwo high tides.\n"
+    ),
+    _PIER: (
+        "---\ntitle: Old pier\ntype: entity\nentity_type: concept\nstatus: active\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000104\n"
+        'sources: ["[[Knowledge Base/Sources/tide-export]]"]\n---\n\n# Old pier\n\n'
+        "## Observations\n\n- [rule] Close it at spring tide. ^close\n"
+    ),
+}
+_SOURCE_LINK = {"relation": "derived_from", "page": "Tide export"}
+_PAGE_LINK = {"relation": "supports", "page": "Harbour"}
+
+
+@pytest.fixture(params=["file", "store"])
+def tide(request, monkeypatch):
+    """A page that cites a source and holds three observations, in each mode: `(root, edit, state)`.
+
+    `edit` sends one edit_note call; `state` is all that a write would change: every page and history file of the
+    vault, or the store's pages and relationship history. The Records database is no part of it: every call may touch it.
+    """
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.governance import principal
+
+    if request.param == "file":
+        root = request.getfixturevalue("vault")
+        for rel, text in _TIDE_PAGES.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(text.encode())
+
+        def state():
+            return {path.relative_to(root).as_posix(): path.read_bytes()
+                    for path in (root / "Knowledge Base").rglob("*")
+                    if path.is_file() and ".sqlite" not in path.name}
+    else:
+        from evermatter.collection_store import connection
+        from evermatter.collection_store.writer import CollectionWriter
+
+        root = request.getfixturevalue("stored")
+        with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+            writer = CollectionWriter(root, handle)
+            write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "Record the pages.",
+                puts=tuple(write.PagePut(rel, text.encode()) for rel, text in _TIDE_PAGES.items()),
+            ))
+            projector.Projector(root, run=lambda work: work(writer)).run_pass()
+
+        def state():
+            return (rows(root, "SELECT path, revision, sha256 FROM store_pages ORDER BY path"),
+                    rows(root, "SELECT action, relationship_id FROM store_relationship_history ORDER BY 2, 1"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
+    mcp = _build(monkeypatch)
+
+    def edit(action, **fields):
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            return _tool(mcp, "edit_note", {"note": _TIDE, "action": action, "why": "Record the link.", **fields})
+
+    return root, edit, state
+
+
+def _assert_already_linked(reply, summary="The link is already recorded; nothing changed."):
+    assert "error" not in reply and reply["user_summary"] == summary, reply
+    assert reply["mutated"] is False
+    assert {"unit_ref", "unit_id"} <= reply.keys()
+    assert not {"semantic", "operation", "unit", "before_hash"} & reply.keys()
+    assert {"semantic", "operation", "unit"} <= reply["diagnostics"].keys()
+    assert reply["diagnostics"]["before_hash"] == reply["after_hash"]
+
+
+def test_a_repeated_link_changes_nothing_and_a_new_one_beside_it_is_written(tide):
+    """Defect: in file mode a link the observation already held answered "Not saved", because the write's before and
+    after state were equal."""
+    _, edit, state = tide
+    first = edit("link_observation", unit="pier", links=[_SOURCE_LINK], unlinked_reason="No note fits yet.")
+    assert "error" not in first and first["user_summary"].startswith("Updated"), first
+    held = state()
+    _assert_already_linked(edit("link_observation", unit="pier", links=[_SOURCE_LINK]))
+    _assert_already_linked(edit("link_observation", unit="pier", links=[_SOURCE_LINK], unlinked_reason="None fits."))
+    assert state() == held
+
+    both = edit("link_observation", unit="pier", links=[_SOURCE_LINK, _PAGE_LINK])
+    assert "error" not in both and both["user_summary"].startswith("Updated"), both
+    held_both = state()
+    assert held_both != held
+    _assert_already_linked(edit("link_observation", unit="pier", links=[_PAGE_LINK, _SOURCE_LINK]),
+                           "The links are already recorded; nothing changed.")
+    assert state() == held_both
+
+
+def test_an_update_whose_source_the_page_already_cites_says_so_without_asking_for_a_reason(tide):
+    """Defect: an unchanged one-line observation sent again with a source the page cites asked why the page stands
+    alone, and answered "Not saved" when it got the reason."""
+    root, edit, state = tide
+    held = state()
+    [unit] = [unit for unit in semantic_index.selected_parent_index_state(root, _TIDE).document.units
+              if unit.anchor == "log"]
+    call = dict(observation=observe_memory.unit_id(unit), links=[_SOURCE_LINK])
+    _assert_already_linked(edit("edit_observation", **call, text="Read the log."))
+    _assert_already_linked(edit("edit_observation", **call, text="Read the log.", unlinked_reason="No note fits."))
+    assert state() == held
+
+    # Changed text is a real write: the page still links to no other note, so it asks once and the retry saves.
+    asked = edit("edit_observation", **call, text="Read the tide log.")
+    assert "leads to a page that exists" in asked["error"]["message"], asked
+    assert state() == held
+    saved = edit("edit_observation", **call, text="Read the tide log.", unlinked_reason="No note fits.")
+    assert "error" not in saved and saved["user_summary"].startswith("Updated"), saved
+    assert state() != held
+
+
+def _unit_id(root, anchor, path=_TIDE):
+    units = semantic_index.selected_parent_index_state(root, path).document.units
+    [unit] = [unit for unit in units if unit.anchor == anchor]
+    return observe_memory.unit_id(unit)
+
+
+@pytest.mark.parametrize("links", [[_SOURCE_LINK], None], ids=["repeated link", "no link"])
+def test_an_origin_sent_with_an_unchanged_observation_is_saved(tide, links, request):
+    """Defect: the call answered that nothing changed, and the origin in its text was lost."""
+    from evermatter import provenance
+
+    root, edit, state = tide
+    source = _TIDE_PAGES["Knowledge Base/Sources/tide-export.md"]
+    block = provenance.encode_origin({
+        "inputs": {"original": {"reference": memory_refs.ref_from_markdown(source),
+                                "version": provenance.evidence_version(source)}},
+        "assessments": [],
+        "bindings": [{"inputs": ["original"], "scope": {"kind": "unit", "unit_ref": "#log"}}],
+    }, authoring=True)
+    held = state()
+    saved = edit("edit_observation", observation=_unit_id(root, "log"), text="Read the log.\n\n" + block,
+                 unlinked_reason="No note fits.", **({"links": links} if links else {}))
+    assert "error" not in saved and saved["user_summary"].startswith("Updated"), saved
+    assert state() != held
+    stored_mode = request.node.callspec.params["tide"] == "store"
+    page = stored_body(root, _TIDE).decode() if stored_mode else (root / _TIDE).read_text(encoding="utf-8")
+    bound = provenance.parse_origin(page, managed=True, strict=True).payload
+    assert [binding["scope"]["unit_ref"] for binding in bound["bindings"]], page
+
+
+@pytest.mark.parametrize("path, anchor, text", [
+    (_PIER, "close", "Close it at spring tide."), (_TIDE, "log", "Read the log."),
+], ids=["entity page", "compiled page without a decision"])
+def test_a_reason_that_an_unchanged_observation_cannot_record_is_named(tide, path, anchor, text):
+    """Defect: the reply said only that the link was there, so the caller took the reason as recorded."""
+    root, edit, state = tide
+    # The file vault's fixture can only stop its writer after a write.
+    assert "error" not in edit("replace_text", note=_PIER, old_text="# Old pier", new_text="# The old pier")
+    held = state()
+    reply = edit("edit_observation", note=path, observation=_unit_id(root, anchor, path), text=text,
+                 links=[_SOURCE_LINK], unlinked_reason="No note fits.")
+    _assert_already_linked(reply)
+    assert len([line for line in reply.get("warnings", []) if "reason was not recorded" in line]) == 1, reply
+    assert state() == held
+
+
+def test_a_call_that_repeats_what_an_observation_says_changes_nothing(tide):
+    """Defect: the same verdict or the same text sent twice answered "Not saved"."""
+    root, edit, state = tide
+    verdict = dict(unit="pier", verdict="confirmed")
+    first = edit("assess_observation", **verdict, unlinked_reason="No note fits.")
+    assert "error" not in first and first["user_summary"].startswith("Updated"), first
+    held = state()
+    said = "The observation already says this; nothing changed."
+    _assert_already_linked(edit("assess_observation", **verdict), said)
+    _assert_already_linked(edit("edit_observation", observation=_unit_id(root, "log"), text="Read the log."), said)
+    assert state() == held
+    changed = edit("assess_observation", unit="pier", verdict="refuted")
+    assert "error" not in changed and changed["user_summary"].startswith("Updated"), changed
+
+
+def test_a_fenced_connector_gets_the_answer_for_a_repeated_link(tide, tmp_path, monkeypatch):
+    """The release gate finds the page of a unit reference by the page's hash in the reply."""
+    root, edit, state = tide
+    link = dict(unit="pier", links=[_SOURCE_LINK])
+    assert "error" not in edit("link_observation", **link, unlinked_reason="No note fits yet.")
+    from evermatter.governance import policy
+
+    # Everything outside the notes and sources is withheld, so a reference that no page explains is too.
+    restrict_external(root, "residual: true")
+    (policy.governance_root(root) / "scopes" / "open.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAX\npaths: ["Notes/**", "Sources/**"]\n', encoding="utf-8")
+    held = state()
+    config = tmp_path / "host-boundary.json"
+    config.write_text(json.dumps({
+        "version": 1, "default_denied_scope_ids": ["01ARZ3NDEKTSV4RRFFQ69G5FAV"], "clients": [],
+    }), encoding="utf-8")
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    _assert_already_linked(edit("link_observation", **link))
+    assert state() == held
+
+
+def _correction(root, anchor="log", content="Read the log."):
+    """A curation plan with one correction of an observation on the page."""
+    [unit] = [unit for unit in semantic_index.selected_parent_index_state(root, _TIDE).document.units
+              if unit.anchor == anchor]
+    _, guard = vault_module.read_guarded_text(root, root / _TIDE)
+    return {"version": 1, "title": "Correct the log", "steps": [{
+        "step_id": "correct", "kind": "observe-unit", "args": {"path": _TIDE, "why": "Check the log.", "observation": {
+            "unit_ref": unit.unit_ref, "expected_fingerprint": unit.fingerprint,
+            "expected_hash": guard.expected_content_hash, "kind": unit.kind, "category": unit.category,
+            "content": content}}}]}
+
+
+def _apply(root, sealed):
+    return curation.apply(root, run_id=sealed["run_id"], plan_id=sealed["plan_id"],
+                          expected_plan_fingerprint=sealed["plan_fingerprint"], why="Approved.")
+
+
+@pytest.fixture(params=["file", "store"])
+def owner_tide(request):
+    """The page for direct calls by its owner, on the store's thread in store mode: `(root, page bytes)`."""
+    from evermatter.governance import principal
+
+    store = request.param == "store"
+    root = request.getfixturevalue("served" if store else "vault")
+    pages = {**_TIDE_PAGES, _TIDE: _TIDE_PAGES[_TIDE].replace(
+        "# Tide\n\n", "# Tide\n\nIt follows [[Knowledge Base/Notes/Observations/Harbour]].\n\n")}
+    if store:
+        write.commit(request.getfixturevalue("writer"), write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.",
+            puts=tuple(write.PagePut(rel, text.encode()) for rel, text in pages.items()),
+        ))
+    else:
+        for rel, text in pages.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(text.encode())
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        # In file mode a repeated text changes nothing only on a page that an observation call already dated today.
+        dated = _correction(root, "check", "Check the high tide.")["steps"][0]["args"]
+        commands.op_observe_memory(root, path=_TIDE, operation="update", reason="Date it.", **dated["observation"])
+        yield root, lambda: stored_body(root, _TIDE) if store else (root / _TIDE).read_bytes()
+
+
+def test_a_curation_step_that_changes_nothing_is_refused_when_it_is_prepared(owner_tide):
+    """Defect: the plan was sealed, and its run then ended blocked with an uncertain outcome."""
+    root, state = owner_tide
+    held = state()
+    with pytest.raises(curation.CurationError, match="CURATION_NOTHING_TO_CHANGE") as refused:
+        curation.propose(root, _correction(root), allow_records=True)
+    for part in ("step 'correct'", _TIDE, "Nothing of this plan was saved", "Leave this step out"):
+        assert part in str(refused.value), refused.value
+    assert state() == held
+
+
+@pytest.mark.parametrize("owner_tide", ["file"], indirect=True)
+def test_a_step_on_a_withheld_page_is_refused_alike_whether_or_not_its_text_is_new(owner_tide):
+    """A restricted caller must not learn from the refusal that a page it cannot see says a text."""
+    from evermatter.governance import egress, membership, policy, principal
+
+    root, _ = owner_tide
+    plans = [_correction(root), _correction(root, content="Read the tide log.")]
+    governance = root / "Knowledge Base" / "_Governance"
+    for folder, text in (
+        ("scopes", f'name: Withheld\npaths: ["{_TIDE}"]\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAE\n'),
+        ("rules", 'id: 01ARZ3NDEKTSV4RRFFQ69G5FAF\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAE"]\naudience: client-a\nceiling: 0\n'),
+    ):
+        (governance / folder).mkdir(parents=True, exist_ok=True)
+        (governance / folder / "withheld.yaml").write_text(f"governance_version: 1\n{text}", encoding="utf-8")
+    egress.clear_decision_memo()
+    membership.clear_memo()
+    policy._CACHE.clear()
+    said = []
+    with principal.request_scope(principal.RequestPrincipal(audience_id="client-a", surface="mcp")):
+        for plan in plans:
+            with pytest.raises(ValueError) as refused:
+                curation.propose(root, plan, allow_records=True)
+            said.append(str(refused.value))
+    assert said[0] == said[1], said
+    # It names the path that the caller sent, as it does for a page that does not exist.
+    assert "unavailable" in said[0] and "NOTHING_TO_CHANGE" not in said[0], said
+
+
+def test_a_sealed_curation_step_with_nothing_left_to_change_fails_and_does_not_block(owner_tide, monkeypatch):
+    root, state = owner_tide
+    with monkeypatch.context() as earlier:
+        earlier.setattr(curation, "_require_change", lambda *_: None)
+        sealed = curation.propose(root, _correction(root), allow_records=True)
+    held = state()
+    for attempt in (lambda: _apply(root, sealed),
+                    lambda: curation.resume(root, run_id=sealed["run_id"], plan_id=sealed["plan_id"])):
+        with pytest.raises(curation.CurationError, match="CURATION_NOTHING_TO_CHANGE") as refused:
+            attempt()
+        said = str(refused.value)
+        assert "step 'correct'" in said and "Nothing of this plan was saved" not in said, said
+        now = curation.CurationStore(root).reconstruct(sealed["run_id"])
+        assert now["committed_steps"] == [] and now["receipts"][0]["outcome"] == "failed", now
+        assert now["receipts"][0]["error_code"] == "CURATION_NOTHING_TO_CHANGE"
+    assert state() == held
+
+
+def test_a_curation_step_whose_change_landed_before_a_stop_is_done_on_resume(owner_tide, monkeypatch):
+    """The page already holds the new text then, which must not read as a step with nothing to change."""
+    root, state = owner_tide
+    sealed = curation.propose(root, _correction(root, content="Read the tide log."), allow_records=True)
+
+    def stop(name):
+        if name == "after-leaf-witness":
+            raise curation.CurationFault(name)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(curation, "_fault_barrier", stop)
+        with pytest.raises(curation.CurationFault, match="after-leaf-witness"):
+            _apply(root, sealed)
+    held = state()
+    monkeypatch.setattr(curation, "_dispatch_step", lambda *_, **__: pytest.fail("ran the step twice"))
+    curation.resume(root, run_id=sealed["run_id"], plan_id=sealed["plan_id"])
+    assert curation.CurationStore(root).reconstruct(sealed["run_id"])["committed_steps"] == ["correct"]
+    assert state() == held
+
+
+@pytest.mark.parametrize("tide", ["store"], indirect=True)
+@pytest.mark.parametrize("text", ["Close it at every tide.", "Close it at each tide."], ids=["same text", "new text"])
+def test_an_edit_that_names_no_links_says_which_supersession_stays(tide, text):
+    """Defect: the caller asked for no links, and heard only that the observation already says this."""
+    root, edit, _ = tide
+    first = edit("supersede_observation", unit="pier", text="Close it at every tide.", unlinked_reason="No note fits.")
+    assert "error" not in first, first
+    [successor] = [unit for unit in semantic_index.selected_parent_index_state(root, _TIDE).document.units
+                   if unit.content == "Close it at every tide."]
+    reply = edit("edit_observation", observation=observe_memory.unit_id(successor), text=text, links=[],
+                 kind=successor.kind, unlinked_reason="No note fits.")
+    assert "error" not in reply, reply
+    assert reply["user_summary"].startswith("Updated") is (text != "Close it at every tide."), reply
+    said = " ".join([reply["user_summary"], *reply.get("warnings", [])])
+    assert said.count("supersedes") == 1 and "#pier" in said and "stays" in said, reply
+    assert rows(root, "SELECT relation_type FROM store_relationships") == [("supersedes",)]
+
+
+def test_a_previewed_repeated_link_is_refused_when_the_page_changed_in_between(tide):
+    """The answer for a repeated link must not hide a page that someone else changed after the preview."""
+    _, edit, state = tide
+    link = dict(unit="pier", links=[_SOURCE_LINK])
+    assert "error" not in edit("link_observation", **link, unlinked_reason="No note fits yet.")
+    preview = edit("link_observation", **link, preview=True)
+    token = preview["semantic"].get("transition_token")
+    assert token, preview
+    _assert_already_linked(edit("link_observation", **link, review=token))
+    other = edit("replace_text", old_text="Check the tide.", new_text="Check the spring tide.")
+    assert "error" not in other, other
+    held = state()
+    refused = edit("link_observation", **link, review=token)
+    assert "error" in refused and "transition token does not match" in json.dumps(refused).lower(), refused
+    assert state() == held
 
 
 def test_a_one_line_observation_that_mixes_a_source_citation_with_another_link_keeps_each_in_one_place(

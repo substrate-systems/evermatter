@@ -572,11 +572,22 @@ def debt_pending(vault_root: Path) -> bool:
     dreamer's tick gate). Queued receipts, a standing whole-vault marker, a
     stopped rebuild's barrier and an unreadable graph all count. It reads the
     same predicates the drain schedules on and repairs nothing: no marker is
-    raised and no recovery is attempted. A stopped first build that no drain here
-    will finish does not count, or the work would yield for good. An unreadable
-    probe answers True, the direction that keeps optional work out of the way.
+    raised and no recovery is attempted. An unreadable probe answers True, the
+    direction that keeps optional work out of the way.
+
+    In store mode the graph's rows come from the store's derivation queue, and only
+    that queue owes graph work: nothing drains a receipt that file mode left behind.
+    A failed derivation is no debt here; it holds only its own page. In file mode a
+    stopped first build that no drain here will finish does not count, or the work
+    would yield for good.
     """
+    from .vault_store import derivation, read
+    from .vault_store import mode as store_mode
+
     try:
+        if store_mode.store_mode_for_reads(vault_root):
+            with read.snapshot(vault_root) as view:
+                return derivation.holds_back(view.connection, view.revision)
         if _first_build_unpaid(vault_root):
             return False
         return bool(_pending(vault_root) or _whole_vault_pending(vault_root))
