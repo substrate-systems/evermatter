@@ -244,7 +244,8 @@ def test_a_save_that_adds_a_field_commits_one_event_for_the_field_and_one_for_th
     def counted(writer, **options):
         with mutation(writer, **options) as preparation:
             yield preparation
-        commits.append(1)
+        if not options.get("reconcile"):  # the store publishes views in turns of its own, beside the save
+            commits.append(1)
 
     monkeypatch.setattr(CollectionWriter, "_mutation", counted)
     receipt = call(root, "record_memory", **adding)
