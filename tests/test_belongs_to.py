@@ -22,9 +22,9 @@ from evermatter import (
     client_artifacts,
     commands,
     duplicates,
+    file_belonging,
     find,
     freshness,
-    lexstore,
     memory_refs,
     mutation_lock,
     page_names,
@@ -515,29 +515,21 @@ def test_a_repeat_that_names_only_an_unknown_page_says_so(vault, monkeypatch, st
 @pytest.mark.usefixtures("duplicate_index")
 def test_a_repeat_never_says_that_a_page_with_a_link_keeps_none(vault):
     person = note(vault, "rhea", FIRST)
-    note(vault, "ivo", SECOND)
+    other = note(vault, "ivo", SECOND)
     inside = person.removeprefix(pages.kb_root(vault).relative_to(vault).as_posix() + "/")[:-3]
     assert inside != person[:-3]
+    link, asked = f"[[{person[:-3]}]]", f"[[{other[:-3]}]]"
 
-    def keep(names):
-        return commands.op_preserve_evidence(vault, scope="quay", category="raw", filename="day.txt",
-                                             content="Two boats", belongs_to=names)
+    def kept(stored, requested):
+        with library_scope():
+            rows = file_belonging.differences(vault, [requested], {"belongs_to": [f"[[{stored}]]"]})
+        return [row["kept"] for row in rows]
 
-    def links_of(reply):
-        return [row for row in reply.get("fields_not_applied") or () if row["field"] == "belongs_to"]
-
-    with library_scope():
-        page = vault / keep([FIRST])["sidecar_path"]
-        written = page.read_text()
-        page.chmod(0o600)
-        for stored in (inside, FIRST):
-            page.write_text(written.replace(f"[[{person[:-3]}]]", f"[[{stored}]]"))
-            assert lexstore.get_store(vault).rebuild_atomic()
-            if stored == inside:
-                # A path inside the managed folder names the same page, so the repeat has nothing to report.
-                assert links_of(keep([FIRST])) == []
-            [difference] = links_of(keep([SECOND]))
-            assert difference["kept"] == (f"[[{person[:-3]}]]" if stored == inside else "no page that this reply can name")
+    # A path inside the managed folder names the same page, so the repeat has nothing to report.
+    assert kept(inside, link) == []
+    assert kept(inside, asked) == [link]
+    # A link that names its page by title cannot be read as a path. The reply does not say that the page has none.
+    assert kept(FIRST, asked) == ["no page that this reply can name"]
 
 
 def test_archive_members_refuse_links_before_saving(vault, monkeypatch, stage_files):

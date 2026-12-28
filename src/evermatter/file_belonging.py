@@ -88,7 +88,7 @@ class Resolution:
     def report_adoption(self, root: Path, result: dict) -> dict:
         def pages(outcome: str) -> list[str]:
             return [row["adoption"]["page_path"] for row in result["files"]
-                    if row.get("adoption") and row["outcome"] == outcome]
+                    if row.get("adoption") and row.get("outcome") == outcome]
 
         result.update(self.report(root, pages("stored"), held_paths=pages("replayed")))
         return result
