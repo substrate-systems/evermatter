@@ -737,10 +737,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_statement_tells_whose_time_was_over() {
+        let (conn, state) = (store(), state());
+        let failed = |control: &Control| {
+            timed(&Reader { conn: &conn, control, state: &state }, Err::<(), _>(Reason::StoreError)).unwrap_err()
+        };
+        assert_eq!(failed(&Control::after(0)), Stop::Refuse(Reason::Deadline));
+        let control = Control::after(9);
+        assert_eq!(control.within_looks(0, || failed(&control)), Stop::Unread);
+        assert_eq!(failed(&control), Stop::Refuse(Reason::StoreError));
+    }
+
+    #[test]
     fn a_page_that_no_link_touches_shows_nothing() {
         let conn = store();
         put(&conn, "Knowledge Base/Bay.md", &["free"]);
         assert_eq!(field(&conn, "Knowledge Base/Bay.md", 0), Ok(None));
+        // No reason to refuse arises for it either, such as the folder that it lies in.
+        assert_eq!(field(&conn, "Knowledge Base/Records/Bay.md", 0), Ok(None));
         conn.execute("UPDATE store_relationships SET retired_revision = 2", []).unwrap();
         assert_eq!(field(&conn, "Knowledge Base/Quay.md", 0), Ok(None));
         conn.execute("DROP TABLE store_relationships", []).unwrap();
