@@ -17,6 +17,7 @@ from evermatter import (
     recall_summary,
     record_word_recall,
     records_digest,
+    request_budget,
     row_name_index,
     row_name_recall,
     row_names,
@@ -204,6 +205,44 @@ def test_the_lookup_of_names_has_a_time_of_its_own(library, monkeypatch):
     with request_scope(owner_principal(surface="mcp")):
         names = records_digest.lookup_names(library, packet_of(), "have we watched Quillmere?", "")
     assert [group.text for held in names.groups.values() for group in held] == ["Quillmere"]
+
+
+@pytest.mark.parametrize("slow", ["_uncommon", "_leaves_rows_out"])
+def test_a_time_that_ends_before_the_reader_closes_loses_no_finished_name(library, monkeypatch, slow):
+    """Defect: the reader ends with an error once its time is over, and that error dropped the names."""
+    monkeypatch.setattr(row_name_recall, "SECONDS", 1.0)
+    late = lambda *_: time.sleep(1.1)  # noqa: E731
+    monkeypatch.setattr(record_word_recall if slow == "_uncommon" else row_name_recall, slow, late)
+    if slow != "_uncommon":
+        monkeypatch.setattr(record_word_recall, "_uncommon", lambda *_: frozenset())
+    with request_scope(owner_principal(surface="mcp")):
+        names = records_digest.lookup_names(library, packet_of(), "which shelf holds The Lantern's Hour now?", "")
+    assert [group.text for held in names.groups.values() for group in held] == ["The Lantern's Hour"]
+
+
+def test_a_recall_short_of_time_names_the_collection_of_a_name_it_found(library, monkeypatch):
+    """Defect: with no time left for the rows, the reply said nothing of the collection either."""
+    turn = "which shelf holds The Lantern's Hour now?"
+    with request_scope(owner_principal(surface="mcp")):
+        names = records_digest.lookup_names(library, packet_of(), turn, "")
+        monkeypatch.setattr(records_digest, "_window", lambda *_: 0.0)
+        packet = packet_of()
+        records_digest.for_packet(library, packet, None, turn=turn, names=names)
+    [entry] = entries(packet)
+    assert entry["title"] == "Shelf" and not entry.get("rows")
+
+
+@pytest.mark.parametrize("left, lookup", [(9.0, 1.0), (1.9, 0.5), (1.2, 0.06)])
+def test_the_lookup_of_names_leaves_the_rows_their_time(library, monkeypatch, left, lookup):
+    """The recall has `left` seconds, of which one is its reserve. The rows keep 0.4 s, or most of what there is."""
+    monkeypatch.setattr(row_name_recall, "SECONDS", 1.0)
+    settings, asked = records_digest.settings_for(library), []
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, deadline_s=0.4))
+    monkeypatch.setattr(row_name_recall, "find", lambda _root, _texts, _reads, seconds: asked.append(seconds))
+    monkeypatch.setattr(request_budget, "current", lambda: SimpleNamespace(remaining=lambda: left))
+    with request_scope(owner_principal(surface="mcp")):
+        records_digest.lookup_names(library, packet_of(), "which shelf holds Quillmere?", "")
+    assert asked == [pytest.approx(lookup, abs=0.05)]
 
 
 def test_a_slow_read_of_the_vocabulary_loses_no_written_name(library, monkeypatch):

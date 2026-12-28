@@ -244,14 +244,16 @@ def _reads_within(root: Path, seconds: float, by_view: Any = None) -> Iterator[r
 
 def lookup_names(root, packet, turn, focus, *, purpose=None):
     """The names of rows that the turn writes, or None when it is not looked up. It runs before the optional blocks open
-    their shared reader, on a reader and a time of its own, so neither takes from the other."""
+    their shared reader, on a reader and a time of its own. A recall that is short of time keeps the block's part of it."""
     if not (turn.strip() or (focus or "").strip()) or packet.get("abstained") or not row_name_recall.applies(root):
         return None
     settings = settings_for(root)
     if settings is None:
         return row_name_recall.INCOMPLETE
-    with open_reads(root, purpose, bound=row_name_recall.SECONDS) as reads:
-        seconds = _left(reads, time.monotonic(), _window(settings, row_name_recall.SECONDS))
+    left = _window(settings, row_name_recall.SECONDS + settings.deadline_s)
+    bound = max(left - settings.deadline_s, left * row_name_recall.SHORT_SHARE)
+    with open_reads(root, purpose, bound=bound) as reads:
+        seconds = _left(reads, time.monotonic(), _window(settings, bound))
         return row_name_recall.find(root, (focus or "", turn), reads, seconds)
 
 
@@ -286,8 +288,8 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
         if not reached and not texts and not check_names:
             return []
         window = _window(settings)
-        if not reached and window <= 0:
-            # Only the lookup of words is missing, and `limits` says so. No entry was skipped.
+        if not reached and window <= 0 and not (names and names.groups):
+            # Only a lookup is missing, and `limits` says so. No entry was skipped.
             if texts:
                 _note_lookup(root, packet, record_word_recall.Found(state=record_word_recall.INCOMPLETE))
             return []

@@ -147,8 +147,13 @@ When the lookup of names was cut by time or left out, or its index has not read 
 
 #### Scenario: The pages cannot be counted
 
-- **WHEN** the turn writes a name as its row does, and the count of the pages that hold its words fails or takes too long
-- **THEN** recall serves the row, and `limits` says that names were not checked in full
+- **WHEN** the count of the pages that hold the words of a name of two words fails or takes too long
+- **THEN** recall treats that name as a weak one and serves the names that need no count, and `limits` says that names were not checked in full
+
+#### Scenario: No time is left for the rows
+
+- **WHEN** a recall found a row by its name and has no time left to read it
+- **THEN** the reply names the collection and the call that reads the row
 
 #### Scenario: The name stands in a long message
 

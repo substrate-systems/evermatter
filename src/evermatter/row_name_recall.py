@@ -19,6 +19,10 @@ SECONDS = 1.0
 #: The share of that time by which the walk over the message must end. The choice among its hits has the rest, so a walk
 #: that was cut still gives what it found.
 WALK_SHARE = 0.5
+#: What the lookup may take of a recall that has no time for both itself and the blocks after it.
+SHORT_SHARE = 0.3
+#: The time that the count of a name's words on pages is asked to keep. It can run past that.
+COUNT_SECONDS = 0.1
 _NEAREST = ("SELECT coalesce((SELECT key FROM counts WHERE key>=q.value ORDER BY key LIMIT 1),'') FROM json_each(?) q"
             " ORDER BY q.id")
 
@@ -41,7 +45,7 @@ INCOMPLETE = Names(record_word_recall.Found(state=record_word_recall.INCOMPLETE)
 
 
 def find(root, texts, reads, seconds) -> Names:
-    started = time.monotonic()
+    started, names = time.monotonic(), None
     if seconds <= 0:
         return INCOMPLETE
     if reads is None:
@@ -63,9 +67,12 @@ def find(root, texts, reads, seconds) -> Names:
             if names.found.state == record_word_recall.COMPLETE and _leaves_rows_out(session, index, until):
                 names = replace(names, found=replace(names.found, state=record_word_recall.UNCOVERED))
             return names
-    except Exception:  # noqa: BLE001 - a missing lookup must not take the reply with it
+    except Exception as error:  # noqa: BLE001 - a missing lookup must not take the reply with it
         log.debug("could not finish looking up row names", exc_info=True)
-        return INCOMPLETE
+        # The time can end after the choice, and then the session ends with this error. The choice is finished, and the
+        # caller reads each row again under admission, so its names stand.
+        ended_late = isinstance(error, QueryError) and error.code == "QUERY_TIMEOUT"
+        return names if names is not None and ended_late else INCOMPLETE
 
 
 def _leaves_rows_out(session, index, until):
@@ -224,15 +231,16 @@ def _choose(root, session, index, texts, stretches, until, state):
             if any(span.real == 2 for span in stretches[key]):
                 stems[key] = {stem for word in key.split() if word not in index.stops
                               for unit in bm25.token_units(word, query=True) for stem in unit.stems}
-        # A name that the turn writes as its row does needs no count of the pages. That count can take all of the time, so it
-        # comes after such a name is found, and only adds to it.
+        # A strong name of three words and a weak one need no count of the pages. That count can take all of the time, so
+        # it comes after them. With it the names are chosen anew, because a name of two words can become strong and take
+        # the place of one inside it. A new choice that did not finish is dropped, and the first one stands.
         done, unproven, whole = choose(frozenset())
         rare = frozenset()
         if whole and stems:
-            rare = _counted(root, sorted(set().union(*stems.values())), (until - time.monotonic()) / 2)
+            rare = _counted(root, sorted(set().union(*stems.values())), min(COUNT_SECONDS, (until - time.monotonic()) / 2))
         if rare:
             more, left, whole = choose(rare)
-            if whole or len(more) > len(done):
+            if whole:
                 done, unproven = more, left
         if rare is None or not whole:
             state = record_word_recall.INCOMPLETE
