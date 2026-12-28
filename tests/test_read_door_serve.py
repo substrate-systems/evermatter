@@ -21,21 +21,27 @@ from test_vault_store_availability import LEASE_ENV, _enter_store_mode
 
 from evermatter import (
     access,
+    agenda,
     call_ledger,
     cli_ops,
     client_saves,
     commands,
     connected_sources,
+    context_refs,
     find,
     foreground_priority,
     foreground_signal,
+    freshness,
     listing_cache,
     memory_refs,
+    page_names,
     read_door,
     read_door_control,
+    read_door_release,
     read_door_serve,
     read_engine_client,
     read_gate,
+    readiness,
     recall_canary,
     request_budget,
     reserved_paths,
@@ -70,6 +76,7 @@ OTHER = "Knowledge Base/Notes/Insights/deploy.md"
 #: The redaction of this credential is what makes a receipt due.
 TEXT = "---\ntype: insight\ntitle: Deploy\n---\n\n# Deploy\n\nAuthorization: Bearer " + "abcdef0123456789" * 3 + "\n"
 SERVED = ("store", "instance", 7)
+PAGE_REF = "evermatter://memory/00000000-0000-4000-8000-0000000000a1"
 
 
 @pytest.fixture
@@ -95,6 +102,24 @@ def ask(vault, tmp_path, monkeypatch):
     ready = {command.name: command for command in commands.product_commands_for("mcp")}
     receipts, frames, attempts = [], [], []
     emit = egress.emit_boundary_receipt
+
+    def fake_store_evidence(root, answer, **_):
+        # These wire stand-ins have no Rust store. The real verifier's version and identity checks have their own tests.
+        proof = read_door_release.Records()
+        for record in answer.records:
+            path = record["path"]
+            proof.paths.add(path)
+            if record.get("whole"):
+                proof.whole.add(path)
+            if identity := page_names.read_identity(root, path):
+                proof.by_name[identity.id].add(path)
+            if path == PAGE:
+                proof.by_name[context_refs.stored(PAGE_REF)].add(path)
+            if unit := record.get("unit"):
+                proof.by_name[context_refs.stored(unit)].add(path)
+        return proof
+
+    monkeypatch.setattr(read_door_release, "read", fake_store_evidence)
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
               shadow=False, sampled=False, confirms=False, intents=()):
@@ -236,6 +261,85 @@ def test_only_a_read_that_repeats_a_comparison_waits_for_the_titles(vault, monke
     assert cold in _workers_marks(vault, PAGE, again=True) and waits == [find.COMPARED_TITLES_SECONDS], "one wait for both parts"
     monkeypatch.setattr(find, name, wait)
     assert cold not in _workers_marks(vault, PAGE, again=True)
+
+
+@pytest.mark.parametrize("stored", (False, True), ids=("files", "store"))
+def test_only_a_recall_that_repeats_a_comparison_waits_for_the_titles_and_then_has_its_own_time(vault, monkeypatch, stored):
+    """Catches a wrong recall that nobody ever judges, because each save makes the worker's table of titles old and the second
+    read comes before the next one. And a caller who waits for a table, and a wait that takes the recall's own time."""
+    page = vault / PAGE
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(TEXT, encoding="utf-8")
+    if stored:
+        monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+        _enter_store_mode(vault)
+    else:
+        freshness.rebaseline(vault)  # a table is current only where the watcher keeps the list of files
+    waits, wait = [], find.await_query_resolver_build
+    monkeypatch.setattr(find, "await_query_resolver_build", lambda root, seconds: waits.append(
+        (seconds, request_budget.current())) or wait(root, seconds))
+    monkeypatch.setattr(find, "_schedule_query_resolver_rebuild", lambda root, optional=True, schedule=find._schedule_query_resolver_rebuild:
+                        None if optional else schedule(root, optional=False))
+    find._RESOLVER_CACHE.clear()
+
+    def recall(again):
+        """Whether the table is there afterwards, and whether the recall says how long it waited for it."""
+        marks = []
+        token, left = read_door._AGAIN.set(again), read_door._LEFT.set(marks)
+        try:
+            with principal.request_scope(principal.owner_principal(surface="mcp")):
+                commands.op_activate_context(vault, turn="How do we deploy?")
+        finally:
+            read_door._LEFT.reset(left)
+            read_door._AGAIN.reset(token)
+        return (find.borrow_query_resolver(vault, schedule_rebuild=False) is not None,
+                any(mark.startswith(read_door.WAITED) for mark in marks))
+
+    assert (recall(b""), waits) == ((False, False), []), "a caller's own recall"
+    assert (recall(b"anew"), waits) == ((True, True), [(find.COMPARED_TITLES_SECONDS, None)]), "the second read of a pair"
+    assert recall(b"again") == (True, False) and len(waits) == 1, "the table is there"
+
+
+def test_any_reader_that_borrows_no_current_table_of_titles_tells_the_shadow_once(vault, monkeypatch):
+    """Catches a right recall of the engine that counts as wrong, because a part of the worker's recall went without the
+    titles and nobody had told that part to say so."""
+    freshness.rebaseline(vault)
+    monkeypatch.setattr(find, "_schedule_query_resolver_rebuild", lambda root, optional=True, schedule=find._schedule_query_resolver_rebuild:
+                        None if optional else schedule(root, optional=False))
+    find._RESOLVER_CACHE.clear()
+
+    def marks():
+        found = []
+        token = read_door._LEFT.set(found)
+        try:
+            for schedule in (True, False):
+                find.borrow_query_resolver(vault, schedule_rebuild=schedule)
+        finally:
+            read_door._LEFT.reset(token)
+        return found
+
+    assert marks() == [read_door.mark({"kind": read_door.COLD_LEADS})]
+    assert find.await_query_resolver_build(vault, 60) is not None and marks() == []
+
+
+@pytest.mark.parametrize("again", [b"", b"anew"], ids=["a-callers-own", "the-second-read"])
+def test_a_recall_that_nobody_waits_for_has_the_time_of_a_whole_request(vault, monkeypatch, again):
+    """Catches a recall that nobody ever judges, because the worker cuts it short each time and its second read has no more
+    time than its first. And a caller who waits longer than the time that is set for a recall."""
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setenv(request_budget.ACTIVATION_BUDGET_ENV_VAR, "2")
+    had, prepare = [], agenda.prepare
+    monkeypatch.setattr(agenda, "prepare", lambda *args: had.append(request_budget.current().seconds) or prepare(*args))
+    whole = request_budget.budget_seconds()
+    for bound in (None, request_budget.RequestBudget(seconds=whole)):  # as over REST, and as over MCP
+        token, budget = read_door._AGAIN.set(again), request_budget.set_current(bound)
+        try:
+            with principal.request_scope(principal.owner_principal(surface="mcp")):
+                commands.op_activate_context(vault, turn="How do we deploy?")
+        finally:
+            request_budget.reset_current(budget)
+            read_door._AGAIN.reset(token)
+    assert had == pytest.approx([whole, whole] if again else [request_budget.ACTIVATION_DOOR_BUDGET_SECONDS, 2.0])
 
 
 def test_a_read_that_only_the_shadow_repeats_leaves_no_sign_of_use(vault, tmp_path, monkeypatch):

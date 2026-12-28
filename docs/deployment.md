@@ -1345,6 +1345,35 @@ that you made after the export can be in that file only. Before you run the roll
 
 Then run the rollback with a new export directory and `--export-held`, and keep the first export.
 
+When the killed rollback had already left store mode, the same command finishes the steps that remained. Run it
+before you start the service: until then the text of the dropped pages can still be in the store file, and a
+release up to 0.164.1 refuses the vault. When nothing remains, the command refuses with
+`VAULT_STORE_NOT_ACTIVE`: start the service.
+
+When the result has a `clean_up` line, the vault is in file mode, but the text of the dropped pages can still be in
+the store file. Do what the line says. A full disk is the usual cause: make room, then run the same command again.
+The compaction needs free space of about the size of the store, and about twice that when the folder for temporary
+files is on the same disk. The store records that this is still to do, so the command also finishes it after you have
+used the vault. A store that an earlier release rolled back with a failed compaction has no such record, so for it the
+command says that there is nothing to do.
+
+Run the command before you run `evermatter collections export` or serve the vault from another host. The store file
+can then get another name, and no command cleans it up there.
+
+Do not delete the store file after a rollback: only the pages went back to files, and the store keeps the Records and
+Planning collections that live in it.
+
+Take a new backup after the rollback. Do not restore the state root from an older one: it holds the pages as they were
+in store mode, and the next rollback would put them over your newer files. If the command says that the store file is
+damaged, the pages in your files need no restore. Stop every program that uses the store and keep a copy of its files,
+because they can hold the only current Records and Planning rows. Restore the state root only from a backup that you
+made after the vault went back to files.
+
+A page that you renamed while the service was stopped comes back under its old name with `--export-held`, and your
+file stays under the new one. `held_deletes` in `export.json` names the old one. To keep one name, remove the file
+that you do not want, or avoid the second file before you roll back: give the file its old name, or start the
+service until it has taken the rename in, then stop it.
+
 Check for `mode=file` before starting the service again.
 
 Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
@@ -1358,7 +1387,9 @@ what it needs and how to decline it.
 #### Restore the backup from before the move
 
 A rollback keeps the changes made since the move, so prefer it. Restore the backup
-only to discard those changes or when the store is lost. The coordinator remembers
+only to discard those changes or when the store is lost while the vault is in store mode.
+After a finished rollback the pages are in your files, and this backup would replace them
+with older ones. The coordinator remembers
 the moved store. The restored vault therefore needs a new state root and a new coordinator
 database: with the old coordinator database every save refuses with `WRITER_LEASE_REQUIRED`,
 and with the old state root the service still serves the store's newer pages and
@@ -2386,8 +2417,8 @@ evermatter auth issue-local --client home --output ~/.config/evermatter/home.tok
 The command needs the same environment as `evermatter auth sessions`
 (`EVERMATTER_JWT_SIGNING_KEY`, `EVERMATTER_GITHUB_USER_ID` and `EVERMATTER_GITHUB_USERNAME`)
 and prints only the session id. Every `evermatter auth` command finds the local
-session store through `FASTMCP_HOME` in its environment, else in `service.env`,
-and never through a `.env` in the folder it runs in. From such a `.env`, when it
+session store through `FASTMCP_HOME` in its environment (an empty one counts as unset) or in the file that
+its `FASTMCP_ENV_FILE` names, else in `service.env`, and never through a `.env` in the folder it runs in. From such a `.env`, when it
 [may read it](#whose-env-is-read), it takes only `EVERMATTER_*` settings (or their older names), and it ignores
 `EVERMATTER_SERVICE_ENV` and `EVERMATTER_CLOUD_CELL` there. `issue-local` and `revoke` stop with exit code 2,
 before they write anything, when:
@@ -2396,8 +2427,9 @@ before they write anything, when:
 - that `.env` does not count, and it names another shared storage, or its line for
   either store needs a `${NAME}` from the environment that is not a home folder such as `${HOME}`;
 - `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` without `FASTMCP_HOME`, a `FASTMCP_HOME` that is
-  not a full path, or shared storage, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment
-  sets neither `FASTMCP_HOME` nor shared storage.
+  not a full path, or shared storage, or sets either in a line that the service reads differently (one with `export`,
+  a `${NAME}` or a note after the value), or `EVERMATTER_SERVICE_ENV` names a missing file, and
+  the environment sets neither `FASTMCP_HOME` nor shared storage.
 
 `sessions` prints a warning in these cases and goes on. Every one of the three
 stops when that `.env` picks another shared storage (`EVERMATTER_OAUTH_STORAGE_URL` and its

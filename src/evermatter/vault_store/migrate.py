@@ -3,7 +3,8 @@
 Migration runs offline, as the owner. It stages the vault's exact bytes, the lexical sidecar's current
 rows and the graph, reference, inbound-link and admission rows that the owners derive from the files in
 a private database, proves that the staged rows equal what the owners derive, and only then installs
-everything in one writer transaction. A refusal or a kill leaves file mode as it was.
+everything in one writer transaction. A refusal or a kill leaves the pages in files. It undoes nothing that
+ran before it: `default_migration` moves the collections into the store first, and they stay there.
 """
 
 from __future__ import annotations
@@ -859,7 +860,7 @@ def _sidecar_report(drift: SidecarDrift) -> dict:
 def apply_route(
     vault_root: Path, *, why: str, aliases_from: Path | None = None, cell_admitted: bool = False,
 ) -> dict:
-    """Move the vault into store mode as the offline owner, or refuse and leave file mode as it was.
+    """Move the vault's pages into the store as the offline owner, or refuse and leave them in files.
 
     ``cell_admitted`` is cell-init's admission: the cell's upgrade hold carries a migrate key.
     """

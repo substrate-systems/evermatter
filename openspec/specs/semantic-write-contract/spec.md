@@ -1408,6 +1408,36 @@ The page's relations SHALL be judged under the new kind. An inbound relation tha
 - **WHEN** another page links to the moved page with a plain link or a relation whose scope excludes entities
 - **THEN** the move commits, and the response names that page and its relation as debt
 
+### Requirement: A Unit Write Accepts Several Categories
+`add_observation` and `observe_memory` SHALL accept `category` as one string or as a list of strings, in the order the author wants, primary first. Validation SHALL apply the parser's category-list rules, so that validation rejects every list that commit rejects. An update that names `category` SHALL replace the whole list, and an update that omits it SHALL keep the list. An append to a category SHALL treat a unit that carries that category anywhere in its list as part of that category.
+
+#### Scenario: A list is written in order
+- **WHEN** a caller adds an observation with `category: ["requirement", "constraint"]`
+- **THEN** the page gains `- [requirement, constraint] …` and the unit's primary category is `requirement`
+
+#### Scenario: Validate and commit agree on a bad list
+- **WHEN** a caller validates, then commits, an observation with `category: ["risk", "risk"]`
+- **THEN** both refuse it with the same error, which names `risk`
+
+#### Scenario: An update without a category keeps the list
+- **WHEN** a caller updates the content of a `[requirement, constraint]` unit without naming `category`
+- **THEN** the unit keeps both categories in their order
+
+### Requirement: Category Edits Preserve Omitted Evidence
+When an update changes categories but keeps the text and kind, validation and commit SHALL preserve omitted metadata, authored links and stored relationships. The writer SHALL apply explicit replacements under the existing update rules. A change to text or kind SHALL retain its existing relation rules.
+
+#### Scenario: Reclassify a claim without resending its links
+- **WHEN** an author adds a category to an unchanged claim without supplying `relations`
+- **THEN** the claim keeps its `evidenced_by` link and its stored relationships
+
+#### Scenario: A caller copies the public text
+- **WHEN** a caller changes categories and resends the same claim with links shown by title
+- **THEN** the writer keeps the stored link spelling and any omitted evidence in preview and commit
+
+#### Scenario: Replace links explicitly
+- **WHEN** an author changes the categories of an unchanged claim and sends an empty `relations` list
+- **THEN** the writer removes optional relations under the same rules as any explicit replacement
+
 ### Requirement: A kind-changing move can be undone
 
 A curation plan's move step and its inverse SHALL carry `fields`, and a move preview's digest SHALL cover them.
@@ -1431,6 +1461,23 @@ The move SHALL behave the same in file mode and store mode.
 #### Scenario: One compiled type to another
 - **WHEN** an agent sets `type: insight` on a profile note
 - **THEN** the edit previews and commits as before
+
+### Requirement: Only a found holder makes a draft identity taken
+A creation draft SHALL be refused with `DRAFT_ID_IN_USE` only when a page or a review file under its identity was found, readable or not. When the check met a change, a history that was not read in time or another file of the save that appeared, the save SHALL answer the retryable `MUTATION_BUSY`. When a review folder is a link, a file or unreadable, the save SHALL end with a refusal that names that folder. Each SHALL write nothing.
+
+#### Scenario: The review history could not be read in time
+- **WHEN** a person accepts a relation and the check of the draft's identity runs out of time
+- **THEN** the save answers `MUTATION_BUSY` with nothing committed
+- **AND** the same save succeeds when it is sent again
+
+#### Scenario: A damaged review file holds the identity
+- **WHEN** the review file under the draft's identity is not valid JSON, or the service may not read it
+- **THEN** the save is refused with `DRAFT_ID_IN_USE`
+
+#### Scenario: A review folder is unsafe
+- **WHEN** `relation-reviews/lifecycle` is a link, a file or a folder that the service may not read, and a person accepts a relation
+- **THEN** the save is refused with `RELATION_REVIEW_DIRECTORY_UNSAFE`, which names that folder and says what to repair
+- **AND** the refusal is not retryable, so it holds up no other save
 
 ### Requirement: A First Page Records The Reviewed-None Decision It Carries
 A creation that would receive the automatic bootstrap disposition and carries a reviewed-none decision SHALL record that decision and its reason in place of the bootstrap record. A decision that lacks a valid reason or, on a named draft, the draft's hash SHALL be reported as ignored and SHALL NOT refuse the creation. Validation and commit SHALL agree. A creation without a decision SHALL keep the bootstrap disposition.

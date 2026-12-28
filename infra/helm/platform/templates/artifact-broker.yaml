@@ -89,6 +89,11 @@ spec:
             - name: EVERMATTER_ARTIFACT_BROKER_PROVIDERS
               value: {{ dict "providers" $providers "column" (.Values.cellctl.linkAcquisitionFleetDefault.column | default "") "cellColumns" $columns | toJson | quote }}
             {{- end }}
+            {{- with .Values.artifactBroker.connectionOrigin }}
+            # Where the broker asks whether a connection to a source is live (connect-listenbrainz-on-cloud D2).
+            - name: EVERMATTER_ARTIFACT_BROKER_CONNECTION_ORIGIN
+              value: {{ . | quote }}
+            {{- end }}
           resources:
             {{- .Values.artifactBroker.resources | toYaml | nindent 12 }}
           securityContext:

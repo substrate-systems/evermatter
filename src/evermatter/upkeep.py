@@ -38,11 +38,14 @@ from . import (
     dreamer_families,
     dreamer_store,
     recall_delivery,
+    review_lookup,
     review_state,
     source_corrections,
 )
 
 log = logging.getLogger(__name__)
+
+_UNREAD = review_lookup.Unread("The list of upkeep proposals could not be read.")
 
 UPKEEP_NAMESPACE = f"{review_state.REVIEW_NAMESPACE}upkeep/"
 UPKEEP_PREFIX = f"{context_refs.SCHEME}://{UPKEEP_NAMESPACE}"
@@ -382,6 +385,9 @@ def review(
     if state not in _REVIEW_STATES:
         raise ValueError(f"INVALID_REVIEW_STATE: state must be one of {sorted(_REVIEW_STATES)}")
     bound = DEFAULT_REVIEW_LIMIT if limit is None else max(0, min(int(limit), MAX_REVIEW_LIMIT))
+    if review_lookup.current() is not None:
+        # A look-up of one item reads the whole list; only what is shown is bounded.
+        bound = None
     wanted = set(categories or [])
     base: dict[str, Any] = {
         "mode": "upkeep",
@@ -396,9 +402,12 @@ def review(
     view, refusal = dreamer_store.read_view_or_refusal(Path(vault_root))
     if view is None or view.health.get("last_tick_at") is None:
         # A sidecar no tick has written yet holds only the worker's wait.
+        if view is None and refusal != "missing":
+            review_lookup.note_unread(_UNREAD)
         return {**base, "status": "unavailable", **_unavailable(view, refusal)}
     payload = _payload(Path(vault_root))
     if payload is None:
+        review_lookup.note_unread(_UNREAD)
         return {**base, "status": "review_state_unavailable"}
     delivered = _deliveries(view)
     collected: list[tuple[tuple, dict[str, Any]]] = []
@@ -408,6 +417,7 @@ def review(
     with egress.disclosure_boundary(Path(vault_root), "upkeep_review"), contextlib.closing(ctx):
         keep, withheld = _filters(Path(vault_root))
         for stored in view.candidates:
+            review_lookup.checkpoint()
             if stored.get("state") != "open":
                 continue
             family = str(stored.get("family") or "")
@@ -451,6 +461,7 @@ def review(
     return {
         **base,
         "status": "available",
+        **_stalled(),
         "items": [item for _key, item in collected[:bound]],
         "families": families,
         "evidence_complete": {
@@ -459,7 +470,7 @@ def review(
             if not wanted or family in wanted
         },
         "integrity": integrity,
-        "truncated": len(collected) > bound,
+        "truncated": bound is not None and len(collected) > bound,
     }
 
 
@@ -479,9 +490,13 @@ def _unavailable(view: dreamer_store.StoreView | None, refusal: str | None) -> d
             return {"reason": "worker_not_running"}
         if view is None and refusal != "missing":
             return {"reason": refusal}
+        stalled = _stalled().get("waiting") or {}
         return {
             "reason": "no_tick_yet",
-            "waiting": _waiting(live["waiting_reason"], live["waiting_since"], "worker"),
+            "waiting": {
+                **stalled,
+                **_waiting(live["waiting_reason"], live["waiting_since"], "worker"),
+            },
         }
     if view is not None:
         recorded = view.health
@@ -491,6 +506,29 @@ def _unavailable(view: dreamer_store.StoreView | None, refusal: str | None) -> d
         return {"reason": "no_tick_yet", "waiting": waiting}
     # A running worker records its first wait, so no file means no worker has run.
     return {"reason": "worker_not_running" if refusal == "missing" else refusal}
+
+
+def _stalled() -> dict[str, Any]:
+    """The `waiting` object of a worker that stands still, and why, for the diagnostics. Empty otherwise."""
+    from . import dreamer
+
+    since = _stamp(dreamer.stalled_since())
+    if since is None:
+        return {}
+    reason = dreamer.status()["waiting_reason"]
+    # Pages that wait for their derived rows are saved, but a search reads those rows.
+    effect = (
+        "Saving is not affected, but recall may miss recent changes."
+        if reason == "derivation_pending" else "Saving and recall are not affected."
+    )
+    return {
+        "waiting": {
+            "message": f"Background upkeep has made no progress since {since}. {effect}",
+            "since": since,
+            "source": "worker",
+        },
+        "diagnostics": {"waiting_reason": reason},
+    }
 
 
 def _waiting(reason: Any, since: Any, source: str) -> dict[str, Any]:
@@ -951,20 +989,17 @@ def _row_paths(row: dict[str, Any]) -> set[str]:
 def _signatures_live(vault_root: Path, row: dict[str, Any]) -> tuple[bool, float]:
     """Whether every evidence signature still equals the live one, and the
     newest modification time among them (seconds; 0.0 when none)."""
-    from . import dreamer_delta, freshness
+    from . import dreamer_delta
 
     evidence = [item for item in row.get("evidence") or () if item.get("path")]
-    live = freshness.live_signatures(
-        vault_root, dreamer_delta.SCOPE, [Path(vault_root) / str(item["path"]) for item in evidence]
-    )
+    live = dreamer_delta.page_states(vault_root, [str(item["path"]) for item in evidence])
     if live is None:
         return False, 0.0
     fresh = all(
-        signature is not None and dreamer_store.encode_sig(signature) == item.get("sig")
-        for item, signature in zip(evidence, live, strict=True)
+        (state := live.get(str(item["path"]))) is not None and state.sig == item.get("sig")
+        for item in evidence
     )
-    newest = max((int(signature[0]) for signature in live if signature is not None), default=0)
-    return fresh, newest / 1e9
+    return fresh, max((state.mtime_ns for state in live.values()), default=0) / 1e9
 
 
 def _released_decision_open(vault_root: Path, row: dict[str, Any]) -> bool:
@@ -1058,7 +1093,7 @@ def _attach(
     if starts and envelope.active().get("structural_suggestions") != "off":
         failure = dreamer.failure()
         if failure is not None:
-            block = {"status": "failed", "since": failure.get("since")}
+            block = failure
         if can_deliver and not working_set.budget_exhausted("working_set.upkeep"):
             chosen = _choose(vault_root, packet, key, wall, egress=egress)
             if chosen is not None:

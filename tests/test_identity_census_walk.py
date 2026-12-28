@@ -257,8 +257,8 @@ def test_a_capability_probe_in_a_knowledge_base_directory_does_not_refuse_the_ce
 # `_SEMANTIC_UNIT_EXEMPT_PARTS`'s "_trash"/"trash" pair): a deleted page's
 # frontmatter must never be able to block a live write. Fixed by pruning
 # `_trash`/`trash` at the KB root. A canonical page whose frontmatter does
-# not parse now holds no identity unless its lenient read still finds one,
-# and the audit names it, so it no longer blocks writes either.
+# not parse holds the identity that its lenient read finds, or none, and the
+# audit names it, so it no longer blocks writes either.
 # ---------------------------------------------------------------------------
 
 TRASH_BAD_REL = f"{KB}/_trash/2026-08-15/bad.md"
@@ -326,9 +326,7 @@ _HELD_ID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
 def test_the_census_parse_gives_the_state_that_a_parse_of_its_own_gives(tmp_path: Path, source: str) -> None:
     """The corpus build parses a page's header once, for the page's identity and for its state."""
     rel = f"{KB}/Notes/Insights/Tide.md"
-    _stable_id, header = semantic_contract._strict_page_header(rel, source)
-    # A header that the strict parse refuses is not handed on.
-    assert (header is None) == ("title: twin again" in source or "- a list" in source)
+    _stable_id, header = semantic_contract._page_header(source)
     own = semantic_contract._parse_page_state(tmp_path, rel, source)
     assert semantic_contract._parse_page_state(tmp_path, rel, source, parsed_header=header) == own
 
@@ -350,8 +348,7 @@ def test_a_corpus_build_parses_the_header_of_a_page_once(tmp_path: Path, monkeyp
         assert parsed.count(text) == 1, rel
 
 
-# The strict parse refuses a repeated key; the lenient parse that reads use keeps the last value, so
-# this page still holds an identity. Leaving it out of the census would let a twin take that id unseen.
+# A person edits a page by hand and repeats a header key. Reads keep the last value, so the page still holds its identity.
 _DUPLICATED_KEY_WITH_ID = (
     "---\n"
     "title: twin\n"
@@ -362,16 +359,32 @@ _DUPLICATED_KEY_WITH_ID = (
 )
 
 
-def test_a_malformed_page_that_still_holds_an_identity_refuses_every_write(vault: Path) -> None:
-    """The duplicate-id guard: a refused parse that still reads an identity keeps the census closed."""
+def test_a_page_with_a_repeated_key_keeps_its_identity_and_blocks_no_other_write(vault: Path) -> None:
+    """One such page once refused every save of the vault. Its identity stays taken all the same."""
+    _write(vault, CANONICAL_BAD_REL, _DUPLICATED_KEY_WITH_ID)
+    other = f"{KB}/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
+
+    created = create_file.create_file(vault, path=f"{KB}/Notes/new.md", content="# New\n\nHello.\n")
+    edited = edit.edit(vault, path=other, why="tag it", tags=["database"])
+
+    assert created.path == f"{KB}/Notes/new.md"
+    assert isinstance(edited, edit.EditResult)
+    census = semantic_contract.build_stable_identity_census(vault)
+    assert {entry.path: entry.page_identity for entry in census.entries}[CANONICAL_BAD_REL] == _HELD_ID
+    twin = f"---\ntitle: twin\ntype: insight\nexomem_id: {_HELD_ID}\n---\n\n# Twin\n\nProse.\n"
+    with pytest.raises(Exception, match="(?i)identity"):
+        create_file.create_file(vault, path=f"{KB}/Notes/Insights/twin.md", content=twin)
+    assert not (vault / KB / "Notes/Insights/twin.md").exists()
+
+
+def test_a_write_to_the_page_with_a_repeated_key_names_the_line_to_fix(vault: Path) -> None:
     _write(vault, CANONICAL_BAD_REL, _DUPLICATED_KEY_WITH_ID)
 
-    with pytest.raises(activation_manifest.ActivationManifestError) as raised:
-        create_file.create_file(vault, path=f"{KB}/Notes/new.md", content="# New\n\nHello.\n")
+    with pytest.raises(edit.EditError) as raised:
+        edit.edit(vault, path=CANONICAL_BAD_REL, why="tag it", tags=["dog"])
 
     assert raised.value.code == "DUPLICATE_FRONTMATTER_KEY"
-    assert CANONICAL_BAD_REL in str(raised.value)
-    assert "line 3" in str(raised.value)
+    assert "line 3" in raised.value.reason
 
 
 # The reported case: an unquoted summary that holds a second ": ", on line 5 of the file.
