@@ -58,6 +58,8 @@ from .decide import (
     claim_missing,
     decide,
     hourly_backup_due,
+    media_allowance,
+    media_count_failed,
     media_usage_updates,
     nightly_backup_due,
     planned_move_volume,
@@ -517,6 +519,8 @@ class LoopMemory:
     media_metered_for: dict[str, datetime | None] = field(default_factory=dict)
     media_meter_retry_at: dict[str, datetime] = field(default_factory=dict)
     media_meter_failures: dict[str, int] = field(default_factory=dict)
+    # The cells last logged as past the media count alert's bound.
+    media_count_overdue: list[str] = field(default_factory=list)
     # D9: deleted old cells whose clean-up in the old bucket is not yet alerted. The first pass of a
     # process fills it from every deleted row that kept its key ID, so a restart never loses the alert;
     # the receiver folds a repeat. A deleted row stays in the database, so no state is kept elsewhere.
@@ -2287,6 +2291,10 @@ MEDIA_KEYED = (MEDIA_SERVED, MEDIA_DRAINING)
 # D9, D12: a turned-off store's record and a deleted cell's revocation share one custody key, which
 # db.retire_content_keys also writes.
 MEDIA_STORE_RECORD = db.MEDIA_STORE_RECORD
+# The custody observation's key for a media count that fails: {"since", "last"}, the first and the newest backup that
+# reported it, and "known" once a count is known while the alert may still be open. It is kept in the row because
+# cellctl's memory, and each report, is gone long before the alert's bound has passed.
+MEDIA_COUNT_RECORD = "media_count_failing"
 
 
 def _media_store_of(row: CellRow) -> object:
@@ -2324,6 +2332,81 @@ def _media_mode(cluster_config: ClusterConfig, row: CellRow) -> str | None:
         return MEDIA_DRAINING
     # The identity alone keeps an evicted original evicted; without it the runtime reads it as deleted.
     return MEDIA_RETAINED
+
+
+@dataclass(frozen=True)
+class MediaCountFailing:
+    """A row's MEDIA_COUNT_RECORD. `known` says that a later backup reported a count."""
+
+    since: datetime
+    last: datetime
+    known: bool = False
+
+    def record(self) -> dict[str, object]:
+        return {"since": self.since.isoformat(), "last": self.last.isoformat(), **({"known": True} if self.known else {})}
+
+
+def _media_count_failing(row: CellRow) -> MediaCountFailing | None:
+    """The row's MEDIA_COUNT_RECORD, or None when it has none or one that cellctl cannot read."""
+    custody = json.loads(row.custody_observation or "{}")
+    try:
+        record = custody[MEDIA_COUNT_RECORD]
+        since, last = datetime.fromisoformat(record["since"]), datetime.fromisoformat(record["last"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if since.tzinfo is None or last.tzinfo is None:
+        return None
+    return MediaCountFailing(since, last, record.get("known") is True)
+
+
+def _media_count_expected(cluster_config: ClusterConfig, row: CellRow) -> bool:
+    """Whether a failed media count is a fault of this cell: it runs, the edge serves its store and the policy sets an
+    allowance. Without an allowance the count is unknown by configuration."""
+    edge = cluster_config.media_edge
+    return (edge is not None and row.desired_state in alerts.SERVING_STATES
+            and _media_mode(cluster_config, row) == MEDIA_SERVED
+            and media_allowance(edge.store_policy.get("allowance_bytes")) is not None)
+
+
+def _media_count_kept(
+    cluster_config: ClusterConfig, row: CellRow, memory: LoopMemory, now: datetime,
+) -> MediaCountFailing | None:
+    """The MEDIA_COUNT_RECORD that the row keeps this pass, or None to drop it. It goes when a count is known or no
+    longer expected, but not before the receiver has the resolution of an alert that may be open: after a restart the
+    record is all that tells cellctl of that alert."""
+    failing = _media_count_failing(row)
+    if failing is None:
+        return None
+    settled = (cluster_config.alert_delivery_secret is None
+               or not alerts.media_count_overdue(failing.since, failing.last, now)
+               or memory.alert_delivered.get(alerts.media_count_alert(row.cell_id)) is False)
+    return None if settled and (failing.known or not _media_count_expected(cluster_config, row)) else failing
+
+
+def _media_count_updates(
+    cluster_config: ClusterConfig, row: CellRow, failed: bool | None, backup_at: datetime, now: datetime,
+) -> dict[str, object]:
+    """The custody observation with what one backup's report says of the media count (decide.media_count_failed), or
+    nothing when it changes nothing. It is written with the backup itself, so no pass can see that backup recorded and
+    a count that it reported as known still failing."""
+    failing = _media_count_failing(row)
+    if failed is None or not _media_count_expected(cluster_config, row) or (failing is None and not failed):
+        return {}
+    if failing is None:
+        updated = MediaCountFailing(backup_at, backup_at)
+    elif failing.known:
+        return {}  # Its alert is not resolved yet. A count that fails again starts its clock at a later backup.
+    elif failed:
+        updated = dataclass_replace(failing, last=backup_at)
+    elif alerts.media_count_overdue(failing.since, failing.last, now):
+        updated = dataclass_replace(failing, known=True)
+    else:
+        updated = None
+    custody = json.loads(row.custody_observation or "{}")
+    custody.pop(MEDIA_COUNT_RECORD, None)
+    if updated is not None:
+        custody[MEDIA_COUNT_RECORD] = updated.record()
+    return {"custody_observation": json.dumps(custody, sort_keys=True)}
 
 
 def _media_store_record(cluster_config: ClusterConfig, row: CellRow, census: MediaCensus | None) -> dict | None:
@@ -2905,6 +2988,8 @@ async def reconcile_once(
     }
     if not fleet_unobserved:
         await _rollout_alerts(cluster, cluster_config, non_deleted_rows, observations, rollout, now, memory)
+    # Before the rows run: a row drops its record only after the alert it stands for is resolved.
+    await _media_count_alerts(cluster, cluster_config, rows, now, memory)
 
     # D4 amendment: a hold, a dirty row or a maintenance start keeps the fast
     # cadence. A settled failure (identity conflict, init deadline) does not:
@@ -3274,6 +3359,32 @@ async def _media_physical_meter(
             # None is unknown: send nothing. A cell that never alerted needs no resolution either.
             if firing or (firing is False and memory.alert_delivered.get(alert)):
                 await _deliver_alert(cluster, cluster_config, memory, alert, firing, now)
+
+
+async def _media_count_alerts(
+    cluster: ClusterGateway, cluster_config: ClusterConfig, rows: list[CellRow], now: datetime, memory: LoopMemory,
+) -> None:
+    """One alert per served cell whose media count has been failing for more than a day (alerts.media_count_overdue):
+    until it succeeds, the cell uploads no original. The times come from the row, so a restarted cellctl sends the
+    open alert again, which the receiver folds, and can still resolve it. A cell that never alerted needs no
+    resolution."""
+    overdue = []
+    for row in rows:
+        alert = alerts.media_count_alert(row.cell_id)
+        failing = _media_count_failing(row)
+        may_be_open = failing is not None and alerts.media_count_overdue(failing.since, failing.last, now)
+        firing = may_be_open and not failing.known and _media_count_expected(cluster_config, row)
+        if firing:
+            overdue.append(row.cell_id)
+        if may_be_open or memory.alert_delivered.get(alert):
+            await _deliver_alert(cluster, cluster_config, memory, alert, firing, now)
+    if overdue != memory.media_count_overdue:
+        if overdue:
+            logger.warning("cellctl: the media count of %d served cell(s) has failed for more than a day, so they "
+                           "upload no original: %s", len(overdue), ", ".join(overdue))
+        else:
+            logger.info("cellctl: no served cell's media count has failed for more than a day")
+        memory.media_count_overdue = overdue
 
 
 async def _growth_alert(
@@ -4434,6 +4545,9 @@ async def _reconcile_row(
         media_store = _media_store_record(cluster_config, row, observation.backup_job_media_census)
         if media_store is not None:
             custody[MEDIA_STORE_RECORD] = media_store
+        failing = _media_count_kept(cluster_config, row, memory, now)
+        if failing is not None:
+            custody[MEDIA_COUNT_RECORD] = failing.record()
         previous = json.loads(row.custody_observation or "{}")
         previous.pop("observed_at", None)
         creation = _creation_record(row, observation, previous, cluster_config.store_creation_images)
@@ -5239,7 +5353,22 @@ async def _reconcile_row(
         row_updates["last_error_code"] = None
     # Bounded writes: a column whose value is unchanged is not written again.
     row_updates = {column: value for column, value in row_updates.items() if getattr(row, column) != value}
-    changed = await _write_observed(connection, row, row_updates, now)
+    count_updates: dict[str, object] = {}
+    backup_at = decision.row_updates.get("last_backup_at")
+    if backup_at is not None:
+        failed = media_count_failed(observation.backup_job_media_storage, now, config.media_storage_max_age)
+        count_updates = _media_count_updates(cluster_config, row, failed, backup_at, now)
+    try:
+        changed = await _write_observed(connection, row, {**row_updates, **count_updates}, now)
+    except asyncpg.PostgresConnectionError:
+        raise
+    except asyncpg.PostgresError as error:
+        if not count_updates:
+            raise
+        # Only an alert reads the count's record, so its refusal must not cost the row its backup.
+        logger.warning("cellctl: cell %s: the state of its media count was not written: %s",
+                       row.cell_id, _describe_error(error))
+        changed = await _write_observed(connection, row, row_updates, now)
     if cluster_config.media_usage_columns and "last_backup_at" in decision.row_updates:
         # Every recorded backup also publishes the storage figures its Job copied from the cell. They are written
         # apart from the observed columns: the row type does not carry them and nothing reads them back.
