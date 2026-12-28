@@ -16,8 +16,11 @@ import io
 import json
 import random
 import time
+from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 
+import httpx
 import pytest
 from _public_call import public_call
 from fastmcp import Client
@@ -42,16 +45,19 @@ from test_read_page_parity import (  # noqa: F401
 from evermatter import (
     access,
     capabilities,
+    command_surface,
     context_refs,
     due_state,
     kbdir,
     measurement_units,
     query_data,
+    read_door_records,
     read_engine_client,
     record_currency,
     record_page,
     records,
     row_name_index,
+    server_rest,
     server_transfer,
     structured_collections,
 )
@@ -352,23 +358,50 @@ def leaf(args: dict) -> dict:
     return {"action": "find_title" if "title" in args else "query", **{renamed.get(name, name): value for name, value in args.items()}, **options}
 
 
-def engine_query(engine_client, root: Path, args: dict, *, change=lambda state: state, digests=None, **frame):
-    with capabilities.active_surface(PUBLIC):
+def engine_query(engine_client, root: Path, args: dict, *, rest=False, change=lambda state: state, digests=None, **frame):
+    """Ask the engine as the door does: for a call of `query_records`, or for one over REST."""
+    surface = server_rest.surface() if rest else PUBLIC
+    with capabilities.active_surface(surface), request_scope(owner_principal(surface="rest")) if rest else nullcontext():
         state = read_engine_client.records_frame_state(
-            root, leaf(args), flat=True, pending_saves=0,
+            root, leaf(args), flat=command_surface.serves_no_rendered() if rest else True, pending_saves=0,
             unreflected=None if args else read_engine_client.unreflected_counts(root))
 
     def governed(sent: dict) -> dict:
         return {**sent, "governance": read_engine_client.governance_digest(root)}
 
-    return engine_read(
+    index = row_name_index.sidecar_path(root)
+    if (state["titles"] or {}).get("names") and index.exists():
+        frame["store"] = lambda sent: {
+            **sent, "files": {**sent["files"], index.name: read_engine_client.file_identity(index)}}
+
+    reply = engine_read(
         engine_client, root, leaf(args), "records", state=lambda _state: {"records": change(state)},
         digests=digests or governed, **frame)
+    # The door asks nobody about a call that it knows to go back, so it must know no call that the engine answers.
+    known = read_door_records.known_refusal(leaf(args))
+    assert known in (None, "full_list", reply.reason), (args, known, reply.reason)
+    return reply
+
+
+def reply_alone(reply: dict) -> dict:
+    """A reply without what the server adds to each one."""
+    return {key: value for key, value in reply.items() if key not in ("store", "reporting_detail")}
 
 
 async def python_query(client, args: dict) -> dict:
     result = await client.call_tool("query_records", args, raise_on_error=False)
-    return {key: value for key, value in result.structured_content.items() if key not in ("store", "reporting_detail")}
+    return reply_alone(result.structured_content)
+
+
+def at_no_time(reply: dict) -> dict:
+    """A reply over REST without the moment at which its text was made. Both sides write one of now, in one form."""
+    if "rendered" not in reply:
+        return reply
+    made = json.loads(reply["rendered"])["generated_at"]
+    moment = dt.datetime.fromisoformat(made)
+    assert moment.isoformat().replace("+00:00", "Z") == made
+    assert abs(dt.datetime.now(dt.UTC) - moment) < dt.timedelta(minutes=5), made
+    return {**reply, "rendered": reply["rendered"].replace(made, "", 1)}
 
 
 def same_bytes(oracle: dict, served: read_engine_client.EngineReply, shape) -> None:
@@ -378,13 +411,44 @@ def same_bytes(oracle: dict, served: read_engine_client.EngineReply, shape) -> N
 
 
 class Asker:
-    """One question put to Python and to the engine."""
+    """One question put to Python and to the engine, and once more over REST."""
 
-    def __init__(self, client, query):
-        self.client, self.query = client, query
+    def __init__(self, client, query, rest: httpx.AsyncClient):
+        self.client, self.query, self.rest = client, query, rest
 
     async def both(self, args: dict, **frame) -> tuple[dict, read_engine_client.EngineReply]:
-        return await python_query(self.client, args), await asyncio.to_thread(self.query, args, **frame)
+        oracle = await python_query(self.client, args)
+        served = await asyncio.to_thread(self.query, args, **frame)
+        # A continuation belongs to one form of the page. `walk` follows those of each.
+        if args and not frame and "more" not in args:
+            await self.agree_over_rest(args, flat=served)
+        return oracle, served
+
+    async def both_over_rest(self, args: dict) -> tuple[dict, read_engine_client.EngineReply]:
+        """The body of Python's response, and the engine's reply to the door."""
+        response = await self.rest.post("/api/record_memory", json=leaf(args))
+        return response.json(), await asyncio.to_thread(self.query, args, rest=True)
+
+    async def agree_over_rest(self, args: dict, *, flat: read_engine_client.EngineReply) -> None:
+        """The engine serves Python's reply over REST wherever it serves the ``flat`` one. It may hand back only what
+        Python refuses there, or what Python puts a note on: it reads each row of the query, not those of a page alone."""
+        oracle, served = await self.both_over_rest(args)
+        if served.status == "served":
+            assert oracle["success"], (args, oracle)
+            same_bytes(at_no_time(reply_alone(oracle["data"])), dataclasses.replace(served, reply=at_no_time(served.reply)),
+                       f"over REST: {args}")
+        elif flat.status == "served":
+            data = oracle.get("data") or {}
+            known = {"page_unported": data.get("withheld"), "projected_links": "links_without_page" in data}
+            assert not oracle["success"] or known.get(served.reason), (args, served.reason, oracle)
+
+    async def compare_over_rest(self, args: dict, shape: str) -> dict:
+        oracle, served = await self.both_over_rest(args)
+        assert oracle["success"], (shape, oracle)
+        oracle = at_no_time(reply_alone(oracle["data"]))
+        assert served.status == "served", (shape, served.reason, oracle)
+        same_bytes(oracle, dataclasses.replace(served, reply=at_no_time(served.reply)), f"over REST: {shape}")
+        return oracle
 
     async def compare(self, args: dict, shape: str) -> dict:
         oracle, served = await self.both(args)
@@ -400,28 +464,41 @@ class Asker:
         assert not oracle.get("error"), args
         return None
 
+    async def refusal(self, args: dict) -> str:
+        """The code of a refusal that the engine gives in Python's own words."""
+        oracle, served = await self.both(args)
+        assert list(oracle) == ["error"], (args, oracle)
+        same_bytes(oracle, served, args)
+        return oracle["error"]["code"]
+
 
 async def walk(asker: Asker, args: dict, rows: int) -> None:
-    """Compare every page of a query, which together show ``rows`` rows once each."""
-    seen, more = [], None
-    while True:
-        page = await asker.compare({**args, **({"more": more} if more else {})}, f"{args} {more}")
-        seen += [row["record_id"] for row in page["rows"]]
-        if (more := page["continuation"]) is None:
-            break
-    assert len(seen) == len(set(seen)) == rows, args
+    """Compare every page of a query, which together show ``rows`` rows once each. The pages over REST end elsewhere."""
+    for compare in (asker.compare, asker.compare_over_rest):
+        seen, more = [], None
+        while True:
+            page = await compare({**args, **({"more": more} if more else {})}, f"{args} {more}")
+            seen += [row["record_id"] for row in page["rows"]]
+            if (more := page["continuation"]) is None:
+                break
+        assert len(seen) == len(set(seen)) == rows, (compare.__name__, args)
 
 
 @pytest.fixture
-def ask(vault_root, engine):  # noqa: F811
+def ask(vault_root, engine, monkeypatch):  # noqa: F811
     """Run ``scenario(client, asker)`` against a server on the vault and an engine beside it."""
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "an-invented-key")
 
     async def run(scenario):
-        async with Client(server_module.build_server(require_auth=False)) as client:
-            await scenario(client, Asker(client, functools.partial(engine_query, engine_client, vault_root)))
+        server = server_module.build_server(require_auth=False)
+        rest = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server.http_app(middleware=server_module.http_middleware(server))),
+            base_url="http://testserver", timeout=None, headers={"Authorization": "Bearer an-invented-key"})
+        async with Client(server) as client, rest:
+            await scenario(client, Asker(client, functools.partial(engine_query, engine_client, vault_root), rest))
 
     return lambda scenario: asyncio.run(run(scenario))
 
@@ -445,6 +522,7 @@ def test_a_filtered_page_of_one_collection_is_pythons_page(ask):
         }
         for shape, args in shapes.items():
             await asker.compare({"collection": "Harbor works", **args}, shape)
+            await asker.compare_over_rest({"collection": "Harbor works", **args}, shape)
         for named in (CID, f"evermatter://memory/{CID}", WORKS, "  HARBOR works "):
             await asker.compare({"collection": named, "limit": 1}, named)
 
@@ -479,11 +557,12 @@ def test_a_row_is_found_by_its_id_and_shows_what_stands_beside_every_row_where_i
             shown = await asker.compare({"collection": CID, "columns": columns, "sort_by": "vessel"}, str(columns))
             assert list(shown["rows"][0])[:len(set(columns))] == list(dict.fromkeys(columns)), "control"
         for args in (
-            {"columns": ["vessel", "parent_record_id"]}, {"columns": ["child_index"]}, {"columns": ["berth"]},
-            {"sort_by": "record_id"}, {"filters": [{"column": "item_version", "value": rows[0]["item_version"]}]},
-            {"filters": [{"column": "berth", "value": "north"}]},
+            {"columns": ["vessel", "parent_record_id"]}, {"sort_by": "record_id"},
+            {"filters": [{"column": "item_version", "value": rows[0]["item_version"]}]},
         ):
             assert await asker.agree({"collection": CID, **args}) == "args_unported", args
+        for args in ({"columns": ["child_index"]}, {"columns": ["berth"]}, {"filters": [{"column": "berth", "value": "north"}]}):
+            assert await asker.refusal({"collection": CID, **args}) == "INVALID_RECORD_QUERY_FIELD", args
 
     ask(scenario)
 
@@ -623,15 +702,32 @@ def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell
             await walk(asker, {"collection": VOYAGED, **args}, 5)
         for aggregate in ("count", "sum:tons", "group:rig", "distinct:voyage", "max:tons"):
             await asker.compare({"collection": VOYAGED, "options": {"aggregate": aggregate}}, aggregate)
-        # What names a child row, or one of its cells, stays with Python.
+        # A column of the child rows is none of the collection, and what reads the rows themselves stays with Python.
         for args in (
             {"columns": ["port"]}, {"columns": ["stops", "goods"]}, {"filters": [{"column": "port", "value": "Mole"}]},
-            {"filters": [{"column": "stops", "op": "exists"}]}, {"sort_by": "cargo"}, {"columns": ["child_index"]},
-            {"options": {"aggregate": "sum:hours"}}, {"options": {"aggregate": "profile"}},
+            {"columns": ["child_index"]}, {"options": {"aggregate": "sum:hours"}},
+        ):
+            assert await asker.refusal({"collection": VOYAGED, **args}) == "INVALID_RECORD_QUERY_FIELD", args
+        for args in (
+            {"filters": [{"column": "stops", "op": "exists"}]}, {"sort_by": "cargo"}, {"options": {"aggregate": "profile"}},
         ):
             assert await asker.agree({"collection": VOYAGED, **args}) == "args_unported", args
         for name, value in (("expand_child", "stops"), ("expand_children", True)):
             assert await asker.agree({"collection": VOYAGED, "options": {name: value}}) == f"args_unported_{name}"
+
+    ask(scenario)
+
+
+def test_the_door_knows_each_argument_that_the_engine_never_reads(ask):
+    """A door that asks the engine first lets the caller wait for a save and a place, and then for Python all the same."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        for option in ({"view": "slack"}, {"output_format": "csv"}, {"query": {"version": 1, "sql": "SELECT 1"}},
+                       {"include_agent_history": True}, {"expand_child": "stops"}, {"timeline": {}}, {"item_key": ""},
+                       {"detail": "brief"}):
+            args = {"collection": CID, "options": option}
+            served = await asyncio.to_thread(asker.query, args)
+            assert served.reason == read_door_records.known_refusal(leaf(args)) == f"args_unported_{next(iter(option))}"
 
     ask(scenario)
 
@@ -878,10 +974,11 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
             await asker.compare(args, args)
         for reason, args in {
             "page_unported": {"title": "Quay", "limit": 3},
-            "name_unresolved": {"title": "Quay", "collection": "Lost register"},
             "args_unported": {"title": "Quay", "limit": 0},
         }.items():
             assert await asker.agree(args) == reason, args
+        assert await asker.refusal({"title": "Quay", "collection": "Lost register"}) == "COLLECTION_NOT_FOUND"
+        assert await asker.agree({"title": "Quay", "collection": "Lost register", "limit": 0}) == "args_unported"
 
         with monkeypatch.context() as patched:
             patched.setattr(record_currency, "owner_day", lambda root, day=record_currency.owner_day: dataclasses.replace(
@@ -902,28 +999,130 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
     ask(scenario)
 
 
-def test_a_title_search_by_row_names_is_python_s_in_every_state_of_the_index(ask, vault_root, monkeypatch):  # noqa: F811
-    """The engine must hand over also when no collection declares a title, and an index that is absent or behind must
-    not turn into "no such row"."""
+def test_a_title_search_by_row_names_waits_for_an_index_of_this_moment(ask, vault_root, monkeypatch):  # noqa: F811
+    """An index that is absent, behind, of another build or without one of its parts must not turn into "no such row"."""
     monkeypatch.setattr(row_name_index, "start", lambda _root: None)
 
-    async def scenario(client, asker):
-        async def python_answer(title: str) -> dict:
-            oracle, served = await asker.both({"title": title})
-            assert (served.status, served.reason) == ("not_served", "title_names"), title
-            return oracle
+    def with_part(state: dict) -> dict:
+        names = state["titles"]["names"]
+        return {**state, "titles": {**state["titles"], "names": {**names, "parts": [*names["parts"], ["index", "by_age"]]}}}
 
+    async def scenario(client, asker):
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
         row_name_index.reset(vault_root)
-        absent = await python_answer("Quay")
-        assert absent["matches"] == [] and absent["coverage"] != "complete", absent
+        assert await asker.agree({"title": "Quay"}) == "index_missing"
         assert row_name_index.run_pass(vault_root)
-        found = await python_answer("QUAY")
+        found = await asker.compare({"title": "QUAY"}, "a current index")
         assert [row["title"] for row in found["matches"]] == ["Quay"] and found["coverage"] == "complete", found
+        assert await asker.agree({"title": "Quay"}, change=with_part) == "index_behind"
         await call(client, "record_memory", {
             "action": "append", "collection": PILOTS, "why": "A second pilot", "item": {"pilot": "Fulmar"}})
-        behind = await python_answer("Fulmar")
-        assert behind["matches"] or behind["coverage"] != "complete", behind
+        assert await asker.agree({"title": "Fulmar"}) == "index_behind"
+        assert row_name_index.run_pass(vault_root)
+        assert (await asker.compare({"title": "Fulmar"}, "the index has the second pilot"))["matches"]
+        with monkeypatch.context() as patched:
+            patched.setattr(row_name_index, "rules", lambda _stops: "of another build")
+            assert await asker.agree({"title": "Fulmar"}) == "index_behind"
+
+    ask(scenario)
+
+
+#: Spellings of a few names: some are one name to a reader, and some are only alike.
+SPELLED = [
+    "Gannet", "The Gannet", "GANNET", "gannet", "A gannet", "Gannet 2", "Storm petrel", "storm-petrel", "Stormpetrel",
+    "the storm petrel", "\u00c9tude", "Etude", "O'Neil", "O\u2019Neil", "ONeil", "The", "\u6e21\u308a\u9ce5", "\u6e21\u308a", "Quay",
+]
+RINGED, MOORED = (f"00000000-0000-4000-8000-0000000000{number}" for number in ("21", "22"))
+BIRDS, MOORINGS, TITLED = (
+    f"Knowledge Base/Records/{name}/_collection.md" for name in ("Birds", "Moorings", "Charts"))
+
+
+def test_a_title_finds_its_rows_in_every_field_of_text_as_python_does(ask, vault_root, monkeypatch):  # noqa: F811
+    """Draw rows whose names are spelled in several ways, and look each spelling up. A row that is missing, shown under
+    another field or put behind one in another spelling answers for the wrong thing, and a register that was not looked
+    in and is not counted turns "not found there" into "no such row"."""
+    rng = random.Random(4120)
+    monkeypatch.setattr(row_name_index, "start", lambda _root: None)
+    declared = CHARTS[CHARTS.index("indexes:"):CHARTS.index("item_schema:")]
+    birds = (CHARTS.replace(declared, "").replace(CHARTED, RINGED).replace("title: Charts", "title: Birds")
+             .replace("natural_key: [edition]", "natural_key: [sheet, edition]")
+             .replace("sheet: {type: integer}", "sheet: {type: integer, required: true}"))
+    # The name of a mooring is a row of another register, so no title finds it.
+    moorings = (LINKS.replace(LINKED, MOORED).replace("title: Pilots", "title: Moorings").replace(
+        "pilot: {type: string, required: true}",
+        f"pilot: {{type: string, required: true, references: {{collection: {LINKED}}}}}"))
+    signs, long = "?!", "Gannet " * 50
+
+    async def scenario(client, asker):
+        spelled = lambda: rng.choice(SPELLED)  # noqa: E731
+        await collection(client, TITLED, CHARTS, [
+            {"edition": f"Chart {number}", "name": spelled(), "remark": rng.choice([spelled(), None, ""]),
+             **({"checked": "2030-05-01"} if number % 3 else {}), "sheet": rng.choice([None, number])}
+            for number in rng.sample(range(14), 14)])
+        await collection(client, BIRDS, birds, [
+            {"sheet": number, "edition": spelled(), "name": spelled(), "checked": "2026-01-02",
+             "remark": rng.choice(["Skua", "SKUA", "skua"]) if number > 5 else spelled()}
+            for number in rng.sample(range(14), 14)])
+        await collection(client, LEGS, VOYAGES, [
+            {"voyage": name, "rig": spelled(), "cargo": [{"goods": "Gannet"}]} for name in rng.sample(SPELLED, 5)])
+        await collection(client, PILOTS, LINKS, [{"pilot": name} for name in ("Quay", *rng.sample(SPELLED[:-1], 6))])
+        assert row_name_index.run_pass(vault_root)
+
+        reasons, seen = Counter(), Counter()
+
+        async def look_up(titles) -> None:
+            for title in titles:
+                for chosen in (None, *rng.sample([RINGED, "charts", LEGS, PILOTS, CHARTED], 2)):
+                    limit = rng.choice([None, 1, 3, 20, 100])
+                    args = {"title": title, **({"collection": chosen} if chosen else {}), **({"limit": limit} if limit else {})}
+                    oracle, served = await asker.both(args)
+                    reasons[served.reason] += 1
+                    if served.status == "not_served":
+                        # A next page needs a cursor, and the index holds no name without a letter and no long text.
+                        assert served.reason == ("title_names" if title in (signs, long) else "page_unported"), args
+                        assert served.reason == "title_names" or limit != 100, args
+                        continue
+                    same_bytes(oracle, served, args)
+                    ways = {row["title"] == title for row in oracle["matches"]}
+                    seen.update({"both ways": len(ways) == 2, "shared": "shared" in oracle, oracle["coverage"]: 1,
+                                 "none": not ways, "fields": len({row["field"] for row in oracle["matches"]}) > 1})
+
+        titles = [*SPELLED, "Skua", "the SKUA", "the gannet", "gannets", "north quay", signs, long]
+        await look_up(titles)
+        # A register whose rows have files, and one whose key names rows of another, are counted and not looked in.
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        await collection(client, WORKS, FILED, [{"vessel": "Gannet", "note": "Quay"}])
+        await written(vault_root)
+        await asyncio.to_thread(import_files, vault_root)
+        await collection(client, MOORINGS, moorings, [{"pilot": "Quay"}])
+        assert row_name_index.run_pass(vault_root)
+        await look_up(rng.sample(titles, 12))
+        assert reasons[None] > 60 and set(reasons) == {None, "title_names", "page_unported"}, reasons
+        assert all(seen[shape] for shape in ("both ways", "shared", "none", "fields", "complete", "partial")), seen
+
+        def changed(**names) -> object:
+            return lambda state: {
+                **state, "titles": {**state["titles"], "names": {**state["titles"]["names"], **names}}}
+
+        gannet = {"title": "Gannet", "collection": RINGED, "limit": 100}
+        found = await asker.compare(gannet, "one register")
+        assert await asker.agree(gannet, change=changed(max_visits=0)) == "page_unported"
+        assert await asker.agree(gannet, change=lambda state: {
+            **state, "titles": {**state["titles"], "page_bytes": 300}}) == "page_unported"
+        with monkeypatch.context() as patched:
+            withdrawn = context_refs.stored(structured_collections.record_ref(
+                RINGED, found["matches"][0]["record_ref"].rsplit("/", 1)[1]))
+            patched.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({withdrawn}))
+            assert await asker.agree(gannet) == "governance"
+
+        # The index leaves out a register with too many rows. Python then looks for a declared title alone.
+        row_name_index.reset(vault_root)
+        monkeypatch.setattr(row_name_index, "COLLECTION_ROWS", 10)
+        assert row_name_index.run_pass(vault_root)
+        assert await asker.agree({"title": "Gannet"}) == "collection_shape"
+        left_out = await asker.compare(gannet, "a register outside the index")
+        assert left_out["coverage"] == "unavailable" and "declare title_lookup" in left_out["summary"], left_out
+        assert (await asker.compare({"title": "Quay", "collection": PILOTS}, "one within it"))["coverage"] == "complete"
 
     ask(scenario)
 
@@ -1139,20 +1338,104 @@ def test_a_walk_of_the_pages_reads_each_row_once_and_ends_where_pythons_ends(ask
     ask(scenario)
 
 
+def test_a_page_over_rest_ends_where_pythons_ends_and_names_its_whole_query(ask):
+    """Python cuts such a page twice: by the rows alone, and by the text that shows them once more beside the query.
+    A cut elsewhere, or a query that is repeated in another order of its keys, gives a continuation that is not Python's."""
+    cap = query_data.MAX_RESPONSE_BYTES
+    rng = random.Random(4118)
+    cuts = {"rows": 0, "text": 0}
+    size = lambda rows: len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode())  # noqa: E731
+
+    async def scenario(client, asker):
+        words = ["tarred", "\u00e9 \\ \"", "\u2028", "slack\nwater"]
+        rows = [{"vessel": f"Hull {n:02}", "crew": rng.randint(0, 5), "tons": rng.choice([None, 0.1 * n, 1e16]),
+                 "note": rng.choice(words) * rng.randint(0, 700)} for n in range(40)]
+        await collection(client, WORKS, HARBOR, [{k: v for k, v in row.items() if v is not None} for row in rows])
+        anything = [{"op": "ne", "value": "~" * rng.randint(200, 900), "column": "vessel"} for _ in range(3)]
+        for args in (
+            {}, {"filters": anything}, {"filters": anything[:1], "sort_by": "crew", "descending": True},
+            {"limit": 7}, {"columns": ["note", "vessel"], "filters": anything[1:]},
+            {"sort_by": "vessel", "options": {"detail": "full"}},
+        ):
+            shown, more, pages = [], None, []
+            while True:
+                page = await asker.compare_over_rest(
+                    {"collection": CID, **args, **({"more": more} if more else {})}, f"{args} {more}")
+                pages.append(json.loads(page["rendered"])["rows"])
+                shown += [row["record_id"] for row in page["rows"]]
+                assert all([*one] == ["op", "value", "column"] for one in page["query"]["filters"]), "control: as written"
+                if (more := page["continuation"]) is None:
+                    break
+            assert len(shown) == len(set(shown)) == len(rows), args
+            for page, following in zip(pages, pages[1:], strict=False):
+                if len(page) < args.get("limit", 100):
+                    cuts["text" if size([*page, following[0]]) <= cap else "rows"] += 1
+        assert all(cuts.values()), f"control: both cuts were drawn: {cuts}"
+
+        # A token holds the whole query, and Python refuses a page whose token would be too long.
+        long = {"collection": CID, "filters": [{"column": "note", "op": "ne", "value": "~" * 4000}]}
+        oracle, served = await asker.both_over_rest({**long, "limit": 2})
+        assert (oracle["success"] and not oracle["data"].get("withheld"), served.reason) == (False, "page_unported"), oracle
+        await asker.compare_over_rest(
+            {**long, "filters": [*long["filters"], {"column": "vessel", "value": "Hull 03"}]}, "a page without a token")
+
+        # Beside a link Python keeps room for its note, which this page does not need.
+        await collection(client, PILOTS, LINKS, [
+            {"pilot": f"Wren {n:02}", "watch": {"hour": "06:00 " * rng.randint(200, 600)}} for n in range(36)])
+        await walk(asker, {"collection": LINKED}, 36)
+        await walk(asker, {"collection": LINKED, "sort_by": "pilot", "descending": True, "limit": 30}, 36)
+
+    ask(scenario)
+
+
 def test_a_query_that_the_engine_does_not_port_is_refused_by_name(ask):
     """An approximate answer to one of these would look right to the caller."""
     async def scenario(client, asker):
         await collection(client, WORKS, HARBOR, VESSELS[:2])
-        for reason, args in {
-            "name_unresolved": {"collection": "Lost register"},
-            "args_unported": {"collection": CID, "options": {"aggregate": "latest:moored"}},
-        }.items():
-            assert await asker.agree(args) == reason, args
+        # What else is wrong with a call decides which refusal Python gives first.
+        assert await asker.agree({"collection": "Lost register", "columns": ["sails"]}) == "name_unresolved"
         for args in (
-            {"columns": ["sails"]}, {"sort_by": "sails"}, {"filters": [{"column": "sails", "value": 1}]},
-            {"filters": [{"column": "berths", "value": "north"}]}, {"more": "c1.junk"},
+            {"options": {"aggregate": "latest:moored"}}, {"filters": [{"column": "berths", "value": "north"}]},
+            {"columns": ["it's"]}, {"columns": ["sails"], "options": {"detail": "full"}}, {"columns": ["parent_record_id"]},
+            {"options": {"aggregate": "median:berths"}},
         ):
             assert await asker.agree({"collection": CID, **args}) == "args_unported", args
+
+    ask(scenario)
+
+
+def test_what_is_wrong_with_a_query_is_said_in_pythons_words(ask):
+    """A refusal names what to change, so a wrong one sends the caller the wrong way."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS[:2])
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        for name in ("Lost register", "Caf\u00e9 \u6e2f\u53e3", "harbor", "lost  register "):
+            assert await asker.refusal({"collection": name}) == "INVALID_COLLECTION_PATH", name
+        works = {"collection": "Harbor works"}
+        for args in (
+            {"columns": ["sails"]}, {"columns": ["vessel", "Sail area", "sails"]}, {"sort_by": "sails"},
+            {"filters": [{"column": "sails.fore", "value": 1}], "columns": ["area"]}, {"columns": ["s" * 80]},
+            {"options": {"date_column": "sails", "date_from": "2030-01-01"}}, {"options": {"aggregate": "sum: sails "}},
+            {"options": {"aggregate": "median:sails"}}, {"columns": ["sails"], "more": "c1.junk"},
+            # Python names the first one that it meets.
+            {"columns": ["sails"], "sort_by": "masts"}, {"columns": ["sails"], "filters": [{"column": "masts", "value": 1}]},
+            {"sort_by": "sails", "options": {"date_column": "masts", "date_from": "2030-01-01"}},
+            {"options": {"date_column": "sails", "date_from": "2030-01-01", "aggregate": "sum:masts"}},
+        ):
+            assert await asker.refusal({**works, **args}) == "INVALID_RECORD_QUERY_FIELD", args
+        # It looks at the columns before it reads a filter, a date or a limit.
+        for fault in (
+            {"filters": [{"column": "tons", "op": "near", "value": 1}]}, {"filters": [{"column": "tons", "op": "in", "value": 1}]},
+            {"options": {"date_from": "soon"}}, {"limit": 0},
+        ):
+            assert await asker.refusal({**works, "columns": ["sails"], **fault}) == "INVALID_RECORD_QUERY_FIELD", fault
+        for aggregate in ("median:tons", " median : tons ", "average", "it's:tons", "sum"):
+            assert await asker.refusal({**works, "options": {"aggregate": aggregate}}) == "BAD_AGGREGATE", aggregate
+        for more in ("c1.junk", "v1..", "x" * 5000):
+            assert await asker.refusal({**works, "more": more}) == "INVALID_RECORD_CONTINUATION", more
+        # Python can still refuse to select by a link while it builds the index of links.
+        for args in ({"sort_by": "home", "columns": ["sails"]}, {"options": {"aggregate": "median:home"}}):
+            assert await asker.agree({"collection": "Pilots", **args}) == "args_unported", args
 
     ask(scenario)
 
@@ -1317,9 +1600,11 @@ def test_a_frame_without_the_governance_that_it_was_read_under_is_refused(ask):
         pilots = {"collection": "Pilots", "columns": ["pilot"]}
         assert await asker.agree(pilots, digests=lambda digests: digests) == "governance"
         for change, reason in (
-            ({"released": False}, "governance"), ({"flat": False}, "surface"), ({"store_mode": False}, "file_mode"),
+            ({"released": False}, "governance"), ({"store_mode": False}, "file_mode"),
             ({"admitted": []}, "store_closed"), ({"file_titles": ["pilots"]}, "name_unresolved"),
         ):
             assert await asker.agree(pilots, change=lambda state, change=change: {**state, **change}) == reason
+        _, served = await asker.both(pilots, change=lambda state: {**state, "flat": False})
+        assert (served.status, served.reason) == ("error", "bad_frame"), "a frame for REST, asked for over MCP"
 
     ask(scenario)
