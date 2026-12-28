@@ -685,13 +685,17 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 
 def _cut_short(packet: Mapping[str, Any], fired: frozenset[str]) -> bool:
     """Whether this one call left the packet with less than the vault gives: it ran out of time, a lane failed, the text
-    encoder was not ready, or memory could not be read. A cut that only the vocabulary notice paid for took nothing that a
-    shadow compares."""
+    encoder was not ready, a lookup in Records did not finish, or memory could not be read. A cut that only the vocabulary
+    notice paid for took nothing that a shadow compares."""
+    from . import record_word_recall
+
+    generation = packet.get("generation") if isinstance(packet.get("generation"), Mapping) else {}
     # A packet with maps says the encoder's state beside its leads.
-    encoder = [block.get("semantic_evidence") for block in (packet.get("generation"), packet.get("turn_slice"))
+    encoder = [block.get("semantic_evidence") for block in (generation, packet.get("turn_slice"))
                if isinstance(block, Mapping)]
     return (
         "out_of_time" in fired
+        or record_word_recall.INCOMPLETE in (generation.get("record_words"), generation.get("row_names"))
         or (packet.get("abstention") or {}).get("reason") == _UNAVAILABLE
         or not _ENCODER_LATE.isdisjoint(encoder)
         or any(entry.get("reason") in _GAPS_OF_ONE_CALL for entry in _missing_entries(packet))
