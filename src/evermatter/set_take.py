@@ -106,6 +106,11 @@ def _find_field(line: str) -> tuple[int, int, str] | None:
     return start, end + 1, line[value_start:end].strip()
 
 
+def _value(line: str, start: int, end: int) -> str:
+    """The trimmed value of the take field at `start`."""
+    return line[start + len(f"[{FIELD}:"):end - 1].strip()
+
+
 def set_take(
     vault_root: Path,
     *,
@@ -147,32 +152,28 @@ def set_take(
     lines = body.split("\n")
     masked_lines = masked.split("\n")
 
-    # candidates: (original_line, existing_take) for list items carrying a take
-    # field (outside code) whose pre-field head matches row_key.
-    rows: list[tuple[str, str, str]] = []
+    # candidates: (original_line, field_start, field_end) for list items carrying a
+    # take field (outside code) whose pre-field head matches row_key.
+    rows: list[tuple[str, int, int]] = []
     for line, mline in zip(lines, masked_lines, strict=True):
         if not _LIST_ITEM_RE.match(line):
             continue
         visible_field = _find_field(mline)
         if visible_field is None:
             continue
-        head = line[:visible_field[0]]  # the mask preserves offsets
-        rows.append((line, (_find_field(line) or visible_field)[2], head))
+        rows.append((line, *visible_field[:2]))  # the mask preserves offsets
     # A restricted caller finds a row by the text that it reads, so no key confirms a letter of a hidden name.
     by_view = egress.stored_values_by_view(vault_root)
-    heads = [head for _, _, head in rows]
+    heads = [line[:start] for line, start, _ in rows]
     candidates = [
-        (line, existing)
-        for (line, existing, _), head in zip(rows, heads if by_view is None else by_view(heads), strict=True)
+        row for row, head in zip(rows, heads if by_view is None else by_view(heads), strict=True)
         if key_norm in _normalize(head)
     ]
 
-    fillable = (
-        candidates if overwrite else [c for c in candidates if c[1] == ""]
-    )
+    fillable = candidates if overwrite else [row for row in candidates if not _value(*row)]
 
     if not fillable:
-        filled = [c for c in candidates if c[1] != ""]
+        filled = [row for row in candidates if _value(*row)]
         if filled and not overwrite:
             reason = (
                 f"no UNFILLED `[{FIELD}: ]` row matching '{row_key}' in "
@@ -196,11 +197,8 @@ def set_take(
             ),
         )
 
-    target_line = fillable[0][0]
-    new_line = target_line
-    if field := _find_field(target_line):
-        start, end, _ = field
-        new_line = f"{target_line[:start]}[{FIELD}: {take.strip()}]{target_line[end:]}"
+    target_line, start, end = fillable[0]
+    new_line = f"{target_line[:start]}[{FIELD}: {take.strip()}]{target_line[end:]}"
 
     # Delegate the actual write to edit's surgical core. `target_line` is unique
     # among take-rows matching row_key (else AMBIGUOUS_ROW above); edit's own

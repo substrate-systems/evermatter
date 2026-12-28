@@ -125,6 +125,25 @@ def test_set_take_ignores_code_fenced_placeholder(vault: Path) -> None:
     assert "[take: z]" in (vault / rel).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+@pytest.mark.parametrize("value", ["", "example"])
+def test_set_take_fills_the_visible_field_beside_one_in_code(vault: Path, value: str, newline: bytes) -> None:
+    """Defect: the server found the visible field and then wrote into the first one of the row, also one in code."""
+    head = f"- Zorvel `[take: {value}]` — "
+    rel = _make_page(vault, f"# Scratch\n\n- Other — [take: ]\n{head}[take: ]  <!-- a:b -->\n")
+    page = vault / rel
+    page.write_bytes(page.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", newline))
+
+    result = set_take_module.set_take(vault, path=rel, row_key="Zorvel", take="clear", why="fill", today=TODAY)
+
+    assert result.row == f"{head}[take: clear]  <!-- a:b -->"
+    rows = page.read_text(encoding="utf-8").splitlines()
+    assert result.row in rows and "- Other — [take: ]" in rows
+    with pytest.raises(set_take_module.SetTakeError) as refused:
+        set_take_module.set_take(vault, path=rel, row_key="Zorvel", take="again", why="fill", today=TODAY)
+    assert "already have a take" in refused.value.reason
+
+
 def test_set_take_refuses_sources(vault: Path) -> None:
     with pytest.raises(set_take_module.SetTakeError) as exc:
         set_take_module.set_take(
