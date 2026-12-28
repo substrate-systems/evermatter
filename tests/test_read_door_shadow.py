@@ -344,8 +344,8 @@ TELLING = "If you sent it, tell the person what failed. Otherwise leave it out o
     (2, f"\n{TELLING}", ""),
     (2, TELLING, "Tell the person what failed."),
     (2, "\nIf you sent it", "\nMore of them failed.\nIf you sent it"),
-    (1, " Correct it and send it again.", " Give a date. Correct it and send it again."),
-    (1, " Correct it and send it again.", " Send it again."),
+    (1, " A later save to", " Give a date. A later save to"),
+    (1, " Compare the two before you send it again.", " Send it again."),
     (3, "\nThis reply does not name 2 of them.", ""),
     (3, "not name 2 of", "not name 1 of"),
     (3, " lists them", " has them"),
@@ -410,12 +410,15 @@ def test_what_a_summary_says_of_saves_is_cut_out_whatever_it_counts(held, short)
     """Catches a judge that takes the names of the saves, which only one of two recalls had room or time for, for a wrong
     word of the other one."""
     whole, less = two_saves(**held), two_saves(**held, **short)
-    assert whole["user_summary"] != less["user_summary"]
+    # A recall's summary says nothing of a kept save, so there the names of kept saves alone make no difference.
+    silent = held == {"kind": write_intake_kept.KEPT}
+    assert (whole["user_summary"] == less["user_summary"]) == silent
+    bare = ("Memory found one lead." if silent else "Memory found one lead",) * 2
     route = write_intake.review_route()
     for spelled in (route, "inspect_memory(operation='review.queued_write')"):  # as the tools of another surface spell it
         one, other = (json.loads(json.dumps(reply).replace(route, spelled)) for reply in (whole, less))
-        assert write_intake_recall.without_saves(one, other) == ("Memory found one lead",) * 2
-        assert write_intake_recall.without_saves(one, RECALL) == ("Memory found one lead",) * 2
+        assert write_intake_recall.without_saves(one, other) == bare
+        assert write_intake_recall.without_saves(one, RECALL) == bare
         for worker, door in ((one, other), (other, one)):
             assert compare(mcp(worker), mcp(door), recall=True) == Compared("same", notice="notice_unknown")
 
