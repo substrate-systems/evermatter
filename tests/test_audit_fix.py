@@ -486,7 +486,7 @@ def test_audit_fix_writes_the_plural_field_once(vault: Path, empty: str, newline
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows allows no such folder name")
 @pytest.mark.parametrize("folder", ['hill"road', 'hill", "other", "[[road'])
-def test_audit_fix_leaves_a_header_link_whose_target_ends_its_value(vault: Path, folder: str) -> None:
+def test_audit_fix_repairs_a_header_link_whose_target_holds_the_end_of_its_value(vault: Path, folder: str) -> None:
     _seed(vault / "Knowledge Base" / "Notes" / "Insights" / folder / "tide-gauge.md", "---\ntype: insight\n---\n\n# Gauge\n")
     path = vault / "Knowledge Base" / "Notes" / "Patterns" / "tide-table.md"
     _seed(path, '---\ntype: pattern\nsources:\n  - "[[tide-gauge]]"\nmine: kept\n---\n\n# Tide table\n')
@@ -494,7 +494,7 @@ def test_audit_fix_leaves_a_header_link_whose_target_ends_its_value(vault: Path,
     audit_fix_module.audit_fix(vault, today=dt.date(2026, 5, 18))
 
     fixed = parse_frontmatter(path.read_text(encoding="utf-8"), strict=True)[0]
-    assert (fixed["sources"], fixed["mine"]) == (["[[tide-gauge]]"], "kept")
+    assert (fixed["sources"], fixed["mine"]) == ([f"[[Knowledge Base/Notes/Insights/{folder}/tide-gauge]]"], "kept")
 
 
 @pytest.mark.timeout(20)
