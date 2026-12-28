@@ -1524,7 +1524,6 @@ def test_the_provider_switch_changes_the_broker_deployment_alone() -> None:
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 @pytest.mark.parametrize("setting", [
     'artifactBroker.providers.unheard-of={"cellIds": [], "allCells": true}',
-    'artifactBroker.providers.listenbrainz={"cellIds": [], "allCells": true}',
     'artifactBroker.providers.soundiiz.cellIds=["bad"]', 'artifactBroker.providers.soundiiz.allCells="yes"',
     'artifactBroker.providers.soundiiz.url="https://elsewhere.example"',
 ])
@@ -1534,11 +1533,30 @@ def test_the_provider_switch_refuses_an_unknown_provider_and_a_malformed_cell(se
     assert "/artifactBroker/providers" in result.stderr, result.stderr
 
 
-def test_the_chart_switches_only_destinations_that_the_shipped_pack_has_on_for_cloud() -> None:
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_broker_gets_the_connection_origin_only_when_it_is_set() -> None:
+    def named(*args: str) -> list[str]:
+        container, = _find(_helm_template(*ARTIFACT_BROKER_ARGS, *args), "Deployment", "exomem-artifact-broker")[
+            "spec"]["template"]["spec"]["containers"]
+        return [e["value"] for e in container["env"] if e["name"] == "EVERMATTER_ARTIFACT_BROKER_CONNECTION_ORIGIN"]
+
+    assert named() == []
+    assert named("--set-string", "artifactBroker.connectionOrigin=https://site.example") == ["https://site.example"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("origin", ["http://site.example", "https://site.example/path", "https://10.0.0.1", "site.example"])
+def test_the_connection_origin_is_a_public_https_origin(origin: str) -> None:
+    result = _helm_template_result(*ARTIFACT_BROKER_ARGS, "--set-string", f"artifactBroker.connectionOrigin={origin}")
+    assert result.returncode != 0 and "/artifactBroker/connectionOrigin" in result.stderr, result.stderr
+
+
+def test_the_chart_switches_only_the_rows_that_the_broker_can_serve() -> None:
     schema = json.loads((PLATFORM_CHART / "values.schema.json").read_text(encoding="utf-8"))
     pack = yaml.safe_load((PLATFORM_CHART.parents[2] / "src/evermatter/vocabulary/packs/core/connected-sources.yaml")
                           .read_text(encoding="utf-8"))["entries"]
-    on = {key for key, row in pack.items() if row["attributes"]["deployments"]["hosted"] == "on"}
+    # A destination names its limits on Cloud and a source names its proof of ownership; only then can it be on there.
+    on = {key for key, row in pack.items() if {"cloud_limits", "ownership"} & set(row["attributes"])}
     assert set(schema["properties"]["artifactBroker"]["properties"]["providers"]["properties"]) == on
 
 
