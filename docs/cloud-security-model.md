@@ -86,6 +86,34 @@ the cell tables. A compromise of Substrate or of that credential reaches every c
 cell already checks those proofs, but only reports what it would refuse (`ENFORCE` in
 [cloud_containment.py](../src/evermatter/cloud_containment.py)).
 
+## Lists sent to another service
+
+**Claim.** When you ask your assistant to hand a list of tracks to Soundiiz, that list leaves the service. Nothing
+else goes with it, and your cell opens no connection to Soundiiz.
+
+**Public code.**
+- The cell gives the list to the artifact broker, a service inside the cluster. The request names a provider and
+  has no field for an address ([cloud_list_transport.py](../src/evermatter/cloud_list_transport.py)).
+- The broker takes a list only with a grant that the gateway signed for that cell and that exact list. A grant
+  lives for 60 seconds and works once ([provider_broker.py](../src/evermatter/provider_broker.py)).
+- The broker sends the title, the description, the destination and, for each track, its title, artists, album and
+  ISRC. It sends no account name, cell ID or credential. The address comes from
+  [connected-sources.yaml](../src/evermatter/vocabulary/packs/core/connected-sources.yaml).
+- The same file sets the limits: how many lists one cell and all cells together can send.
+- The broker returns the import link and its expiry, and only a link on the provider's own host. It writes no
+  list, link or grant to its logs or metrics.
+
+**Operator's statement.** The operator chooses which cells the broker serves. The broker refuses a cell that the
+platform's settings mark as a business cell. The cell refuses too. No public policy limits this statement.
+
+**Check.** Run `pytest tests/test_cloud_list_delivery.py`.
+
+**Limits.** Soundiiz sees the list and the address of the operator's server, and its own terms apply from there. A
+compromised cell cannot choose an address or change a list that the gateway signed. It could still send the
+lists that its owner's client asks for, within the limits. A compromised gateway could sign any list for any cell
+that the broker serves. The broker holds its counters and used grants in memory. A restart clears both, so a cell
+can then send more lists than its daily limit. A restarted broker refuses every grant from before the restart.
+
 ## Encryption at rest and in transit
 
 **Claim.** The knowledge store and its backups are encrypted at rest. Connections from your client are

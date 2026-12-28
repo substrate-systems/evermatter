@@ -275,8 +275,31 @@ class RenderedRefusalMiddleware(Middleware):
     typed tool spelled keeps its input here, as the write-intake seam would.
     """
 
-    def __init__(self, vault_root=None) -> None:
+    def __init__(self, vault_root=None, *, surface_descriptor=None) -> None:
         self.vault_root = vault_root
+        self.surface_descriptor = surface_descriptor
+
+    def _before_its_arguments(self, error):
+        """The refusal that answers ahead of `error`, a refusal of the call's arguments, or `error` itself.
+
+        A retract on a collection that keeps its rows as files cannot run whatever its arguments, and only the
+        vault says which collection does. It reads here, inside authorization, under the caller's principal.
+        """
+        from . import operation_entries, record_memory
+
+        command = getattr(error, "command", None)
+        if self.vault_root is None or getattr(command, "name", None) != operation_entries.RECORDS.command:
+            return error
+        arguments = {**getattr(error, "operation_fields", {}), "action": error.arguments.get("action")}
+        with (
+            capabilities.active_surface(self.surface_descriptor)
+            if self.surface_descriptor is not None else nullcontext()
+        ):
+            refusal = record_memory.retract_unavailable(self.vault_root, arguments)
+        if refusal is None:
+            return error
+        refusal.command = command
+        return refusal
 
     async def on_call_tool(self, context, call_next):
         from . import cli_ops, write_intake_kept
@@ -292,6 +315,7 @@ class RenderedRefusalMiddleware(Middleware):
         error = pending_rendering_refusal()
         if error is None:
             return await call_next(context)
+        error = await to_thread.run_sync(self._before_its_arguments, error)
         request_id = mcp_request_id()
         writes = pending_rendering_refusal_writes()
         if writes and isinstance(error, cli_ops.OpError):
@@ -329,6 +353,38 @@ class RenderedRefusalMiddleware(Middleware):
                 default_detail=getattr(getattr(error, "command", None), "response_detail", None),
             )
         )
+
+
+class RecallDeadlineMiddleware(Middleware):
+    """Answer a recall at its deadline, whatever its stages wait for (`late_recall`).
+
+    It runs inside authorization and the call trace, so the late reply passes their checks and gets its ledger row,
+    and outside the save notice, which reads stored state and could wait for the same thing.
+    """
+
+    def __init__(self, *, surface_descriptor: capabilities.ActiveSurfaceDescriptor) -> None:
+        self.surface_descriptor = surface_descriptor
+
+    async def on_call_tool(self, context, call_next):
+        from . import late_recall, recall_summary, request_budget
+        from .command_surface import current_activation_result
+
+        budget = request_budget.current()
+        if budget is None or context.message.name != "activate_context":
+            return await call_next(context)
+        ended, result = await late_recall.ended_or_left(call_next(context), budget)
+        if ended:
+            return result
+        arguments = context.message.arguments or {}
+        with capabilities.active_surface(self.surface_descriptor):
+            packet = late_recall.reply(arguments, budget)
+            observation = current_activation_result()
+            if observation is not None:
+                observation.capture(packet)
+            packet = capabilities.project_call_routes(packet, strict=False)
+            packet = recall_summary.project(packet, str(arguments.get("response_detail") or "compact"))
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        return tool.convert_result(packet)
 
 
 class SaveNoticeMiddleware(Middleware):
@@ -1599,8 +1655,9 @@ def build_server(
     mcp.add_middleware(CallTraceMiddleware(
         hosted=cloud, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor,
     ))
+    mcp.add_middleware(RecallDeadlineMiddleware(surface_descriptor=surface_descriptor))
     mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root, surface_descriptor=surface_descriptor))
-    mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
+    mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root, surface_descriptor=surface_descriptor))
     mcp.add_middleware(ReadViewEchoMiddleware())
     available = {command.name for command in product_commands}
     discovery = PreferredToolDiscovery(frozenset(
