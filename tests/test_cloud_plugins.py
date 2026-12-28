@@ -237,6 +237,12 @@ def test_codex_readme_names_the_pinned_install_and_the_retrust_step(codex_build:
     # after its real-client proof.
     directory = (codex_build / "openai/README.md").read_text()
     assert "without lifecycle hooks" in directory and "codex-hooks" not in directory
+    # OpenAI's rules bind the plugin that its directory lists, in ChatGPT and in Codex. No other package names Codex there.
+    for edition, sentence in (("openai", "With this plugin, ChatGPT and Codex keep none"), ("codex-hooks", "Only the ChatGPT app")):
+        for name in ("engagement", "page-types"):
+            text = " ".join((codex_build / edition / f"skills/evermatter/references/{name}.md").read_text().split())
+            assert sentence in text
+            assert ("Codex and every other app follow that request" in text) == (edition != "openai")
 
 
 def test_codex_marketplace_entry_and_the_local_hook_skip_follow_the_built_plugin() -> None:
