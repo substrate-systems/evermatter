@@ -6119,30 +6119,57 @@ def block_for_batch(
 # --------------------------------------------------------------------------
 
 
-def conversation_session(session: str | None = None) -> str | None:
+def conversation_session(session: str | None = None, *, by_client: bool = True) -> str | None:
     """The session an MCP call belongs to, or the caller's own id outside one; None when neither exists.
 
     The transport's session wins: a client that also sends its own `session` string
     (the hook door does) must not become two conversations on one ledger. Outside
     an MCP call (the REST and CLI doors) a valid caller `session` stands in, hashed
     so the raw id is never kept.
-    """
-    try:
-        from .command_surface import mcp_caller_identity
 
-        value = mcp_caller_identity().get("session_id")
-        if value:
-            return f"session:{value}"
+    An id that the transport made for this one call (`mcp_session_is_per_call`) is no
+    conversation, so the caller's `session` stands in there too, and after it the
+    conversation that the client's app names beside the call. A client that sends
+    none of them is one conversation for each day (UTC): nothing tells its
+    conversations apart, and what is said once would else be said with every call.
+    Without `by_client` such a call keeps the id of its own.
+    """
+    client = chat = None
+    try:
+        from .command_surface import mcp_caller_identity, mcp_conversation_id, mcp_session_is_per_call
+
+        caller = mcp_caller_identity()
+        if value := caller.get("session_id"):
+            if not by_client or not mcp_session_is_per_call():
+                return f"session:{value}"
+            named = "\0".join((_client_binding(), caller.get("app_id") or "", caller.get("client_name") or ""))
+            client = hashlib.sha256(named.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+            chat = mcp_conversation_id()
     except Exception:  # noqa: BLE001 — outside an MCP call there is simply no session
         pass
     from .query_log import SESSION_MAX_CHARS
 
-    if isinstance(session, str) and 0 < len(session) <= SESSION_MAX_CHARS:
-        return "caller:" + hashlib.sha256(session.encode("utf-8", "surrogatepass")).hexdigest()[:24]
-    return None
+    for kind, name in (("caller", session), ("chat", chat)):
+        if isinstance(name, str) and 0 < len(name) <= SESSION_MAX_CHARS:
+            return f"{kind}:" + hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    return f"client:{client}@{_today()}" if client else None
 
 
-def emission_key(vault_root: Path | None = None, *, session: str | None = None) -> tuple[str, str, str]:
+def _today() -> str:
+    return dt.datetime.now(dt.UTC).date().isoformat()
+
+
+def _client_binding() -> str:
+    """The client that the active request signed in with, or an empty text without one."""
+    from .governance.principal import effective_principal
+
+    bound = effective_principal().client_binding
+    return f"{bound.issuer}\0{bound.client_id}" if bound is not None else ""
+
+
+def emission_key(
+    vault_root: Path | None = None, *, session: str | None = None, by_client: bool = True,
+) -> tuple[str, str, str]:
     """(session, audience, vault) — the scope one "already told them" fact belongs to.
 
     Session identity is `command_surface.mcp_session_id()` (read through
@@ -6156,13 +6183,24 @@ def emission_key(vault_root: Path | None = None, *, session: str | None = None) 
     them: without it, telling a principal about vault A's four overdue items would
     silence vault B's identical-looking four, which is a wrong answer rather than
     a quiet one.
+
+    A caller can choose the name of its conversation, by its `session` or by the
+    session header. So a client with narrower access has records of its own, and
+    no name that it sends reaches those of another client of the same person.
     """
-    conversation = conversation_session(session) or _PROCESS_SESSION_KEY
+    conversation = conversation_session(session, by_client=by_client) or _PROCESS_SESSION_KEY
     audience = "unknown"
     try:
+        from .governance import connector_boundary
         from .governance.principal import effective_principal
 
-        audience = str(effective_principal().audience_id or "unknown")
+        who = effective_principal()
+        audience = str(who.audience_id or "unknown")
+        if vault_root is not None and conversation != _PROCESS_SESSION_KEY:
+            apart = hashlib.sha256(_client_binding().encode("utf-8", "surrogatepass")).hexdigest()[:16]
+            whole, audience = audience, f"{audience}#{apart}"
+            if connector_boundary.unrestricted(Path(vault_root), who):
+                audience = whole
     except Exception:  # noqa: BLE001
         pass
     return conversation, audience, str(vault_root or "")
@@ -6222,15 +6260,17 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
 
 def claim(
     scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+    whose: tuple[str, str, str] | None = None,
 ) -> bool:
     """Replace the carrier's value only while the ledger still holds what it read.
 
     A late delivery cannot overwrite a claim another reply recorded after its
     preparation. Beside a read door the ledger is a file that the door also
     claims against; a claim never waits on it, and a file another process
-    holds is a lost claim.
+    holds is a lost claim. `whose` is the `emission_key` of a caller that may
+    have to give the claim back.
     """
-    key = (*emission_key(vault_root, session=session), scope)
+    key = (*(whose or emission_key(vault_root, session=session)), scope)
     shared = session_emission.shared(vault_root)
     if shared is not None:
         return shared.claim(key, value, previous)
@@ -6240,13 +6280,16 @@ def claim(
 
 def release(
     scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+    whose: tuple[str, str, str] | None = None,
 ) -> bool:
     """Give a won claim back, so that the conversation is told again.
 
     For a claim whose delivery then did not happen. It puts `previous` back only
     while the ledger still holds `value`; another reply's later claim stands.
+    After the request, `whose` has to name the key of the claim: the caller and
+    the day of its conversation are known only inside the request.
     """
-    key = (*emission_key(vault_root, session=session), scope)
+    key = (*(whose or emission_key(vault_root, session=session)), scope)
     shared = session_emission.shared(vault_root)
     if shared is not None:
         return shared.release(key, value, previous)
@@ -6274,7 +6317,7 @@ def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None
         # Inside a batch the answer is always "not now": the leaf's terminal
         # decides once, after the scope exits.
         return False
-    key = (*emission_key(vault_root), str(payload.get("scope") or ""))
+    key = (*emission_key(vault_root, by_client=False), str(payload.get("scope") or ""))
     return _told(key, vault_root) != _digest(payload)
 
 
@@ -6292,7 +6335,7 @@ def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = No
         return
     if batch_active(vault_root):
         return
-    key = (*emission_key(vault_root), str(payload.get("scope") or ""))
+    key = (*emission_key(vault_root, by_client=False), str(payload.get("scope") or ""))
     digest = _digest(payload)
     if not _remember_emission(key, digest, vault_root):
         return

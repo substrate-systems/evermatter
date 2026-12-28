@@ -494,6 +494,8 @@ def _write_antigravity_hooks(root: Path, target: Path, definition: dict, *, self
 def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
     """The Grok Build `hooks/hooks.json` and the scripts it runs. Grok Build reads Claude's format,
     runs the command through a shell and exports `GROK_PLUGIN_ROOT` and `GROK_PLUGIN_DATA`."""
+    from ._hooks import evermatter_tool_result as tool_result
+
     hooks = target / "hooks"
     _copy_hook_scripts(root, hooks, _NATIVE_HOOK_STEMS)
     own_tools = f"{definition['server_key']}__"
@@ -514,7 +516,7 @@ def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
         "hooks": {
             # Synchronous: its marks must land before the Stop hook reads them.
             "PostToolUse": [
-                {"matcher": f"{own_tools}.*", "hooks": [handler("tool-result")]}
+                {"matcher": f"{own_tools}.*|{tool_result.GROK_HELPER_TOOL}", "hooks": [handler("tool-result")]}
             ],
             "Stop": [{"hooks": [handler("capture-nudge")]}],
             "UserPromptSubmit": [{"hooks": [handler("retrieve-nudge")]}],

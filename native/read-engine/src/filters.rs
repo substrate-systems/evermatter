@@ -90,6 +90,8 @@ impl Filter {
             Op::Startswith => lower(&shown(actual)?)?.starts_with(&self.lowered),
             Op::Eq => self.equals(actual)?,
             Op::Ne => !self.equals(actual)?,
+            // An empty field, by the meaning of `missing`, is neither before nor after anything.
+            Op::Gt | Op::Gte | Op::Lt | Op::Lte if empty => false,
             Op::Gt | Op::Gte | Op::Lt | Op::Lte => {
                 let left = if self.as_string { None } else { number(actual)? };
                 let ordering = match (left, self.number) {
@@ -280,6 +282,16 @@ mod tests {
             Filter::new("c".into(), Op::Eq, &text("007"), true).unwrap().matches(&text("7")),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn an_empty_field_is_neither_before_nor_after_a_value() {
+        for op in [Op::Gt, Op::Gte, Op::Lt, Op::Lte] {
+            for value in [J::str("2026-12-28"), J::Int(3), J::str("m")] {
+                assert_eq!(matches(op, value.clone(), J::Null), Ok(false));
+                assert_eq!(matches(op, value, J::str("")), Ok(false));
+            }
+        }
     }
 
     #[test]
