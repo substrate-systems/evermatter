@@ -2278,6 +2278,8 @@ def _advance(
         return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
     if not _rules_hold(root, catalogue):
         return _catch_up(root, freshness_stamp, fold, "rules_moved", cold=cold)
+    if fold == FOLD_BACKGROUND and _graph_arrived(root, catalogue):
+        return _catch_up(root, freshness_stamp, fold, "graph_published", cold=cold)
     if catalogue.edges_owed():
         # One more pull, as the reader after a rebuild has always made. The page rows are current, so no reader is told.
         # A deferring reader asks for it too: its map matches the stamp, so no other pass would ever pay this debt.
@@ -2286,6 +2288,14 @@ def _advance(
         visible is None
         or not view_lag.catalogue_only_withheld(root, catalogue, index, visible, registry_visible=registry_visible)
     )
+
+
+def _graph_arrived(root: Path, catalogue: ContextCatalogue) -> bool:
+    """Whether the last fold found no graph to read membership edges from, and one can be read now.
+
+    A graph that a publication brings moves no page, so the freshness delta alone never asks for its edges.
+    """
+    return catalogue.graph_state() == EDGES_WARMING and _graph_token(root) not in ("", GRAPH_UNPROVEN)
 
 
 def _rules_hold(root: Path, catalogue: ContextCatalogue) -> bool:
