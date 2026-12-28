@@ -1,0 +1,2 @@
+set -e
+python -m pytest -q -p no:cacheprovider -n 4 tests/test_graph_value_benchmark.py tests/test_working_set_heat.py tests/test_no_answer_confirms_a_guess.py tests/test_every_read_leaves_out_a_replaced_source.py tests/test_every_reading_mode_and_a_closed_folder.py tests/test_tool_schema_budget.py tests/test_mcp_schema_fidelity.py tests/test_access_doors.py::test_every_declared_path_argument_has_a_call_or_a_reason --timeout=900

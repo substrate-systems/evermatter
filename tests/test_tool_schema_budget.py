@@ -204,6 +204,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and save_source 3,012. Round both up to the next 10 bytes.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
+# The door operation `voice_prints.answer`, the owner's not-now, ignore or forget answer about a recurring unknown voice,
+# added 22 B to the write door's enum (name-voices-and-terms-in-recordings). Round the total and the manage_memory
+# ceiling up to the next 10 bytes.
 # `supersede_note.by` names an existing note that replaces the older one (replace-a-note-by-an-existing-one), 86 B on
 # 2026-12-26: without it, the only way to say that wrote a third note. Its description also carries what the schema no
 # longer says, that title and content are needed without it. The merged wire is 43,544 bytes. Round the total and the
@@ -211,8 +214,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `search_public_transcripts` finds what public videos say about a question and reads it without saving (2026-12-25,
 # research-a-question-across-videos). It is one tool with seven short fields, under 970 B in all: an operation of the read door
 # would mark that door as reaching outside, so a client could ask the person before every read of memory.
-# With both, the merged wire is 44,461 bytes. Round the total up to the next 10 bytes.
-TOTAL_BUDGET = 44_470
+# With all three, the merged wire is 44,483 bytes. Round the total up to the next 10 bytes.
+TOTAL_BUDGET = 44_490
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -247,7 +250,8 @@ TOOL_CEILINGS: dict[str, int] = {
     # `records.refresh_source` and `records.deliver_list` joined it, and its description names them
     # (add-connected-sources): 3,108 B.
     # Its description names a skill's files (skill-lifecycle): 3,148 B.
-    "manage_memory": 3170,
+    # `voice_prints.answer` joined it (name-voices-and-terms-in-recordings): 3,190 B with the operations that joined before it.
+    "manage_memory": 3190,
     "memory_settings": 1080,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
