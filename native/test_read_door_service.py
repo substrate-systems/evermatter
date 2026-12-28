@@ -846,8 +846,17 @@ def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_
     # The engine names the pages that link the page. The door decides each of them too.
     ask, linking = {"page": beside_a_collection["asked for"], "options": {"links": True}}, beside_a_collection["linked"]
     links = lambda: service.mcp("read_page", ask, service.owner)["links"]["inbound"]  # noqa: E731
-    found, way = in_time(service, links)
-    assert way == "served" and linking in [link["path"] for link in found], (way, found)
+
+    def links_released() -> bool:
+        # The rules are back, but the generated history page can stay unpublished until the store's next look at
+        # its pending views (`runtime.IMPORT_RETRY_SECONDS`). Until then the door hands the read to the worker.
+        found, way = in_time(service, links)
+        if way in ("withheld", "derivation_behind"):
+            return False
+        assert way == "served" and linking in [link["path"] for link in found], (way, found)
+        return True
+
+    service.until(links_released, 120)
     compared(service, "read_memory", links, "same", "python_cold_titles")
     assert meanwhile(links, rule("linking", linking.removeprefix("Knowledge Base/"), "owner"))[1] == "withheld"
 

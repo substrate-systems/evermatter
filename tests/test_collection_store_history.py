@@ -1169,7 +1169,8 @@ def test_a_starved_tick_publishes_past_a_paused_history(store, monkeypatch, late
         _views_owed=True, _views_after=manifest.path, _views_passes=0, _idle_released=lambda: False,
         _condition=nullcontext(), _view_changes={}, _view_census_needed=False, _history_queued=lambda *_: True,
         _write=lambda action, **kwargs: action(**kwargs), _starved=lambda *_: True, _aside=lambda: True,
-        _stopping=lambda: False, _window_stop=lambda *_: lambda: True,
+        _stopping=lambda: False, _window_stop=lambda *_: lambda: True, _say_views_stopped=lambda *_: None,
+        _views_look_at=0.0,
     )
     runtime.StoreServer._wake_views(server)
     assert server._views_after == manifest.path
