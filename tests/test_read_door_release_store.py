@@ -222,6 +222,24 @@ def test_a_link_that_names_no_single_page_needs_no_record(store):
     assert (proof.paths, proof.beside) == ({GAUGE}, set(TWINS))
 
 
+def test_a_unit_leaves_only_by_the_record_of_itself_and_of_its_page(store):
+    """Catches a search for units that never leaves, and a unit that leaves by the record of another unit or page."""
+    anchor = "unit-" + "a" * 64
+    reference = f"evermatter://memory/{GAUGE_ID}#{anchor}"
+    reply = {"hits": [{"result_type": "semantic_unit", "unit_ref": reference, "parent_path": GAUGE, "excerpt": "It sticks."}]}
+    of_unit = record(store, GAUGE, reference)
+    assert checked(store, reply, [of_unit], [GAUGE])[0] == ()
+    for reason, records, logged in (
+        ("no record", [], [GAUGE]),
+        ("the page alone", [record(store, GAUGE)], [GAUGE]),
+        ("another unit", [record(store, GAUGE, f"evermatter://memory/{GAUGE_ID}#unit-{'b' * 64}")], [GAUGE]),
+        ("another page", [record(store, REEF, f"evermatter://memory/{REEF_ID}#{anchor}")], [REEF]),
+        ("an older version", [{**of_unit, "revision": of_unit["revision"] - 1}], [GAUGE]),
+        ("another page in the log", [of_unit, record(store, REEF)], [REEF]),
+    ):
+        assert checked(store, reply, records, logged)[0], reason
+
+
 def test_a_page_that_an_excerpt_only_tells_of_needs_no_record(store):
     """Catches a right search that counts as a leak: the engine keeps a record of a page that a hit shows and of the
     ``[[links]]`` in it, and not of a reference or a path in its words."""

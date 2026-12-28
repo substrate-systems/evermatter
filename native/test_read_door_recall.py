@@ -30,6 +30,7 @@ from test_recall_parity import (  # noqa: F401
     release,
     runtime_dir,
     vault_root,
+    with_a_method,
 )
 
 from evermatter import (
@@ -88,6 +89,8 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
         about = recall(found, f"What do I know about {PERSON}?", response_detail="full")
         found.until(lambda: not recall_summary.expand(result_of(about())["structuredContent"])["map"]["stale"], 180)
         found.little = little_room(found)
+        token = result_of(recall(found, "What is our retry policy?")())["structuredContent"]["continuity"]
+        found.held_method = with_a_method(token, found.page["id"])
         yield found
 
 
@@ -102,7 +105,14 @@ def recall(service, turn: str, *, stranger: bool = False, connection: str | None
 def packet(response) -> dict:
     """What a recall says, without what two calls of one process differ in, or what a caller is told once."""
     reply = reply_volatile.normalise({"reply": result_of(response)["structuredContent"]})["reply"]
-    return {name: value for name, value in reply.items() if name not in TOLD_ONCE}
+    # Of the times that a caller asked for, only that they are there: they are measured in each call.
+    return {name: "measured" if name == "timings" else value for name, value in reply.items() if name not in TOLD_ONCE}
+
+
+def tells(response) -> list[str]:
+    """What this recall tells its caller once."""
+    reply = result_of(response)["structuredContent"]
+    return [part for part in TOLD_ONCE if part in reply or part in reply.get("diagnostics", {})]
 
 
 def served(service, call) -> dict:
@@ -139,6 +149,12 @@ def recalls(service) -> dict:
             "focus": SAID, "refs": [service.page["id"]]})),
         "a new subject": ("served", recall(service, "What is our retry policy?", trigger="task_refresh")),
         "an anchor": ("args_unported", recall(service, "And the wait?", anchor=service.page["id"])),
+        "a purpose": ("args_unported", recall(service, "And the wait?", purpose="planning")),
+        "the links of a draft": ("args_unported", recall(service, "And the wait?", pending_write_refs=[service.page["id"]])),
+        "the times of its parts": ("args_unported", recall(service, "And the wait?", include_timings=True)),
+        "a conversation alone": ("args_unported", recall(service, "", conversation={"focus": SAID})),
+        "a new subject alone": ("args_unported", recall(service, "", trigger="task_refresh")),
+        "a token that names a method": ("args_unported", recall(service, "And the wait?", continuity=service.held_method)),
         "a stranger": ("not_owner", recall(service, "What is our retry policy?", stranger=True)),
     }
 
@@ -153,6 +169,10 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
     """Catches a part of a packet that only one of the two processes gives, a recall of the door that leaves no row of what
     it showed, a copy that leaves one too, and a status that says a recall was compared when the engine never saw it."""
     service.running(**SHADOW)
+    # The eighth recall of a caller brings advice, and the map gives way to it. So that recall is over before any is held
+    # against another.
+    for _ in range(8):
+        recall(service, "gannet")()
     by_the_worker = {}
     for name, (way, call) in recalls(service).items():
         if way == "served":
@@ -162,6 +182,7 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
             by_the_worker[name] = packet(call())
         elif way != "not_owner":
             handed_back(service, way, call, COMMAND)
+            by_the_worker[name] = packet(call())
     found = service.shadow(COMMAND)
     assert found["not_an_owners_read"].get("not_owner", 0) == 0 and found["only_the_door_kept_back"] == 0, found
     asked = []
@@ -176,11 +197,17 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
     assert service.door()["ingress"]["served"] == 0
 
     service.running(**ON)
+    # The new worker counts its callers' recalls from none, and may quote another line of a linked page at first.
+    service.until(lambda: "episode_due" in tells(recall(service, "gannet")()), 120)
+    anchored = recalls(service)["an anchor"][1]
+    service.until(lambda: "caps the wait as in" in anchored().text, 120)
     for name, (way, call) in recalls(service).items():
         if way == "served":
             assert served(service, call) == by_the_worker[name], name
         else:
-            assert pages.in_time(service, call)[1] == way, name
+            reply, by = pages.in_time(service, call)
+            assert by == way, name
+            assert way == "not_owner" or packet(reply) == by_the_worker[name], name
     found = compared(service, COMMAND, recalls(service)["a page"][1], "same", "differs")["this_release"]
     assert found["sampled"] >= 1 and found["differs"]["count"] == 0, ("a served recall and the worker's own", found)
     time.sleep(1)  # the rows of the recalls before this one
@@ -399,6 +426,85 @@ def test_a_session_is_told_each_thing_once_with_and_without_the_door(tmp_path_fa
     assert stories[False] == ALONE, "control: the worker alone"
     assert stories[True] == STORY
     assert answered >= 3, "the door answered too few of them to say anything"
+
+
+RECAP = "a recap"
+#: Who answers each recall of one conversation, what somebody saves right before it, and what it tells. A recap starts the
+#: count of the recalls again, and the eighth after it brings the advice.
+BY_TURNS = [
+    ("door", RECAP, []),
+    ("worker", "vault.ties", ["vocabulary_delta"]),
+    ("door", None, []),
+    ("door", "vault.hauls", ["vocabulary_delta"]),
+    ("worker", None, []),
+    ("door", None, []),
+    ("worker", None, []),
+    ("door", None, ["episode_due"]),
+    ("worker", None, []),
+    ("door", None, []),
+    ("door", RECAP, []),
+    *[("door", None, [])] * 6,
+    ("worker", None, ["episode_due"]),
+    ("door", None, []),
+    ("worker", None, []),
+]
+
+
+def test_what_was_told_once_stays_told_when_recalls_fall_back_in_between(tmp_path_factory, built_engine):  # noqa: F811
+    """Catches a notice that comes again, or never, because the engine and the worker answer one conversation by turns. A
+    fault in the access file hands every recall to the worker while it is there."""
+    with store_mode_service(tmp_path_factory.mktemp("by-turns"), built_engine) as service:
+        service.running(EVERMATTER_SURFACE="claude-ai", **ON, **{REST_SETTING: "on"})
+        filled(service)
+        rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+        turn = "What is our retry policy?"
+        ask = recall(service, turn, connection="turns", session="turns", response_detail="full")
+        # A recall over REST counts for nobody, so it finds out who answers now. It asks the same: a recap that names the
+        # policy leaves this turn to the worker until the index holds it, and no other turn.
+        probe = hook(service, turn, unnamed=True)
+
+        def answers(way: str) -> bool:
+            """Whether these recalls end so, also once the door's copy of the counts is new."""
+            if service.through(probe)[1] != way:
+                return False
+            time.sleep(BEHIND_SECONDS)
+            return service.through(probe)[1] == way
+
+        def hand_to(who: str) -> None:
+            if who == "door":
+                rules.unlink(missing_ok=True)
+            else:
+                rules.write_text("mine: 1\n", encoding="utf-8")
+            service.until(lambda: answers("served" if who == "door" else "governance"), 180)
+
+        def save(what: str) -> None:
+            if what == RECAP:
+                # The same save again within minutes is a retry: it is answered from the first one and records nothing.
+                saved(service, "save_episode", {
+                    "summary": f"An invented recap after {len(heard)} recalls.", "subject": "Retry policy", "worked_on": ["The cap"]})
+                return
+            held = service.mcp(
+                "inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": "relations"}}, service.owner)
+            saved(service, "manage_memory", {"operation": "schema.save", "arguments": {
+                "subject": "relations", "why": "Invented", "expected_hash": held["content_hash"],
+                "proposal": {"upsert": {what: {"parent": "relates_to", "description": "Makes fast at the quay."}}}}})
+            service.until(lambda: what in service.run(HEARD.format(root=str(service.root / "vault"))), 120)
+
+        heard, ways, now = [], [], None
+        for who, what, _ in BY_TURNS:
+            if what:
+                save(what)
+            if what or who != now:
+                hand_to(who)
+                now = who
+            reply, way = service.through(ask)
+            heard.append((who, what, tells(reply)))
+            ways.append((who, way))
+        print("== ways", ways)
+        assert heard == BY_TURNS
+        assert all(way != "served" for who, way in ways if who == "worker"), ways
+        # A busy machine may cost the door one or two, and the worker may have to give the advice of the eighth.
+        assert ways.count(("door", "served")) >= 10, ways
 
 
 @pytest.mark.parametrize("args", [

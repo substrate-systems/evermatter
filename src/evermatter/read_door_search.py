@@ -53,13 +53,17 @@ def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
 
 
 def logged_paths(answer: read_engine_client.EngineReply) -> list[str] | None:
-    """The page or dataset of each hit in the order the search logged it."""
+    """The page or dataset of each hit in the order the search logged it. The log's row names no page for a semantic unit,
+    so the hit itself does. None when the log and the hits do not belong together."""
     logs = [intent for intent in answer.intents if isinstance(intent, dict) and intent.get("kind") == "query_log"]
     if len(logs) != 1 or not isinstance(top := logs[0].get("top_k"), list) or logs[0].get("n_results") != len(top):
         return None
-    if any(not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in top):
+    hits = answer.reply.get("hits")
+    if not isinstance(hits, list) or len(hits) != len(top):
         return None
-    return [row["path"] for row in top]
+    paths = [hit.get("parent_path") if isinstance(hit, dict) and hit.get("result_type") == "semantic_unit"
+             else row.get("path") if isinstance(row, dict) else None for hit, row in zip(hits, top, strict=True)]
+    return paths if all(isinstance(path, str) for path in paths) else None
 
 
 def commits_in(view: Any) -> tuple[int, int]:
@@ -93,6 +97,9 @@ def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str],
     asked, and it leaves only when nothing was saved until it was made."""
     if not arguments.get("deep"):
         return answer.reply
+    if not answer.reply.keys().isdisjoint(("more_may_match", "total")):
+        # The worker pages no deep search: it packs the first hits and says nothing of the rest.
+        raise Pass("deep_paging")
     from . import commands
 
     if commits(root) != before:

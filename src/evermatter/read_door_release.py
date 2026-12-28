@@ -290,7 +290,10 @@ class Records:
                 faults.append("$.reply.hits:unrecorded")
             else:
                 for hit, path in zip(hits, logged, strict=True):
-                    names = [hit[key] for key in ("path", "ref", "id") if hit.get(key)] if isinstance(hit, dict) else []
+                    # A unit bears its own reference, which its record holds, and the path of its page.
+                    keys = (("unit_ref",) if isinstance(hit, dict) and hit.get("result_type") == "semantic_unit"
+                            else ("path", "ref", "id"))
+                    names = [hit[key] for key in keys if hit.get(key)] if isinstance(hit, dict) else []
                     if not names or any(not isinstance(name, str) or self.resolve(_key(name), resolved) != {path}
                                         for name in names):
                         faults.append("$.reply.hits[]:unrecorded")

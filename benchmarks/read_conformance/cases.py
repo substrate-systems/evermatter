@@ -1,7 +1,9 @@
 """The case file: one JSON object per line, the same shape for the public and the private half.
 
 A public page read may name its page as ``{"ref": <title>}`` or ``{"id": <title>}``: the child puts in what the page has
-in the vault that it built.
+in the vault that it built. A search may name its ``more`` as ``{"page": n}`` or ``{"built": true}``: the child puts in
+the continuation that the search returns at run time (README, "Run the public half"). A case may carry ``meta``, the
+request metadata an MCP client sends with the call, such as the read view it selects.
 """
 
 from __future__ import annotations
@@ -30,11 +32,14 @@ class Case:
     args: dict[str, Any]
     fixture: str
     tool: str
+    meta: dict[str, Any] | None = None
 
     def row(self) -> dict[str, Any]:
         row = {"id": self.id, "op": self.op, "principal": self.principal, "args": self.args, "fixture": self.fixture}
         if self.tool != OPS[self.op]:
             row["tool"] = self.tool
+        if self.meta is not None:
+            row["meta"] = self.meta
         return row
 
 
@@ -59,7 +64,10 @@ def parse(line: str, number: int, default_fixture: str | None = None) -> Case:
     case_id = row.get("id")
     if not isinstance(case_id, str) or not case_id:
         raise CaseError(f"line {number}: id must be a non-empty string")
-    return Case(case_id, op, principal, args, fixture, row.get("tool") or OPS[op])
+    meta = row.get("meta")
+    if meta is not None and not isinstance(meta, dict):
+        raise CaseError(f"line {number}: meta must be an object")
+    return Case(case_id, op, principal, args, fixture, row.get("tool") or OPS[op], meta)
 
 
 def load(path: Path, default_fixture: str | None = None) -> list[Case]:

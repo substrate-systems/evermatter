@@ -29,6 +29,7 @@ from evermatter import (
     read_door_search,
     read_door_serve,
     read_door_shadow,
+    read_engine_client,
     read_engine_search_state,
     reply_judge,
     source_corrections,
@@ -241,6 +242,22 @@ def test_a_deep_search_gets_the_workers_pack_of_the_engines_hits(ask, search, va
             patch.setattr(read_door_search, "commits", lambda _root, seen=seen: next(seen))
             assert asked()[::2] == ("store_moved", [])
     assert asked(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("withheld", [])
+
+
+@pytest.mark.parametrize("fields", [{"more_may_match": True, "continuation": "rp1.a"}, {"more_may_match": False}, {"total": 2}])
+def test_a_deep_search_never_gets_the_pages_of_a_plain_one(ask, vault, search, fields):  # noqa: F811
+    """Catches a deep search that loses the word that more may match: the worker packs the first hits and pages none, so
+    the engine's page of a plain search is no answer to it."""
+    deep = {**QUERY, "deep": True}
+    plain, _ = workers(vault, **QUERY)
+    paths = [hit["path"] for hit in plain["hits"]]
+
+    def asked(reply):
+        return ask("ask_memory", deep, reply, [{"path": path, "whole": False} for path in paths], intents=[logged(paths)])
+
+    assert asked({**plain, **fields})[::2] == ("deep_paging", [])
+    assert asked(plain)[0] == "served", "control: a page that is not full"
+    assert search(reply={**plain, **fields})[0] == "served", "control: the plain search pages"
 
 
 def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: F811
@@ -481,3 +498,18 @@ def test_the_two_logs_of_a_search_agree_but_for_the_scores_each_side_computes():
     assert read_door.mark(scored) == read_door.mark(row) and "vector_score" in scored["top_k"][0]["signals"]
     swapped = {**row, "top_k": row["top_k"][::-1]}
     assert read_door.mark(swapped) != read_door.mark(row)
+
+
+def test_a_unit_is_logged_by_the_page_that_it_names():
+    """Catches a unit that no page answers for, because its log row names none."""
+    def answer(*hits: dict, logged: list) -> read_engine_client.EngineReply:
+        return read_engine_client.EngineReply(
+            status="served", reason=None, reply={"hits": list(hits)}, records=[],
+            intents=[{"kind": "query_log", "n_results": len(logged), "top_k": [{"path": path} for path in logged]}])
+
+    unit = {"result_type": "semantic_unit", "parent_path": PAGE}
+    assert read_door_search.logged_paths(answer(unit, unit, logged=[None, None])) == [PAGE] * 2
+    assert read_door_search.logged_paths(answer({"title": "Tide"}, logged=[OTHER])) == [OTHER]
+    for unnamed in (answer({"title": "Tide"}, logged=[None]), answer(unit, logged=[]),
+                    answer({"result_type": "semantic_unit"}, logged=[PAGE])):
+        assert read_door_search.logged_paths(unnamed) is None
