@@ -1330,6 +1330,35 @@ To return to files, stop the service. From a directory outside the vault, run
 `evermatter store-mode rollback --apply --export-to ./store-mode-export --why 'Return to file mode'`.
 Use a new or empty export directory. Add `--export-held` to keep unimported
 edits in the export before the store's pages replace the Markdown projections.
+A file that you save while the rollback runs is not lost. `export.json` names each such page: under
+`changed_during_rollback` when your file is in the export's `changed` folder, and under `not_installed` when
+your file stayed in the vault and the store's version is in the export's `not-installed` folder.
+`pages_custody` names a file that a program was still writing, which stays under a dot name in its folder.
+
+If the rollback was killed, `pages_custody` names a dot name for each page that it had to replace. Most of those
+files do not exist. Where one does, it is the page's file as it was when the rollback moved it aside, and a save
+that you made after the export can be in that file only. Before you run the rollback again:
+
+1. If no file has the page's name, rename the file with the dot name back to the page's name.
+2. If a file has the page's name, leave it there: it is newer, or it is the store's version. Compare the two files
+   before you remove the one with the dot name.
+
+Then run the rollback with a new export directory and `--export-held`, and keep the first export.
+
+When the killed rollback had already left store mode, the same command finishes the steps that remained. Run it
+before you start the service or an earlier release: until then the text of the dropped pages can still be in the
+store file, and an earlier release refuses the vault. When nothing remains, the command refuses with
+`VAULT_STORE_NOT_ACTIVE`: start the service.
+
+When the result has a `clean_up` line, the vault is in file mode, but the text of the dropped pages can still be in
+the store file. Do what the line says. A full disk is the usual cause: make room, then run the same command again.
+The store records that this is still to do, so the command also finishes it after you have used the vault.
+
+A page that you renamed while the service was stopped comes back under its old name with `--export-held`, and your
+file stays under the new one. `held_deletes` in `export.json` names the old one. To keep one name, remove the file
+that you do not want, or avoid the second file before you roll back: give the file its old name, or start the
+service until it has taken the rename in, then stop it.
+
 Check for `mode=file` before starting the service again.
 
 Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
@@ -1348,6 +1377,25 @@ the moved store. The restored vault therefore needs a new state root and a new c
 database: with the old coordinator database every save refuses with `WRITER_LEASE_REQUIRED`,
 and with the old state root the service still serves the store's newer pages and
 refuses saves with `COLLECTION_STORE_DIVERGED`.
+
+**Check first whether the backup's collections can be served again.** A new coordinator
+database accepts a collection store of the first generation only. Restore the store's marker
+from the snapshot and read it. If your vault keeps its notes in another folder than
+`Knowledge Base`, use that name:
+`evermatter backup restore --snapshot <id> --target <new-directory> --path "Knowledge Base/_Collections/mode.json"`.
+
+- If the snapshot has no such file, the collections were in files. Leave out step 7.
+- If `generation` under `collection_store_fence` is 1, follow every step.
+- If it is 2 or more, no command can serve these collections with a new coordinator
+  database. A store gets such a generation from a `collections export` followed by a new
+  import, or from a first import whose files changed before it finished. The dry run in
+  step 7 still works, but the apply refuses with `COLLECTION_STORE_MARKER_CONFLICT`, and
+  saves to every collection of the restored vault refuse.
+
+For generation 2 or more, use the rollback while the moved store still exists: it keeps the
+collections. If that store is lost, the restored vault still holds the backup's notes, and
+`collections.sqlite` beside the marker holds the collections' rows. Keep that file and the
+snapshot for a release that can adopt them. Do not edit `mode.json`.
 
 1. Stop the service and its lease coordinator. Keep the old vault, state root and coordinator
    database until the last step passes.

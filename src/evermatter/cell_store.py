@@ -339,36 +339,22 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | int | None]:
     return block
 
 
-def _unfinished(vault_root: Path) -> str | None:
-    """What a mode change that died left behind in a file-mode vault: its records, or the vault's marker."""
-    from .collection_store import connection
-    from .vault_store import marker, mode
-
-    current = mode.state(vault_root)
-    if current == mode.STORE_MODE:
-        return None
-    if current != mode.FILE_MODE:
-        return current
-    published = marker.read_replica(vault_root)
-    if published.state != marker.STORE:
-        return None
-    here = marker.order(marker.read_store_meta(connection.store_path(vault_root)) or {})
-    # This store decided file after the published claim: only the hand-back that publishes it is owed.
-    return "unpublished" if not here.bit and here.n > published.order.n else None
-
-
 def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
-    """Return a vault whose mode change died between its records to plain file mode.
+    """Return a vault whose mode change died between its records to plain file mode, and finish what a rollback
+    still owes its replica or its store file.
 
     The leftover store id fails the backup check, and without a backup no restore point can admit a retry.
     A failure here keeps the cell serving its files, as it did before, and the next start tries again.
     """
-    left = _unfinished(vault_root)
-    if left is None:
+    from .vault_store import marker, mode
+
+    current = mode.state(vault_root)
+    if current == mode.STORE_MODE:
         return
     try:
+        if current == mode.FILE_MODE and marker.rollback_owes(vault_root) is None:
+            return
         from . import cell_lease, cloud_cell
-        from .collection_store import admission
         from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
         from .vault_store import rollback
 
@@ -376,15 +362,12 @@ def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
                                      issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}")
         with request_scope(principal):
             cell_lease.embed("init", vault_root, operator=True)
-            if left == "unpublished":
-                admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
-                return
             # The store holds no page here, so the route clears the records and writes no export. It keeps the
             # collections, whose only current rows may already live in this store.
             rollback.apply_route(vault_root, export_to=host_root / "store-rollback" / "interrupted",
                                  why="cell-init clears an interrupted mode change", rebuild=False)
     except Exception as error:  # noqa: BLE001 - the vault serves from its files in either case
-        log.warning("cell-init could not clear an interrupted mode change (%s)",
+        log.warning("cell-init could not finish an earlier mode change (%s)",
                     getattr(error, "code", type(error).__name__))
 
 

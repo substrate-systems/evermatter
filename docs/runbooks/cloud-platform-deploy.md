@@ -1483,8 +1483,16 @@ the cause is in the log of the cell's start.
 
 | `last_outcome` or log event | Cause | Step |
 |---|---|---|
-| `VAULT_STORE_SIDECAR_NOT_READY` | The move ran inside an update to a release with another word-index version | None on the cell: it rebuilds the index while it serves. Then permit one more attempt |
+| `VAULT_STORE_SIDECAR_NOT_READY` | The cell's word index cannot be read, or the move ran inside an update to a release with another word-index version. Nothing was moved and the cell stays on files | None on the cell: it rebuilds the index while it serves. Then permit one more attempt |
+| `CASE_COLLISION` | Two folders or two files of the vault have names that differ only in letter case or in Unicode form. The store keeps one of two such names. The cell stays on files | The answer and the log name no path, so the owner of the cell looks for them. `inspect_memory(operation="maintenance.path_variants", arguments={"dry_run": true})` lists the folders, and the owner merges them as `vault-care.md` of the skill says. That list has no pairs of files: the owner renames one file of each pair. A pair in the trash counts too. Then permit one more attempt |
+| `VAULT_STORE_VERIFICATION_FAILED` | The copy in the store did not equal what the cell's files give: its word index was behind the files, or the store cannot give back a page byte for byte. No page was moved and the cell stays on files | The owner of the cell runs `maintenance.reconcile`, which brings the index up to the files. Then permit one more attempt. When the same code comes back, take the cell off `cellctl.storeMigrationCellIds` and report a defect in Evermatter: the cell keeps its files until a release repairs it |
 | `COLLECTION_STORE_SYNC_PENDING`, or the event `cell_store_import_unfinished` | The Records and Planning are in the store, but their copy or marker is not finished, often for want of disk room | Make room on the volume and restart the cell. Its start finishes the step. Until then the cell serves its pages and refuses its Records and Planning |
+| `VAULT_STORE_RELATIONS_MISSING` | A page carries a relations block, and the relationships that it counts are not in the vault's relations files for that page. Usually the page came from a copy or a backup without the `.evermatter-relations.jsonl` files, or it is a copy whose original lies in another folder. Nothing was moved and the cell stays on files | The answer and the log name no page, and `store-mode migrate --dry-run` refuses on a cell. The owner of the cell finds the page: a search with `ask_memory` for `Stored relationships`, the heading of each block, returns the pages that carry one. Look first at a page without its own `.evermatter-relations.jsonl` file. Bring back the `.evermatter-relations.jsonl` files from that copy or backup, each beside its page. When they are gone, or the page is a copy, the owner of the cell removes the block from the page. A copy loses nothing by that, because its original keeps the relationships. The block is the lines from `<!-- evermatter:relations sha256=` to `<!-- evermatter:relations-end -->`. Then permit one more attempt |
+| The event `vault_store_compaction_failed` | A rollback took the cell's pages back to files, but the clean-up of the store file did not finish. The cell serves its files and saves. Text of the pages that the store dropped can still be in the store file. The code `LOG_IN_USE` means that another program was reading the store. Every other code usually means that the disk had no room | Unless the code is `LOG_IN_USE`, make room on the cell's volume and in its folder for temporary files. Then restart the cell: it compacts its store at its next start. Each start tries again, and logs the event again, until the clean-up succeeds |
+
+The Records and Planning move first. When the move of the pages is then refused, as with
+`VAULT_STORE_VERIFICATION_FAILED`, the pages stay in files and the Records and Planning stay in the store. The cell
+answers and saves both, and the next attempt moves the pages only.
 
 A cell can be `moved` while its Records and Planning stay in files, because one of them could not be imported. They still
 answer and save. `vault_store.collections_in_files` of the cell's readiness answer gives their number.
@@ -1527,8 +1535,9 @@ way out that works:
 Clear the pause only when the pod is Ready, because each pass with a lost pod pauses the rollout again. After way 2, first
 release the repaired image to the cells. Else the cell's next window takes it back to the broken image.
 
-To take a moved cell back to files with everything it saved, put it in `cellctl.storeMigrationRollbackCellIds`. The
-rollback runs in the same way as a move. Take the cell off `cellctl.storeMigrationCellIds` in the same change. Else the
+To take the pages of a moved cell back to files, with every change saved since the move, put the cell in
+`cellctl.storeMigrationRollbackCellIds`. Its Records and Planning stay in the store and go on from there. The rollback
+runs in the same way as a move. Take the cell off `cellctl.storeMigrationCellIds` in the same change. Else the
 cell moves into the store again when you remove its rollback entry.
 
 ### Read and clear a paused rollout
