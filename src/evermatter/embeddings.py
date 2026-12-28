@@ -1252,7 +1252,9 @@ def chunk_text(title: str, body: str) -> list[str]:
     return out
 
 
-def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> list[str] | None:
+def _chunks_for_page(
+    vault_root: Path, page, *, allow_encode: bool = True, topic_batch: int | None = None
+) -> list[str] | None:
     """Chunking router — the single seam every writer/rebuild path goes through.
 
     Gated (`EVERMATTER_SEMANTIC_SEGMENTS`) audio/video sidecars whose transcript is
@@ -1271,6 +1273,9 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
     matches them. So `allow_encode=False` returns None exactly where the
     segmenter would have run, and the caller decides what a page whose current
     chunking it cannot afford to derive is worth to it.
+
+    `topic_batch` is for a writer whose reservation cannot hold all those
+    vectors: that many gaps are scored at a time.
     """
     # Frontmatter is optional in the seam's page interface, like media_type below.
     if "declared_passages" in (getattr(page, "frontmatter", None) or {}):
@@ -1316,7 +1321,7 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         if getattr(page, "media_file", None)
         else ss.Events([], [])
     )
-    segs = ss.segment_transcript(transcript, events=events)
+    segs = ss.segment_transcript(transcript, events=events, topic_batch=topic_batch)
     if segs is None:
         return chunk_text(page.title, page.search_body)
     title = (page.title or "").strip()
@@ -1327,6 +1332,22 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
     if tail.strip():
         out.extend(chunk_text(title, tail))
     return out
+
+
+def _chunks_within_reservation(vault_root: Path, page, preparation: Any, *, vector_dim: int) -> list[str] | None:
+    """The page's chunks, cut inside what `preparation` may hold.
+
+    Timed segmentation encodes while it cuts, so its vectors are reserved first, and a transcript with
+    more lines than any turn can hold vectors for is scored in batches. One admission covers the whole
+    cut: the segmenter answers a refused encode with a cut that knows no topics, whose rows would count
+    as current, so a busy model refuses the page here instead, and it is prepared again.
+    """
+    chunks = _chunks_for_page(vault_root, page, allow_encode=False)
+    if chunks is not None:
+        return chunks
+    batch = preparation.reserve_topics(page, vector_dim=vector_dim)
+    with runtime_resources.model_admission():
+        return _chunks_for_page(vault_root, page, topic_batch=batch)
 
 
 def encode_batch_size(model) -> int:
@@ -2453,13 +2474,11 @@ def _upsert_after_write_status(
             width = identity.dim if identity else recall_space.current_dim()
             preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
         try:
-            chunks = _chunks_for_page(vault_root, page, allow_encode=False) if preparation is not None else None
-            if chunks is None:
-                # Timed segmentation performs inference while chunking. Keep
-                # its conservative vector reservation ahead of that work.
-                if preparation is not None:
-                    preparation.check_page(page, vector_dim=width)
-                chunks = _chunks_for_page(vault_root, page)
+            chunks = (
+                _chunks_for_page(vault_root, page)
+                if preparation is None
+                else _chunks_within_reservation(vault_root, page, preparation, vector_dim=width)
+            )
         except (runtime_resources.PreparationBudgetExceeded, runtime_resources.PreparationCapacityBusy):
             raise  # The caller parks a page over the budget. As a failed cut it would be tried without end.
         except Exception as e:  # noqa: BLE001 - chunk extraction is best-effort
@@ -2674,6 +2693,8 @@ class ParentRows(NamedTuple):
     replacement: tuple[str, list[str], np.ndarray, float] | None
     unit: tuple[Any, np.ndarray, float]
     producer: recall_space.SpaceIdentity
+    #: A transcript too long to be scored at once: minutes of work, so it is published at once.
+    scored_in_batches: bool = False
 
 
 def parent_rows_from_source(
@@ -2705,12 +2726,10 @@ def parent_rows_from_source(
         raise ValueError("the page could not be parsed")
     identity = getattr(index, "identity", None)
     width = identity.dim if identity else recall_space.current_dim()
-    preparation.check_page(page, vector_dim=0)  # This chunk pass encodes nothing.
-    chunks = [] if statements_only else _chunks_for_page(vault_root, page, allow_encode=False)
-    if chunks is None:
-        # Timed segmentation encodes while it chunks, so its reservation comes first.
-        preparation.check_page(page, vector_dim=width)
-        chunks = _chunks_for_page(vault_root, page)
+    preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
+    chunks = (
+        [] if statements_only else _chunks_within_reservation(vault_root, page, preparation, vector_dim=width)
+    )
     state = semantic_index.current_parent_index_state(
         vault_root, rel_path, source=preparation.source
     )
@@ -2730,6 +2749,7 @@ def parent_rows_from_source(
         None if statements_only else (rel_path, chunks or [], vectors, mtime),
         (state, unit_vectors, mtime),
         producer,
+        scored_in_batches=preparation.topic_batch is not None,
     )
 
 
