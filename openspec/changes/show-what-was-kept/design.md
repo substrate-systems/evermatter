@@ -115,6 +115,13 @@ No threshold judges the operation yet: `request_latency_contract.json` lists it 
 - [A new writer adds an operation name] → The test of decision 3, and the count of other changes.
 - [A reply that slows down as the memory grows] → Decision 8 says what is bounded and what still grows. No time is measured yet.
 
+## Release
+
+The release notes carry these two sentences:
+
+- A version before this change that reads a log written by this one finds no page history for the entries under the new headings, which carry the full path after `./`. It shows no history for them and no wrong entry. After a step back to such a version, the history of those entries is missing until the newer version runs again; nothing is lost from the log.
+- The hash of the tool surface changes, so an app reads the list of tools again.
+
 ## Proof
 
 Marks set before the runs. Each case runs three times with a real assistant and the connector alone. The runs use a subscription, so they cost no metered money.
