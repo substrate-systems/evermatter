@@ -837,7 +837,9 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
     assert release["profile"] == "product-cloud"
     for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
         for relative, content in package_skills.skill_payload(name).items():
-            assert (tmp_path / "openai/skills" / name / relative).read_bytes() == content.encode()
+            # OpenAI's rules bind Codex too in its own package, so that one sentence differs there.
+            expected = cloud_plugins.name_codex_beside_chatgpt(content)[0].encode()
+            assert (tmp_path / "openai/skills" / name / relative).read_bytes() == expected
         # The directory edition links the core skill's references instead of copying them. It rewrites the files that
         # `directory_edition` names and keeps the bytes of every other one.
         rewritten = {"SKILL.md", *(directory_edition._REWRITES if name == "evermatter" else ())}

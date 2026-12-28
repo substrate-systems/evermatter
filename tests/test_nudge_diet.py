@@ -58,8 +58,9 @@ CEILINGS = {
     # 1700 -> 1760 (1750 in use): the capture sentence names what the user shows, also only in a picture, and how to
     # reach the people they know, so a contact detail that a task uses once is kept too.
     "mcp activation": (retrieve._MCP_ACTIVATION, 1760),
-    # Sent only with a prompt that carries a pasted picture.
-    "picture capture": (retrieve._PICTURE_CAPTURE, 860),
+    # Sent only with a prompt that carries a pasted picture. 860 -> 870 (868 in use): a voucher's last day becomes a plan
+    # item, and only a password, a key, a card or a login code stays out.
+    "picture capture": (retrieve._PICTURE_CAPTURE, 870),
     # 159 in use before the refresh command, which is machine-specific and sent only to a session
     # whose hooks are older than its service, once.
     "stale hooks line": (retrieve._STALE_LINE, 170),

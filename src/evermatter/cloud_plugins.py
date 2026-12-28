@@ -692,12 +692,15 @@ _CHATGPT_ALONE = re.compile(
 )
 
 
-def _name_codex_beside_chatgpt(skills: Path) -> None:
+def name_codex_beside_chatgpt(text: str) -> tuple[str, int]:
+    """`text` as the OpenAI package tells it, and how many of its sentences changed."""
+    return _CHATGPT_ALONE.subn("With this plugin, ChatGPT and Codex keep none", text)
+
+
+def _name_codex_in_skills(skills: Path) -> None:
     found = 0
     for path in sorted(skills.glob("*/**/*.md")):
-        text, count = _CHATGPT_ALONE.subn(
-            "With this plugin, ChatGPT and Codex keep none", path.read_text(encoding="utf-8")
-        )
+        text, count = name_codex_beside_chatgpt(path.read_text(encoding="utf-8"))
         if count:
             found += count
             path.write_text(text, encoding="utf-8", newline="\n")
@@ -801,7 +804,7 @@ def build_packages(
             if directory:
                 directory_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
             if provider == "openai":
-                _name_codex_beside_chatgpt(target / "skills")
+                _name_codex_in_skills(target / "skills")
         # The Claude format holds one copy of the icon, at `.claude-plugin/icon.png`, where the
         # Claude directory reads it; a second copy in `assets/` is what its review reported. Grok Build
         # reads that format too.
