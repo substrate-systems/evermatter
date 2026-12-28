@@ -66,6 +66,11 @@ impl Vocabulary {
         precision.is_none_or(|key| self.precisions.get(key).is_some_and(|known| known.applies_to.contains(row)))
     }
 
+    /// The precision of a date that names none.
+    pub fn precision(&self) -> &str {
+        &self.precision
+    }
+
     /// `date_precision.is_history` of a unit's own rows.
     pub fn ended(&self, rows: &HashMap<String, Value>, today: Day) -> bool {
         let row = |name: &str| rows.get(name).and_then(Value::as_str).map(|text| text.trim_matches(space));

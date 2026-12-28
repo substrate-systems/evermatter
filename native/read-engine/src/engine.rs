@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::ask::{self, Asked, Asks, Client};
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
+use crate::graph;
 use crate::listing::KEPT;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
@@ -255,6 +256,7 @@ enum Admitted {
     Records(Box<records::Admitted>),
     Search(search::Admitted),
     Recall(recall::Admitted),
+    Graph(Box<graph::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a request that is not the owner's, or not a
@@ -265,6 +267,7 @@ fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Resu
         Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
         Op::Search => search::admit(request, resident).map(Admitted::Search),
         Op::Recall => recall::admit(request).map(Admitted::Recall),
+        Op::GraphContext => graph::admit(request).map(|admitted| Admitted::Graph(Box::new(admitted))),
     }
 }
 
@@ -282,6 +285,7 @@ fn run(
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
         Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),
+        Admitted::Graph(admitted) => graph::serve(request, admitted, window),
     }
 }
 

@@ -27,7 +27,8 @@ pub enum Reason {
     SavesPending,
     /// The engine does not serve this operation yet.
     NotPorted,
-    /// A title search reads the index of row names, which the engine does not search for titles yet.
+    /// A title search that only Python can answer: its index of row names is absent, unreadable or made by other rules,
+    /// its answer goes on after one page, or a row is no longer what the index says.
     TitleNames,
     BadFrame,
     HandshakeRequired,
@@ -45,6 +46,16 @@ pub enum Reason {
     ArgsUnported,
     /// The same with the argument's own name, which [`unported`] gives.
     Unported(&'static str),
+    /// The grouped REST arguments ask for a search outside the hook's form.
+    SearchRestArgsUnported,
+    /// A REST search names pages in links that the port cannot release by record.
+    SearchRestLinksUnported,
+    /// A search continuation belongs to the worker's governed projection runtime.
+    SearchMoreUnported,
+    /// A nonpositive search limit cannot be represented exactly in the query log.
+    SearchLimitUnported,
+    /// A category or kind search needs an interpretation, option or candidate window the port cannot prove.
+    UnitSearchUnported,
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -110,6 +121,14 @@ pub enum Reason {
     ImageLane,
     /// A record of a small dataset holds what the query asks for, or its index waits for Python.
     DatasetValues,
+    /// The people restriction needs a form of search or media membership the engine does not carry.
+    PeopleUnported,
+    /// The face stores are disabled, unavailable, unreadable or changed since the door admitted the request.
+    PeopleStore,
+    /// A name has no named group. Python words the refusal.
+    PeopleUnknown,
+    /// Resolving the complete membership would exceed the search's bounded read.
+    PeopleDepth,
     /// The engine is still loading a model or the vectors that the request ranks by.
     Warming,
     /// What the request ranks by does not fit the memory that the worker granted.
@@ -120,6 +139,16 @@ pub enum Reason {
     ProjectionBehind,
     /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
     QuestionTooLong,
+    /// A Unicode version can change a search question’s word edges or spelling.
+    QuestionUnicodeVersion,
+    /// A zero byte is not a literal needle the SQLite port can compare.
+    QuestionNul,
+    /// The worker’s all-needles expression can exceed SQLite’s expression depth.
+    QuestionLiteralLimit,
+    /// A spaced word needs a Snowball stemmer that the engine does not carry.
+    QuestionStemmer,
+    /// The cue may read a non-ASCII number as the requested count.
+    QuestionNumericCue,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
@@ -146,7 +175,8 @@ macro_rules! named {
 const NAMED: &[(&str, &str)] = named!(
     "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters" "history"
     "include_agent_history" "item_key" "kinds" "links" "mode" "more" "options" "output_format" "pending_write_refs"
-    "people" "projects" "query" "relations" "relationship_after" "relationship_limit" "result_level" "timeline" "view"
+    "people" "projects" "purpose" "query" "registry_scope" "relations" "relationship_after" "relationship_limit"
+    "result_level" "timeline" "traversal_profile" "view"
 );
 
 /// The refusal of the argument or option `name`.
@@ -181,10 +211,19 @@ impl Reason {
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
             Reason::Unported(token) => token,
+            Reason::SearchRestArgsUnported => "search_rest_args_unported",
+            Reason::SearchRestLinksUnported => "search_rest_links_unported",
+            Reason::SearchMoreUnported => "search_more_unported",
+            Reason::SearchLimitUnported => "search_limit_unported",
+            Reason::UnitSearchUnported => "unit_search_unported",
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",
             Reason::DatasetValues => "dataset_values",
+            Reason::PeopleUnported => "people_unported",
+            Reason::PeopleStore => "people_store",
+            Reason::PeopleUnknown => "people_unknown",
+            Reason::PeopleDepth => "people_depth",
             Reason::Warming => "warming",
             Reason::MemoryGrant => "memory_grant",
             Reason::Reranker => "reranker",
@@ -218,6 +257,11 @@ impl Reason {
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
             Reason::QuestionTooLong => "question_too_long",
+            Reason::QuestionUnicodeVersion => "question_unicode_version",
+            Reason::QuestionNul => "question_nul",
+            Reason::QuestionLiteralLimit => "question_literal_limit",
+            Reason::QuestionStemmer => "question_stemmer",
+            Reason::QuestionNumericCue => "question_numeric_cue",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
             Reason::UpkeepDue => "upkeep_due",
@@ -257,6 +301,7 @@ pub enum Op {
     Records,
     Recall,
     Search,
+    GraphContext,
 }
 
 /// A device and inode pair. A file replaced by rename gets a new one, which is what the window checks.
