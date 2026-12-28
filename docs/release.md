@@ -654,14 +654,42 @@ Require at least 1,000 full comparisons of at least 100 different requests, with
 Check `same.count * 1000 >= (same.count + differs.count) * 999`. The share beside it, `not_wholly_compared.share`, is of the
 `answers`. It includes lost samples, unproven titles and replies with even one unchecked part, and stays at or
 under one in ten. Look at its reasons before a switch: nobody knows whether those answers were right. A
-replay on a copy that nothing changes asks the same requests without them. A successful retry gives no extra
+replay on a copy has them too, because saves run among its requests. A successful retry gives no extra
 match and leaves the original timing in place.
 
 When reading the store directly, select the same release, command and judge in both `reads` and
 `judged_tallies`. Count original rows (`retry_of IS NULL`) and the tally counts where `class = ''`.
 Exclude canaries, non-owner requests, non-reads and requests the worker never dispatched. Earlier rows and
 the old `tallies` table remain readable. They give a new judge no credit. Keep a rare command with Python
-until its own evidence meets the rule. A replay can supply missing cases only under D10's conditions.
+until its evidence meets the rule.
+
+*Evidence from a replay.* You need no shadow on the service that people use. The spec `core-command-cutover` of
+`move-the-evermatter-core-to-rust` defines the proof, from *A read command needs three results to switch* on. To get it:
+
+1. *Make the copy* by steps 1 to 14 of [Rehearse a release on a
+   copy](managed-service-upgrades.md#rehearse-a-release-on-a-copy). `scripts/managed_install_rehearsal.py` makes the same
+   copy, but it cannot yet take other settings or keep a copy that passed. Install the published package and engine that
+   your service runs, and compare their hashes. Before the first start, delete `.read-door-shadow.sqlite` with its
+   `-wal` and `-shm` files from the copied state, because it holds the counts of your service.
+2. *Set it up.* Do not copy the live environment file. Add to the recipe's template, by name, each setting of your service
+   that changes a reply, its time or its memory, and the settings above with the command in `shadow`. The template turns
+   the search by pictures off (`EVERMATTER_DISABLE_CLIP=1`), so set that line as your service has it.
+3. *Compare.* Send the requests and the saves, with the restarts among them. Every recall that you send is a written
+   one, because the service keeps no turn. Repeat each save and the read after it until the pair is fully compared. No
+   tool of the product does this yet, nor writes the replay's report. Then save the answer of
+   `evermatter.service_upgrade --status` for the copy. This is the result file. The report decides, together with the
+   rules above for `read_door.door.shadow.<command>.this_release` in that file. `too_many_not_compared` may stand there
+   only when the report shows that the replay's own saves made those pairs incomparable.
+4. *Serve.* Set the command to `on` on the copy, restart it, and run the session of the third result.
+5. *Check what neither file decides*: the corpus result, each pair after a save that the report names as not compared,
+   the memory of the door after the replay against its limit, each `governance` difference, also those that `undecided`
+   counts, and each difference that a shadow on your service found in any release. Such a difference forbids the switch
+   until it is explained and repaired, or shown by name not to be the engine's.
+
+When the copy differs from your service, the result says nothing about your service, and you need another replay.
+
+After the switch, the status of your service warns `not known yet` until its samples reach the numbers in that release.
+It does not know of the replay. The door serves the command all the same.
 
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
    `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
@@ -684,7 +712,8 @@ until its own evidence meets the rule. A replay can supply missing cases only un
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
    has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
    still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
-3. *On again.* Post the name alone: `-d 'read_memory'`.
+3. *On again.* Post the name alone: `-d 'read_memory'`. The evidence for that is a new replay with the release that your
+   service runs.
 4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
    replies differed, without what looks like a credential. Of a turn, a conversation and the people and speakers of a

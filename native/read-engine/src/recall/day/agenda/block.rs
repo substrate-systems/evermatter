@@ -84,6 +84,7 @@ pub struct Reading {
     pub agreed_values: Vec<String>,
     pub open_statuses: Vec<String>,
     /// Each collection that the block can name or count a row of: the path of its manifest, its id and its generation.
+    /// And each row that it can show: the same path, the key of the row and its version.
     pub from: Vec<(String, String, i64)>,
 }
 
