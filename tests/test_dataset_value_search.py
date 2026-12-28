@@ -12,7 +12,16 @@ from pathlib import Path
 import pytest
 from test_context_task_context import _clock_at
 
-from evermatter import commands, dataset_values, find, find_results, freshness, lexstore, preserve, request_budget
+from evermatter import (
+    commands,
+    dataset_values,
+    find,
+    find_results,
+    freshness,
+    lexstore,
+    preserve,
+    request_budget,
+)
 from evermatter.governance import egress, membership, policy
 from evermatter.governance.principal import RequestPrincipal, local_owner_principal, request_scope
 

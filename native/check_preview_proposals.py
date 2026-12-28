@@ -17,7 +17,8 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
-from evermatter import bm25, find_results as excerpts
+from evermatter import bm25
+from evermatter import find_results as excerpts
 from evermatter.governance import egress
 
 ROOT = Path(__file__).resolve().parents[1]
