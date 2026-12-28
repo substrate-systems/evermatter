@@ -33,6 +33,7 @@ from evermatter import (
     extraction_parts,
     find,
     page_names,
+    read_door,
     read_door_release,
     read_door_search,
     read_door_serve,
@@ -208,7 +209,7 @@ def test_a_part_of_a_long_extraction_can_leave_with_its_page(store):
     faults, proof = checked(store, reply, [*records, of_part], logged)
     assert faults == () and path in proof.paths
     with request_scope(local_owner_principal(surface="mcp")), read_door_serve._page_view(store):  # noqa: SLF001
-        assert read_door_serve._withheld(store, sorted(proof.paths), whole=False) == []  # noqa: SLF001
+        assert read_door_serve._withheld(read_door.Attempt(), store, sorted(proof.paths), whole=False) == []  # noqa: SLF001
 
 
 def test_a_link_that_names_no_single_page_needs_no_record(store):

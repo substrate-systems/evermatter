@@ -256,14 +256,12 @@ def test_a_recall_that_is_cut_to_size_is_recorded_as_what_its_caller_holds(ask, 
     door that writes the record itself."""
     _, reply, _ = connector(large_packet())
     assert ask.attempts[-1].served and "map" in reply["omitted"]
-    left = [intent for intent in ask.attempts[-1].intents if intent["kind"] in ("served_context", "restated")]
-    assert [intent["kind"] for intent in left] == ["served_context", "restated"]
+    [left] = [intent for intent in ask.attempts[-1].intents if intent["kind"] == "served_context"]
     assert not served_context.sidecar_path(vault).exists()
-    for intent, generation in zip(left, ("map-g", None), strict=True):
-        read_door_control._record(vault, json.loads(json.dumps(intent)))
-        with closing(sqlite3.connect(served_context.sidecar_path(vault))) as kept:
-            rows = kept.execute("SELECT id, map_generation FROM served_context").fetchall()
-        assert rows == [(reply["served_context_id"], generation)]
+    read_door_control._record(vault, json.loads(json.dumps(left)))
+    with closing(sqlite3.connect(served_context.sidecar_path(vault))) as kept:
+        rows = kept.execute("SELECT id, map_generation FROM served_context").fetchall()
+    assert rows == [(reply["served_context_id"], None)]
 
 
 def test_new_vocabulary_is_claimed_only_by_a_reply_that_carries_it(ask, connector, monkeypatch):  # noqa: F811

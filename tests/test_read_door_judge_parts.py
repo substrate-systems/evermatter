@@ -28,6 +28,7 @@ from evermatter import (
     read_door_shadow,
     read_engine_client,
     read_engine_recall_day,
+    recall_delivery,
     recall_fit,
     recall_summary,
     reply_judge,
@@ -621,7 +622,8 @@ def sent(vault, monkeypatch, saved, room, *, engine=False, how=(), **packet):
         try:
             with principal.request_scope(owner):
                 reply = command_surface.fitted_recall(
-                    packet, recall_summary.project(packet, "compact"), [], {"max_chars": room}, vault)
+                    packet, recall_summary.project(packet, "compact"), [], {"max_chars": room}, vault,
+                    recall_delivery.Queue())
                 assert "unsettled_writes" not in reply, "control: the transport adds the block"
                 reply = authorization_transport.release_receipt(
                     delivery, owner, reply, check_boundary=lambda: None, rewrite=lambda change: change(reply))
@@ -710,11 +712,18 @@ def test_a_receipt_that_the_worker_could_not_write_is_no_fault_of_the_engine(tmp
 
     def recall(meanwhile, *, cut=False):
         packet = {**released(), "diagnostics": ["lane_late"]}
-        with recording() as marks, nullcontext() if cut else meanwhile:
-            served_context.finalize(root, packet)
-        if cut:
+        if not cut:
             with recording() as marks, meanwhile:
-                served_context.restate(root, packet["served_context_id"], {"turn_slice": {"state": "ready", "items": []}})
+                served_context.finalize(root, packet)
+            return packet, marks
+        # The connector names the row at the release, and writes it once the reply is fitted to its caller's size.
+        with recording() as marks, recall_delivery.held() as owed:
+            served_context.finalize(root, packet)
+            owed.release(packet)
+            with meanwhile:
+                owed.record(packet)
+        # The queue counts the size of what it changed. A real reply gets that count from its fit, in both readers.
+        packet["budget"].pop("serialized_chars", None)
         return packet, marks
 
     def judged(worker, left, engine):
@@ -738,8 +747,9 @@ def test_a_receipt_that_the_worker_could_not_write_is_no_fault_of_the_engine(tmp
     assert "$.reply.served_context_id:engine_unverified" in judged(
         worker, left, {**engine, "served_context_id": "f" * 32}).classes
     assert judged(worker, left, {**engine, "limits": ["Wrong warning."]}).verdict == "differs"
-    worker, left = recall(written_by_another(root), cut=True)
-    assert "$.reply.served_context_id:missing" in judged(worker, left, bare).classes
+    # A worker that names a receipt holds the engine to one, whatever became of the worker's row.
+    named = {**engine, "served_context_id": "a" * 32}
+    assert "$.reply.served_context_id:missing" in judged(named, [read_door.RECEIPT_UNWRITTEN], bare).classes
 
 
 @contextmanager

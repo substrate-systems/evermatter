@@ -103,7 +103,7 @@ def test_a_captured_markdown_file_is_read_and_found_only_with_its_page(tmp_path,
 
 def test_the_read_door_lets_a_captured_file_leave_only_with_its_page(tmp_path):
     """The door asks of each page that the engine recorded, and of each page that a link in the reply can also mean."""
-    from evermatter import read_door_search, read_door_serve, read_engine_client
+    from evermatter import read_door, read_door_search, read_door_serve, read_engine_client
 
     stored, page = (f"Knowledge Base/Sources/Other/{leaf}" for leaf in ("clay.md", "clay-notes.md"))
     note = "Knowledge Base/Notes/clay.md"
@@ -117,7 +117,7 @@ def test_the_read_door_lets_a_captured_file_leave_only_with_its_page(tmp_path):
     for who, kept_back in ((principal.owner_principal(), []), (guest, [stored])):
         with principal.request_scope(who), read.request_snapshot(vault, holder="test"):
             assert read_door_search.withheld(vault, answer, {}) == kept_back
-            assert read_door_serve._withheld(vault, [stored, note], whole=False) == kept_back  # noqa: SLF001
+            assert read_door_serve._withheld(read_door.Attempt(), vault, [stored, note], whole=False) == kept_back  # noqa: SLF001
 
 
 @pytest.mark.parametrize("withheld", [True, False])

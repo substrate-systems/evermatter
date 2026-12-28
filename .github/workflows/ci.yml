@@ -751,6 +751,7 @@ jobs:
         run: |
           uv sync --frozen --extra media --no-install-package nvidia-cublas-cu12 --no-install-package nvidia-cudnn-cu12 --no-install-package nvidia-cuda-nvrtc-cu12
           uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py tests/test_page_text.py -q
+          uv run --frozen --no-sync python -m pytest tests/test_link_acquisition.py tests/test_link_acquisition_cloud.py -m page_text -q
       - name: PDF previews with the PDF reader
         # The decoder job installs no PDF reader, so these cases skip there. The step above installed it.
         run: uv run --frozen --no-sync python -m pytest tests/test_media_previews.py -k pdf -m frame_codecs -q
@@ -1067,57 +1068,100 @@ jobs:
         run: uv run --frozen python scripts/cloud-plugin.py check
       - name: Validate unpacked build artifacts
         run: python scripts/validate-public-artifacts.py dist
+
+  # The engine is built and linted once here. The jobs of `read-engine-tests` test this build.
+  # The full run at the release PR's base already built the engine at that tree.
+  read-engine-build:
+    needs: scope
+    name: read engine build
+    if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/native-target
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - name: Lint the engine with the Rust version that its manifest declares
+        run: bash native/lint.sh
+      - name: Run the engine's own tests
+        run: cargo test --locked --manifest-path native/read-engine/Cargo.toml
+      - name: Build and check the wheel
+        run: |
+          bash native/notices.sh native/read-engine
+          # Not `wheels`: maturin puts its own copy in that folder of the target.
+          uv build --wheel native/read-engine --out-dir native-target/packages
+          uv run --no-project --script native/check_wheel.py native/read-engine native-target/packages/evermatter_core-*.whl
+      - name: Build the engine with its test clock
+        run: cargo build --locked --manifest-path native/read-engine/Cargo.toml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: read-engine
+          path: |
+            native-target/packages/evermatter_core-*.whl
+            native-target/debug/evermatter-read
+          if-no-files-found: error
+          retention-days: 7  # a later rerun of one part takes the same build
+
+  # A pull request that starts the engine jobs runs the same tests as a Full run (native/run_tests.py).
+  read-engine-tests:
+    needs: [scope, read-engine-build]
+    name: read engine (${{ matrix.part }})
+    if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+    runs-on: ubuntu-latest
+    # An engine that hangs ends here and not at the six hours that a job has.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [pages and searches, recalls, doors]
+    env:
+      # The Python of a service (`service_python.py`). Text folding and sums of floats differ between versions.
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
       - name: Let a test make mounts of its own
-        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
         run: |
           if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      # The full run at the release PR's base already built the engine at that tree.
-      - name: Build and verify the optional read engine
-        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
-        # An engine that hangs ends here and not at the six hours that a job has.
-        timeout-minutes: 90
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: read-engine
+          path: native-target
+      - name: Install the engine as a release does
+        timeout-minutes: 10
         run: |
-          cargo test --locked --manifest-path native/read-engine/Cargo.toml
-          bash native/notices.sh native/read-engine
-          uv build --wheel native/read-engine --out-dir "$RUNNER_TEMP/wheels"
-          wheel=$(echo "$RUNNER_TEMP"/wheels/evermatter_core-*.whl)
-          uv run --no-project --script native/check_wheel.py native/read-engine "$wheel"
           uv sync --frozen --extra embeddings-onnx
+          # The runner has a Python of its own. This one runs every comparison below.
+          .venv/bin/python -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 13))'
           # The engine goes into its own folder beside the release, by the step that docs/release.md gives.
           folder=$(.venv/bin/python -c 'from evermatter import read_engine_client as c; print(c.engine_binary().parents[1])')
-          uv pip install --python .venv/bin/python --target "$folder" --no-deps --no-index "$wheel"
-          export EVERMATTER_READ_ENGINE_BINARY="$folder/bin/evermatter-read"
-          echo "EVERMATTER_READ_ENGINE_BINARY=$EVERMATTER_READ_ENGINE_BINARY" >> "$GITHUB_ENV"
+          uv pip install --python .venv/bin/python --target "$folder" --no-deps --no-index native-target/packages/evermatter_core-*.whl
           # The vector comparison builds its small encoders with onnx, at the version that the lock names.
           uv export --frozen --extra embeddings --no-hashes --no-emit-project > "$RUNNER_TEMP/locked.txt"
           uv pip install --python .venv/bin/python onnx --constraints "$RUNNER_TEMP/locked.txt"
           EVERMATTER_READ_ENGINE=on EVERMATTER_READ_ENGINE_MEMORY_MB=64 .venv/bin/python -c \
             'from evermatter import read_engine_client as c; a = c.availability(); assert a.state is None, a'
-          .venv/bin/python -m pytest -q native/test_read_engine.py
-          # The installed engine is a release build and has the real clock alone. These two end a read at a chosen look at the
-          # clock (`store.rs`), so they run on a debug build.
-          timed=(native/test_query_records_parity.py::test_a_read_whose_time_ends_is_refused_whole
-                 native/test_page_roles_parity.py::test_the_files_of_a_skill_are_listed_as_python_lists_them)
-          cargo build --locked --manifest-path native/read-engine/Cargo.toml
-          EVERMATTER_READ_ENGINE_BINARY="$CARGO_TARGET_DIR/debug/evermatter-read" PYTHONPATH=tests \
-              .venv/bin/python -m pytest -q -p conftest "${timed[@]}"
-          # The comparisons with Python build their stores and vaults with the service tests' fixtures.
-          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest "${timed[@]/#/--deselect=}" native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
-              native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py \
-              native/test_read_units_parity.py native/test_search_parity.py native/test_vector_search_parity.py \
-              native/test_recall_*parity.py native/test_folded_names_parity.py native/test_search_hunt.py native/test_recall_hunt.py \
-              native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py \
-              native/test_review_L1.py native/test_recheck_L1.py native/test_recall_behind.py native/test_review_B1.py
-          # The read door in the real service, and the owner steps that replace a store the engine holds open.
-          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_door_search.py \
-              native/test_read_door_recall.py native/test_review_H1.py native/test_recheck_H1.py native/test_read_engine_store_swap.py
+          # An artifact does not keep the right to run a file.
+          chmod +x native-target/debug/evermatter-read
+          echo "EVERMATTER_READ_ENGINE_BINARY=$folder/bin/evermatter-read" >> "$GITHUB_ENV"
+          echo "EVERMATTER_READ_ENGINE_DEBUG_BINARY=$PWD/native-target/debug/evermatter-read" >> "$GITHUB_ENV"
+      - name: Compare the engine with Python
+        env:
+          PART: ${{ matrix.part }}
+        run: .venv/bin/python native/run_tests.py "$PART"
       # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.
       - name: Compare the read engine's replies with Python's
-        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        if: matrix.part == 'recalls'
         timeout-minutes: 30
         run: PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
 
@@ -1442,6 +1486,8 @@ jobs:
       - docker
       - specs
       - build
+      - read-engine-build
+      - read-engine-tests
       - capabilities
       - lint
     runs-on: ubuntu-latest
@@ -1450,10 +1496,12 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           FULL_CI: ${{ needs.scope.outputs.full == 'true' }}
+          ENGINE_CI: ${{ needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true' }}
         run: |
-          failures=$(jq -r --argjson full_ci "$FULL_CI" '
+          failures=$(jq -r --argjson full_ci "$FULL_CI" --argjson engine_ci "$ENGINE_CI" '
             to_entries[]
-            | select(.value.result != "success" and ($full_ci or .value.result != "skipped"))
+            | (.key | IN("read-engine-build", "read-engine-tests")) as $engine
+            | select(.value.result != "success" and ($full_ci or ($engine_ci and $engine) or .value.result != "skipped"))
             | "CI dependency \(.key) returned \(.value.result)"
           ' <<< "$RESULTS")
           if test -n "$failures"; then

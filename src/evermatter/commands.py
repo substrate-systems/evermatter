@@ -169,6 +169,7 @@ from . import query_data as query_data_module
 from . import read_door as read_door_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
+from . import recall_delivery as recall_delivery_module
 from . import recall_request as recall_request_module
 from . import recall_timing as recall_timing_module
 from . import reconcile as reconcile_module
@@ -758,7 +759,13 @@ class SearchResponse(TypedDict):
     results: list[SearchResult]
 
 
-class FetchResponse(TypedDict):
+class _LifeDateRead(TypedDict, total=False):
+    life_dates: dict[str, str]
+    age: str
+    life_date_warning: str
+
+
+class FetchResponse(_LifeDateRead):
     id: str
     title: str
     text: str
@@ -766,7 +773,7 @@ class FetchResponse(TypedDict):
     metadata: NotRequired[dict[str, str]]
 
 
-class GetResponse(TypedDict):
+class GetResponse(_LifeDateRead):
     path: str
     frontmatter: dict[str, Any]
     body: NotRequired[str]
@@ -1210,12 +1217,25 @@ def op_bootstrap(
             "resolution_required": workflow_resolution_required,
             "status": workflow_public_status,
         }
+    from . import life_dates, page_fields
     from .vocabulary.contract import selected_admission_refusal
 
     entity_registry_refusal = selected_admission_refusal(vault_root, entity_types_module.SPEC)
     entity_type_registry = entity_types_module.load_entity_types(
         None if entity_registry_refusal else vault_root
     )
+    date_fields = page_fields.admitted_life_date_fields(vault_root)
+    date_rule = life_dates.bootstrap_rule(date_fields)
+    life_date_names = set(date_fields.values())
+    entity_facets = {
+        definition.id: facets
+        for definition in entity_type_registry.active_definitions
+        if (facets := {
+            facet.name: f"{facet.cardinality} {facet.value}"
+            for facet in entity_type_registry.facets_for(definition.id)
+            if facet.name not in life_date_names
+        })
+    }
     entity_recurrence_available = listed("review_memory")
     if entity_recurrence_available:
         ordinary_mode = (
@@ -1916,18 +1936,9 @@ def op_bootstrap(
         "entity_registry": entity_registry_refusal or {
             # The live types are in `vocabulary` (by use); a compact payload lists
             # here only what that block does not carry: declared facets.
-            **({
-                "facets": {
-                    definition.id: {
-                        facet.name: f"{facet.cardinality} {facet.value}"
-                        for facet in entity_type_registry.facets_for(definition.id)
-                    }
-                    for definition in entity_type_registry.active_definitions
-                    if entity_type_registry.facets_for(definition.id)
-                }
-            } if vocabulary_projection is not None and profile == "compact"
-            and any(entity_type_registry.facets_for(item) for item in entity_type_registry.active_ids)
-            else {}),
+            **({"life_dates": date_rule} if date_rule else {}),
+            **({"facets": entity_facets} if vocabulary_projection is not None and profile == "compact"
+               and entity_facets else {}),
             **({} if vocabulary_projection is not None and profile == "compact" else {"types": [
                 {
                     **({
@@ -1944,13 +1955,7 @@ def op_bootstrap(
                         "label": definition.label,
                         "capture_guidance": definition.capture_guidance,
                     }),
-                    # Only a type with vault-declared facets carries this key.
-                    **({
-                        "facets": {
-                            facet.name: f"{facet.cardinality} {facet.value}"
-                            for facet in entity_type_registry.facets_for(definition.id)
-                        }
-                    } if entity_type_registry.facets_for(definition.id) else {}),
+                    **({"facets": entity_facets[definition.id]} if definition.id in entity_facets else {}),
                 }
                 for definition in entity_type_registry.active_definitions
             ]}),
@@ -3892,6 +3897,42 @@ def _frontmatter_metadata(path: str, frontmatter: dict[str, Any]) -> dict[str, s
     return _string_metadata(**items)
 
 
+def _released_life_dates(
+    vault_root: Path, path: str, released: Mapping[str, Any], original: Mapping[str, Any],
+) -> _LifeDateRead:
+    from . import life_dates, page_fields
+    from .vocabulary.registry import RegistryError
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(released) or not (
+        note_types.Basis(vault_root).selects(released.get("type"), note_types.entity_role)
+    ):
+        return {}
+    fields = page_fields.life_date_fields(vault_root)
+    if not any(field in released for field in fields.values()):
+        return {}
+    today = life_dates.owner_day(vault_root)
+    try:
+        dates = life_dates.check_page(vault_root, path, released, fields, today)
+    except life_dates.LifeDateError as error:
+        return {"life_date_warning": str(error)}
+    except RegistryError:
+        return {"life_date_warning": "The page's entity type registry is unavailable. Recheck its registry binding."}
+    if not dates:
+        return {}
+    out: _LifeDateRead = {"life_dates": {fields[bound]: value.display for bound, value in dates.items()}}
+    birth = dates.get(page_fields.LIFE_DATE_START)
+    # An age needs every life date that the page holds. A death that is withheld, retired in the registry or
+    # held as a list cannot count as living.
+    if birth is not None and all(
+        field in out["life_dates"] and original[field] == released.get(field)
+        for field in page_fields.SHIPPED_LIFE_DATE_FIELDS.intersection(original)
+    ):
+        age = life_dates.age(birth, dates.get(page_fields.LIFE_DATE_END), today)
+        if age is not None:
+            out["age"] = age
+    return out
+
+
 def _title_from_page(path: str, frontmatter: dict[str, Any], body: str = "") -> str:
     return vault.resolve_display_title(frontmatter, body, path)
 
@@ -4082,6 +4123,7 @@ def op_fetch(
         "text": text_out,
         "url": _citation_url(page.path),
         "metadata": metadata,
+        **_released_life_dates(vault_root, page.path, released_frontmatter, page.frontmatter),
     }
     return _attach_memory_ref(vault_root, out, page.path, snapshot_ref=snapshot_ref)
 
@@ -4532,7 +4574,7 @@ def op_add(
 def op_audit(
     vault_root: Path,
     categories: _AuditCategories = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
 ) -> dict:
     """Audit / lint / health-check the vault: find orphans, broken wikilinks, supersession gaps, stale unprocessed sources, and stale-review candidates. Read-only.
@@ -4590,7 +4632,8 @@ def op_audit(
         categories: Optional filter; only run these checks. Each must be
             one of the categories above. Omit to run all.
         detail: `actionable` (default) groups grandfathered relation debt and
-            prioritizes current work; `full` returns every raw finding.
+            prioritizes current work; `full` returns every raw finding;
+            `counts` checks the progress of a default audit without scanning pages.
         legacy_sample_limit: Number of deterministic legacy-backlog samples in
             actionable output. Integer from 0 to 50; default 5.
 
@@ -4598,18 +4641,50 @@ def op_audit(
         Action-first findings, summary, grouped legacy backlog, and explicit
         presentation/truncation facts. Full detail preserves raw findings.
     """
-    audit_module.validate_presentation_controls(detail, legacy_sample_limit)
+    import datetime as dt
+
+    from . import audit_counts, review_pass
+    from .governance.principal import current_principal
+
+    audit_module.validate_presentation_controls(detail, legacy_sample_limit, allow_counts=True)
+    if detail == "counts" and categories is not None:
+        raise ValueError("INVALID_AUDIT_COUNTS_FILTER: omit categories when requesting audit counts")
     # Served to the owner only. Its parsed pages are admitted through RAW, but
     # its link-existence walks and index checks read every file, protected
     # captures included.
     refusal = egress_module.owner_only_aggregate(vault_root)
     if refusal is not None:
         return refusal
+    vault = audit_counts.vault_binding(vault_root) if categories is None and current_principal() is not None else None
+    prior = review_pass.request_audit_counts(vault_root, vault) if vault is not None else None
+    if detail == "counts":
+        progress = prior or audit_counts.unavailable()
+        outcome = {
+            "queued": "The default audit is queued.",
+            "running": "The default audit is running.",
+            "unavailable": "This process has no audit worker." if vault is not None
+            else "Dated default audit counts are unavailable.",
+            "failed": "The last default audit attempt failed.",
+            "abandoned": "The last default audit attempt stopped.",
+            "partial": "The last default audit stopped before every check ran.",
+            "completed": "The last default audit ran every check. A check without a count could not be measured.",
+        }[progress["status"]]
+        latest = progress["latest_attempt"]
+        if latest is not None and latest["unreadable_inputs"]:
+            outcome += (f" It could not read {latest['unreadable_inputs']} pages, folders or schema files, "
+                        "so its counts leave them out.")
+        result = {"outcome": outcome, "detail": detail, "audit_counts": progress}
+        if vault is not None and progress["latest_attempt"] is not None:
+            return audit_counts.BoundResult(result, vault)
+        return result
+
+    started = dt.datetime.now(dt.UTC)
     report = audit_module.audit(
         vault_root,
         categories=categories,
         semantic_detail=detail,
         budget=request_budget_module.current(),
+        collect_counts=True,
     )
     result = report.as_public_dict(
         detail=detail,
@@ -4623,6 +4698,21 @@ def op_audit(
     block = budget.as_response_block() if budget is not None else None
     if block is not None:
         result["budget"] = block
+    if result.get("meta", {}).get("coverage", {}).get("complete") is False:
+        unread = result["meta"]["coverage"].get("unreadable_inputs")
+        result["outcome"] = (
+            f"The audit could not read {unread['count']} pages, folders or schema files, so its counts leave them out."
+            if unread else "The audit did not measure every requested check."
+        )
+        if prior is not None:
+            result["audit_counts"] = prior
+            result["next_step"] = "Use detail='counts' to check progress and see dated results."
+    if vault is not None:
+        measurement = audit_counts.Measurement.from_report(vault, started, report)
+        if measurement is not None and measurement.every_check_ran:
+            return audit_counts.BoundResult(result, vault, measurement)
+        if "audit_counts" in result and prior["latest_attempt"] is not None:
+            return audit_counts.BoundResult(result, vault)
     return result
 
 
@@ -5277,6 +5367,7 @@ def op_get(
             vault_root, result, ref=out["ref"],
             full_release=out.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL,
         ))
+    out.update(_released_life_dates(vault_root, result.path, out.get("frontmatter") or {}, result.frontmatter))
     return out
 
 
@@ -5990,8 +6081,9 @@ def op_link(
             different identity; the fingerprint comes from the preparation
             or refusal for this exact name.
         facets: Values for facets the registry declares for this type: a
-            string for a single facet, a list for a multi one. Undeclared
-            names are refused.
+            string for a single facet, a list for a multi one. A type with a
+            life span also takes the life dates. Other undeclared names are
+            refused.
         aliases: Other names the entity answers to, in any script, written to
             its `aliases`. Give the native-script spelling of a name written
             in another script (a Japanese name for an English-titled page) so
@@ -6683,6 +6775,35 @@ def _authorize_dataset_path(vault_root: Path, rel_path: str) -> bool:
     return False
 
 
+def _refuse_bad_life_date_form(vault_root: Path, frontmatter: Mapping[str, Any]) -> None:
+    from . import life_dates, page_fields
+
+    if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(frontmatter) or not (
+        note_types.Basis(vault_root).selects(frontmatter.get("type"), note_types.entity_role)
+    ):
+        return
+    try:
+        life_dates.check_forms(frontmatter, page_fields.life_date_fields(vault_root))
+    except life_dates.LifeDateError as error:
+        raise ValueError(f"{life_dates.INVALID_LIFE_DATE}: {error}") from error
+
+
+def _refuse_unreadable_life_date(vault_root: Path, content: str) -> None:
+    # The YAML constructor may refuse an impossible day before the write contract sees it.
+    # Read the submitted scalars as text to name that field in the refusal.
+    import yaml
+
+    match = vault._FM_PATTERN.match(content)
+    if not match:
+        return
+    try:
+        frontmatter = yaml.load(match.group(1), Loader=yaml.BaseLoader)  # noqa: S506 - scalars stay strings
+    except yaml.YAMLError:
+        return
+    if isinstance(frontmatter, dict):
+        _refuse_bad_life_date_form(vault_root, frontmatter)
+
+
 def op_create_file(
     vault_root: Path,
     path: str,
@@ -6787,7 +6908,17 @@ def op_create_file(
             relation_review_reason=relation_review_reason,
         )
     except create_file_module.CreateFileError as e:
+        if (
+            frontmatter is None and isinstance(e.__cause__, vault.FrontmatterError)
+            and e.__cause__.code == "INVALID_FRONTMATTER"
+        ):
+            _refuse_unreadable_life_date(vault_root, content)
         raise ValueError(_leaf_error_message(e)) from e
+    except ValueError:
+        # A structured value may fail while the YAML writer renders the candidate.
+        if frontmatter is not None:
+            _refuse_bad_life_date_form(vault_root, frontmatter)
+        raise
     return result.as_dict()
 
 
@@ -8222,7 +8353,7 @@ def op_activate_context(
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding, read_next_action
+    from . import late_recall, project_binding, read_next_action
     from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
@@ -8251,6 +8382,10 @@ def op_activate_context(
     activation_scope = ExitStack()
     # What the final guard kept of the task context compile found, read for the activation log below.
     from . import context_task as context_task_module
+
+    if (queue := recall_delivery_module.holding()) is not None:
+        # The dispatcher may compile a recall again, and only the last packet is given out.
+        queue.clear()
 
     guard_counts: dict[str, object] = {}
     activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
@@ -8298,6 +8433,10 @@ def op_activate_context(
                                     seconds=request_budget_module.budget_seconds() if read_door_module.asked_again()
                                     else request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
                                 )
+                            )
+                            # An MCP recall is watched from its middleware (`late_recall.ended_or_left`).
+                            activation_scope.callback(
+                                late_recall.WATCH.start(request_budget_module.current().deadline)
                             )
                         elif (
                             request_budget_module.current() is not None
@@ -8516,6 +8655,10 @@ def op_activate_context(
         outcome = "refused" if isinstance(error, ValueError) else "error"
         error_code = type(error).__name__
         raise
+    except request_budget_module.ReadBudgetExhausted as error:
+        # No `Exception`, and without this the log would call the recall served.
+        outcome, error_code = "error", type(error).__name__
+        raise
     finally:
         try:
             record = partial(
@@ -8599,16 +8742,33 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     # After the guard and never cached: advice to this caller about recording
     # its conversation, not material about the vault, and it names no page.
     # Both packet modes carry it, so a mode switch never silences the nudge.
+    if read_door_module.asked_again():
+        # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
+        return
+
+    def offer(released: dict[str, Any]) -> None:
+        episode_due = episode_nudge_module.before_activation(vault_root)
+        if episode_due is not None:
+            read_door_module.left_to_record("episode_due")
+            released["episode_due"] = episode_due
+
+    def count(released: dict[str, Any]) -> None:
+        if episode_nudge_module.on_activation(vault_root) is None:
+            # Another reply of this moment carried it.
+            released.pop("episode_due", None)
+        elif "episode_due" not in released:
+            episode_nudge_module.undelivered(vault_root)
+
     def attach(released: dict[str, Any]) -> None:
-        if read_door_module.asked_again():
-            # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
-            return
         if read_door_module.marking() and episode_nudge_module.before_activation(vault_root) is not None:
             read_door_module.left_to_record("episode_due")
         episode_due = episode_nudge_module.on_activation(vault_root)
         if episode_due is not None:
             released["episode_due"] = episode_due
 
+    if (queue := recall_delivery_module.holding()) is not None:
+        queue.hold("episode_due", count, attach=offer)
+        return
     deliveries = egress_module.profile_fit_deliveries(vault_root)
     if deliveries is None:
         attach(packet)
@@ -9341,7 +9501,7 @@ def _op_activate_context_body(
                         native_skills=native_skills, known_skills=(held_map or {}).get("skills_generation"),
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
-                        turn=turn, snapshot=snapshot,
+                        turn=turn, focus=task_conversation.focus, snapshot=snapshot,
                         repository=repository, repositories=repositories, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
@@ -9373,7 +9533,10 @@ def _op_activate_context_body(
             # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
             # own bound neither reduces `max_chars` nor counts in `used_chars`.
             with find_types.timing_span(timings, "working_set.registers"):
-                if working_set_module.budget_exhausted("working_set.registers"):
+                # Not `budget_exhausted`: that never lets a stage start in the last second.
+                if request_budget_module.skipped_at_deadline(
+                    "working_set.registers", reserve=request_budget_module.registers_reserve(),
+                ):
                     # The request cannot afford the registry reads: the registers are unknown, not absent.
                     packet["domain_registers"] = domain_registers.unavailable()
                 else:
@@ -9557,7 +9720,8 @@ def _op_activate_context_body(
         # after the guard, so a compacted or resumed conversation that lost its
         # token still continues its own work. Never an event in the ring:
         # serving is not heat for anyone else's ranking.
-        working_set_heat_module.note_session(
+        mark_served = partial(
+            working_set_heat_module.note_session,
             vault_root,
             working_set_heat_module.SessionMark(
                 session=recording.session,
@@ -9579,6 +9743,10 @@ def _op_activate_context_body(
                 seen_ns=time.time_ns(),
             ),
         )
+        if (queue := recall_delivery_module.holding()) is not None:
+            queue.hold("served_thread", lambda _: mark_served())
+        else:
+            mark_served()
     _attach_episode_advice(vault_root, packet)
     if include_timings and timings is not None:
         packet["timings"] = timings.as_dict()
@@ -13545,7 +13713,7 @@ def op_review_memory(
     path: str | None = None,
     state: str = "open",
     ref: str | None = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
     family: str | None = None,
     window_days: int | None = None,
@@ -13585,7 +13753,7 @@ def op_review_memory(
         family: Vocabulary family for a meaning question; an edge needs
             `relation-type/v1` and the candidate `ref`. Creates only a review
             consideration.
-        detail: Audit output detail.
+        detail: Audit findings or scan-free progress on default audit counts.
         legacy_sample_limit: Audit legacy-backlog sample count, 0 to 50.
         window_days: Dispositions effect window in days, 1 to 90; default 7.
     """
@@ -14793,7 +14961,7 @@ def op_connect_memory(
         identity_decision: create-entity only. When the name already denotes
             active entities, `{outcome: "distinct", candidate_fingerprint}` from
             the preparation or refusal commits a separate identity.
-        facets: create-entity only. Registry-declared facet values.
+        facets: create-entity only. Registry-declared facet values, and life dates.
         entity_family: Registry family: resolve-entity matches its leaf types;
             context and graph-context keep only its entity neighbours.
         registry_scope: create-entity instance selector; public or a canonical private Scope ID.
@@ -15449,7 +15617,7 @@ def op_maintain_memory(
     rebuild_graph: bool = False,
     recover: bool | None = None,
     originals_root: str | None = None,
-    detail: Literal["actionable", "full"] = "actionable",
+    detail: Literal["actionable", "full", "counts"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
     collection: str | None = None,
     apply: bool | None = None,
@@ -15529,7 +15697,7 @@ def op_maintain_memory(
         recover: capture-metadata only; match photos without a date to originals that state one.
         originals_root: capture-metadata only; absolute path of a read-only folder of original photos on a
             personal server, added to the originals; implies recover. Evermatter Cloud refuses it.
-        detail: Audit output detail.
+        detail: Audit findings or scan-free progress on default audit counts.
         legacy_sample_limit: Audit legacy-backlog sample count, 0 to 50.
         collection: Planning or Records collection for structured-files.
         apply: Omit to preview; true applies the reviewed plan.

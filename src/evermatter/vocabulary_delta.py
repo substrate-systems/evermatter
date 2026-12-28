@@ -26,14 +26,12 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import due_state, read_door, request_budget
+from . import due_state, read_door, recall_delivery, request_budget
 from .vocabulary.bootstrap import one_line
 
 log = logging.getLogger(__name__)
@@ -338,26 +336,6 @@ def _suggestions_off() -> bool:
     return envelope.active().get("structural_suggestions") == "off"
 
 
-#: The deliveries of a reply that may still leave the block out, or None when the release fixes the reply.
-_HELD: ContextVar[list[Callable[[dict[str, Any]], None]] | None] = ContextVar("evermatter_vocabulary_held", default=None)
-
-
-@contextmanager
-def held(active: bool = True) -> Iterator[list[Callable[[dict[str, Any]], None]]]:
-    """Hold this call's deliveries: the caller runs each on the packet that its reply delivers, or drops them."""
-    deliveries: list[Callable[[dict[str, Any]], None]] = []
-    token = _HELD.set(deliveries if active else None)
-    try:
-        yield deliveries
-    finally:
-        _HELD.reset(token)
-
-
-def holding() -> list[Callable[[dict[str, Any]], None]] | None:
-    """The deliveries that this call holds (``held``), or None when nothing runs after the release."""
-    return _HELD.get()
-
-
 def delivery(record: Callable[[], bool], charge: int) -> Callable[[dict[str, Any]], None]:
     """What a caller runs on the packet that its reply delivers: `record` the block when the packet still holds it, and
     take out one that the packet lost or that could not be recorded."""
@@ -377,9 +355,7 @@ def for_packet(
     after_release: list[Callable[[dict[str, Any]], None]] | None = None,
 ) -> None:
     """Attach the owed block to an activation packet, counted inside its `limit_chars`. Never raises."""
-    if (seam := holding()) is not None:
-        # The seam's fit comes after the release, so it decides last whether the reply holds the block.
-        after_release = seam
+    queue = recall_delivery.holding()
     try:
         if (packet.get("abstention") or {}).get("reason") == "disabled" or _suggestions_off():
             return
@@ -405,16 +381,19 @@ def for_packet(
                 owed, read_finished = candidate, True
         if not read_finished and read_door.marking() and due_state.conversation_session(session) is not None:
             read_door.left_to_record(read_door.VOCABULARY_UNREAD)
-        if owed is None or (after_release is None and deliver(owed, vault_root, session=session) is None):
+        waits = queue is not None or after_release is not None
+        if owed is None or (not waits and deliver(owed, vault_root, session=session) is None):
             return
         from . import context_views
 
         charge = size(owed.block)
         packet["vocabulary_delta"] = owed.block
         context_views.count_attached(packet, charge)
-        if after_release is not None:
-            after_release.append(
-                delivery(lambda: deliver(owed, vault_root, session=session) is not None, charge))
+        finish = delivery(lambda: deliver(owed, vault_root, session=session) is not None, charge)
+        if queue is not None:
+            queue.hold("vocabulary_delta", finish)
+        elif after_release is not None:
+            after_release.append(finish)
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         read_door.left_to_record(read_door.VOCABULARY_UNREAD)
         log.debug("vocabulary delta unavailable (non-fatal)", exc_info=True)
