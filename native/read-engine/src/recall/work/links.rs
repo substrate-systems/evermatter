@@ -16,7 +16,7 @@ use crate::recall::text::unlinked;
 use crate::search::graph;
 use crate::search::links::{link, Found, Links, Page};
 use crate::search::pages::Pages;
-use crate::search::query::space;
+use crate::search::query::{breaks, space};
 use crate::search::units;
 
 /// `read_engine_recall_work._links`.
@@ -515,11 +515,6 @@ fn lede(body: &str, most: usize) -> String {
         }
     }
     String::new()
-}
-
-/// Where `str.splitlines` ends a line.
-fn breaks(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 /// The links of a text whose code is blanked: where each starts and ends, and its target.
