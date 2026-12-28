@@ -1,5 +1,5 @@
-"""The notice about new vocabulary over the shipped stateless HTTP transport: once in each conversation, whatever the
-client sends to name it, and never again because the next request is a new one."""
+"""The notice about new vocabulary over the shipped stateless HTTP transport: once in each conversation that the client
+names in any way, once a day for a client that names none, and never again because the next request is a new one."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def recall(private_instances, vault, monkeypatch):  # noqa: F811
         identity=SessionIdentity(github_user_id=4242, github_login="fixture-owner")))[0] for client in ("full", "limited")}
     due_state.reset_emission_state()
     with TestClient(server.build_server(require_auth=True).http_app(stateless_http=True, json_response=True)) as http:
-        def once(headers=None, client="full", **arguments):
+        def once(headers=None, client="full", chat=None, **arguments):
             name, sent = public_call("recall_context", {"turn": TURN, **arguments})
             reply = http.post("/mcp", headers={
                 "Authorization": f"Bearer {bearers[client]}", "Accept": "application/json", "mcp-protocol-version": "2025-06-18",
@@ -49,7 +49,8 @@ def recall(private_instances, vault, monkeypatch):  # noqa: F811
                     "name": name, "arguments": sent, "_meta": {
                         "io.modelcontextprotocol/protocolVersion": "2025-06-18",
                         "io.modelcontextprotocol/clientCapabilities": {},
-                        "io.modelcontextprotocol/clientInfo": {"name": "fixture", "version": "1"}}}})
+                        "io.modelcontextprotocol/clientInfo": {"name": "fixture", "version": "1"},
+                        **({"openai/session": chat} if chat else {})}}})
             result = reply.json()["result"]
             assert not result.get("isError"), reply.text[:600]
             packet = result["structuredContent"]
@@ -71,8 +72,8 @@ def recall(private_instances, vault, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.parametrize("named", [
-    {"session": "a" * 32}, {"headers": {"mcp-session-id": "b" * 32}},
-], ids=["by its own id", "by the session header"])
+    {"session": "a" * 32}, {"headers": {"mcp-session-id": "b" * 32}}, {"chat": "v1/abc"},
+], ids=["by its own id", "by the session header", "by its app"])
 def test_a_conversation_with_a_name_is_told_once_and_another_one_too(recall, named) -> None:
     recall.promote("depot")
     assert [recall(**named)[0] for _ in range(3)] == [["depot"], [], []]
@@ -83,22 +84,24 @@ def test_a_conversation_with_a_name_is_told_once_and_another_one_too(recall, nam
 
 
 def test_a_client_that_names_no_conversation_is_told_once_a_day(recall, monkeypatch) -> None:
-    """Catches the notice in every recall of a chat app, which sends neither an id nor the token back."""
+    """Catches the notice in every recall of a chat app that names its conversation in no way."""
     recall.promote("depot")
     assert [recall()[0] for _ in range(3)] == [["depot"], [], []]
-    # Its named conversations, and another client, are told for themselves.
+    monkeypatch.setattr(due_state, "_today", lambda: "the next day")
+    assert [recall()[0] for _ in range(2)] == [["depot"], []]
+
+
+def test_a_client_that_names_no_conversation_shares_its_day_with_nobody(recall) -> None:
+    recall.promote("depot")
+    assert recall()[0] == ["depot"]
+    # Its named conversation, and another client, are told for themselves.
     assert recall(session="a" * 32)[0] == ["depot"]
     assert [recall(client="limited")[0] for _ in range(2)] == [["depot"], []]
-    recall.promote("harbour")
-    assert [recall()[0] for _ in range(2)] == [["harbour"], []]
-
-    monkeypatch.setattr(due_state, "_today", lambda: "the next day")
-    assert [set(recall()[0]) for _ in range(2)] == [{"depot", "harbour"}, set()]
 
 
 @pytest.mark.parametrize("named", [
-    {"session": "a" * 32}, {"headers": {"mcp-session-id": "b" * 32}},
-], ids=["its own id", "a session header"])
+    {"session": "a" * 32}, {"headers": {"mcp-session-id": "b" * 32}}, {"chat": "v1/abc"},
+], ids=["its own id", "a session header", "the id of its app"])
 def test_a_name_that_two_clients_send_does_not_join_them(recall, named) -> None:
     recall.promote("depot")
     for client in ("limited", "full"):

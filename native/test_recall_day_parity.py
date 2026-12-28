@@ -793,7 +793,7 @@ def test_a_conversation_hears_of_new_vocabulary_once(vault_root, engine, tmp_pat
     block that takes room that the packet does not have."""
     monkeypatch.setenv(prominence._SURFACE_ENV, "claude-ai")
     turns = _Told(vault_root)
-    monkeypatch.setattr(due_state, "conversation_session", lambda session=None: "caller:invented")
+    monkeypatch.setattr(due_state, "conversation_session", lambda session=None, **_: "caller:invented")
     monkeypatch.setattr(due_state, "acknowledged", lambda scope, **_: turns.told)
 
     def claim(scope: str, value: str, *, previous: str | None, **_: Any) -> bool:

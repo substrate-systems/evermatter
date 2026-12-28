@@ -1649,6 +1649,20 @@ def mcp_session_is_per_call() -> bool:
     return _mcp_transport(headers) == "http" and not str(headers.get("mcp-session-id") or "").strip()
 
 
+#: Where ChatGPT names the conversation of a tool call: an id without a name, the same for each call of one conversation.
+_CONVERSATION_META = "openai/session"
+
+
+def mcp_conversation_id() -> str | None:
+    """The conversation that the client's app names in the `_meta` of the active MCP call, or None."""
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    request = dependencies.get_context().request_context
+    value = ((request.meta if request is not None else None) or {}).get(_CONVERSATION_META)
+    return value if isinstance(value, str) and value else None
+
+
 def mcp_retry_scope() -> str | None:
     """Return a stable, privacy-safe principal scope for bounded MCP replay."""
     dependencies = _request_dependencies()

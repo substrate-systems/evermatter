@@ -560,3 +560,18 @@ def test_one_caller_s_name_for_its_conversation_reaches_no_other_caller_s_record
 
     assert told(full) == ["depot"] and told(full) == []
     assert told(limited) == ["depot"] and told(limited) == []
+
+
+def test_a_claim_goes_back_under_the_key_it_was_made_with(vault, monkeypatch) -> None:
+    """The door gives a claim back after the request, when the caller is no longer known and the day may be another."""
+    from evermatter import due_state, read_door, read_door_recall
+
+    who = {"conversation": "client:one@a day"}
+    monkeypatch.setattr(due_state, "conversation_session", lambda session=None, **_: who["conversation"])
+    attempt = read_door.Attempt(command="recall_context")
+    claim = {"scope": "vocabulary", "value": "told", "previous": None}
+    assert read_door_recall._won(attempt, claim, {"previous": None, "vault_root": vault, "session": None})
+    who["conversation"] = None
+    attempt.take_back()
+    who["conversation"] = "client:one@a day"
+    assert due_state.acknowledged("vocabulary", vault_root=vault) is None

@@ -177,6 +177,8 @@ def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, An
     """Whether this reply gets the claim. The attempt then knows how to give it back."""
     from . import due_state
 
+    # The claim goes back after the request, when nothing says any more whose it was.
+    ledger = {**ledger, "whose": due_state.emission_key(ledger["vault_root"], session=ledger["session"])}
     if not due_state.claim(claim["scope"], claim["value"], **ledger):
         return False
     attempt.taken.append(functools.partial(due_state.release, claim["scope"], claim["value"], **ledger))

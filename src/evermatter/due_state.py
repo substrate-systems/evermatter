@@ -5922,14 +5922,15 @@ def conversation_session(session: str | None = None, *, by_client: bool = True) 
     so the raw id is never kept.
 
     An id that the transport made for this one call (`mcp_session_is_per_call`) is no
-    conversation, so the caller's `session` stands in there too. A client that sends
-    neither is one conversation for each day (UTC): nothing tells its conversations
-    apart, and what is said once would else be said with every call. Without
-    `by_client` such a call keeps the id of its own.
+    conversation, so the caller's `session` stands in there too, and after it the
+    conversation that the client's app names beside the call. A client that sends
+    none of them is one conversation for each day (UTC): nothing tells its
+    conversations apart, and what is said once would else be said with every call.
+    Without `by_client` such a call keeps the id of its own.
     """
-    client = None
+    client = chat = None
     try:
-        from .command_surface import mcp_caller_identity, mcp_session_is_per_call
+        from .command_surface import mcp_caller_identity, mcp_conversation_id, mcp_session_is_per_call
 
         caller = mcp_caller_identity()
         if value := caller.get("session_id"):
@@ -5937,12 +5938,14 @@ def conversation_session(session: str | None = None, *, by_client: bool = True) 
                 return f"session:{value}"
             named = "\0".join((_client_binding(), caller.get("app_id") or "", caller.get("client_name") or ""))
             client = hashlib.sha256(named.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+            chat = mcp_conversation_id()
     except Exception:  # noqa: BLE001 — outside an MCP call there is simply no session
         pass
     from .query_log import SESSION_MAX_CHARS
 
-    if isinstance(session, str) and 0 < len(session) <= SESSION_MAX_CHARS:
-        return "caller:" + hashlib.sha256(session.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    for kind, name in (("caller", session), ("chat", chat)):
+        if isinstance(name, str) and 0 < len(name) <= SESSION_MAX_CHARS:
+            return f"{kind}:" + hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:24]
     return f"client:{client}@{_today()}" if client else None
 
 
@@ -6051,15 +6054,17 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
 
 def claim(
     scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+    whose: tuple[str, str, str] | None = None,
 ) -> bool:
     """Replace the carrier's value only while the ledger still holds what it read.
 
     A late delivery cannot overwrite a claim another reply recorded after its
     preparation. Beside a read door the ledger is a file that the door also
     claims against; a claim never waits on it, and a file another process
-    holds is a lost claim.
+    holds is a lost claim. `whose` is the `emission_key` of a caller that may
+    have to give the claim back.
     """
-    key = (*emission_key(vault_root, session=session), scope)
+    key = (*(whose or emission_key(vault_root, session=session)), scope)
     shared = session_emission.shared(vault_root)
     if shared is not None:
         return shared.claim(key, value, previous)
@@ -6069,13 +6074,16 @@ def claim(
 
 def release(
     scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+    whose: tuple[str, str, str] | None = None,
 ) -> bool:
     """Give a won claim back, so that the conversation is told again.
 
     For a claim whose delivery then did not happen. It puts `previous` back only
     while the ledger still holds `value`; another reply's later claim stands.
+    After the request, `whose` has to name the key of the claim: the caller and
+    the day of its conversation are known only inside the request.
     """
-    key = (*emission_key(vault_root, session=session), scope)
+    key = (*(whose or emission_key(vault_root, session=session)), scope)
     shared = session_emission.shared(vault_root)
     if shared is not None:
         return shared.release(key, value, previous)
