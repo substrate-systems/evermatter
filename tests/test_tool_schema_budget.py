@@ -208,7 +208,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 2026-12-26: without it, the only way to say that wrote a third note. Its description also carries what the schema no
 # longer says, that title and content are needed without it. The merged wire is 43,544 bytes. Round the total and the
 # supersede_note ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 43_550
+# `search_public_transcripts` finds what public videos say about a question and reads it without saving (2026-12-25,
+# research-a-question-across-videos). It is one tool with seven short fields, under 970 B in all: an operation of the read door
+# would mark that door as reaching outside, so a client could ask the person before every read of memory.
+# With both, the merged wire is 44,461 bytes. Round the total up to the next 10 bytes.
+TOTAL_BUDGET = 44_470
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -268,6 +272,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "supersede_note": 1490,
     "upload_files": 2590,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
+    "search_public_transcripts": 970,
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only
