@@ -27,14 +27,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-#: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = (  # nosemgrep: ep-word-set -- the commands this protocol ports
-    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest")
-#: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
+#: A hook's REST reads have their own switches, counts and withdrawals. Logs and receipts use the command itself.
 RECALL = "activate_context"
-#: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
-#: rest and its withdrawal are its own. The command stays ``RECALL``, also in every row and receipt (``command_of``).
 RECALL_REST = "activate_context_rest"
+SEARCH = "ask_memory"
+SEARCH_REST = "ask_memory_rest"
+REST_COMMANDS = {RECALL_REST: RECALL, SEARCH_REST: SEARCH}
+#: The commands a door can serve, each with its own switch (``switch``).
+COMMANDS = ("read_memory", "record_memory", SEARCH, RECALL, *REST_COMMANDS)
 #: The pass of a hook's fetch that asks for its person's saved level alone. Python answers it before it reads anything.
 LEVEL_ALONE = "level_alone"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
@@ -94,7 +94,7 @@ COPY_MS = 5000
 #: The commands with a budget of their own for a caller. A late engine costs its limit and the worker's time, so a search
 #: and a recall get a limit well past the engine's own slow tail. The hook's recall gets the little that its caller can
 #: wait for.
-BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000, RECALL_REST: 300}
+BUDGETS_MS = {SEARCH: 2000, SEARCH_REST: 1000, RECALL: 2000, RECALL_REST: 300}
 SILENCE_MS = 200
 #: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
 #: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that,
@@ -139,12 +139,12 @@ def switch(command: str) -> str:
 
 def command_of(name: str | None) -> str | None:
     """The command that runs for one of ``COMMANDS``."""
-    return RECALL if name == RECALL_REST else name
+    return REST_COMMANDS.get(name, name)
 
 
 def name_of(command: str, *, rest: bool) -> str:
     """The door's name for a command that is asked for over MCP, or over ``rest``."""
-    return RECALL_REST if rest and command == RECALL else command
+    return f"{command}_rest" if rest and f"{command}_rest" in REST_COMMANDS else command
 
 
 def asks_level_alone(command: str | None, headers: Iterable[tuple[bytes, bytes]], body: bytes) -> bool:

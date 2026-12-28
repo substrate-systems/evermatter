@@ -18,6 +18,7 @@ import inspect
 import json
 import os
 import types
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -146,6 +147,7 @@ def _vocabulary(root: Path) -> dict[str, Any]:
         note_types,
         ranking_config,
         relation_registry,
+        working_set_index,
     )
 
     ranking = find._active_ranking()  # noqa: SLF001
@@ -155,6 +157,7 @@ def _vocabulary(root: Path) -> dict[str, Any]:
     fields = {field.name: getattr(ranking, field.name) for field in dataclasses.fields(ranking)}
     return {
         "function_stems": sorted(find_policy._function_word_stems()),  # noqa: SLF001
+        "question_stops": sorted(working_set_index.STOPWORDS),
         "referents": _referents(root, statuses),
         "policy": {
             "temporal": find_policy.TEMPORAL_MARKERS.pattern,
@@ -486,9 +489,31 @@ _DIGESTED = (  # nosemgrep: ep-word-set -- parameter names of `op_find`, which b
 _SHOWN = 97
 
 
+def _refused(error: Exception) -> dict[str, Any]:
+    """The `error` of the reply that an agent gets when a search raises this one."""
+    from . import agent_refusal, cli_ops
+
+    return agent_refusal.reply(
+        cli_ops.error_dict(error), error,
+        command="ask_memory", called={}, parameters=(), write=False, full=False, envelope={},
+    )["error"]
+
+
+def _naming(refuse: Callable[[str], object]) -> dict[str, Any]:
+    """`_refused` for the error that `refuse` raises about a word of the caller's, its message cut at each place of it."""
+    word = "zzzz"
+    try:
+        refuse(word)
+    except ValueError as error:
+        refused = _refused(error)
+        return {"code": refused["code"], "message": refused["message"].split(word)}
+    raise AssertionError(f"nothing refuses {word}")
+
+
 @functools.lru_cache(maxsize=8)
 def _paging(_surface: Any) -> dict[str, Any]:
-    """The depth of a continued page's ranking, what a request that names nothing digests, and the next step of a cut page.
+    """The depth of a continued page's ranking, what a request that names nothing digests, the next step of a cut page, and
+    the answers to a value that no page follows from.
 
     A step is a JSON text, or None when the surface cannot call the search. The text of a ranked page's next one is cut
     where the count of the hits stands.
@@ -530,6 +555,11 @@ def _paging(_surface: Any) -> dict[str, Any]:
         "list_more_changed": step(**listed, continuation="", list_changed=True),
         "list_changed": step(**listed, list_changed=True),
         "list_changed_summary": unit_listing.CHANGED_SUMMARY,
+        "refused": {
+            "not_returned": _refused(unit_listing.not_returned()),
+            "different_search": _refused(unit_listing.different_search()),
+            "not_continuable": _refused(unit_listing.not_continuable()),
+        },
     }
 
 
@@ -628,6 +658,7 @@ def _constants() -> dict[str, Any]:
         ocr_facts,
         page_citations,
         structured_collections,
+        structured_filters,
         vault,
         vault_skills,
     )
@@ -637,7 +668,9 @@ def _constants() -> dict[str, Any]:
 
     return {
         "stemmer": importlib.metadata.version("snowballstemmer"),
+        "unicode": unicodedata.unidata_version,
         "default_limit": inspect.signature(commands.op_ask_memory).parameters["limit"].default,
+        "unknown_field": _naming(lambda name: structured_filters.compile_filter({name: {}})),
         "derived": {
             "overlay_revision_key": rederive.OVERLAY_REVISION,
             "registry_revision_key": rederive.REGISTRY_REVISION,
@@ -681,7 +714,7 @@ def reranks(query: str, asked: bool | None) -> bool:
     so each search that may need one counts: a long query, and any where vectors rank (``find_policy.should_rerank``)."""
     from . import find_policy
 
-    if asked is not None or not _may_rerank():
+    if asked is not None or not query.strip() or not _may_rerank():
         return bool(asked)
     return not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") or find_policy.query_word_count(query) >= 5
 

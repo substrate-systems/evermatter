@@ -1,10 +1,11 @@
 //! The cursor of a complete, paged list of units (`unit_listing.py`). The list orders its units by a key alone, so a
 //! page continues from the last key shown. `paging.rs` holds the spelling of the `more` value.
 //!
-//! A list is what a search without words gives for exact categories or kinds. Any other search of units refuses.
+//! A list is what a search gives for exact categories or kinds when it has no words, or when it takes them literally
+//! (`keyword`). Any other search of units refuses.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::types::Value as Sql;
 use serde::Deserialize;
@@ -15,9 +16,10 @@ use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
 
-use super::paging::{count, request_digest, short_digest, spell, text, unspell, Refusal, DIGEST_CHARS, VERSION};
+use super::paging::{count, is_token as is_ranked, request_digest, short_digest, spell, text, unspell, Refusal, DIGEST_CHARS, VERSION};
+use super::refusal::Stop;
 use super::query::space;
-use super::{units, Paging};
+use super::{query, units, Filters, Paging};
 
 const PREFIX: &str = "ul1.";
 
@@ -65,12 +67,17 @@ pub(super) struct Vocabulary {
 }
 
 /// The list that a request asks for.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Asked {
     /// The digest that its `more` values carry.
     pub request: String,
-    /// The query as the caller wrote it: nothing, or only white space.
+    /// The query as the caller wrote it.
     pub query: String,
+    /// Whether the query has words, which then stand in each unit of the list.
+    pub words: bool,
+    pub filters: Filters,
+    /// Whether the caller asked for the literal reading, which without words changes the log alone.
+    pub keyword: bool,
     pub limit: i64,
     pub never_rerank: bool,
     pub vault: bool,
@@ -103,22 +110,26 @@ fn label(written: &str, most_chars: usize) -> Option<String> {
 impl Vocabulary {
     /// The list that `args` asks for, or None when they name neither a category nor a kind. Every argument that this list
     /// does not read refuses.
-    pub fn asked(&self, args: &Value, default_limit: i64, paging: &Paging) -> Result<Option<Asked>, Reason> {
+    pub fn asked(&self, args: &Value, default_limit: i64, paging: &Paging) -> Result<Option<Asked>, Stop> {
         let options = args.get("options").and_then(Value::as_object);
         let named = |name: &str| options.and_then(|options| options.get(name)).filter(|value| !value.is_null());
         if named("categories").is_none() && named("kinds").is_none() {
             return Ok(None);
         }
         let (mut query, mut limit, mut never_rerank, mut vault) = ("", default_limit, false, false);
+        let (mut filters, mut keyword) = (Filters::default(), false);
         for (key, value) in args.as_object().into_iter().flatten() {
             match (key.as_str(), value) {
                 (key, Value::Null) if ARGUMENTS.contains(&key) => {}
-                ("query", Value::String(text)) if text.trim_matches(space).is_empty() => query = text,
+                ("query", Value::String(text)) => query = text,
                 ("limit", value) => limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
                 ("detail", Value::String(detail)) if detail == "compact" => {}
                 ("filters", Value::Object(filters)) if filters.is_empty() => {}
+                ("filters", written) => filters.express(written)?,
+                ("types" | "tags" | "projects" | "file_types", Value::Null) => {}
+                (name @ ("types" | "tags" | "projects"), written) => filters.set(name, written)?,
                 ("more", Value::String(_)) | ("options", Value::Object(_)) => {}
-                _ => return Err(Reason::ArgsUnported),
+                _ => return Err(Reason::ArgsUnported.into()),
             }
         }
         for (option, value) in options.into_iter().flatten() {
@@ -128,45 +139,69 @@ impl Vocabulary {
                 ("rerank", Value::Bool(false)) => never_rerank = true,
                 ("scope", Value::String(scope)) if scope == "vault" => vault = true,
                 ("scope", Value::String(scope)) if scope == "kb" => {}
-                _ => return Err(Reason::ArgsUnported),
+                ("result_level", Value::String(level)) if level == "auto" || level == "unit" => {}
+                ("mode", Value::String(mode)) if mode == "keyword" => keyword = true,
+                ("mode", Value::String(mode)) if mode == "hybrid" => {}
+                _ => return Err(Reason::ArgsUnported.into()),
             }
         }
-        if self.invalid {
-            return Err(Reason::ArgsUnported);
+        let words = !query.trim_matches(space).is_empty();
+        // SQLite folds the case of ASCII alone. Beside words Python also counts the matches that belong to no project.
+        let plain = query.is_ascii() && query.len() <= MOST_QUERY && !query.contains('\0') && !filters.of_projects();
+        if self.invalid || words && !(keyword && plain) {
+            return Err(Reason::ArgsUnported.into());
         }
-        let values = |name: &str, known: &HashMap<String, String>| -> Result<Option<BTreeSet<String>>, Reason> {
-            let Some(value) = named(name) else { return Ok(None) };
+        let needles = if words { query::needles(&query.to_ascii_lowercase()) } else { Vec::new() };
+        let Asked { categories, kinds, mut labels, .. } = self.proposing(named("categories"), named("kinds"))?;
+        labels.others = others(&needles, &filters)?;
+        let request = digest(&paging.fields(args, limit)?);
+        let cursor = match super::more(args)? {
+            None => None,
+            // Python ranks the units for such a value and makes no list.
+            Some(more) if is_ranked(more) => {
+                paging.page(args, limit, false)?;
+                return Err(Reason::ArgsUnported.into());
+            }
+            Some(more) => Some(continued(more, &request).map_err(|refusal| paging.stop(refusal, more))?),
+        };
+        if cursor.as_ref().is_some_and(|cursor| cursor.position > MOST_POSITION) {
+            return Err(Reason::ArgsUnported.into());
+        }
+        let size = usize::try_from(limit.clamp(1, self.page_cap.max(1))).map_err(|_| Reason::BadFrame)?;
+        let query = query.to_owned();
+        Ok(Some(Asked { request, query, words, filters, keyword, limit, never_rerank, vault, size, cursor, categories, kinds, labels }))
+    }
+
+    /// The list of every unit of these categories and kinds, each a list of names or none.
+    pub fn proposing(&self, categories: Option<&Value>, kinds: Option<&Value>) -> Result<Asked, Reason> {
+        type Values = Result<Option<BTreeSet<String>>, Reason>;
+        let values = |value: Option<&Value>, known: &HashMap<String, String>, scoped: &HashSet<String>| -> Values {
+            let Some(value) = value else { return Ok(None) };
             let values = value.as_array().filter(|values| (1..=self.most_values).contains(&values.len()));
             let mut found = BTreeSet::new();
             for value in values.ok_or(Reason::ArgsUnported)? {
-                let label = value
-                    .as_str()
-                    .and_then(|written| label(written, self.most_chars))
-                    .filter(|label| name != "categories" || !self.scoped.contains(label));
-                let label = label.ok_or(Reason::ArgsUnported)?;
+                let label = value.as_str().and_then(|written| label(written, self.most_chars));
+                let label = label.filter(|label| !scoped.contains(label)).ok_or(Reason::ArgsUnported)?;
                 found.insert(known.get(&label).cloned().unwrap_or(label));
             }
             Ok(Some(found))
         };
-        let (categories, kinds) = (values("categories", &self.categories)?, values("kinds", &self.kinds)?);
+        let categories = values(categories, &self.categories, &self.scoped)?;
+        let kinds = values(kinds, &self.kinds, &HashSet::new())?;
         // `UnitQueryPlan`: a block without a category that the registry knows goes by its kind.
         let labels = Labels {
             categories: categories.as_ref().map(|asked| {
                 (spelled(asked, &self.category_labels), spelled(asked, &self.heading_labels))
             }),
             kinds: kinds.as_ref().map(|asked| spelled(asked, &self.heading_labels)),
+            ..Labels::default()
         };
-        let mut fields = paging.fields(args, limit)?;
-        fields.retain(|name, _| !RANKING.contains(&name.as_str()));
-        let request = request_digest(&fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
-        let more = args.get("more").and_then(Value::as_str);
-        let cursor = more.map(|more| continued(more, &request)).transpose().map_err(|_| Reason::ArgsUnported)?;
-        if cursor.as_ref().is_some_and(|cursor| cursor.position > MOST_POSITION) {
-            return Err(Reason::ArgsUnported);
-        }
-        let size = usize::try_from(limit.clamp(1, self.page_cap.max(1))).map_err(|_| Reason::BadFrame)?;
-        let query = query.to_owned();
-        Ok(Some(Asked { request, query, limit, never_rerank, vault, size, cursor, categories, kinds, labels }))
+        Ok(Asked { categories, kinds, labels, ..Asked::default() })
+    }
+
+    /// Whether the registry has no error, so that its labels can be trusted.
+    pub fn valid(&self) -> bool {
+        !self.invalid
     }
 
     /// Whether Python would say more of this list: the categories near those of a short one.
@@ -184,8 +219,30 @@ impl Vocabulary {
     }
 }
 
+/// The most bytes of words that a list takes.
+const MOST_QUERY: usize = 512;
+
+/// What a unit `u` of a list must hold beside its labels, as conditions that each start with AND, and their values: every
+/// one of the `needles`, and a page that passes the filters.
+fn others(needles: &[String], filters: &Filters) -> Result<(String, Vec<Sql>), Reason> {
+    let mut sql = " AND instr(lower(u.content), ?) > 0".repeat(needles.len());
+    let mut values: Vec<Sql> = needles.iter().cloned().map(Sql::Text).collect();
+    if filters.any() {
+        let (wanted, held) = filters.wanted()?;
+        sql += &format!(" AND EXISTS(SELECT 1 FROM pages p WHERE p.path = u.parent_path{wanted})");
+        values.extend(held);
+    }
+    Ok((sql, values))
+}
+
 /// The ranking switches of a request, which a complete list does not read (`listing_request` in `commands.op_find`).
 const RANKING: [&str; 4] = ["graph", "rerank", "rerank_max_candidates", "explain"];
+
+/// The digest that the values of a complete list carry, from the `fields` of a request.
+pub(super) fn digest(fields: &BTreeMap<String, J>) -> String {
+    let listed = fields.iter().filter(|(name, _)| !RANKING.contains(&name.as_str()));
+    request_digest(&listed.map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>())
+}
 
 /// Each label that proposes one of `asked`. A key that has no others goes by itself.
 fn spelled(asked: &BTreeSet<String>, labels: &HashMap<String, Vec<String>>) -> Vec<String> {
@@ -224,15 +281,19 @@ pub(super) struct Key {
     pub source_order: i64,
 }
 
-/// `unit_listing.follows`: whether `key` comes after `mark` in the list's order. The tier and the demotion ascend,
-/// then the newest page comes first, then the path descends, then a page's units are in source order.
-pub(super) fn follows(key: &Key, mark: &Key) -> bool {
+/// The order of a list. The tier and the demotion ascend, then the newest page comes first, then the path descends, then
+/// a page's units are in source order (`unit_listing.ordered`).
+pub(super) fn order(key: &Key, mark: &Key) -> Ordering {
     (key.tier, key.demoted)
         .cmp(&(mark.tier, mark.demoted))
         .then_with(|| mark.updated.cmp(&key.updated))
         .then_with(|| mark.parent_path.cmp(&key.parent_path))
         .then_with(|| key.source_order.cmp(&mark.source_order))
-        == Ordering::Greater
+}
+
+/// `unit_listing.follows`: whether `key` comes after `mark` in the list's order.
+pub(super) fn follows(key: &Key, mark: &Key) -> bool {
+    order(key, mark) == Ordering::Greater
 }
 
 /// `unit_listing.revision`: a short digest of the memory's revision. The keys of an object keep their own order.
@@ -352,15 +413,19 @@ pub(super) struct Placed {
 }
 
 impl Listing<'_> {
-    /// `UnitListing.place` with a count: `keys` are what the store read after the cursor, in the list's order, and
-    /// `count` the store's count of the whole list's candidates. `exhausted` says that the read reached the list's end.
-    pub fn place(&self, keys: &[Key], count: i64, exhausted: bool) -> Placed {
+    /// `UnitListing.place`. With a `count`, that of the whole list's candidates by the store, `keys` are what it read after
+    /// the cursor, in the list's order, and `exhausted` says that the read reached the list's end. Without one, `keys` are
+    /// the whole list.
+    pub fn place(&self, keys: &[Key], count: Option<i64>, exhausted: bool) -> Placed {
         let first = self.cursor.map_or(0, |cursor| keys.iter().take_while(|key| !follows(key, &cursor.after)).count());
         let following = keys.len() - first;
         let shown = following.min(self.size);
-        let offset = self.cursor.map_or(0, |cursor| cursor.position);
+        let offset = match count {
+            Some(_) => self.cursor.map_or(0, |cursor| cursor.position),
+            None => first as i64,
+        };
         let changed = self.cursor.is_some_and(|cursor| cursor.changed || cursor.revision != self.revision);
-        let exact = exhausted && !changed;
+        let exact = count.is_none() || exhausted && !changed;
         let reached = offset.saturating_add(following as i64);
         let next = (following > shown).then(|| Cursor {
             position: offset.saturating_add(shown as i64),
@@ -368,7 +433,7 @@ impl Listing<'_> {
             after: keys[first + shown - 1].clone(),
             changed,
         });
-        Placed { first, shown, total: if exact { reached } else { count.max(reached) }, exact, offset, changed, next }
+        Placed { first, shown, total: count.filter(|_| !exact).map_or(reached, |count| count.max(reached)), exact, offset, changed, next }
     }
 }
 
@@ -411,8 +476,10 @@ impl Placed {
 /// The raw labels that propose a unit (`semantic_language_registry.UnitQueryPlan`): its own category or a further one, the
 /// heading of a unit that goes by its kind, and the heading of an asked kind. None where the search names no category or
 /// no kind.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Labels {
+    /// What a unit must hold beside its labels (`others`).
+    pub others: (String, Vec<Sql>),
     pub categories: Option<(Vec<String>, Vec<String>)>,
     pub kinds: Option<Vec<String>>,
 }
@@ -436,6 +503,8 @@ impl Labels {
             sql += &format!(" AND u.kind IN ({EACH})");
             values.push(list(kinds));
         }
+        sql += &self.others.0;
+        values.extend(self.others.1.iter().cloned());
         (sql, values)
     }
 
@@ -457,7 +526,7 @@ impl Labels {
             values.extend([text(updated), text(updated), text(parent_path), text(parent_path), Sql::Integer(*source_order)]);
         }
         let sql = format!(
-            "SELECT u.rowid FROM semantic_units u WHERE {proposed} \
+            "SELECT u.rowid, NULL AS score FROM semantic_units u WHERE {proposed} \
              ORDER BY u.updated DESC, u.parent_path DESC, u.source_order LIMIT -1 OFFSET 0"
         );
         (sql, values)
@@ -680,12 +749,13 @@ mod tests {
     #[test]
     fn a_page_shows_what_follows_and_counts_the_list() {
         let keys: Vec<Key> = (0..4).map(|at| key(None, 0, "2026-03-01", "a.md", at)).collect();
-        let place = |cursor: Option<&Cursor>, keys: &[Key], count: i64, exhausted: bool| {
+        let placed = |cursor: Option<&Cursor>, keys: &[Key], count: Option<i64>, exhausted: bool| {
             let listing = Listing { size: 2, cursor, revision: "now".to_owned() };
             let placed = listing.place(keys, count, exhausted);
             let summary = placed.summary("The list changed.");
             (placed, summary)
         };
+        let place = |cursor: Option<&Cursor>, keys: &[Key], count: i64, exhausted: bool| placed(cursor, keys, Some(count), exhausted);
         let after = |position: i64, revision: &str, changed: bool| cursor(position, revision, keys[0].clone(), changed);
         let said = |(placed, summary): (Placed, String)| {
             let next = placed.next.map(|next| (next.position, next.after.source_order, next.changed));
@@ -714,6 +784,11 @@ mod tests {
                 place(Some(&after(0, "then", false)), &[], 0, true),
                 ((0, 0, 0, false, 0), None, format!("Found 0 matches. {changed}")),
             ),
+            // A list that was read whole counts itself, whatever place the value names.
+            (
+                placed(Some(&after(9, "then", false)), &keys, None, true),
+                ((1, 2, 4, true, 1), Some((3, 2, true)), format!("Showing matches 2 to 3 of 4. {changed}")),
+            ),
         ] {
             assert_eq!(said(found), wanted);
         }
@@ -723,7 +798,7 @@ mod tests {
     fn a_page_says_only_the_fields_that_apply() {
         let keys: Vec<Key> = (0..3).map(|at| key(None, 0, "2026-03-01", "a.md", at)).collect();
         let names = |cursor: Option<&Cursor>, keys: &[Key]| {
-            let placed = Listing { size: 2, cursor, revision: "now".to_owned() }.place(keys, 3, true);
+            let placed = Listing { size: 2, cursor, revision: "now".to_owned() }.place(keys, Some(3), true);
             placed.fields("r").into_iter().map(|(name, _)| name).collect::<Vec<_>>()
         };
         assert_eq!(names(None, &keys[..1]), ["total", "total_exact"]);
@@ -755,15 +830,15 @@ mod tests {
             let rows = statement.query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(0)).unwrap();
             rows.collect::<Result<Vec<_>, _>>().unwrap().concat()
         };
-        let labels = Labels { categories: finding(), kinds: None };
+        let labels = Labels { categories: finding(), ..Labels::default() };
         assert_eq!(read(&labels, "in_kb", None), "cabd");
         assert_eq!(read(&labels, "in_vault", None), "ecabd");
         assert_eq!(read(&labels, "in_kb", Some(&key(None, 0, "2026-01-02", "b.md", 0))), "abd");
         assert_eq!(read(&labels, "in_kb", Some(&key(None, 0, "2026-01-02", "a.md", 0))), "bd");
         assert_eq!(read(&labels, "in_kb", Some(&key(None, 0, "2026-01-02", "a.md", 1))), "d");
         let decisions = Some(vec!["decision".to_owned()]);
-        assert_eq!(read(&Labels { categories: finding(), kinds: decisions.clone() }, "in_kb", None), "c");
-        assert_eq!(read(&Labels { categories: None, kinds: decisions }, "in_kb", None), "c");
+        assert_eq!(read(&Labels { categories: finding(), kinds: decisions.clone(), ..Labels::default() }, "in_kb", None), "c");
+        assert_eq!(read(&Labels { kinds: decisions, ..Labels::default() }, "in_kb", None), "c");
         let (sql, values) = labels.count("in_kb");
         let mut statement = conn.prepare(&sql).unwrap();
         let counts = statement.query_map(rusqlite::params_from_iter(values), |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
