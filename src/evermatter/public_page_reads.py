@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import link_providers
+from . import bounded_yaml, link_providers
 from .vocabulary import registry
 
 PACK = "public-page-reads.yaml"
@@ -68,7 +68,7 @@ class Read:
 @cache
 def _document() -> Mapping[str, Any]:
     # The C loader is the same safe schema; the pure Python one needs seconds for a file of this size.
-    loaded = yaml.load(registry.pack_text(PACK), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    loaded = bounded_yaml.load(registry.pack_text(PACK), getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     if loaded.get("schema_version") != 1:
         raise registry.RegistryError(f"shipped {PACK}: schema_version must be 1")
     return loaded
