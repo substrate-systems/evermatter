@@ -383,6 +383,16 @@ def _token(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _row_names(root: Path):
+    from . import collection_profiles, row_name_index, row_names
+    from .collection_store import schema
+
+    stops = row_names.stopwords(root)
+    return {"version": row_name_index.SCHEMA_VERSION, "rules": row_name_index.rules(stops),
+            "stops": sorted(stops), "profile": collection_profiles.RECORDS_PROFILE.name,
+            "instance": schema.META_INSTANCE_ID}
+
+
 def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     """The frame's ``state.recall`` for a recall with these arguments, built within the surface that serves it.
 
@@ -397,6 +407,8 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         read_engine_recall_units,
         read_engine_recall_work,
         read_engine_settings,
+        row_name_index,
+        row_name_recall,
         working_set_index,
     )
     from .governance import egress
@@ -407,10 +419,16 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     # One view of the store for every builder: a view of its own costs each read a connection. The caller's saved level
     # decides what the capture policy, the later turns and the hook's cadence say.
     with read.request_snapshot(root), prominence.request_scope(root), basis(root) as schema:
+        conversation = _conversation(args)
+        names = row_name_recall.applies(root) and bool(args.get("turn") or conversation["focus"])
+        files = {"activation": working_set_index.SIDECAR_NAME, "catalogue": context_catalogue.SIDECAR_NAME}
+        if names:
+            files["names"] = row_name_index.SIDECAR_NAME
         return {
             "schema": schema,
             "left_by": read_engine_settings.leaves_recall(),
-            "files": {"activation": working_set_index.SIDECAR_NAME, "catalogue": context_catalogue.SIDECAR_NAME},
+            "files": files,
+            "row_names": _row_names(root) if names else None,
             "stamp": _stamp(root),
             "language": _language(root),
             "placement": _placement(root),
@@ -429,7 +447,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             },
             "room": _room(),
             "behind": _behind(root),
-            "conversation": _conversation(args),
+            "conversation": conversation,
             "token": _token(root, args),
             "host": _host(),
             "parts": {name: rules(root, args) for name, rules in parts.items()},

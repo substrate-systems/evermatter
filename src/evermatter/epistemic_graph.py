@@ -1302,6 +1302,11 @@ _PUBLICATION_MEMO_LOCK = threading.Lock()
 _PUBLICATION_REFUSALS: dict[str, tuple[str, float]] = {}
 PUBLICATION_RETRY_BACKOFF_SECONDS = 60.0
 
+#: The failure that the last full-marker convergence of each vault ended with, until any route publishes its
+#: graph. The drain retries for as long as the marker stands: each attempt logs its error, and only a new
+#: failure logs a traceback.
+_CONVERGENCE_FAILURES: dict[str, str] = {}
+
 
 def _publication_memo_key(vault_root: Path) -> str:
     return os.path.normcase(str(Path(vault_root).resolve(strict=False)))
@@ -1405,6 +1410,14 @@ def _retire_covered_full_marker(vault_root: Path, observed: tuple[int, int] | No
         graph_drain.note_graph_progress(vault_root)
     except Exception:  # noqa: BLE001 - a missed wake costs one poll, never the repair
         pass
+    try:
+        from . import context_catalogue, context_views
+
+        if context_catalogue._managed():  # noqa: SLF001 - the runtime's own test
+            # A catalogue folded before this graph existed holds no membership edges, and no page change will bring them.
+            context_views.follow_index_build(vault_root)
+    except Exception:  # noqa: BLE001 - the catalogue is derived; the publication stands
+        log.warning("context catalogue could not follow the graph publication", exc_info=True)
 
 
 #: Every reason `recover_suspended_graph` can decline, as a stable token.
@@ -3498,6 +3511,16 @@ def dependent_paths(
         else {source for source, _raw_target in sources}
     )
     return found - changed
+
+
+#: The name of the relation list among the parts of a call that its request budget cut short.
+_RELATION_LIST_STAGE = "relation_list"
+#: The part of a call's remaining time that the relation list keeps for all that follows its scan.
+#: The statements for the candidates read whole tables, so their time grows with the vault too.
+_RELATION_CANDIDATES_SHARE = 0.5
+#: The part of it that no statement may use: it is for the candidates' menus, the release rules and
+#: the reply, and never more than the delivery reserve.
+_RELATION_REPLY_SHARE = 0.25
 
 
 class GraphSnapshotUnavailable(RuntimeError):
@@ -6557,6 +6580,7 @@ class EpistemicGraphIndex:
                             note_publication_refusal(self.vault_root)
                             raise
                         clear_publication_refusal(self.vault_root)
+                        _CONVERGENCE_FAILURES.pop(_publication_memo_key(self.vault_root), None)
                         if ticket is not None and ticket.read_publication is not None:
                             graph_read_publication.install_prepared(ticket.read_publication)
                         if behind_ticket is not None:
@@ -8508,8 +8532,9 @@ class EpistemicGraphIndex:
           because paying a whole-vault rebuild for it is what made every write
           after a worker replacement cost one.
         * `graph_sync_snapshot_unusable` -- there is no sidecar, or it is not
-          this build's, or its stored checkpoint is corrupt. The scope is
-          unknown and a rebuild is the repair.
+          this build's, or its stored checkpoint is corrupt, or it is a first
+          build that no save has confirmed (`graph_sync.first_build_unconfirmed`).
+          The scope is unknown and a rebuild is the repair.
         * `graph_sync_predecessor_mismatch` / `..._absent` -- the sidecar was
           read and its acknowledgement genuinely is not this checkpoint's
           predecessor. That is a real lineage gap and a rebuild is the repair.
@@ -8526,6 +8551,8 @@ class EpistemicGraphIndex:
           that may stop at queued takes the incremental path; a standalone
           caller still rebuilds, because it has to see a converged graph.
         """
+        if graph_sync.first_build_unconfirmed(self.vault_root):
+            return ADOPTION_DECLINE_SNAPSHOT_UNUSABLE
         snapshot = self._open_read_snapshot(require_current_projection=False)
         if snapshot is None:
             return self._declined_snapshot_state()
@@ -10340,6 +10367,8 @@ class EpistemicGraphIndex:
         }
         floor = graph_sync.floor_state(self.vault_root)
         committed = graph_sync.read_checkpoint(self.vault_root)
+        if committed is not None and graph_sync.first_build_unconfirmed(self.vault_root):
+            return {**report, "requires_rebuild": 1}
         required = (
             {rel for rel, _ in committed.paths}
             if committed is not None and committed.scope == "paths" else set()
@@ -12278,6 +12307,10 @@ class EpistemicGraphIndex:
         Stream all current file metadata for exact coverage and live source
         selection, then run the existing bounded candidate-family queries.
         No Markdown census, embeddings or writer authority are involved.
+
+        Under a request budget the scan stops in time for the candidates and the reply. The list
+        then says that it is partial and how many pages it did not reach. A statement that still
+        runs near the deadline ends, and the answer is `warming`.
         """
         from types import SimpleNamespace
 
@@ -12285,11 +12318,18 @@ class EpistemicGraphIndex:
             activation,
             context_refs,
             relation_queue,
+            review_lookup,
             review_state,
             semantic_contract,
             vocabulary_topics,
         )
 
+        budget = request_budget.current()
+        time_left = budget.remaining() if budget is not None else 0.0
+        candidates_reserve = time_left * _RELATION_CANDIDATES_SHARE
+        reply_reserve = min(
+            request_budget.DELIVERY_RESERVE_SECONDS, time_left * _RELATION_REPLY_SHARE
+        )
         status_basis = status_basis or lifecycle_statuses.Basis(self.vault_root)
         type_basis = note_types.Basis(self.vault_root)
         page_cap = min(50, max(0, int(limit_pages)))
@@ -12297,7 +12337,7 @@ class EpistemicGraphIndex:
         source_cap = min(200, max(page_cap, page_cap * 4))
         per_source_cap = min(64, max(1, item_cap * 4))
         branch_cap = max(1, source_cap * max(200, per_source_cap))
-        identity_snapshot = semantic_contract.current_reference_identity_snapshot(
+        identity_snapshot = semantic_contract.graph_identity_snapshot(
             self.vault_root
         )
         conn = self._open_read_snapshot()
@@ -12314,6 +12354,8 @@ class EpistemicGraphIndex:
                 "coverage": {"eligible_pages": 0, "relation_scan_complete": False},
             }
         try:
+            if budget is not None:
+                conn.set_progress_handler(lambda: int(not budget.can_afford(reply_reserve)), 1000)
             coverage = dict.fromkeys(
                 (
                     "eligible_pages",
@@ -12370,7 +12412,15 @@ class EpistemicGraphIndex:
                     type_basis=type_basis,
                 )
             ]
-            for row in rows:
+            not_reached = 0
+            for position, row in enumerate(rows):
+                if budget is not None and not budget.can_afford(candidates_reserve):
+                    not_reached = len(rows) - position
+                    if review_lookup.current() is None:
+                        # A look-up may find its item in the part that was read. The list says what
+                        # it did not reach, so a miss there is refused.
+                        budget.note_truncated(_RELATION_LIST_STAGE)
+                    break
                 path = str(row[0])
                 view.hold(path, row[8])
                 parent = view.parent(path)
@@ -12411,6 +12461,10 @@ class EpistemicGraphIndex:
                             2 if connected and not typed else 3 if not connected else 4)
                 source_rows.append((priority, path, row[:6]))
                 source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+            if not_reached:
+                if not source_rows:
+                    raise ValueError("RELATION_SCAN_NOT_STARTED")
+                coverage["pages_not_reached"] = not_reached
             eligible_total = coverage["eligible_pages"]
             selected_rows = [item[2] for item in source_rows[:source_cap]]
             selected = [str(row[0]) for row in selected_rows]
@@ -12557,6 +12611,8 @@ class EpistemicGraphIndex:
             resolution_targets = {
                 str(row[2]): _path_for_node_key(conn, str(row[2])) for row in resolution_rows
             }
+            # `authored` has no index. Each statement reads it once, into one look-up set, because a
+            # search of it for every row costs most of the time of a long list.
             authored_cte = (
                 "authored(source_path, dst_page_key, relation_type, origin, core_relation) AS ("
                 "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), "
@@ -12586,10 +12642,8 @@ class EpistemicGraphIndex:
                 "ON d.node_key = e.dst_key AND d.kind = 'file' "
                 f"WHERE e.source_path IN ({placeholders}) AND e.origin = 'frontmatter' "
                 f"AND e.source_anchor = ? AND e.relation_type = ?{leads_on} "
-                "AND NOT EXISTS (SELECT 1 FROM authored p "
-                "WHERE p.source_path = e.source_path "
-                "AND p.dst_page_key = e.dst_key AND p.origin = 'markdown_relation' "
-                "AND p.core_relation = ?)) "
+                "AND (e.source_path, e.dst_key) NOT IN (SELECT source_path, dst_page_key "
+                "FROM authored WHERE origin = 'markdown_relation' AND core_relation = ?)) "
                 "SELECT source_path, target_path, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
@@ -12625,10 +12679,8 @@ class EpistemicGraphIndex:
                 "AND e2.origin = 'frontmatter' AND e2.source_anchor = ? "
                 "AND e2.relation_type = ? "
                 f"AND e2.source_path <> e1.source_path{both_lead_on} "
-                "AND NOT EXISTS (SELECT 1 FROM authored p "
-                "WHERE p.source_path = e1.source_path "
-                "AND p.dst_page_key = ('file:' || e2.source_path) "
-                "AND p.relation_type = ?)) "
+                "AND (e1.source_path, 'file:' || e2.source_path) NOT IN "
+                "(SELECT source_path, dst_page_key FROM authored WHERE relation_type = ?)) "
                 "SELECT source_path, target_path, dst_key, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
@@ -12655,6 +12707,8 @@ class EpistemicGraphIndex:
                 ).items()
             }
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
+            if budget is not None and not budget.can_afford(reply_reserve):
+                budget.note_truncated(_RELATION_LIST_STAGE)
             return {
                 "status": "warming",
                 "groups": [],
@@ -13204,32 +13258,36 @@ class EpistemicGraphIndex:
                         "items": visible,
                     }
                 )
-        pages_truncated = pages_scanned < eligible_total
+        pages_truncated = pages_scanned < eligible_total or not_reached > 0
         shown = sum(len(group["items"]) for group in groups)
         if identity_census_needed and (
             identity_snapshot is None
-            or not semantic_contract.reference_identity_snapshot_is_current(
+            or not semantic_contract.graph_identity_snapshot_is_current(
                 self.vault_root, identity_snapshot
             )
         ):
-            return {
-                "status": "warming",
-                "groups": [],
-                "shown": 0,
-                "pages_shown": 0,
-                "pages_scanned": 0,
-                "pages_truncated": False,
-                "items_truncated": False,
-                "filtered": {
-                    "authored_edge": 0,
-                    "placeholder_target": 0,
-                    "decided": 0,
-                },
-                "coverage": {
-                    "eligible_pages": 0,
-                    "relation_scan_complete": False,
-                },
-            }
+            if review_lookup.current() is None:
+                return {
+                    "status": "warming",
+                    "groups": [],
+                    "shown": 0,
+                    "pages_shown": 0,
+                    "pages_scanned": 0,
+                    "pages_truncated": False,
+                    "items_truncated": False,
+                    "filtered": {
+                        "authored_edge": 0,
+                        "placeholder_target": 0,
+                        "decided": 0,
+                    },
+                    "coverage": {
+                        "eligible_pages": 0,
+                        "relation_scan_complete": False,
+                    },
+                }
+            # Another save landed during the read. The decision checks what it finds again, on the
+            # suggestion's own pages, and a miss here proves nothing.
+            review_lookup.note_unread(review_lookup.INDEXING)
         return {
             "status": "available",
             "mode": "relation-queue",
@@ -13239,7 +13297,7 @@ class EpistemicGraphIndex:
             "pages_shown": len(groups),
             "pages_scanned": pages_scanned,
             "pages_truncated": pages_truncated,
-            "pages_unscanned": max(0, eligible_total - pages_scanned),
+            "pages_unscanned": max(0, eligible_total - pages_scanned) + not_reached,
             "items_truncated": items_truncated,
             "filtered": filtered,
             "coverage": {
@@ -15171,6 +15229,7 @@ def converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
 
 def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
     root = Path(vault_root)
+    memo_key = _publication_memo_key(root)
     checkpoint: graph_sync.GraphSyncCheckpoint | None = None
     try:
         from .writer_lease import active_manager
@@ -15265,8 +15324,10 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_rebuild_in_progress")
         return GraphDispatchResult("deferred", "graph_rebuild_in_progress", checkpoint)
-    except Exception:  # noqa: BLE001 - never retire the exact durable marker on failure
-        log.warning("full graph convergence failed; marker remains", exc_info=True)
+    except Exception as error:  # noqa: BLE001 - never retire the exact durable marker on failure
+        repeated = _CONVERGENCE_FAILURES.get(memo_key) == repr(error)
+        _CONVERGENCE_FAILURES[memo_key] = repr(error)
+        log.warning("full graph convergence failed; marker remains: %r", error, exc_info=not repeated)
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_convergence_failed")
         return GraphDispatchResult("deferred", "graph_convergence_deferred", checkpoint)
@@ -15367,6 +15428,35 @@ def _standing_marker_owns_the_pass(
     return deferred_index.graph_full_rebuild_pending(
         vault_root
     ) is not None and _caller_can_carry_pending(vault_root, mutation_coordinator)
+
+
+def _first_build_is_owed_here(
+    vault_root: Path,
+    mutation_coordinator: mutation_lock.VaultMutationCoordinator,
+) -> bool:
+    """Whether this request itself must pay the marker of a first build that a stopped server left.
+
+    Only a drain raises that marker, so without one the request would have built the graph. A command, and a
+    server with neither a drain nor a watcher's periodic pass, has nobody else who pays it. The request pays it
+    as one without graph input pays any marker (`index_sync.upsert_after_write`), before its own dispatch, so
+    no second pass is registered behind a standing marker. Custody and a background caller leave it, as there.
+    """
+    from . import file_watcher, graph_drain
+    from .writer_lease import active_derived_batch_custody
+
+    try:
+        details = deferred_index.graph_full_rebuild_details(vault_root)
+    except deferred_index.GraphFullRebuildStateUnavailable:
+        return False
+    return (
+        details is not None
+        and details.first_build
+        and _caller_has_pending_boundary(vault_root, mutation_coordinator)
+        and not graph_sync.standalone_join_is_waived()
+        and not active_derived_batch_custody(vault_root)
+        and not graph_drain.running()
+        and not file_watcher.reconciling(vault_root)
+    )
 
 
 def _failure_left_to_the_queue(
@@ -15768,6 +15858,14 @@ def upsert_after_write(
             if startup_pending:
                 return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
         if required is not None and not index.available():
+            if _first_build_is_owed_here(vault_root, mutation_coordinator):
+                paid = converge_full_graph_marker(vault_root)
+                if paid.outcome != "completed" and paid.whole_vault_attempted:
+                    # As after a failed build that a save registered: the debt stays, as an ordinary marker.
+                    deferred_index.mark_graph_full_rebuild(vault_root, generation=required.generation)
+                acknowledged = graph_sync.acknowledged_checkpoint(vault_root)
+                if acknowledged and acknowledged.covers(required):
+                    return GraphDispatchResult("completed", "graph_rebuild_completed", required)
             predecessor_state = index._graph_sync_predecessor_state(required)
             unreadable = predecessor_state == "graph_sync_predecessor_unreadable"
             covered_gap = predecessor_state == "graph_sync_gap_covered_by_receipts"
@@ -18236,24 +18334,26 @@ class GraphView:
         self._unit_parents: dict[str, tuple[list[str], bool]] = {}
         self.interpretations = interpretations or semantic_index.Interpretations(vault_root)
 
+        view = weakref.proxy(self)  # `parents` never keeps its view: see `AdmittedParents`.
+
         def admitted_many(rel_paths: list[str]) -> dict[str, bool]:
             from .published_admission import deciding
             from .vault_store import read as store_read
 
-            batched = store_read.request_memo(self.vault_root) is not None
+            batched = store_read.request_memo(view.vault_root) is not None
             with deciding(rel_paths) if batched else nullcontext():
-                admitted_paths = recall_policy.admitted_among(self.vault_root, rel_paths)
-                if self.keep is not None:
-                    kept = self._kept_many([path for path in rel_paths if path in admitted_paths])
+                admitted_paths = recall_policy.admitted_among(view.vault_root, rel_paths)
+                if view.keep is not None:
+                    kept = view._kept_many([path for path in rel_paths if path in admitted_paths])
                     admitted_paths = {path for path, held in kept.items() if held}
                 if replaced:
                     admitted_paths = replaced.without(admitted_paths)
                 return {path: path in admitted_paths for path in rel_paths}
 
         self.parents = semantic_index.AdmittedParents(
-            self._summaries,
-            allowed=lambda rel_path: _recall_path_allowed(self.vault_root, rel_path)
-            and (self.keep is None or self.keep(rel_path)) and not replaced.covers(rel_path),
+            lambda paths: view._summaries(paths),
+            allowed=lambda rel_path: _recall_path_allowed(view.vault_root, rel_path)
+            and (view.keep is None or view.keep(rel_path)) and not replaced.covers(rel_path),
             allowed_many=admitted_many,
             interpretations=self.interpretations,
             admitted=admitted,

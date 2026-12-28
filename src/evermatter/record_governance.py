@@ -3277,6 +3277,8 @@ def visible_collection_titles(
         manifests, unreadable = collections.discover_collections_with_errors(
             root, authorize_path=lambda path: _authorize(root, path), ownership_proof=proof,
             reject_duplicates=False, semantic_profile=semantic_profile, title=title,
+            # The create of a collection from its first row looks its title up here on the store thread.
+            listing=collections.handed_declarations(root),
         )
     titles = tuple((manifest.title, manifest.path) for manifest in (*unfinished, *manifests)
                    if manifest.semantic_profile == semantic_profile)
@@ -4009,9 +4011,11 @@ def _valid_aggregate(
         )
     function, column = (piece.strip() for piece in specification.split(":", 1))
     if function in {"min", "max", "sum", "avg"}:
-        allowed = {function, "n"} if aggregate.get("n") else {function, "n", "note"}
+        names = {function, "n", "note"}
+        # No number needs its note. A sum or an average may carry one that counts the values it did not read whole.
+        noted = "note" in aggregate and function in ("sum", "avg")
         return (
-            set(aggregate) == allowed
+            set(aggregate) == (names if noted or not aggregate.get("n") else names - {"note"})
             and type(aggregate.get("n")) is int
             and 0 <= aggregate["n"] <= total_matched
             and (aggregate[function] is None or type(aggregate[function]) in {int, float})

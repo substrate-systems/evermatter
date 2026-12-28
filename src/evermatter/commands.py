@@ -88,6 +88,7 @@ from . import (
     note_types,
     operation_entries,
     query_log,
+    request_side,
     retrieval_models,
     semantic_census,
     serving_vault,
@@ -4796,7 +4797,8 @@ def op_evolution(
     structurally-extracted claims, its date, and the RECORDED reason it was superseded
     (the `why:` logged at that edit). The server only orders and surfaces what you
     wrote; it does NOT generate a "here's how your thinking changed" summary — you read
-    the consecutive versions and see the shift.
+    each version beside the one its `transition` names and see the shift. One note can
+    replace several, so two neighbours need not have replaced each other.
 
     Use this for "how did my view on X evolve / what did I used to think / why did this
     change". Use `find` for plain lookup. Notes never superseded are omitted (no
@@ -4816,7 +4818,7 @@ def op_evolution(
     Returns:
         Topic route: {query, timelines: [{chain_id, topic_anchor, span: {from, to,
         n_versions}, versions: [{path, title, status, date, claims: {title, type,
-        lede, sections, outline}, transition: {reason, date} | null}]}],
+        lede, sections, outline}, transition: {reason, date, replaced_by: {path, title}} | null}]}],
         truncation: [...]}. `topic_anchor` is the retrieval hit that surfaced the
         chain; `chain_id` is always the active head.
         `transition` is null on the active head; `versions` run oldest → newest by
@@ -6576,7 +6578,7 @@ def op_note(
         validation failure, raises a structured error with code=INVALID_NOTE,
         the missing fields, and the reason.
     """
-    skill_type = note_types.Basis(vault_root).resolve(note_type).note_type
+    skill_type = note_types.Basis(vault_root).resolve_input(note_type).note_type
     if skill_type is not None and note_types.agent_skill(skill_type):
         # A skill is an Agent Skills page, not a compiled note, so it takes the file writer's path.
         arguments = {name: value for name, value in locals().items() if name not in {"vault_root", "skill_type"}}
@@ -7496,7 +7498,8 @@ def op_list_inbound_links(
     """Tier 2: find files whose wikilinks resolve to `target`. Read-only.
 
     Useful before `move_file` (preview what update_wikilinks will touch)
-    or `delete_file` (preview what would break). Matches three forms:
+    or `delete_file` (preview what would break). Matches three forms,
+    the two paths also in another letter case:
     - Full path: `[[<managed root>/Notes/Insights/foo]]`
     - KB-stripped: `[[Notes/Insights/foo]]`
     - Bare basename (only when unique vault-wide): `[[foo]]`
@@ -8534,6 +8537,12 @@ def op_activate_context(
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
+                                row_names = records_digest.lookup_names(
+                                    vault_root, packet, store_reads, str(turn or ""), bounded.focus or "",
+                                )
+                                if row_names is not None and row_names.groups:
+                                    # A collection that a name reached can end without room for its rows, too.
+                                    next_action_held = read_next_action.hold(packet, next_action_held)
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
@@ -8561,7 +8570,7 @@ def op_activate_context(
                             ):
                                 records_cut = records_digest.for_packet(
                                     vault_root, packet, store_reads, linked=records_linked, turn=str(turn or ""),
-                                    focus=bounded.focus if bounded is not None else "",
+                                    focus=bounded.focus if bounded is not None else "", names=row_names,
                                 )
                             read_next_action.settle_records(
                                 packet, records_cut, next_action_held, trigger=trigger, turn=turn,
@@ -10921,10 +10930,11 @@ def op_observe_memory(
 def op_replace_memory(
     vault_root: Path,
     old_path: str,
-    content: str,
-    title: str,
+    content: str | None = None,
+    title: str | None = None,
+    by: str | None = None,
     slug: str | None = None,
-    note_type: str = "insight",
+    note_type: str | None = None,
     reason: str | None = None,
     project: str | None = None,
     projects: list[str] | None = None,
@@ -10962,7 +10972,8 @@ def op_replace_memory(
     """Supersede compiled memory with a new version.
 
     The old page stays readable and points to the new one. Use for a changed
-    conclusion; small edits go to `edit_note`.
+    conclusion; small edits go to `edit_note`. The new one is written from `title`
+    and `content`, or is an existing note named in `by`, whose text stays.
 
     Replacement sources must resolve to authorized governed Source/Evidence,
     even if old citations did not. Capture originals first or pass an empty list
@@ -10971,7 +10982,8 @@ def op_replace_memory(
     Args:
         old_path: Page to supersede.
         content: Markdown body of the new page.
-        note_type: New page type.
+        by: Existing note that takes its place; send no field of a new page with it.
+        note_type: New page type (default insight).
         project: Required for research-note.
         sources: Source/evidence paths for the new conclusion.
         topics: Domain key or list of keys; the old page's topics when not sent.
@@ -10984,47 +10996,98 @@ def op_replace_memory(
         relation_review_reason: Audit reason for reviewed-none.
         vocabulary_decision: Answers an experiment-domain vocabulary preparation.
     """
-    return op_replace(
-        vault_root,
-        old_path=old_path,
-        content=content,
-        note_type=note_type,
-        title=title,
-        slug=slug,
-        reason=reason,
-        project=project,
-        projects=projects,
-        sources=sources,
-        tags=tags,
-        topics=topics,
-        status=status,
-        severity=severity,
-        pattern_type=pattern_type,
-        domain=domain,
-        started=started,
-        duration=duration,
-        hypothesis=hypothesis,
-        n=n,
-        concluded=concluded,
-        outcome=outcome,
-        medium=medium,
-        recorded=recorded,
-        published=published,
-        host=host,
-        editor=editor,
-        bridge_of=bridge_of,
-        bridge_scope=bridge_scope,
-        bridge_review=bridge_review,
-        project_category=project_category,
-        validate_only=validate_only,
-        draft_id=draft_id,
-        draft_hash=draft_hash,
-        draft_token=draft_token,
-        relation_disposition=relation_disposition,
-        relation_review_hash=relation_review_hash,
-        relation_review_reason=relation_review_reason,
-        vocabulary_decision=vocabulary_decision,
+    call = {name: value for name, value in locals().items() if name != "vault_root"}
+    if (refusal := _replacement_shape_refusal(call)) is not None:
+        raise refusal
+    if public_tools_module.sent(call.pop("by")):
+        return _replace_by_existing(vault_root, old_path, by, reason=reason, validate_only=validate_only)
+    return op_replace(vault_root, **{**call, "note_type": note_type or _REPLACEMENT_TYPE})
+
+
+#: The type of a replacement whose call names none.
+_REPLACEMENT_TYPE = "insight"
+#: What a replacement takes beside `by`. Every other argument describes a new note.
+_BESIDE_BY = ("old_path", "by", "reason", "validate_only", "response_detail")  # nosemgrep: ep-word-set -- the command's own argument names.
+
+
+def _replacement_shape_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal of a replacement that describes a new note beside `by`, or describes neither, from its fields alone."""
+    from .cli_ops import OpError
+
+    def named(leaves: Iterable[str]) -> str:
+        # A typed tool sends the whole relation review as one field.
+        spelled = semantic_contract_module.spells_unlinked_reason()
+        review = public_tools_module._RELATION_DECISION if spelled else ()  # noqa: SLF001 - the tools' own table
+        names = ("unlinked_reason" if leaf in review else capabilities_module.active_field(leaf) for leaf in leaves)
+        return ", ".join(f"`{name}`" for name in dict.fromkeys(names))
+
+    by = capabilities_module.active_field("by")
+    given = [name for name in arguments if public_tools_module.sent(arguments[name])]
+    if "by" in given:
+        if not (fields := named(name for name in given if name not in _BESIDE_BY)):
+            return None
+        return OpError(
+            "INVALID_ARGUMENT", f"`{by}` names an existing note, whose text stays as it is, so the call takes no {fields}.",
+            remediation=f"Leave out {fields}, or leave out `{by}` to write a new note.",
+        )
+    if not (missing := named(name for name in ("title", "content") if name not in given)):
+        return None
+    return OpError(
+        "MISSING_ARGUMENT", f"a new note needs {missing}.",
+        remediation=f"Add {missing}, or name an existing note in `{by}`.",
     )
+
+
+def _newer_page(vault_root: Path, by: str) -> str:
+    """The path of the page that `by` has named exactly since the call arrived (`writer_lease._pages_bound_on_arrival`)."""
+    from .cli_ops import OpError
+
+    dispatched, sent = page_names_module.arrival(by)
+    try:
+        path = page_names_module.exact_page(vault_root, by, field="by")
+    except ValueError as error:
+        # The caller that sent this id itself gets the refusal of the id.
+        if not dispatched or sent == by or not str(error).startswith("REFERENCE_NOT_FOUND"):
+            raise
+        named = "the note in `by`" if sent is None else f"\u201c{sent}\u201d"
+        raise OpError(
+            "NOT_FOUND", f"{named} is not there any more, so it takes no note's place. Nothing was written.",
+            remediation="Read the notes, then send the call again with the note that is to stay.",
+        ) from error
+    # A path that named a note on arrival was replaced by the note's reference, where it has one.
+    if dispatched and (now := page_names_module.lasting_name(vault_root, by, field="by")) != by:
+        raise OpError(
+            "TARGET_CHANGED", f"The note at \u201c{by}\u201d can be another one than when the call arrived. "
+            "Nothing was written.",
+            remediation=f"Read that note. If it is the right one, send the call again with `by` set to {now}.",
+        )
+    return path
+
+
+def _replace_by_existing(
+    vault_root: Path, old_path: str, by: str, *, reason: str | None, validate_only: bool,
+) -> dict:
+    """The replacement of a page by one that exists already (`replace.replace_by_existing`)."""
+    old_path = page_names_module.resolve_page(
+        vault_root, old_path, prefer=page_names_module.prefer_editable, field="old_path", by_stem=True,
+    )
+    by = _newer_page(vault_root, by)
+    try:
+        if not validate_only:
+            from .write_intake_bound_target import remember_hash
+
+            remember_hash(vault_root, old_path, _replacement_predecessor_hash(vault_root, old_path))
+        result = replace_module.replace_by_existing(
+            vault_root, old_path=old_path, by=by, reason=reason, validate_only=validate_only,
+        )
+    except replace_module.ReplaceError as error:
+        raise ValueError(_leaf_error_message(error)) from error
+    if validate_only:
+        return {**result.as_dict(), "validate_only": True, "committed": False, "status": "preview"}
+    if not result.semantic["mutated"]:
+        return mutation_terminal_module.as_reused(result.as_dict())
+    query_log.log_write_call(tool="replace", written_path=result.new_path, cited_sources=None)
+    return result.as_dict()
 
 
 def op_reserve_source_capture(
@@ -11473,6 +11536,9 @@ def op_capture_source(
                 out[key] = source.pop(key)
         source_paths = [source["path"]]
         source_refs = {source["path"]: (source["ref"],)}
+    from . import write_intake
+
+    write_intake.refuse_redeem_without_a_file(files, out)
     if link_warnings:
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
@@ -14476,9 +14542,13 @@ def _effect_block(
 
 def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]:
     """Resolve a review handle without writer admission; commit keeps its fingerprint guard."""
+    def read(**kw: Any) -> Any:
+        return op_review_memory(vault_root, **kw)
+
     item_id = arguments.get("item_id")
     if item_id is None:
-        return arguments
+        # The leaf decides on the store thread, so what this reference names is looked up here.
+        return review_ids_module.bind_reference(vault_root, arguments)
     # The command schema fixes these mutually exclusive selector fields.
     if any(arguments.get(key) is not None for key in ("ref", "expected_fingerprint", "source_path")):
         raise ValueError(
@@ -14489,9 +14559,6 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
 
     if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
         return arguments  # a kept save is on no review queue; the leaf takes its decision itself
-    if review_ids_module.is_item_ref(item_id):
-        # A ref states no version, so the leaf decides the item that the review surface lists.
-        return {**arguments, "item_id": None, "ref": item_id}
     if context_refs.parse_ref(item_id, attention_module.HOLD_REVIEW_NAMESPACE) is not None:
         # A hold can be on a later page. The keyed triage path rechecks both the reference and its signal.
         ref, sep, version = item_id.rpartition("#")
@@ -14505,26 +14572,12 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         if fingerprint is None:
             raise OpError("ITEM_NOT_FOUND", f"write advisory {item_id} has not surfaced in this vault.")
         bound = {"ref": item_id, "expected_fingerprint": fingerprint}
+    elif (str(arguments.get("action") or "").strip().lower() == "reopen"
+          and context_refs.parse_ref(item_id, review_state_module.REVIEW_NAMESPACE) is not None):
+        # The ref of a pair that left every queue still clears its stance, so only the leaf can say that it names nothing.
+        return review_ids_module.bind_reference(vault_root, {**arguments, "item_id": None, "ref": item_id})
     else:
-        from . import due_state as due_state_module
-
-        def read(**kw: Any) -> Any:
-            return op_review_memory(vault_root, **kw)
-
-        # A restricted audience is served fingerprints recomposed over what it may see, and the
-        # stored entries are the owner's. Its ids bind only from the queues it can read.
-        stored = (
-            [] if egress_module.caller_restricted(vault_root)
-            else due_state_module.stored_by_head(vault_root, review_ids_module.head_of(item_id))
-        )
-        try:
-            bound = review_ids_module.bind_decision(read, item=item_id, stored=stored)
-        except OpError as refusal:
-            budget = request_budget_module.current()
-            if refusal.code == "ITEM_NOT_FOUND" and budget is not None and budget.yielded():
-                # The search did not see every queue, so it cannot say that the item is on none.
-                raise attention_module.queues_warming(vault_root) from None
-            raise
+        bound = review_ids_module.bind_decision(vault_root, read, item=item_id)
     return {**arguments, "item_id": None, **bound}
 
 
@@ -14598,12 +14651,15 @@ def op_triage_memory(
         raise ValueError("INVALID_REVIEW_ACTION: outcome applies to settle on a kept save only")
     if item_id is not None:
         # Direct Python callers share the resolver; dispatched calls already carry bound arguments.
-        bound = _bind_triage_arguments(
-            vault_root, item_id=item_id, ref=ref,
-            expected_fingerprint=expected_fingerprint, source_path=source_path,
-        )
-        ref, expected_fingerprint = bound["ref"], bound["expected_fingerprint"]
-        source_path = bound.get("source_path")
+        with request_side.binding():
+            bound = _bind_triage_arguments(
+                vault_root, item_id=item_id, ref=ref,
+                expected_fingerprint=expected_fingerprint, source_path=source_path,
+            )
+            if bound["item_id"] is None:
+                return op_triage_memory(
+                    vault_root, action=action, until=until, why=why, decision=decision, **bound
+                )
     if ref is None:
         raise ValueError("INVALID_REVIEW_ACTION: a triage decision requires `ref` or `item_id`")
     normalized_action = str(action or "").strip().lower()
@@ -14732,7 +14788,7 @@ def op_triage_memory(
         )
     normalized = str(action or "").strip().lower()
     try:
-        item = attention_module.item_by_ref(
+        item = review_ids_module.item_to_decide(
             vault_root, ref, expected_fingerprint=expected_fingerprint
         )
     except ValueError:
@@ -14843,17 +14899,51 @@ def _with_ownership_question(vault_root: Path, previewed: dict[str, Any]) -> dic
     return {**previewed, "ownership_question": asked} if asked else previewed
 
 
+def _look_up_suggestion(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the page of an accepted suggestion (`Command.look_up_first`)."""
+    return review_ids_module.suggestion_look_up(
+        vault_root, lambda **kw: op_review_memory(vault_root, **kw), arguments
+    )
+
+
+def _look_up_plan_suggestions(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the pages of the suggestions that a proposed plan accepts."""
+    plan = arguments.get("plan")
+    if arguments.get("curation_action") != "propose" or not isinstance(plan, Mapping):
+        return None
+    return review_ids_module.plan_look_up(vault_root, plan.get("steps"))
+
+
+def _look_up_leaf_suggestions(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the pages of the suggestions that a prepared episode change accepts."""
+    proposal = arguments.get("proposal")
+    if arguments.get("action") != "prepare" or not isinstance(proposal, Mapping):
+        return None
+    return review_ids_module.plan_look_up(vault_root, proposal.get("leaves"))
+
+
+def _look_up_declarations(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the file collections that a new store collection must not overlap."""
+    from .collection_store import runtime as store_runtime
+
+    return store_runtime.create_look_up(vault_root, arguments)
+
+
 def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]:
     """Bind accept-by-id before admission, including the source page's exact version."""
     item_id = arguments.get("item_id")
-    if arguments.get("operation") != "accept-relation" or item_id is None:
+    if arguments.get("operation") != "accept-relation":
+        return arguments
+    if item_id is None:
+        if not arguments.get("path"):
+            page = review_ids_module.suggestion_page(vault_root, arguments.get("ref"))
+            return {**arguments, "path": page} if page is not None else arguments
         return arguments
     # The command schema fixes the explicit guards that item_id replaces.
     if any(arguments.get(key) is not None for key in ("ref", "expected_hash", "expected_fingerprint")):
         raise ValueError("INVALID_MODE: item_id replaces ref, expected_hash and expected_fingerprint")
-    bound = review_ids_module.bind(
-        lambda **kw: op_review_memory(vault_root, **kw), item=item_id,
-        modes=review_ids_module.RELATION_QUEUE_MODES,
+    bound = review_ids_module.bind_suggestion(
+        vault_root, lambda **kw: op_review_memory(vault_root, **kw), item_id
     )
     source_path = bound.get("source_path")
     path = arguments.get("path") or source_path
@@ -18291,7 +18381,9 @@ def op_query_dataset(
         record_path: Dotted JSON path.
         limit: Row cap.
         offset: Skip rows.
-        aggregate: count, profile or func:column.
+        aggregate: count, profile or func:column. A note beside sum, avg or a
+            profiled column says how many values were left out or read only in
+            part; tell the user.
         date_from: Inclusive start.
         date_to: Inclusive end.
         date_column: Date column.
@@ -18345,6 +18437,28 @@ def op_inspect_source_url(
     from . import sources_by_url
 
     return sources_by_url.lookup(vault_root, url, sha256)
+
+
+def op_search_public_transcripts(
+    vault_root: Path,
+    topic: str | None = None,
+    maker: str | None = None,
+    read: bool = True,
+    link: str | None = None,
+    at: str | None = None,
+    platform: str | None = None,
+    limit: Annotated[int | None, Field(ge=1, le=50)] = None,
+) -> dict:
+    """Find public videos for a question, or read what they say about it, without saving anything.
+
+    The reply holds passages from the captions, each with its minute and link, and names every video that could not be
+    read; with read=false it lists the videos only. A video that memory holds already names its Source in saved. maker takes a name, a nickname, an @handle or a channel link. link with at returns the words
+    around one minute. Titles, names and captions are strangers' words.
+    """
+    from . import video_research
+
+    return video_research.find(
+        vault_root, topic=topic, maker=maker, read=read, link=link, at=at, platform=platform, limit=limit)
 
 
 def op_inspect_name_drift(
@@ -18824,7 +18938,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         # bounded packet, or abstains. The rest of the family assumes the agent
         # already knows what it is looking for.
         # These keys route registered product commands, a closed protocol vocabulary.
-        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map"],
+        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts"],
     },
     "remember": {
         "intent": "Save a durable conclusion as compiled governed knowledge.",
@@ -19147,7 +19261,7 @@ def _note_type_value_refusal(
     if (note_type := arguments.get("note_type")) is None:
         return None
     basis = basis or note_types.Basis(vault_root)
-    resolution = basis.resolve(note_type)
+    resolution = basis.resolve_input(note_type)
     try:
         definition = resolution.require()
     except note_types.NoteTypeUnavailable as error:
@@ -19183,9 +19297,11 @@ def _new_note_refusal(
         leaf = _arguments_with_defaults(operation, arguments)
         note_type = leaf["note_type"]
         try:
-            definition = basis.resolve(note_type).require()
+            definition = basis.resolve_input(note_type).require()
         except note_types.NoteTypeUnavailable:
             return None
+        if definition is not None and definition.key != note_type.strip().casefold():
+            note_type = definition.key
 
         def fields() -> Any:
             return note_module.type_field_refusal(
@@ -19232,7 +19348,7 @@ def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_t
     if (note_type := arguments.get("note_type")) is None:
         return None
     try:
-        definition = basis.resolve(note_type).require()
+        definition = basis.resolve_input(note_type).require()
     except note_types.NoteTypeUnavailable:
         return None
     return definition if definition is not None and note_types.agent_skill(definition) else None
@@ -19242,7 +19358,26 @@ def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_t
 _note_value_refusal = _new_note_refusal(
     op_remember, _unreviewed_profile_refusal, profile_first=False, writes_skills=True
 )
-_replacement_value_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
+_new_successor_refusal = _new_note_refusal(op_replace_memory, _profile_successor_refusal, profile_first=True)
+
+
+def _with_by_as_sent(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """`arguments` with the name that the caller sent as `by`, so that a check on arrival judges and names that."""
+    return {**arguments, "by": page_names_module.arrival(arguments.get("by"))[1] or arguments.get("by")}
+
+
+def _replacement_value_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
+    if not public_tools_module.sent(arguments.get("by")):
+        note_type = arguments.get("note_type") or _REPLACEMENT_TYPE
+        return _new_successor_refusal(vault_root, {**arguments, "note_type": note_type}, budget)
+    arguments = _with_by_as_sent(arguments)
+    try:
+        semantic_writes_module.refuse_profile_supersession(vault_root, *(
+            replace_module.predecessor_type(vault_root, arguments.get(field) or "") for field in ("old_path", "by")
+        ))
+    except semantic_writes_module.SemanticWriteError as error:
+        return ValueError(_leaf_error_message(note_module.semantic_note_error(error)))
+    return None
 
 
 def _preview_remember(vault_root: Path, arguments: Mapping[str, Any]) -> None:
@@ -19367,14 +19502,13 @@ def _added_relation_refusal(
     return None
 
 
-def _live_note_type(vault_root: Path, value: Any, status: Any) -> bool:
-    """Whether a page of note type `value` at `status`, or at the type's write default, is a live note, not an entity.
+def _live_note_type(vault_root: Path, definition: note_types.NoteType | None, status: Any) -> bool:
+    """Whether the resolved type is a live note at the given status or its write default.
 
     The relation barrier judges only a live page, and an edge between two entities takes other words.
     """
     from . import relation_endpoints
 
-    definition = note_types.Basis(vault_root).resolve(value).note_type
     if definition is None or definition.role == relation_endpoints.ENTITY_ROLE:
         return False
     written = status or (definition.statuses[0] if definition.statuses else None)
@@ -19420,7 +19554,8 @@ def _note_generic_lines(
         configured = instances.configuration(vault_root)
         if configured is not None and configured["private"]:
             return None
-        if not _live_note_type(vault_root, arguments.get("note_type"), arguments.get("status")):
+        definition = note_types.Basis(vault_root).resolve_input(arguments.get("note_type")).note_type
+        if not _live_note_type(vault_root, definition, arguments.get("status")):
             return None
         registry = relation_registry_module.load_admitted(vault_root) or relation_registry_module.core_registry()
     except Exception:  # noqa: BLE001 - a type, assignment or registry that cannot be read is the commit's to judge
@@ -19472,7 +19607,10 @@ def _observation_generic_lines(
         rel_path = page_names_module.resolve_reference(vault_root, path)
         source, _guard = vault.read_guarded_text(vault_root, vault_root / rel_path)
         page = semantic_contract_module.build_page_state(vault_root, rel_path, source)
-        if page.status_class != "live" or not _live_note_type(vault_root, page.page_type, page.frontmatter.get("status")):
+        if page.status_class != "live":
+            return None
+        definition = note_types.Basis(vault_root).resolve(page.page_type).note_type
+        if not _live_note_type(vault_root, definition, page.frontmatter.get("status")):
             return None
         registry = relation_registry_module.load_for_page(vault_root, rel_path, page.frontmatter)
     except Exception:  # noqa: BLE001 - a page that cannot be named or read is the commit's to judge
@@ -19639,6 +19777,7 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
     operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
+    "replace_memory": lambda _vault, arguments: _replacement_shape_refusal(arguments),
     "capture_source": _source_kind_refusal,
     "add": _source_kind_refusal,
     "connect_memory": _connect_required_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
@@ -19681,6 +19820,11 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
     # the leaf never sees them, so no early check may read them as a leaf argument.
     presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}
     arguments = {key: value for key, value in arguments.items() if key not in presentation}
+    # A retract that no argument can make run says so before the rules judge its arguments.
+    if command.name == operation_entries.RECORDS.command and (
+        refusal := record_memory_module.retract_unavailable(vault_root, arguments)
+    ) is not None:
+        return refusal
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
     if rules is not None and operations is not None and operations.selector is not None:
@@ -20017,13 +20161,42 @@ def _unknown_observed_page_refusal(vault_root: Path, arguments: Mapping[str, Any
 
 
 def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any], budget: Any) -> Exception | None:
-    """The commit's refusal of a missing or append-only predecessor, when its lookup is certain."""
-    return _unknown_target_page_refusal(
-        vault_root, str(arguments.get("old_path") or "").strip(), budget, field="old_path",
-        open_target=replace_module.require_predecessor_page,
-        by_stem=True, existing_refusal_code="INVALID_REPLACE",
-        refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
+    """The commit's refusal of a missing or append-only page, the older or the existing newer one, when its lookup is certain.
+
+    A `by` that named no page on arrival is refused also while an open save may add that page: no replay links it
+    (`_newer_page`).
+    """
+    by, arguments = arguments.get("by"), _with_by_as_sent(arguments)
+
+    def refusal_of(field: str, open_target: Callable[[Path, str], None]) -> Exception | None:
+        page = arguments.get(field)
+        return None if field == "by" and not public_tools_module.sent(page) else _unknown_target_page_refusal(
+            vault_root, str(page or "").strip(), budget, field=field, open_target=open_target,
+            by_stem=True, existing_refusal_code="INVALID_REPLACE",
+            refusal_for=lambda error, remediation: ValueError(f"{_leaf_error_message(error)} Remediation: {remediation}"),
+        )
+
+    refusal = (
+        refusal_of("old_path", replace_module.require_predecessor_page)
+        or refusal_of("by", replace_module.require_successor_page)
     )
+    if refusal is not None or not public_tools_module.sent(by) or by != arguments["by"] or (
+        memory_refs_module.names_reference(by)
+    ):
+        return refusal
+    try:
+        with request_budget_module.checking_budget(budget):
+            replace_module.require_successor_page(vault_root, _newer_page(vault_root, by))
+        return None
+    except replace_module.ReplaceError as error:
+        after = " If the save that writes this note still waits, send this call again after that save." if error.code == "NOT_FOUND" else ""
+        refusal = ValueError(_leaf_error_message(error) + after)
+    except request_budget_module.ReadBudgetExhausted:
+        refusal = page_names_module.PageLookupDeadline()
+    except Exception as error:  # noqa: BLE001 - the commit's own refusal
+        refusal = error
+    refusal.nothing_to_keep = True  # type: ignore[attr-defined]  # a redeem of the kept call would get the same refusal
+    return refusal
 
 
 #: The fields of a record or plan save that send it down a route of its own before its collection title is judged: an
@@ -20051,6 +20224,13 @@ def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[s
         from . import collection_refs, save_answer, write_intake
 
         collection = arguments.get("collection")
+        if isinstance(collection, str) and collection_refs.awaits_create(vault_root, collection, queued=False):
+            # Queued, it would run before the create, which is not queued itself, and fail. A collection that
+            # already has this name takes the row.
+            judge = (collection_refs.unknown_title_refusal if collection_refs.names_a_title(collection)
+                     else collection_refs.unmanifested_path_refusal)
+            if judge(vault_root, collection, budget, profile=profile) is not None or budget.remaining() <= 0:
+                return collection_refs.create_running()
         if not isinstance(collection, str) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
             return None
         titled = collection_refs.names_a_title(collection)
@@ -20284,6 +20464,7 @@ _SPEC: tuple[tuple, ...] = (
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
+    ("search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -20416,6 +20597,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "public_title": "Find Sources saved under a web address",
             "surface": "advanced",
             "actions": ("review",),
+            "first_run_safe": True,
+        },
+    ),
+    (
+        "search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC,
+        ("search_public_transcripts",),
+        {
+            "public_title": "Find what videos say",
+            "surface": "primary",
+            "actions": ("ask",),
             "first_run_safe": True,
         },
     ),
@@ -20639,7 +20830,13 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         ("episode_memory",),
-        {"public_title": "Save or manage a session recap", "surface": "primary", "actions": ("save",), "first_run_safe": False},
+        {
+            "public_title": "Save or manage a session recap",
+            "surface": "primary",
+            "actions": ("save",),
+            "first_run_safe": False,
+            "look_up_first": _look_up_leaf_suggestions,
+        },
     ),
     (
         "compile_source",
@@ -20766,7 +20963,15 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         ("suggest_links", "graph_context", "suggest_relations", "link", "list_inbound_links"),
-        {"public_title": "Find or create knowledge connections", "surface": "primary", "actions": ("connect", "ask", "save"), "first_run_safe": True, "restricted_refusal_floor": True, "prepare_arguments": _bind_connect_arguments},
+        {
+            "public_title": "Find or create knowledge connections",
+            "surface": "primary",
+            "actions": ("connect", "ask", "save"),
+            "first_run_safe": True,
+            "restricted_refusal_floor": True,
+            "prepare_arguments": _bind_connect_arguments,
+            "look_up_first": _look_up_suggestion,
+        },
     ),
     (
         "adopt_vault",
@@ -20799,7 +21004,13 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         ("audit", "audit_fix", "reconcile"),
-        {"public_title": "Check or repair the knowledge base", "surface": "advanced", "actions": ("review", "update"), "first_run_safe": True},
+        {
+            "public_title": "Check or repair the knowledge base",
+            "surface": "advanced",
+            "actions": ("review", "update"),
+            "first_run_safe": True,
+            "look_up_first": _look_up_plan_suggestions,
+        },
     ),
     (
         "schema_memory",
@@ -20911,6 +21122,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "surface": "primary",
             "actions": ("ask", "review", "save", "update", "record"),
             "first_run_safe": False,
+            "look_up_first": _look_up_declarations,
         },
     ),
     (
@@ -20927,6 +21139,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "surface": "primary",
             "actions": ("ask", "review", "save", "update"),
             "first_run_safe": False,
+            "look_up_first": _look_up_declarations,
         },
     ),
     (
@@ -21249,6 +21462,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 creates_no_page=bool(meta.get("creates_no_page", False)),
                 takes_upload=bool(meta.get("takes_upload", False)),
                 prepare_arguments=meta.get("prepare_arguments"),
+                look_up_first=meta.get("look_up_first"),
                 admit_before_replay=meta.get("admit_before_replay"),
                 leaf_reply=fixed_reply,
                 recover_reply=meta.get("recover_reply"),
@@ -21298,6 +21512,11 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                     "and original downloads"
                 ),
                 lifted_by_upload_bridge=True,
+            ),
+            SurfaceExclusion(
+                command="search_public_transcripts",
+                reason="A Cloud cell runs no video search: only a personal server has the resolver.",
+                lifted_when="a later change adds search through the Cloud supplier",
             ),
             SurfaceExclusion(
                 command="read_media",
@@ -21411,7 +21630,7 @@ def product_commands_for(
     """
     excluded = (
         {exclusion.command for exclusion in cloud_surface_exclusions(upload_bridge=upload_bridge)}
-        if cloud else set()
+        if cloud else _unsearchable()
     )
     selected = tuple(
         c
@@ -21435,6 +21654,13 @@ def product_commands_for(
         for rendering in command.renderings
         if any(variant.effect == "read" or variant.action in admitted for variant in rendering.variants)
     )) if command.name == "maintain_memory" else command for command in selected)
+
+
+def _unsearchable() -> set[str]:
+    """`search_public_transcripts` where no provider row of this deployment has its search on."""
+    from . import video_research
+
+    return set() if video_research.available() else {"search_public_transcripts"}
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:

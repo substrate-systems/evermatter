@@ -479,7 +479,10 @@ def _settle_heap() -> None:
     pause that can take a whole interactive budget. Frozen objects are still freed when their last
     reference goes; only a cycle among them waits for an unfreeze, as with the startup freeze in
     `server.run`.
+
+    The collection stops every thread, so it first gives way to a request in flight.
     """
+    foreground_priority.yield_to_foreground()
     gc.collect()
     gc.freeze()
 
@@ -529,7 +532,6 @@ def warm_store_reads(vault_root: Path) -> None:
         # Two fixed vocabularies that a first find with a query and a relation filter would build.
         find_policy.prime()
         relation_registry.load_registry(root)
-        foreground_priority.yield_to_foreground()
         # The first read after this pass would otherwise pay the full collection that walks its memos.
         _settle_heap()
 
