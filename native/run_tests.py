@@ -31,8 +31,8 @@ PARTS = {
         "recall_parity", "recall_units_parity", "recall_work_parity", "review_B1", "review_R1", "review_R2", "review_R3",
     )),
     "doors": ("loadfile", (
-        "read_door_recall", "read_door_search", "read_door_service", "read_engine", "read_engine_store_swap",
-        "recheck_H1", "review_H1",
+        "read_door_faults", "read_door_recall", "read_door_search", "read_door_service", "read_engine",
+        "read_engine_store_swap", "recheck_H1", "review_H1",
     )),
 }
 #: `test_recall_day_time.py` measures time on an idle computer, and no workflow runs it.
