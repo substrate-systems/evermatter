@@ -36,6 +36,8 @@ from . import (
 WHOLE, NO_REFUSALS, NO_STEPS, NO_NAMES = LEVELS = range(4)
 
 _LANDED = "Saved, but its follow-up failed."
+#: The unknown block as a reply carries it: `render_unsettled_writes` takes the sentence for the person out of it.
+_UNREAD = {key: value for key, value in write_intake._UNKNOWN_UNSETTLED.items() if key != write_intake._SPOKEN}  # noqa: SLF001
 #: Stands for the reference of each save in the one redeem call that a block gives for all of them.
 ANY_REF = "<ref>"
 
@@ -113,10 +115,11 @@ def read(vault_root: Path, released: dict[str, Any], *, notice: bool) -> tuple[R
     elif isinstance(sent := released.get("unsettled_writes"), Mapping):
         block = delivery.unsettled_read if delivery is not None else None
         if sent.get("state") == "unknown":
-            block = dict(sent)
+            block = {**sent, write_intake._SPOKEN: ""}  # noqa: SLF001 - as `_UNKNOWN_UNSETTLED` says
         elif block is None and (scopes := write_intake._unsettled_scopes(who)):  # noqa: SLF001
             # Another process released this packet, so its counts are read here once more.
             block = write_intake._pending_unsettled(Path(vault_root), scopes)  # noqa: SLF001
+            block = None if block is None else write_intake.for_recall(block)
     counts = write_intake_notice.caller_counts(vault_root, who) if notice else None
     return RecallNotices(block, counts, checked), _without(released, block)
 
@@ -132,7 +135,7 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
     notices, blocks = ([reply.get(key) for reply in replies] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes"))
     if notices[0] == notices[1] and blocks[0] == blocks[1]:
         return True
-    unread = [block == write_intake._UNKNOWN_UNSETTLED for block in blocks]  # noqa: SLF001
+    unread = [block == _UNREAD for block in blocks]
     if any(map(write_intake_notice.in_full, notices)):
         alike = write_intake_notice.agree(*notices), blocks[0] == blocks[1] or (None if any(unread) else False)
         return False if False in alike else None
@@ -206,13 +209,13 @@ _COUNTED = (re.compile(r"(\d+) (?:saves? from earlier|earlier saves? needs? atte
 
 def _spoken(reply: Mapping[str, Any]) -> str | None:
     """What `render_unsettled_writes` added to the `user_summary` of this reply, "" for nothing; None when its block does
-    not tell that for certain."""
+    not tell that for certain. The block counts the kept saves, and the summary leaves them out (`recall_spoken`)."""
     block = reply.get("unsettled_writes")
     if block is None:
         return ""
-    if block == write_intake._UNKNOWN_UNSETTLED:  # noqa: SLF001
-        return block["summary"]
-    summary = _REDEEM_STEP.sub("", block.get("summary", ""))
+    if block == _UNREAD:
+        return ""
+    summary = block.get("summary", "")
     own, later, past = (int(found[1]) if (found := counted.search(summary)) else 0 for counted in _COUNTED)
     # The block counts the old saves with the others, and its summary counts them apart.
     kept = sum(block.get(count, 0) for count in ("failed", "queued", "kept")) - own - later - past
@@ -236,15 +239,15 @@ def _spoken(reply: Mapping[str, Any]) -> str | None:
             # Each surface spells the review's call for itself, so the block says how this one does.
             begins = re.escape(say(**listed, cloud=cloud)).replace(re.escape(route), "(.+?)", 1)
             if found := re.match(begins.replace(re.escape(route), r"\1"), summary):
-                return say(**named, cloud=cloud).replace(route, found[1] if found.re.groups else route)
+                told = say(**{**named, "kept_names": ()}, kept=0, cloud=cloud)
+                return told.replace(route, found[1] if found.re.groups else route)
     return None
 
 
 #: What a form without the refusals leaves out of what it says of a save, and what one without the steps does.
 _REASONS = ("refusal", "refused")  # nosemgrep: ep-word-set -- the closed field names of `_entry` and `read_recall_lines`
 _STEPS = ("step", "redeem", "fill", "resend", "next_step", write_intake_kept.OVERRIDES_NOT_KEPT)  # nosemgrep: ep-word-set -- the same
-#: How the block's summary says how to redeem a kept save, and how it says that no part of the reply names a save.
-_REDEEM_STEP = re.compile(r": fix what the refusal named, then redeem (?:it|each one) [^.]+(?=\.)")
+#: How the block's summary says that no part of the reply names a save.
 _NOT_NAMED = re.compile(r" ?This reply does not name (\d+) of these\.")
 
 
@@ -313,8 +316,7 @@ class _Told:
         self.entries = {}
 
     def gives(self, parts: tuple[str, ...]) -> bool:
-        return any(part in save for save in (*self.lines.values(), *self.entries.values()) for part in parts) or (
-            parts is _STEPS and self.rest is not None and _REDEEM_STEP.search(self.rest.get("summary", "")) is not None)
+        return any(part in save for save in (*self.lines.values(), *self.entries.values()) for part in parts)
 
     def leave(self, parts: tuple[str, ...]) -> None:
         """As a form without these parts tells it."""
@@ -323,8 +325,6 @@ class _Told:
                 told[ref] = {part: value for part, value in save.items() if part not in parts}
         if parts is _STEPS and self.rest is not None:
             self.rest.pop("redeem_call", None)
-            if "summary" in self.rest:
-                self.rest["summary"] = _REDEEM_STEP.sub("", self.rest["summary"])
 
 
 def _outcome(entry: Mapping[str, Any]) -> str | None:
@@ -364,14 +364,10 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     once = len(alike) > 1
     if once:
         saves = [{**save, "redeem": write_intake_kept.REDEEM_OPERATION} if save["ref"] in alike else save for save in saves]
-    redeem = None if level >= NO_STEPS else "with redeem_call and its ref" if once else "with the call in its entry"
-    if once and any(save.get("redeem", write_intake_kept.REDEEM_OPERATION) != write_intake_kept.REDEEM_OPERATION
-                    for save in saves):
-        redeem = "with the call in its entry, or redeem_call and its ref"
     say = partial(write_intake._unsettled_sentence, **facts.wording)  # noqa: SLF001
     # Each title stands beside its reference, so the summary only counts.
     counted = partial(say, names=(), kept_names=(), later_names=())
-    summary = counted(past=facts.past, redeem=redeem, unnamed=max(0, facts.current - len(saves)) if alone else 0)
+    summary = counted(past=facts.past, unnamed=max(0, facts.current - len(saves)) if alone else 0)
     route = write_intake.review_route()
     if facts.cloud and facts.current:
         summary += f" Check a save that is not confirmed with {route} before you call it saved."
@@ -382,7 +378,8 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     return {
         **{key: value for key, value in block.items() if key != "summary"},
         **({"summary": summary.strip()} if summary else {}),
-        write_intake._SPOKEN: (say if level < NO_NAMES else counted)(for_person=True),  # noqa: SLF001
+        write_intake._SPOKEN: write_intake.recall_spoken(  # noqa: SLF001
+            facts.wording if level < NO_NAMES else {**facts.wording, "names": (), "later_names": ()}),
         **({"redeem_call": write_intake_kept.redeem_call(ANY_REF)} if once else {}),
         "saves": saves,
         "truncated": block["truncated"] or len(saves) < len(block["saves"]),

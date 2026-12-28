@@ -2725,6 +2725,13 @@ def test_status_only_block_renders_one_line() -> None:
     assert len(_upkeep_lines(hook._format_working_set_block(both, 4000))) == 2
 
 
+def test_late_upkeep_renders_the_standstill() -> None:
+    packet = {**_packet(), "upkeep": {"status": "late", "since": "2026-09-20T08:00:00Z"}}
+    assert _upkeep_lines(hook._format_working_set_block(packet, 4000)) == [
+        "- upkeep: the background pass has made no progress since 2026-09-20T08:00:00Z."
+    ]
+
+
 def test_a_unit_carried_beside_the_anchor_says_so_for_three_bytes() -> None:
     def unit(carried: bool) -> dict:
         provenance = {"path": "Knowledge Base/Notes/Research/window.md"}

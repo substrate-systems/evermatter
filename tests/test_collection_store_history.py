@@ -1169,7 +1169,8 @@ def test_a_starved_tick_publishes_past_a_paused_history(store, monkeypatch, late
         _views_owed=True, _views_after=manifest.path, _views_passes=0, _idle_released=lambda: False,
         _condition=nullcontext(), _view_changes={}, _view_census_needed=False, _history_queued=lambda *_: True,
         _write=lambda action, **kwargs: action(**kwargs), _starved=lambda *_: True, _aside=lambda: True,
-        _stopping=lambda: False, _window_stop=lambda *_: lambda: True,
+        _stopping=lambda: False, _window_stop=lambda *_: lambda: True, _say_views_stopped=lambda *_: None,
+        _views_look_at=0.0,
     )
     runtime.StoreServer._wake_views(server)
     assert server._views_after == manifest.path
@@ -1188,6 +1189,48 @@ def test_a_starved_tick_publishes_past_a_paused_history(store, monkeypatch, late
                 break
         assert history_page.read_text() == history.render_page(
             store.connection, store.root, manifest, history.main_path(manifest))[1]
+
+
+@pytest.mark.parametrize("yielded", [True, False])
+def test_history_queued_after_an_idle_look_is_published_at_the_next_free_tick(store, monkeypatch, yielded):
+    """Release inputs change soon after a look that found nothing to publish. The tick that queues the history pages
+    gives way to a request (``yielded``) or runs free; either way the next free tick publishes them."""
+    import time
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from evermatter.collection_store import capability, history, preview, runtime
+
+    manifest = _long_history(store, events=3)
+    for _ in range(2):
+        store.reconcile_views()
+    pending = "SELECT path FROM projection_state WHERE state='pending'"
+    assert store.connection.execute(pending).fetchall() == []
+    history_page = store.root / history.main_path(manifest)
+    history_page.write_text("an older render\n")
+    monkeypatch.setattr(capability, "views_published", lambda *_: True)
+    monkeypatch.setattr(capability, "collection_views_enabled", lambda *args, **kwargs: False)
+    monkeypatch.setattr(preview, "preview_store", lambda *_: nullcontext(store))
+    waiting = [yielded]
+    server = SimpleNamespace(
+        root=store.root, runtime=SimpleNamespace(path=store.handle.path, reader_pool=lambda: store.handle.readers),
+        _views_owed=False, _views_after=None, _views_passes=2, _idle_released=lambda: False,
+        _condition=nullcontext(), _view_changes={}, _view_census_needed=False, _history_policy=None,
+        _store_ids=runtime.StoreServer._store_ids, _write=lambda action, **kwargs: action(**kwargs),
+        _starved=lambda *_: False, _aside=lambda: waiting[0], _stopping=lambda: False,
+        _window_stop=lambda *_: lambda: False, _say_views_stopped=lambda *_: None,
+        _ticks={"views": time.monotonic()}, _views_look_at=time.monotonic() + runtime.IMPORT_RETRY_SECONDS,
+    )
+    server._history_queued = lambda reader, inputs: runtime.StoreServer._history_queued(server, reader, inputs)
+    runtime.StoreServer._views_work(server)
+    if yielded:
+        assert server._views_owed and history_page.read_text() == "an older render\n"
+    waiting[0] = False
+    for _ in range(4):
+        runtime.StoreServer._views_work(server)
+    assert store.connection.execute(pending).fetchall() == []
+    assert history_page.read_text() == history.render_page(
+        store.connection, store.root, manifest, history.main_path(manifest))[1]
 
 
 def test_a_history_window_that_cannot_fit_still_finishes(store, monkeypatch):
