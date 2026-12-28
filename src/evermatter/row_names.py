@@ -261,13 +261,14 @@ def _under(spelling: str, key: str, *, article: bool) -> str:
 
 
 def meant(text: str, span: Stretch, key: str, spellings: Collection[str], *, strong: bool,
-          ) -> list[tuple[str, frozenset[str]]]:
+          ) -> tuple[list[tuple[str, frozenset[str]]], bool]:
     """The names of one key that the turn means at this stretch, each as it is told and with its stored spellings.
 
     Names that differ only in their signs share a key. The one written in the turn comes first, the longest if several
     stand at one place. A weak name means no other. A strong name keeps each other one after it, because the turn can
     leave a sign out, or end the sentence with one. Without a written one it means every spelling, as one name. A strong
     name is read without its case, accents and apostrophes, and the turn may leave the title's article out.
+    The second result says whether the first group is a written spelling.
     """
     same = fold if strong else str
     names: dict[str, tuple[str, list[str]]] = {}
@@ -276,11 +277,11 @@ def meant(text: str, span: Stretch, key: str, spellings: Collection[str], *, str
             names.setdefault(same(name), (name, []))[1].append(spelling)
     written = {form for form, (name, _) in names.items() if stands(text, span.start, span.end, name, same)}
     if not written:
-        return [(span.text, frozenset(spellings))] if strong else []
+        return ([(span.text, frozenset(spellings))] if strong else []), False
     longest = max(map(len, written))
     told = sorted(names, key=lambda form: (form not in written, -len(form) if form in written else 0))
     return [(span.text if form == same(span.text) else names[form][0], frozenset(names[form][1])) for form in told
-            if strong or form in written and len(form) == longest]
+            if strong or form in written and len(form) == longest], True
 
 
 @dataclass(frozen=True)
