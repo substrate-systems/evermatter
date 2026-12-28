@@ -387,7 +387,9 @@ def whole_links_for_caller(vault_root: Path) -> bool:
     in the page word for word, and a cut link carries the brackets by which the gate marks it.
 
     An owner whom only a file rule limits (`audience: owner`) does get the new cut. It leaves text
-    out of the old cut and adds none, so it is always a part of what that owner was shown before.
+    out of the old cut and adds none, so it is always a part of what that owner was shown before. The
+    reply that shows links by title can show this owner a half link that it used to remove
+    (`page_names._title_link_renderer`); a whole link to the same page was always shown there.
     """
     from .governance import egress
     from .governance.principal import effective_principal

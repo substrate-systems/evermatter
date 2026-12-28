@@ -46,7 +46,7 @@ from . import (
     writer_lease,
 )
 from .cli_ops import OpError
-from .governance import egress
+from .governance import egress, projection_runtime
 from .governance.principal import invocation_served
 from .kbdir import kb_page_target, managed_join
 
@@ -965,18 +965,18 @@ def _title_link_renderer(root: Path) -> Callable[[str], str] | None:
 
     A search reply only borrows the resident resolver: it never builds one, so a cold server keeps
     the stored links rather than pay a vault-sized build. A link that the excerpt ended inside goes,
-    except for a caller whose previews were already cut around their links: a half link that such a
-    preview still has was kept on purpose, for the words in it.
+    except where the search already cut its previews around their links (`commands.op_find` trims none in
+    a vault that serves a projection): a half link that such a preview still has was kept for its words.
     """
     visible = egress.visible_page_filter(root)
     resolver = find.borrow_query_resolver(root, visible, schedule_rebuild=False)
     if resolver is None:
         return None
     by_view = egress.stored_values_by_view(root)
-    keeps_cuts = find_results.whole_links_for_caller(root)
+    trimmed = find_results.whole_links_for_caller(root) and not projection_runtime.has_preactivated_projection_runtime(root)
 
     def render(text: str) -> str:
-        text = text if keeps_cuts else _without_cut_link(text)
+        text = text if trimmed else _without_cut_link(text)
         shown = vault.render_title_links(text, root, resolver=resolver, visible=visible).text
         return shown if by_view is None else by_view([shown])[0]
 

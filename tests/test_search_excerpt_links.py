@@ -18,7 +18,7 @@ from test_vault_store_embeddings import install_encoder
 from evermatter import capabilities, embeddings, find, page_names, preview_links, readiness, vault
 from evermatter import find_results as excerpts
 from evermatter.find_types import Hit
-from evermatter.governance import egress
+from evermatter.governance import egress, projection_runtime
 from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
@@ -294,6 +294,15 @@ def test_a_chat_reply_keeps_the_match_that_the_preview_kept(body, vault, monkeyp
         shown[who] = reply["hits"][0]["excerpt"]
     assert "pevran" in shown["owner"]
     assert "pevran" not in shown["guest"], "a restricted caller's reply is as before"
+
+
+def test_a_chat_reply_from_a_projection_still_loses_half_a_link(vault, monkeypatch):
+    """No preview is trimmed there, so a half link in one was not kept for its words."""
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda root, *_args, **_kwargs: find._get_query_resolver(root))
+    with request_scope(owner_principal(surface="mcp")):
+        assert page_names._title_link_renderer(vault)("see [[Notes/Workshop Hand") == "see [[Notes/Workshop Hand"
+        monkeypatch.setattr(projection_runtime, "has_preactivated_projection_runtime", lambda root: True)
+        assert page_names._title_link_renderer(vault)("see [[Notes/Workshop Hand") == "see…"
 
 
 def test_a_connector_that_limits_the_owner_keeps_todays_cut(configured_boundary, vault):  # noqa: F811

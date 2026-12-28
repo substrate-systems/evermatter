@@ -2,7 +2,7 @@
 
 ### Requirement: Search preview trims preserve matching words
 
-For an unrestricted owner, a search preview SHALL serve a link trim only when it preserves every literal and stem match in the plain window, contains a Unicode letter or number, and leaves no half of a recognised link. Otherwise it SHALL serve the plain preview byte for byte. Python and the read engine SHALL use the same rule.
+For an unrestricted owner, a preview of a page, a chunk or a dataset's rows and the compact cut SHALL serve a link trim only when it preserves every literal and stem match in the plain window, contains a Unicode letter or number, and leaves no half of a recognised link. Otherwise it SHALL serve the plain preview byte for byte. Python and the read engine SHALL use the same rule.
 
 #### Scenario: A link target supplies a second match
 
@@ -36,6 +36,11 @@ For an unrestricted owner, a search preview SHALL serve a link trim only when it
 - **WHEN** the read engine meets a trim whose window holds words of a script that it does not read
 - **THEN** the engine serves no preview of that page and the worker answers the search
 
+#### Scenario: A lane offers no trim
+
+- **WHEN** the excerpt is a semantic unit's, or the search is served from an authorization projection
+- **THEN** the cut that makes the excerpt is the plain cut for every caller
+
 ### Requirement: A recognised link closes in one paragraph outside code
 
 A recognised link SHALL be a wikilink or embed (`[[target]]`, `[[target|label]]`, `![[target]]`) or a Markdown link or image (`[label](target)`, `![label](target)`) that closes in the paragraph where it opens, within 2,048 characters of the cut, outside inline and fenced code. The target of a Markdown link SHALL stand on one line with at most one level of its own parentheses. Anything else SHALL be text, and a cut in it SHALL stay as it is.
@@ -57,12 +62,12 @@ A recognised link SHALL be a wikilink or embed (`[[target]]`, `[[target|label]]`
 
 #### Scenario: A link never closes
 
-- **WHEN** the edge of a preview falls behind a `[[` or a `[` that never closes in its paragraph
+- **WHEN** the edge of a preview falls behind a `[[` or a `[` that never closes in its paragraph, and inside no recognised link
 - **THEN** the preview returns the original plain bytes
 
 ### Requirement: A reply that shows links by title keeps a trimmed preview
 
-A search reply that shows links by title SHALL remove an open `[[` and the text after it from an excerpt only for a caller whose previews keep the plain cut. For the unrestricted owner it SHALL show the preview's text as it is, apart from the titles.
+A search reply that shows links by title SHALL remove an open `[[` and the text after it from an excerpt only for a caller whose previews keep the plain cut. Where the search offers the unrestricted owner a trim, it SHALL show the preview's text as it is, apart from the titles.
 
 #### Scenario: A match stands behind an open link
 
