@@ -271,7 +271,7 @@ The stage seeds stored originals and plain notes in the synthetic owner's cell. 
 It then loses three originals in turn: a suffix-less filed original, the pool object that two filings share, and a damaged pool object. For each loss it runs the two blocks of the restore runbook's "Restore one original" as written, waits on the cell's own passes, and checks that each affected row is `restored` or `verified`, its bytes hash to the binding, and the cell's readiness counts no unresolved original.
 The runbook blocks open no exec session. The stage also checks that the pod, its start time and its restart count are the same before the first block and after the last.
 The stage's `runbook_deviations` list each place where the rehearsal differs from an operator's run.
-Seeding costs about 3 seconds per original on a GitHub runner, so the default 1,000 originals take about an hour of the job's 150 minutes.
+Seeding time grows with the number of originals, and all of it counts against the job's 200 minutes.
 Set the workflow inputs `original_fixity_originals` and `original_fixity_mean_kib` to change the fixture.
 
 ## Release rollout
@@ -317,7 +317,7 @@ The mode does not measure a large vault. `store-mode-measure` does that.
 
 `--catalogue-prewarm` rehearses `cellctl.cataloguePrewarm` for `warm-cell-catalogue` tasks 3.1 and 3.4. It runs only on demand, as the `catalogue-prewarm` mode of the `Cloud rehearsal` workflow, after steps 1 and 2.
 It adds a second synthetic tenant, gives its cell a vault of 12,000 generated notes by default, and publishes one release for each scenario that upgrades the cell.
-One run holds one set of scenarios, because all of them would outlast the workflow's 140-minute step. Task 3.4 needs these three runs:
+One run holds one set of scenarios, because all of them would outlast the workflow's 190-minute step. Task 3.4 needs these three runs:
 
 ```bash
 gh workflow run cloud-rehearsal.yml --ref <branch> -f mode=catalogue-prewarm -f catalogue_prewarm_scenarios=upgrade
@@ -332,7 +332,7 @@ gh workflow run cloud-rehearsal.yml --ref <branch> -f mode=catalogue-prewarm -f 
 | `vault-size` | Serving alone, completed build, large-page build | 85 to 135 minutes |
 
 The estimates are rough. The upper ends add the waits for a UTC hour that has enough time left, and for `vault-size` a build time in proportion to the notes. The step time of the two new sets is unmeasured.
-The upper end for `vault-size` leaves about five minutes of the 140-minute step. A scenario also waits for 00:05 UTC when it could cross midnight, so start this set before 20:00 UTC.
+The `vault-size` set comes closest to the step limit. A scenario also waits for 00:05 UTC when it could cross midnight, so start this set before 20:00 UTC.
 `vault-size` at 30,000 notes is the run with a larger vault than task 3.1's. `memory-limit` is the run near the memory limit.
 
 **What this mode measures.** It measures the upgrade of a cell that found its vault on disk when it started. The stage starts the new cell once, stops it through its control row, writes the notes to its volume and starts it again. The first upgrade begins only when a search finds the notes and the catalogue holds a page for each of them.
@@ -404,7 +404,7 @@ Set the workflow input `catalogue_prewarm_notes` to change the vault size, from 
 The default of 12,000 notes of about 4 KiB aims at a build of 120 to 330 s. A larger vault scales the scenarios' time limits in proportion. The measured build, stop and run times are in task 3.1's evidence in `openspec/changes/warm-cell-catalogue/tasks.md`.
 The completed-build scenario records the build time as an observation. It fails when the build ends before the cell has been idle long enough to show the deferral.
 The unfinished-build scenario waits for a forced boundary between :30 and :59 of a UTC hour.
-cellctl re-dates the window annotations at 00:00 UTC, so a scenario that would cross that time waits until 00:05 UTC. Each wait counts against the 140-minute step limit.
+cellctl re-dates the window annotations at 00:00 UTC, so a scenario that would cross that time waits until 00:05 UTC. Each wait counts against the 190-minute step limit.
 The stage never gates the node.
 
 ## Report
