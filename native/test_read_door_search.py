@@ -226,6 +226,15 @@ def test_the_closed_page_at_the_other_end_of_a_relation_does_not_leave(service):
     found, way = pages.in_time(service, ask)
     [hit] = json.loads(result_of(found)["content"][0]["text"])["hits"]
     assert way == "served" and hit["relation_match"]["counterpart"] == linked and "[[" not in hit["excerpt"], hit
+    # The engine answers no such search under an access file, before the door decides. So the page is closed for the door's
+    # decision alone as well: it must find the page among those that the engine recorded.
+    service.closed([linked])
+    try:
+        _, way = pages.in_time(service, ask)
+        assert way == "withheld"
+    finally:
+        service.closed(None)
+    assert pages.in_time(service, ask)[1] == "served", "control"
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: [{linked.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
     try:

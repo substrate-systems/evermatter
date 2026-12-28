@@ -12,7 +12,7 @@ use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
 
-use super::graph::{Config, Meant, Proposed, Relation, Written};
+use super::graph::{Config, Meant, Proposed, Written};
 use super::pages::Pages;
 use super::units;
 
@@ -83,40 +83,48 @@ impl Via {
     }
 }
 
+/// One name that the caller wrote, and what it stands for.
+struct Named {
+    written: String,
+    key: String,
+    /// The relations that this one replaced, at any remove.
+    predecessors: HashSet<String>,
+}
+
 /// What the names mean (`traversal_profiles.relation_query_plan`).
-struct Plan<'a> {
-    config: &'a Config,
-    /// Each name as the caller wrote it, with the key and the entry that it stands for.
-    asked: Vec<(&'a str, String, &'a Relation)>,
+pub struct Plan {
+    names: Vec<Named>,
+    direction: Direction,
     exact: HashSet<String>,
     replaced: HashSet<String>,
 }
 
-impl<'a> Plan<'a> {
-    /// Python answers a name that no registry has with the nearest ones, so such a search goes there.
-    fn of(asked: &'a Asked, config: &'a Config) -> Result<Plan<'a>, Reason> {
-        let mut plan = Plan { config, asked: Vec::new(), exact: HashSet::new(), replaced: HashSet::new() };
+impl Plan {
+    /// Reads no store. Python answers a name that no registry has with the nearest ones, so such a search goes there.
+    pub fn of(asked: &Asked, config: &Config) -> Result<Plan, Reason> {
+        let mut plan = Plan { names: Vec::new(), direction: asked.direction, exact: HashSet::new(), replaced: HashSet::new() };
         for name in &asked.names {
             let key = config.meaning(name).ok().flatten().ok_or(Reason::ArgsUnported)?;
             let known = config.relation(&key).ok_or(Reason::ArgsUnported)?;
+            let predecessors: HashSet<String> = known.predecessors.iter().cloned().collect();
             if known.active {
-                plan.replaced.extend(known.predecessors.iter().cloned());
+                plan.replaced.extend(predecessors.iter().cloned());
             }
             plan.exact.insert(key.clone());
-            plan.asked.push((name, key, known));
+            plan.names.push(Named { written: name.clone(), key, predecessors });
         }
         plan.replaced.retain(|key| !plan.exact.contains(key));
-        Ok(plan)
+        if config.enabled { Ok(plan) } else { Err(Reason::RegistrySkew) }
     }
 
     /// The ways to write a relation that can match (`epistemic_graph._relation_labels`).
-    fn labels(&self) -> Result<HashSet<String>, Reason> {
+    fn labels(&self, config: &Config) -> Result<HashSet<String>, Reason> {
         let mut labels: HashSet<String> = self.exact.union(&self.replaced).cloned().collect();
-        let shipped: Vec<String> = labels.iter().filter_map(|key| self.config.prefixed(key)).collect();
+        let shipped: Vec<String> = labels.iter().filter_map(|key| config.prefixed(key)).collect();
         labels.extend(shipped);
-        for label in self.config.spellings() {
-            let Some(key) = self.config.meaning(label)? else { continue };
-            let parent = self.config.relation(&key).and_then(|known| known.parent.as_deref());
+        for label in config.spellings() {
+            let Some(key) = config.meaning(label)? else { continue };
+            let parent = config.relation(&key).and_then(|known| known.parent.as_deref());
             if self.matches(&key, parent).is_some() {
                 labels.insert(label.clone());
             }
@@ -137,12 +145,11 @@ impl<'a> Plan<'a> {
 
     /// The first name that the caller wrote for `key`, and what it stands for.
     fn named(&self, via: Via, key: &str) -> Option<(String, String)> {
-        let stands = |known: &Relation, resolved: &str| match via {
-            Via::Replacement => known.predecessors.iter().any(|held| held == key),
-            Via::Relation | Via::Parent => resolved == key,
+        let stands = |name: &&Named| match via {
+            Via::Replacement => name.predecessors.contains(key),
+            Via::Relation | Via::Parent => name.key == key,
         };
-        let found = self.asked.iter().find(|(_, resolved, known)| stands(known, resolved));
-        found.map(|(name, resolved, _)| ((*name).to_owned(), resolved.clone()))
+        self.names.iter().find(stands).map(|name| (name.written.clone(), name.key.clone()))
     }
 }
 
@@ -156,9 +163,19 @@ pub struct Match {
     named: Option<(String, String)>,
     dates: Vec<(String, String)>,
     ended: bool,
+    /// The page that wrote the edge, and the edge's place in the store.
+    source: String,
+    rowid: i64,
 }
 
+/// The order in which edges qualify a page, the best first: one that still holds comes before one that ended.
+type Place<'a> = (bool, Via, &'a str, i64);
+
 impl Match {
+    fn place(&self) -> Place<'_> {
+        (self.ended, self.via, &self.source, self.rowid)
+    }
+
     pub fn to_json(&self) -> J {
         let mut fields = vec![
             ("relation_type".to_owned(), J::str(&self.relation)),
@@ -179,95 +196,84 @@ impl Match {
     }
 }
 
-/// A stored edge that can match, between the pages of its two nodes.
-struct Row {
-    rowid: i64,
-    /// The page that wrote it.
-    source: String,
-    from: String,
-    to: String,
-    relation: Option<String>,
-    parent: Option<String>,
-    /// What the page wrote, of an edge whose meaning is decided when it is read.
-    written: Option<Written>,
-}
-
-/// The pages that qualify, each by the first edge that matches best. One that still holds comes before one that ended.
+/// The pages that qualify, each by the edge that comes first (`Place`). A relation that every link has joins far more
+/// edges than there are pages, so each edge is read and let go, and only the best one of a page is kept.
 pub fn pages(
     reader: &Reader,
     config: &Config,
     vocabulary: &units::Vocabulary,
     today: (u32, u32, u32),
-    asked: &Asked,
+    plan: &Plan,
     pages: &Pages,
 ) -> Result<HashMap<String, Match>, Reason> {
-    let plan = Plan::of(asked, config)?;
-    if !config.enabled {
-        return Err(Reason::RegistrySkew);
-    }
-    // Such a page may state a relation that its rows do not hold yet, or no longer state one that they hold.
+    // Such a page may state a relation that its rows do not hold yet, or no longer state one that they hold. `current` has
+    // refused while a page waits, so the store has tried each of these and could not make its rows.
     if !pages.behind()?.is_empty() {
-        return Err(Reason::DerivationBehind);
+        return Err(Reason::DerivationFailed);
     }
-    let rows = rows(reader, &plan)?;
-    if rows.len() > SURVEYED {
-        pages.survey()?;
-    }
+    let failed = reader.fail(Reason::StoreError);
+    let mut statement = reader.conn.prepare_cached(EDGES).map_err(&failed)?;
+    let mut rows = statement.query(wanted(plan, config)?).map_err(&failed)?;
     let mut proposed = Proposed::new(reader, config, vocabulary, today);
-    let mut matched = Vec::new();
-    for mut row in rows {
-        let written = row.written.take();
-        let candidate = written.is_some();
-        let meant = match written {
-            Some(written) => proposed.read(&row.source, written)?,
-            None => row.relation.take().map(|relation| Meant { relation, ..Meant::default() }),
+    let mut found: HashMap<String, Match> = HashMap::new();
+    let mut read = 0;
+    // SQLite looks at the clock while it steps from row to row (`store::PROGRESS_STEPS`).
+    while let Some(row) = rows.next().map_err(&failed)? {
+        read += 1;
+        if read == SURVEYED {
+            pages.survey()?;
+        }
+        let (source, from, to) = (text(row, 1)?, text(row, 2)?, text(row, 3)?);
+        let candidate = row.get::<_, Option<bool>>(6).map_err(&failed)?.unwrap_or_default();
+        let meant = if candidate {
+            // What the page wrote, of an edge whose meaning is decided when it is read.
+            let written = Written { raw: text(row, 7)?.to_owned(), metadata: text(row, 8)?.to_owned() };
+            proposed.read(source, written)?
+        } else {
+            Some(Meant { relation: text(row, 4)?.to_owned(), ..Meant::default() })
         };
         let Some(meant) = meant.filter(|meant| !meant.relation.is_empty()) else { continue };
         let known = config.relation(&meant.relation);
-        let parent = if candidate { known.and_then(|known| known.parent.clone()) } else { row.parent.take() };
-        let Some((via, key)) = plan.matches(&meant.relation, parent.as_deref()) else { continue };
+        let parent = if candidate { known.and_then(|known| known.parent.as_deref()) } else { Some(text(row, 5)?) };
+        let Some((via, key)) = plan.matches(&meant.relation, parent) else { continue };
         // The meaning of an edge that was decided when it was stored is the shipped one, whatever the vault adds.
         let shipped = config.shipped(&meant.relation);
-        let family = parent.is_some_and(|key| plan.exact.contains(&key) && config.shipped(&key));
+        let family = parent.is_some_and(|key| plan.exact.contains(key) && config.shipped(key));
         if !candidate && !family && (via == Via::Parent || !shipped) {
             continue;
         }
-        let symmetric = known.is_some_and(|known| known.symmetric) && (candidate || shipped);
-        matched.push((via, key, symmetric, meant, row));
-    }
-    matched.sort_by(|(one, .., first), (next, .., second)| {
-        (one, &first.source, first.rowid).cmp(&(next, &second.source, second.rowid))
-    });
-    let mut found: HashMap<String, Match> = HashMap::new();
-    for (via, key, symmetric, meant, row) in matched {
-        if row.from == row.to || !admitted(pages, &row.from)? || !admitted(pages, &row.to)? {
+        if from == to || !admitted(pages, from)? || !admitted(pages, to)? {
             continue;
         }
         // The hit and its counterpart are the pages that the reply hands to the door.
-        if row.source != row.from && row.source != row.to {
+        if source != from && source != to {
             return Err(Reason::PageUnported);
         }
-        let ends = [
-            (Direction::Outbound, "outbound", &row.from, &row.to),
-            (Direction::Inbound, "inbound", &row.to, &row.from),
-        ];
-        for (direction, shown, page, counterpart) in ends {
-            let counts = symmetric || asked.direction == Direction::Any || asked.direction == direction;
-            if !counts || found.get(page).is_some_and(|held| !held.ended || meant.ended) {
+        let symmetric = known.is_some_and(|known| known.symmetric) && (candidate || shipped);
+        let rowid: i64 = row.get(0).map_err(&failed)?;
+        let place: Place = (meant.ended, via, source, rowid);
+        for (direction, shown, page, counterpart) in
+            [(Direction::Outbound, "outbound", from, to), (Direction::Inbound, "inbound", to, from)]
+        {
+            let counts = symmetric || plan.direction == Direction::Any || plan.direction == direction;
+            if !counts || found.get(page).is_some_and(|held| held.place() <= place) {
                 continue;
             }
-            found.insert(page.clone(), Match {
+            found.insert(page.to_owned(), Match {
                 relation: meant.relation.clone(),
                 direction: shown,
-                counterpart: counterpart.clone(),
+                counterpart: counterpart.to_owned(),
                 via,
                 named: plan.named(via, &key),
                 dates: meant.dates.clone(),
                 ended: meant.ended,
+                source: source.to_owned(),
+                rowid,
             });
         }
     }
-    Ok(found)
+    // The last rows can take long without a step of SQLite.
+    reader.control.stop_reason().map_or(Ok(found), Err)
 }
 
 /// From this many edges on, one look at the whole catalogue costs less than a look at each page.
@@ -282,44 +288,34 @@ fn admitted(pages: &Pages, path: &str) -> Result<bool, Reason> {
     if pages.speaks(path)? { Err(Reason::PageUnported) } else { Ok(false) }
 }
 
-/// The edges that a page wrote and that can match (`epistemic_graph._relation_candidates`).
-fn rows(reader: &Reader, plan: &Plan) -> Result<Vec<Row>, Reason> {
+/// The edges that a page wrote and that can match, in no order (`epistemic_graph._relation_candidates`): each with the
+/// page that wrote it and the pages of its two nodes.
+const EDGES: &str = "SELECT e.rowid, e.source_path, s.path, d.path, e.relation_type, e.parent_relation, \
+     e.registry_status = ?4, e.raw_relation, CASE WHEN e.registry_status = ?4 THEN e.metadata END \
+     FROM graph_edges e JOIN graph_nodes s ON s.node_key = e.src_key JOIN graph_nodes d ON d.node_key = e.dst_key \
+     WHERE e.rowid IN (\
+     SELECT rowid FROM graph_edges WHERE relation_type IN (SELECT value FROM json_each(?1)) \
+     UNION SELECT rowid FROM graph_edges WHERE parent_relation IN (SELECT value FROM json_each(?2)) \
+     UNION SELECT rowid FROM graph_edges \
+     WHERE registry_status = ?4 AND raw_relation IN (SELECT value FROM json_each(?3))) \
+     AND e.origin NOT IN (SELECT value FROM json_each(?5))";
+
+/// What `EDGES` asks for.
+fn wanted(plan: &Plan, config: &Config) -> Result<[String; 5], Reason> {
     let list = |held: Vec<&String>| serde_json::to_string(&held).map_err(|_| Reason::StoreError);
-    let labels = plan.labels()?;
-    let direct = list(plan.exact.union(&plan.replaced).collect())?;
-    let parents = list(plan.exact.iter().collect())?;
-    let labels = list(labels.iter().collect())?;
-    let derived = list(plan.config.derived_origins.iter().collect())?;
-    reader
-        .conn
-        .prepare_cached(
-            "SELECT e.rowid, e.source_path, s.path, d.path, e.relation_type, e.parent_relation, \
-             e.registry_status = ?4, e.raw_relation, CASE WHEN e.registry_status = ?4 THEN e.metadata END \
-             FROM graph_edges e JOIN graph_nodes s ON s.node_key = e.src_key JOIN graph_nodes d ON d.node_key = e.dst_key \
-             WHERE e.rowid IN (\
-             SELECT rowid FROM graph_edges WHERE relation_type IN (SELECT value FROM json_each(?1)) \
-             UNION SELECT rowid FROM graph_edges WHERE parent_relation IN (SELECT value FROM json_each(?2)) \
-             UNION SELECT rowid FROM graph_edges \
-             WHERE registry_status = ?4 AND raw_relation IN (SELECT value FROM json_each(?3))) \
-             AND e.origin NOT IN (SELECT value FROM json_each(?5))",
-        )
-        .and_then(|mut statement| {
-            let text = |row: &rusqlite::Row, at: usize| row.get::<_, Option<String>>(at).map(Option::unwrap_or_default);
-            let rows = statement.query_map([&direct, &parents, &labels, &plan.config.candidate, &derived], |row| {
-                let candidate = row.get::<_, Option<bool>>(6)?.unwrap_or_default();
-                Ok(Row {
-                    rowid: row.get(0)?,
-                    source: text(row, 1)?,
-                    from: text(row, 2)?,
-                    to: text(row, 3)?,
-                    relation: row.get(4)?,
-                    parent: row.get(5)?,
-                    written: if candidate { Some(Written { raw: text(row, 7)?, metadata: text(row, 8)? }) } else { None },
-                })
-            })?;
-            rows.collect()
-        })
-        .map_err(reader.fail(Reason::StoreError))
+    Ok([
+        list(plan.exact.union(&plan.replaced).collect())?,
+        list(plan.exact.iter().collect())?,
+        list(plan.labels(config)?.iter().collect())?,
+        config.candidate.clone(),
+        list(config.derived_origins.iter().collect())?,
+    ])
+}
+
+/// A column of the row that SQLite stands on; empty when it holds nothing.
+fn text<'r>(row: &'r rusqlite::Row, at: usize) -> Result<&'r str, Reason> {
+    let held = row.get_ref(at).ok().and_then(|value| value.as_str_or_null().ok());
+    held.map(Option::unwrap_or_default).ok_or(Reason::StoreError)
 }
 
 #[cfg(test)]
@@ -376,9 +372,20 @@ mod tests {
     #[test]
     fn every_spelling_that_can_match_is_looked_for() {
         let (config, asked) = (config(), asked(&["supports"]));
-        let mut labels: Vec<String> = Plan::of(&asked, &config).unwrap().labels().unwrap().into_iter().collect();
+        let mut labels: Vec<String> = Plan::of(&asked, &config).unwrap().labels(&config).unwrap().into_iter().collect();
         labels.sort();
         assert_eq!(labels, ["backs", "core.supports", "supports", "vault.guards"]);
+    }
+
+    /// Edges come in no order, and each replaces a page's edge only when it comes before it.
+    #[test]
+    fn an_edge_that_holds_comes_before_one_that_ended_and_then_the_better_match() {
+        let mut places: Vec<Place> = vec![
+            (true, Via::Relation, "Bell", 1), (false, Via::Parent, "Bell", 2), (false, Via::Relation, "Shed", 3),
+            (false, Via::Relation, "Bell", 9), (false, Via::Relation, "Bell", 4), (false, Via::Replacement, "Bell", 5),
+        ];
+        places.sort();
+        assert_eq!(places.iter().map(|place| place.3).collect::<Vec<_>>(), [4, 9, 3, 5, 2, 1]);
     }
 
     #[test]
