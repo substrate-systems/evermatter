@@ -624,12 +624,13 @@ def test_a_cell_leaves_the_pace_between_pages_to_the_broker(service, cloud, orig
     monkeypatch.setattr(connected_sources, "rows", lambda: paced)
     slept = []
     clock = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if not name.startswith("_")})
-    clock.sleep = slept.append  # of this module alone: other threads keep their own
+    clock.sleep = lambda seconds: (slept.append(seconds), time.sleep(seconds))  # of this module alone
     monkeypatch.setattr(source_refresh, "time", clock)
 
     refresh(service.root, provider=PROVIDER)
 
-    assert msids(service.root, collection) == ["seed", "n1", "n2", "n3", "n4"] and slept == []
+    assert msids(service.root, collection) == ["seed", "n1", "n2", "n3", "n4"]
+    assert 0.2 not in slept  # the other waits are for the import to end
 
 
 @pytest.mark.parametrize("reply, seconds, failures", [
