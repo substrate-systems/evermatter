@@ -130,7 +130,7 @@ jobs:
     needs: checks
     if: needs.checks.outputs.p3 == 'true' && (github.event_name != 'workflow_dispatch' || (inputs.mode != 'local-storage-drill' && inputs.mode != 'large-import' && inputs.mode != 'raw-import' && inputs.mode != 'home-import' && inputs.mode != 'store-mode-measure' && inputs.mode != 'store-lifecycle'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -155,7 +155,7 @@ jobs:
           node-version: "24"
       - name: Run the rehearsal
         working-directory: infra/cloud-rehearsal
-        timeout-minutes: 140
+        timeout-minutes: 190
         # On a pull request the question is whether the harness works: product
         # findings are in the report and the step summary, and exit 1 is the
         # node-gate verdict a manual dispatch enforces. A stage that cannot be
