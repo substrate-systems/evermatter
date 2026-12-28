@@ -1710,6 +1710,32 @@ def test_the_all_cells_upload_switch_reaches_the_gateway_cellctl_route_and_admis
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_soundiiz_cells_reach_the_gateway_alone_and_nothing_changes_while_none_is_named() -> None:
+    off = _helm_template()
+    assert "SOUNDIIZ" not in json.dumps(off)
+    assert _helm_template("--set-json", 'cloudGateway.soundiiz={"cellIds":[],"allCells":false}') == off
+
+    for args, setting in (
+        (("--set-json", f"cloudGateway.soundiiz.cellIds={json.dumps(list(UPLOAD_CELLS))}"),
+         {"name": "EVERMATTER_CLOUD_SOUNDIIZ_CELL_IDS", "value": '["aaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbb"]'}),
+        (("--set", "cloudGateway.soundiiz.allCells=true"),
+         {"name": "EVERMATTER_CLOUD_SOUNDIIZ_ALL_CELLS", "value": "true"}),
+    ):
+        named = _helm_template(*args)
+        env = _find(named, "Deployment", "exomem-cloud-gateway")["spec"]["template"]["spec"]["containers"][0]["env"]
+        assert env.count(setting) == 1
+        env.remove(setting)
+        assert named == off  # the broker and every other workload stay as they are
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("value", ['{"cellIds":["bad"]}', '{"cellIds":"aaaaaaaaaaaaaaaa"}', '{"cells":[]}'])
+def test_soundiiz_cells_that_the_gateway_could_not_read_are_refused(value: str) -> None:
+    result = _helm_template_result("--set-json", f"cloudGateway.soundiiz={value}")
+    assert result.returncode != 0 and "/cloudGateway/soundiiz" in result.stderr, result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_one_upload_list_feeds_the_gateway_and_cellctl_and_only_the_gateway_signs() -> None:
     documents = _helm_template(*UPLOAD_ARGS)
     gateway_env = _container_env(documents, "exomem-cloud-gateway")

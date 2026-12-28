@@ -242,20 +242,27 @@ The broker also sends a list to a provider for a Cloud cell (`serve-connected-so
 list with a gateway-signed, single-use `deliver_list` grant. The broker builds the request from the shipped provider
 row. `artifactBroker.providers` switches each provider, and every provider is off by default.
 
-1. Deploy the gateway image that signs `deliver_list` grants. A cell image from before this change does not read the
-   grant.
+1. Deploy the gateway image that signs a `deliver_list` grant only while the person has the provider on in Home. An
+   older gateway signs without asking, so no provider may be on at the broker before this image serves. A cell image
+   from before this change does not read the grant.
 2. Deploy the runtime and broker image that contains `evermatter.provider_broker`. Expect a delivery from a cell to
    answer `CONNECTED_SOURCE_OFF`, because no provider is on.
 3. Check that the test cell can reach the broker: `artifactBroker.cellIds` lists it or `artifactBroker.allCells` is
    true. A cell without the broker's address answers `CONNECTED_SOURCE_OFF`.
-4. Set `artifactBroker.providers.soundiiz.cellIds` to the test cell and deploy. Expect only the broker to restart,
-   with `EVERMATTER_ARTIFACT_BROKER_PROVIDERS` rendered.
-5. Deliver one invented list from the test cell. Expect `delivered` with an import link, and
+4. Name the test cell in this order, one deploy each: `cloudGateway.soundiiz.cellIds`, the web app's
+   `EXOMEM_CLOUD_SOUNDIIZ_CELL_IDS`, `artifactBroker.providers.soundiiz.cellIds`. Expect only the gateway to restart in
+   the first, and only the broker in the last, with `EVERMATTER_ARTIFACT_BROKER_PROVIDERS` rendered. Were the web app
+   first, Home would show the service as on while the gateway refuses every playlist.
+5. Turn Soundiiz on in the Home of the test account and deliver one invented list from its cell. Expect `delivered`
+   with an import link, and
    `evermatter_artifact_broker_provider_requests_total{provider="soundiiz",outcome="answered"}` to rise by one on the
    broker's metrics port.
 6. Check that the public privacy page names the provider and what it receives. The page promises that content reaches
    only the providers that it lists, so stop here until it does.
-7. Set `artifactBroker.providers.soundiiz.allCells` to true and deploy. Expect only the broker to restart.
+7. Select every cell in the same order: `cloudGateway.soundiiz.allCells`, the web app's
+   `EXOMEM_CLOUD_SOUNDIIZ_ALL_CELLS`, `artifactBroker.providers.soundiiz.allCells`.
+
+To go back, switch the provider off at the broker first. Only then remove the other two settings or roll the gateway back.
 
 An empty `cellIds` list means no cell. The chart also gives the broker each cell's `column` from
 `cellctl.linkAcquisitionCellSettings` and `cellctl.linkAcquisitionFleetDefault`. The broker refuses a cell whose
