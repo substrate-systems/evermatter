@@ -7664,7 +7664,11 @@ def _stored_inbound_links(vault_root, target, *, visible, limit, after, written)
             return {}
         try:
             page = source_corrections.speaking_path(vault_root, page)
-        except source_corrections.SourceCorrectionUnavailable:
+        except source_corrections.SourceCorrectionUnavailable as error:
+            # As in `unit_edges._admit_corrections`: a restricted caller is not told.
+            unknown = isinstance(error, source_corrections.SourceCorrectionUnchecked)
+            if unknown and not egress_module.caller_restricted(vault_root):
+                return {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
             return {}
         return unit_edges.page_links(
             vault_root, (page,), outgoing=False, limit=limit, after=after,
