@@ -759,8 +759,8 @@ def test_a_reply_that_was_cut_beside_the_short_words_on_old_failures_still_tells
     told = lambda reply: {name: reply[name] for name in ("save_notice", "unsettled_writes")}  # noqa: E731
     cut = {name: value for name, value in packet(omitted=["map"]).items() if name != "map"}
     # The save notices come after the fit, so its proof does not hold them.
-    fits = [[f"{read_door.FIT_BASIS}one:none", read_door.fit_result(cut), read_door.mark({"kind": read_door.FIT_CUT})],
-            [f"{read_door.FIT_BASIS}one:none", read_door.fit_result(packet())]]
+    fits = ([f"{read_door.FIT_BASIS}one:none", read_door.fit_result(cut), read_door.mark({"kind": read_door.FIT_CUT})],
+            [f"{read_door.FIT_BASIS}one:none", read_door.fit_result(packet())])
     judged = lambda engine, marks: compare(  # noqa: E731
         mcp(cut | told(old(3, write_intake_recall.SHORT))), mcp(engine), marks, recall=True)
 
@@ -769,7 +769,8 @@ def test_a_reply_that_was_cut_beside_the_short_words_on_old_failures_still_tells
         engine = packet(**told(old(count, form)))
         found = judged(engine, fits)
         assert found.notice == notice and not forbidding(found.verdict, found.classes), found
-        assert "$.reply.map:extra" in forbidding(*(unproved := judged(engine, ([], [])))[:2]), unproved
+        unproved = judged(engine, ([], []))
+        assert "$.reply.map:extra" in forbidding(unproved.verdict, unproved.classes), unproved
 
 
 def test_a_page_that_the_cut_took_out_of_the_workers_own_reply_is_none_too_many():
