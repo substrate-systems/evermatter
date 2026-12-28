@@ -528,10 +528,10 @@ class PageTieSelection:
                     compiled_policy=self._policy,
                 )
             except registry.RegistryError as error:
-                self._scopes[path] = error
+                self._scopes[path] = instances.kept_refusal(error)
         result = self._scopes[path]
         if isinstance(result, registry.RegistryError):
-            raise result.with_traceback(None)
+            instances.raise_refusal(result)
         return result
 
     @contextmanager

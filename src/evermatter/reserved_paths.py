@@ -279,6 +279,9 @@ class PathRole:
     #: so that errors echo the caller's reference; reserved preflight on its
     #: write door belongs to the write-admission work.
     preflight: bool = True
+    #: Whether the dispatcher puts the page's lasting id in place of the name before the call waits or is stored
+    #: (`page_names.bind_on_arrival`), so a page that takes the name later is never used.
+    bound_on_arrival: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1360,9 +1363,9 @@ _COMMAND_PATH_ROLES = MappingProxyType(
         "browse_memory": _roles(("path", "recursive-source", "path")),
         "remember": _roles(("sources", "source", "path-or-ref-list")),
         "edit_memory": _roles(("path", "source-destination", "path")),
-        "replace_memory": _roles(
-            ("old_path", "source", "path"),
-            ("sources", "source", "path-or-ref-list"),
+        "replace_memory": (
+            *_roles(("old_path", "source", "path"), ("sources", "source", "path-or-ref-list")),
+            PathRole("by", "source", "path", bound_on_arrival=True),
         ),
         "read_guarded_note": _roles(("path", "source", "path-or-ref")),
         "create_guarded_note": _roles(("sources", "source", "path-or-ref-list")),
