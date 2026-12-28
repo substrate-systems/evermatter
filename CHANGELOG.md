@@ -5,6 +5,137 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.264.0](https://github.com/substrate-systems/evermatter/compare/v0.263.0...v0.264.0) (2026-12-28)
+
+
+### What's new
+
+- **One damaged note holds no files back**
+
+  Photos\, recordings and other files now reach your online storage even when an unrelated note\, or one you deleted\, is damaged\.
+
+- **Slow moments no longer sign you out**
+
+  Your apps now stay signed in to Evermatter when it is slow or cannot reach an app maker\'s website for a moment\.
+
+- **Archived video pictures survive a restore**
+
+  After you restore or move your memory without its media archive settings\, a cleanup no longer deletes the saved pictures and text of your archived videos\.
+
+- **Removing a saved entry takes fewer tries**
+
+  When you ask your assistant to take back a saved entry\, it now learns at once how to remove it from that list\, instead of being turned down a few times first\.
+
+- **A note you have can replace an older one**
+
+  When a newer note already has the right answer\, your assistant can mark the older one as replaced by it\, instead of writing a third note\.
+
+- **Notes and measurements save more easily**
+
+  You can save a page as a note and get guidance on how to enter rates such as monthly prices\. Everyday health readings now accept their usual units\.
+
+- **A new item no longer replaces a corrected one**
+
+  When you correct the name of an item in a list and later add several items at once\, a new item with the old name no longer overwrites the one you corrected\.
+
+- **Totals say when a value is not a number**
+
+  A direct total or average of a column no longer counts a time such as 1\:30\:00 as 1\, and your assistant is told when values in that column are not plain numbers\.
+
+- **Your preferences work from the first start**
+
+  After you install Evermatter on existing notes\, or move or restore them\, your assistant now uses your recorded preferences without waiting for you to save something first\.
+
+- **See when an audit finished**
+
+  Ask your assistant for audit counts to see which checks finished\, which still have unknown counts\, and when the last full audit ran\.
+
+- **Less strain on your computer**
+
+  Evermatter on a Linux computer now uses less of the processor each time an app connected to it asks for something\.
+
+- **Memory answers in time\, or says it could not**
+
+  When looking something up in your memory takes too long\, your assistant now gets a clear answer that memory was not checked in time\, instead of a failed call\.
+
+- **Uploaded files can wait**
+
+  Evermatter can retry busy uploads until the stated deadline and keep files from refused saves available for you to finish later\.
+
+- **Pages with an odd link open quickly**
+
+  An app that may see only part of your memory now opens a page with many spaces inside a link at once\, instead of waiting for a long time\.
+
+- **Lists open after a short interruption**
+
+  When a busy computer interrupts Evermatter for a moment\, reading your lists now goes on\, instead of being refused for several seconds\.
+
+- **Limited apps recall sooner after a save**
+
+  An app that may see only part of your memory now waits less for its answer when it asks right after something was saved\.
+
+- **Faster record searches and overviews**
+
+  Your assistant can search your records and list your collections more quickly\.
+
+- **Very large lists take the next save**
+
+  In a very large list of records\, your assistant can save the next change soon after the last one\, instead of being told that the list is busy and to try again\.
+
+- **Less waiting while a record is saved**
+
+  When access to your notes depends on what they cite\, saving a record now holds up everyone else for a shorter time\.
+
+- **Evermatter works out how old someone is**
+
+  Tell your assistant when a person or an animal was born\, even roughly\, and Evermatter keeps the date and gives the right age each time you ask\.
+
+- **Odd headings no longer stall a page**
+
+  A page with a very long run of spaces inside a heading now saves and opens as quickly as any other page\, instead of leaving your memory waiting\.
+
+- **Saving a video again gets its comments**
+
+  If the comments of a saved video could not be read\, saving the video again right away now tries them again\.
+
+
+### Features
+
+* **cloud:** hand a playlist to Soundiiz from Evermatter Cloud ([#4567](https://github.com/substrate-systems/evermatter/issues/4567)) ([4f34f59](https://github.com/substrate-systems/evermatter/commit/4f34f59f574673440c112a44ddee9364215fe397))
+* **entities:** keep birth and death dates and work out the age ([#4491](https://github.com/substrate-systems/evermatter/issues/4491)) ([7e98108](https://github.com/substrate-systems/evermatter/commit/7e981088e1e86fb9136b666e2a6023fac4d1844d))
+* **reads:** answer a page read that asks for its links in the engine ([#4566](https://github.com/substrate-systems/evermatter/issues/4566)) ([df87d64](https://github.com/substrate-systems/evermatter/commit/df87d6466c6ab82ace531f1e47ce2aec95d64e19))
+* **recall:** answer at the deadline, or say that memory was not checked ([#4520](https://github.com/substrate-systems/evermatter/issues/4520)) ([10091e6](https://github.com/substrate-systems/evermatter/commit/10091e6f8e4e19b3aee58dce136c2da8c7609dac))
+* **saves:** finish an uploaded file when the store is free, and keep the files of a refused save ([#4504](https://github.com/substrate-systems/evermatter/issues/4504)) ([3c483a6](https://github.com/substrate-systems/evermatter/commit/3c483a6f3f3610ba494f0ca7ae8ed971f2f1e008))
+* **saves:** let an existing note replace an older one, and ship everyday health units ([#4519](https://github.com/substrate-systems/evermatter/issues/4519)) ([5c1e37c](https://github.com/substrate-systems/evermatter/commit/5c1e37cf3b1939fc4d7456ebe7eca9ffe2e49fc6))
+* **store:** prepare the single store as the default ([#4571](https://github.com/substrate-systems/evermatter/issues/4571)) ([7408c4c](https://github.com/substrate-systems/evermatter/commit/7408c4cb532b6df18ee537c3916c280bfd3a6199))
+
+
+### Bug Fixes
+
+* **access:** judge a link with a long run of spaces in one pass ([#4551](https://github.com/substrate-systems/evermatter/issues/4551)) ([de5d9a1](https://github.com/substrate-systems/evermatter/commit/de5d9a1dfa52bc9fac71ff1a879ce8e07c1a26ac))
+* **access:** one uniform answer for a page that is not available ([#4565](https://github.com/substrate-systems/evermatter/issues/4565)) ([3f62169](https://github.com/substrate-systems/evermatter/commit/3f621699eed4509b04179dc79c8368a356d4102c))
+* **audit:** distinguish unfinished checks from clean results ([#4498](https://github.com/substrate-systems/evermatter/issues/4498)) ([1a47e31](https://github.com/substrate-systems/evermatter/commit/1a47e3163da97aa605e3175843a53c2838cebfa9))
+* **auth:** keep an app signed in when its public document cannot be read ([#4558](https://github.com/substrate-systems/evermatter/issues/4558)) ([1a7752d](https://github.com/substrate-systems/evermatter/commit/1a7752da81c31d04a11e2010311a43995a9be224))
+* **auth:** limit fetches of the signing key set ([#4555](https://github.com/substrate-systems/evermatter/issues/4555)) ([0b33947](https://github.com/substrate-systems/evermatter/commit/0b339473eac65bec12bf5be1b76b05d45487edf4))
+* **cli:** print and draw saved text as text only ([#4542](https://github.com/substrate-systems/evermatter/issues/4542)) ([e1ad43c](https://github.com/substrate-systems/evermatter/commit/e1ad43cc60e960690e965bf369a3eb716cede5c5))
+* **graph:** build the first link graph without waiting for a save ([#4472](https://github.com/substrate-systems/evermatter/issues/4472)) ([a3bfbec](https://github.com/substrate-systems/evermatter/commit/a3bfbecf8d02afcffd1cbb9f82255ebee29519f3))
+* **markdown:** read a heading with a long run of spaces in one pass ([#4544](https://github.com/substrate-systems/evermatter/issues/4544)) ([1a8808e](https://github.com/substrate-systems/evermatter/commit/1a8808e37dec489e9c266560fcf83ad201ed14c9))
+* **media:** a broken note that names no original no longer blocks the media store ([#4536](https://github.com/substrate-systems/evermatter/issues/4536)) ([15b4b06](https://github.com/substrate-systems/evermatter/commit/15b4b06265c3839ec3d2fbe16782ff86a3e1b5eb))
+* **media:** finish the follow-ups of the saved-file repairs ([#4514](https://github.com/substrate-systems/evermatter/issues/4514)) ([7bdf981](https://github.com/substrate-systems/evermatter/commit/7bdf9814922f5dcb8b121461db299ba39910c4c4))
+* **media:** refresh a kept file's due item when its text is read ([#4559](https://github.com/substrate-systems/evermatter/issues/4559)) ([2548535](https://github.com/substrate-systems/evermatter/commit/2548535cac30b74cdce6b8689f603d3ed9357259))
+* **records:** refuse totals over text, and keep a corrected item in a bulk save ([#4552](https://github.com/substrate-systems/evermatter/issues/4552)) ([1a89702](https://github.com/substrate-systems/evermatter/commit/1a89702d20b1d20f1360b30f5f666e4089ce703e))
+* **store:** answer reads after a lease renewal whose reply was lost ([#4562](https://github.com/substrate-systems/evermatter/issues/4562)) ([c4e8cd4](https://github.com/substrate-systems/evermatter/commit/c4e8cd4d7e4842984d39e02458738c2128012016))
+
+
+### Performance
+
+* **auth:** read stored sign-ins without a spinning kernel thread ([#4568](https://github.com/substrate-systems/evermatter/issues/4568)) ([072783b](https://github.com/substrate-systems/evermatter/commit/072783b72ac41aa75009bea8503258202a4bb594))
+* **recall:** let a reading of the vault end with its request ([#4539](https://github.com/substrate-systems/evermatter/issues/4539)) ([ddb3f62](https://github.com/substrate-systems/evermatter/commit/ddb3f6274422833290de64ed6354665db0777d17))
+* **store:** do less repeated work in restricted reads, record saves and the start ([#4531](https://github.com/substrate-systems/evermatter/issues/4531)) ([556715b](https://github.com/substrate-systems/evermatter/commit/556715b7a0b600334bf331be5b1bb63007f9b2ae))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.263.0](https://github.com/substrate-systems/evermatter/compare/v0.262.0...v0.263.0) (2026-12-27)
 
 
