@@ -9,22 +9,18 @@
 //! that this port cannot decide as Python does refuses the read by a reason of its own, and gives no shorter list.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
-use std::io;
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Row};
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::calendar::{self, Day};
 use crate::fold::is_space;
 use crate::json::J;
 use crate::links::SCHEMES;
 use crate::protocol::{Reason, Record};
-use crate::read::{self, Identity, Page, Reader};
+use crate::read::{self, corrections, Identity, Page, Reader};
 use crate::silence::{marked, Silence};
 use crate::units::{self, Named, Opens, Precision};
 use crate::yaml::Y;
@@ -98,8 +94,6 @@ const END: &str = "SELECT p.sha256, json_extract(n.metadata, '$.structural') FRO
 
 /// How many corrections lead from a Source to the one that speaks now, at most (`source_corrections.MAX_HOPS`).
 const HOPS: usize = 32;
-/// The longest receipt of a correction that Python reads (`source_corrections.RECEIPT_MAX_BYTES`).
-const RECEIPT_BYTES: usize = 16 * 1024;
 
 /// Why a lookup ended before its answer.
 #[derive(Debug, PartialEq, Eq)]
@@ -248,9 +242,9 @@ fn timed<T>(reader: &Reader, found: Result<T, Reason>) -> Result<T, Stop> {
     })
 }
 
-/// A page that this port does not render refuses by what was asked of it.
+/// A page that this port does not read refuses by what was asked of it.
 fn unread(reason: Reason, by: Reason) -> Reason {
-    if reason == Reason::PageUnported { by } else { reason }
+    if matches!(reason, Reason::PageUnported | Reason::Replaced) { by } else { reason }
 }
 
 /// The pages whose names say that they are the companion of the file at `path` (`originals.companion_paths`).
@@ -610,87 +604,175 @@ fn corrected(reader: &Reader, page: &Page) -> Result<Vec<String>, Reason> {
 }
 
 fn succeeded(reader: &Reader, path: &str) -> Result<Option<Target>, Reason> {
-    let state = reader.state;
-    let mut at = path.to_owned();
-    let mut first: Option<String> = None;
-    let mut before: Option<String> = None;
-    let mut seen = HashSet::new();
-    for _ in 0..=HOPS {
-        if !read::served_path(&at, state) {
-            return Err(Reason::LinkCorrection);
-        }
-        let page = reader.page(&at)?.ok_or(Reason::LinkCorrection)?;
-        let id = match read::identity(&page.frontmatter, &state.names.identity_keys)? {
-            Identity::Valid(id) if source(&page.frontmatter)? => id,
-            // The first page is then the current one, so nothing speaks for it.
-            _ if first.is_none() => return Ok(None),
-            _ => return Err(Reason::LinkCorrection),
-        };
-        if let Some(before) = &before {
-            let named = page.frontmatter.get("supersedes");
-            if !matches!(named, Some(Y::Str(named)) if canonical(named) == Some(before)) {
-                return Err(Reason::LinkCorrection);
-            }
-        }
-        // Python scans the Sources when another page could be this one's companion.
-        for beside in companions(&at, reader).into_iter().chain([format!("{at}.md")]) {
-            match fs::symlink_metadata(Path::new(&state.vault.root).join(beside)) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                _ => return Err(Reason::LinkCorrection),
-            }
-        }
-        if !seen.insert(id.clone()) {
-            return Err(Reason::LinkCorrection);
-        }
-        let first = first.get_or_insert_with(|| id.clone());
-        match receipt(reader, &id)? {
-            None if at == path => return Ok(None),
-            None => {
-                let version = Some(format!("{}{first}", state.names.ref_prefix));
-                return Ok(Some(Target { path: at, anchor: None, version }));
-            }
-            Some((new_id, new_path)) => {
-                before = Some(id);
-                let held = reader.page(&new_path)?.ok_or(Reason::LinkCorrection)?;
-                if read::identity(&held.frontmatter, &state.names.identity_keys)? != Identity::Valid(new_id) {
-                    return Err(Reason::LinkCorrection);
-                }
-                at = new_path;
-            }
-        }
-    }
-    Err(Reason::LinkCorrection)
-}
-
-/// The id and the path of the page that a receipt says speaks now, or none without a receipt
-/// (`source_corrections._receipt`).
-fn receipt(reader: &Reader, id: &str) -> Result<Option<(String, String)>, Reason> {
-    let folder = Path::new(&reader.state.sources.corrections);
-    let name = format!("{id}.json");
-    match fs::symlink_metadata(folder.join(&name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(Reason::LinkCorrection),
-        Ok(_) => {}
-    }
-    let (bytes, _) = read::steady_file(folder, &name).ok_or(Reason::LinkCorrection)?;
-    if bytes.len() > RECEIPT_BYTES {
+    if !read::served_path(path, reader.state) {
         return Err(Reason::LinkCorrection);
     }
-    plain_receipt(&bytes, id).map(Some).ok_or(Reason::LinkCorrection)
+    let page = reader.page(path)?.ok_or(Reason::LinkCorrection)?;
+    // A page that is no Source, or has no receipt, is the current one, so nothing speaks for it.
+    let Identity::Valid(id) = read::identity(&page.frontmatter, &reader.state.names.identity_keys)? else { return Ok(None) };
+    if !source(&page.frontmatter)? {
+        return Ok(None);
+    }
+    let (now, Some(correction)) = corrections::follow(reader, page, &id)? else { return Ok(None) };
+    let version = Some(correction.requested(reader.control)?.to_owned());
+    Ok(Some(Target { path: now.path, anchor: None, version }))
 }
 
-/// What a receipt says, when it is one that Python takes as it stands.
-fn plain_receipt(bytes: &[u8], id: &str) -> Option<(String, String)> {
-    let Ok(Value::Object(entry)) = serde_json::from_slice(bytes) else { return None };
-    let text = |name: &str| entry.get(name)?.as_str();
-    let hash = text("expected_hash")?;
-    let whole = entry.len() == 7
-        && entry.get("version")? == &Value::from(1)
-        && canonical(text("old_ref")?) == Some(id)
-        && hash.len() == 64
-        && hash.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
-        && !read::py_strip(text("reason")?).is_empty()
-        && calendar::is_iso_datetime(text("timestamp")?) == Some(true);
-    let new = canonical(text("new_ref")?)?;
-    whole.then(|| Some((new.to_owned(), text("new_path")?.to_owned())))?
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Control;
+    use rusqlite::Connection;
+    use std::time::Instant;
+
+    const HASH: &str = "now";
+
+    /// A page with the named lines, as the graph keeps it.
+    fn put(conn: &Connection, path: &str, names: &[&str]) {
+        let lines: Vec<_> = names.iter().enumerate().map(|(at, name)| serde_json::json!({
+            "key": name, "category_raw": "fact", "category_key": "fact", "anchor": name, "line": at + 1,
+            "end_line": at + 1, "start_offset": at * 10, "end_offset": at * 10 + 9, "source_hash": "",
+            "identity": {"signature": name, "fingerprints": ["f"]},
+        })).collect();
+        let summary = serde_json::json!({"structural": {
+            "structure": {"format": 1, "rich": [], "compact": lines},
+            "parent_source_hash": HASH, "parser_version": 17, "structural_complete": true,
+        }});
+        conn.execute("INSERT INTO store_pages VALUES(?1, '', ?2, 0, 1)", [path, HASH]).unwrap();
+        conn.execute("INSERT INTO graph_nodes VALUES('file:' || ?1, ?2)", [path, &summary.to_string()]).unwrap();
+        for name in names {
+            conn.execute("INSERT INTO store_unit_ids VALUES(?1 || '#' || ?2, ?1, NULL, ?2)", [path, name]).unwrap();
+        }
+    }
+
+    /// Three links from lines of Quay to Pier, and two back to Quay.
+    fn store() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE store_pages(path TEXT PRIMARY KEY, body BLOB, sha256 TEXT, mtime_ns INTEGER, revision INTEGER);
+             CREATE TABLE graph_nodes(node_key TEXT PRIMARY KEY, metadata TEXT);
+             CREATE TABLE store_unit_ids(id TEXT PRIMARY KEY, parent_path TEXT, parent_ref TEXT, anchor TEXT);
+             CREATE UNIQUE INDEX store_unit_ids_by_locator ON store_unit_ids(parent_path, anchor, COALESCE(parent_ref, ''));
+             CREATE TABLE store_unit_aliases(old_ref TEXT PRIMARY KEY, unit_id TEXT);
+             CREATE TABLE store_relationships(id TEXT PRIMARY KEY, source_unit_id TEXT, relation_type TEXT,
+                 target_unit_id TEXT, target_page_path TEXT, target_page_ref TEXT, retired_revision INTEGER);
+             CREATE INDEX store_relationships_by_source ON store_relationships(source_unit_id, relation_type, id)
+                 WHERE retired_revision IS NULL;
+             CREATE INDEX store_relationships_by_target_unit ON store_relationships(target_unit_id, relation_type, id)
+                 WHERE retired_revision IS NULL;
+             CREATE INDEX store_relationships_by_target_page ON store_relationships(target_page_path, relation_type, id)
+                 WHERE retired_revision IS NULL;",
+        )
+        .unwrap();
+        put(&conn, "Knowledge Base/Quay.md", &["one", "two"]);
+        put(&conn, "Knowledge Base/Pier.md", &["lamp"]);
+        for (id, source, unit, page) in [
+            ("a", "Quay.md#one", Some("Pier.md#lamp"), None),
+            ("b", "Quay.md#one", None, Some("Pier.md")),
+            ("c", "Quay.md#two", None, Some("Pier.md")),
+            ("d", "Pier.md#lamp", None, Some("Quay.md")),
+            ("e", "Pier.md#lamp", Some("Quay.md#two"), None),
+        ] {
+            let below = |name: &str| format!("Knowledge Base/{name}");
+            conn.execute(
+                "INSERT INTO store_relationships VALUES(?, ?, 'supports', ?, ?, NULL, NULL)",
+                (id, below(source), unit.map(below), page.map(below)),
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    fn state() -> read::State {
+        let mut state = read::tests::state();
+        state.vault.managed = std::env::temp_dir().to_str().unwrap().to_owned();
+        let opens = serde_json::json!({
+            "format": 1, "headings": {}, "scoped": [], "title_level": 1, "compact_kind": "observation"});
+        state.stored_links = serde_json::from_value(serde_json::json!({
+            "opens": opens, "relations": ["supports"], "precisions": {}, "precision": "day", "listed": 2,
+            "unchecked": "Not checked.", "limit_ms": 1000, "today": "2026-12-28",
+        }))
+        .unwrap();
+        state
+    }
+
+    /// The field of `path` after as many looks at the clock.
+    fn field(conn: &Connection, path: &str, looks: i64) -> Result<Option<(String, J)>, Reason> {
+        let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
+        let reader = Reader { conn, control: &control, state: &state };
+        let page = Page::empty(path);
+        control.within_looks(looks, || within_time(&reader, &page)).map(|(field, _)| field)
+    }
+
+    #[test]
+    fn a_direction_whose_time_is_over_is_named_and_never_shortened() {
+        let conn = store();
+        let told = |looks| {
+            let (name, field) = field(&conn, "Knowledge Base/Quay.md", looks).unwrap().unwrap();
+            let total = |direction: &str| field.get(direction).and_then(|found| found.get("total")).cloned();
+            (name, field.get("outcome").cloned(), total("outgoing"), total("incoming"))
+        };
+        let links = |outcome, incoming: Option<i64>| {
+            ("stored_links".to_owned(), Some(J::str(outcome)), Some(J::Int(3)), incoming.map(J::Int))
+        };
+        // Three links and the end of the list, then two and the end.
+        for looks in 0..4 {
+            assert_eq!(told(looks), ("stored_links_unchecked".to_owned(), None, None, None), "{looks}");
+        }
+        for looks in 4..7 {
+            let outcome = "3 stored links start on this page and stored links to this page could not be checked.";
+            assert_eq!(told(looks), links(outcome, None), "{looks}");
+        }
+        let outcome = "3 stored links start on this page and 2 stored links end here from other pages.";
+        assert_eq!(told(7), links(outcome, Some(2)));
+    }
+
+    #[test]
+    fn a_request_that_is_over_is_refused_whole() {
+        let conn = store();
+        let (state, control) = (state(), Control::after(2));
+        let reader = Reader { conn: &conn, control: &control, state: &state };
+        let page = Page::empty("Knowledge Base/Quay.md");
+        assert_eq!(of(&reader, &page).map(|(field, _)| field), Err(Reason::Deadline));
+    }
+
+    #[test]
+    fn a_page_that_no_link_touches_shows_nothing() {
+        let conn = store();
+        put(&conn, "Knowledge Base/Bay.md", &["free"]);
+        assert_eq!(field(&conn, "Knowledge Base/Bay.md", 0), Ok(None));
+        conn.execute("UPDATE store_relationships SET retired_revision = 2", []).unwrap();
+        assert_eq!(field(&conn, "Knowledge Base/Quay.md", 0), Ok(None));
+        conn.execute("DROP TABLE store_relationships", []).unwrap();
+        assert_eq!(field(&conn, "Knowledge Base/Quay.md", 0), Ok(None));
+    }
+
+    #[test]
+    fn no_query_reads_a_whole_table() {
+        let conn = store();
+        for (name, sql, indexes) in [
+            ("touches", TOUCHES.to_owned(), vec![
+                "store_unit_ids_by_locator", "store_relationships_by_source", "store_relationships_by_target_unit",
+                "store_relationships_by_target_page"]),
+            ("outgoing", outgoing_sql(), vec!["store_unit_ids_by_locator", "store_relationships_by_source"]),
+            ("incoming", incoming_sql(), vec![
+                "store_unit_ids_by_locator", "store_relationships_by_target_unit", "store_relationships_by_target_page"]),
+            ("end", END.to_owned(), vec!["sqlite_autoindex_store_pages_1", "sqlite_autoindex_graph_nodes_1"]),
+        ] {
+            let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let given = vec!["[]"; statement.parameter_count()];
+            let plan: Vec<String> = statement
+                .query_map(rusqlite::params_from_iter(given), |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            println!("{name}:\n  {}", plan.join("\n  "));
+            for index in indexes {
+                assert!(plan.iter().any(|line| line.starts_with("SEARCH ") && line.contains(index)), "{index}: {plan:?}");
+            }
+            // Only the list of the names or paths that the engine gives is read from end to end.
+            assert!(plan.iter().filter(|line| line.starts_with("SCAN ")).all(|line| line.contains("VIRTUAL TABLE")), "{plan:?}");
+            assert!(!plan.iter().any(|line| line.contains("TEMP B-TREE")), "{plan:?}");
+        }
+    }
 }

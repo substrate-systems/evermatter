@@ -579,13 +579,21 @@ fn links_of(body: &str) -> Result<Vec<Span>, Reason> {
     Ok(links)
 }
 
-/// The page that each link of a body names, as written, without its anchor and its label.
-pub(crate) fn targets(body: &str) -> Result<Vec<&str>, Reason> {
+/// The page that each link of a body names, without its anchor and its label. Python reads it from the text in which each
+/// character of code is a blank.
+pub(crate) fn targets(body: &str) -> Result<Vec<String>, Reason> {
+    let links = links_of(body)?;
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    let masked = without_code(body);
     let page = |(start, end): Span| {
-        let target = body[start + 2..end - 2].split('|').next().unwrap_or_default();
-        strip(target.split('#').next().unwrap_or_default())
+        let (from, inner) = (start + 2, &body[start + 2..end - 2]);
+        let read = |(at, letter): (usize, char)| if masked[from + at] == b' ' { ' ' } else { letter };
+        let target: String = inner.char_indices().map(read).take_while(|letter| !matches!(letter, '|' | '#')).collect();
+        strip(&target).to_owned()
     };
-    Ok(links_of(body)?.into_iter().map(page).collect())
+    Ok(links.into_iter().map(page).collect())
 }
 
 /// Each `<!-- exomem-origin` comment at its longest: to the first `-->`, else to the end (`provenance.reserved_spans`).
@@ -719,6 +727,19 @@ mod tests {
             ("[[]] [[a\n]] [[|b]] [[c|]] [[[d]]] [[é|ü]]", vec!["[[c|]]", "[[[d]]", "[[é|ü]]"]),
         ] {
             assert_eq!(texts(body), links, "{body:?}");
+        }
+    }
+
+    /// Catches a page named by the code in a link, which Python reads as blanks, one for each character.
+    #[test]
+    fn a_link_names_a_page_without_the_code_in_it() {
+        for (body, named) in [
+            ("[[Tide `chart`]] [[Tide `ö` table#Low|x]] [[`a|b`c]]", vec!["Tide", "Tide     table", "c"]),
+            ("[[`Tide`|a label]] [[#Low]]", vec!["", ""]),
+            // What is left of the marks after one look would hide this link from a second one.
+            ("``a` [[Tide]] x`", vec!["Tide"]),
+        ] {
+            assert_eq!(targets(body).unwrap(), named, "{body}");
         }
     }
 

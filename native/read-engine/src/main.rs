@@ -5,6 +5,7 @@
 compile_error!("the read engine serves over a Unix domain socket; Windows has no engine yet");
 
 mod ask;
+mod backlinks;
 mod calendar;
 mod cells;
 mod citations;
@@ -26,6 +27,7 @@ mod page;
 mod protocol;
 mod prove;
 mod read;
+mod read_parts;
 mod recall;
 mod records;
 mod resident;
