@@ -1,7 +1,7 @@
 """Page through ranked searches with Python and with the built read engine, and compare each page.
 
 Python is the oracle: a page must have the same bytes from both, its `more` value included, and leave the same row in the
-log. A request that the engine does not continue must be refused, because Python words each such error.
+log. A value that no page follows from gets Python's refusal, word for word.
 
 Run it as ``test_search_parity.py``: ``PYTHONPATH=tests pytest -p conftest native/test_search_paging_parity.py``.
 """
@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import dataclasses
 import json
+import random
 import sqlite3
 import sys
 from contextlib import closing
@@ -41,6 +43,7 @@ from test_search_parity import (  # noqa: E402
     filed,
     logged_searches,
     python_search,
+    same_error,
     same_search,
     serving,
     settled,
@@ -64,36 +67,34 @@ from evermatter.vault_store import rederive  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
 
-TOKEN = "Python words the error of a value that it did not return for this search"
-UNITS = "a search of units is not ported"
 #: The cases of the paged fixture that the engine leaves to Python, each with why.
 REFUSED = {
-    "search-ranked-continuation-not-minted": TOKEN,
-    "search-continuation-of-another-search": TOKEN,
-    "search-continuation-this-search-cannot-continue": TOKEN,
-    "search-ranked-pool-end": UNITS,
-    "search-ranked-first-page-at-pool-depth": UNITS,
-    "search-ranked-continued-empty-pool-end": UNITS,
-    "search-unit-list-continuation-not-minted": TOKEN,
-    "search-unit-list-empty": "a filter of the pages is not ported for a list of units",
     **dict.fromkeys((
         "search-near-categories", "search-near-categories-tie-first", "search-near-categories-not-counted",
-        "search-unit-list-whole",
-        "search-list-categories", "search-list-categories-named", "search-list-categories-invalid-category",
-        "search-list-categories-with-query", "search-list-categories-with-more", "search-list-categories-not-countable",
-        "search-list-categories-none-in-use", "search-list-categories-no-category-name", "search-list-categories-too-many",
-    ), "the count of the categories is not ported"),
+        "search-unit-list-whole", "search-unit-list-empty",
+    ), "the count of the near categories is not ported"),
+    "search-list-categories-not-countable": "Python searches for pages before it says that they have no count",
     **dict.fromkeys((
-        "search-widened-tiers", "search-widen-with-list-categories", "search-widened-first-page-cut",
+        "search-widened-tiers", "search-widened-first-page-cut",
         "search-widened-related-page", "search-widened-ranked-by-text", "search-widened-page-search",
-        "search-widened-keyword-no-match", "search-widened-keyword-query", "search-widen-without-categories",
-        "search-widen-passage", "search-widened-relation-check", "search-widened-dimension-check",
+        "search-widened-keyword-no-match", "search-widened-keyword-query",
+        "search-widened-relation-check", "search-widened-dimension-check",
         "search-widened-no-complete-list"), "a search widened by category ties is not ported"),
+}
+
+#: The cases that Python answers with an error.
+ERRORS = {
+    "search-ranked-continuation-not-minted", "search-unit-list-continuation-not-minted",
+    "search-continuation-of-another-search", "search-continuation-this-search-cannot-continue",
+    "search-list-categories-invalid-category", "search-list-categories-no-category-name", "search-list-categories-with-query",
+    "search-list-categories-with-more", "search-list-categories-too-many",
+    "search-widen-with-list-categories", "search-widen-without-categories", "search-widen-passage",
 }
 
 #: Why the engine leaves a short list of categories to Python, which names the near ones beside it.
 NEAR = "not_ported"
-SHORT = {"search-near-categories", "search-unit-list-whole"}
+SHORT = {"search-near-categories", "search-near-categories-tie-first", "search-near-categories-not-counted",
+         "search-unit-list-whole", "search-unit-list-empty"}
 
 FOLDER = "Knowledge Base/Notes/Insights"
 SCHEMA = "Knowledge Base/_Schema"
@@ -171,7 +172,10 @@ async def same_page(client, service, args: dict, shape: str | None = None) -> di
     before = len(logged_searches(service.log))
     oracle = await python_search(client, args)
     [row] = logged_searches(service.log)[before:]
-    if any(args.get("options", {}).get(axis) for axis in ("categories", "kinds")):
+    options = args.get("options", {})
+    if options.get("list_categories"):
+        same_count(oracle, served, row, shape or json.dumps(args))
+    elif options.get("categories") or options.get("kinds") or options.get("result_level") == "unit":
         same_list(oracle, served, row, service.root, shape or json.dumps(args))
     else:
         same_search(oracle, served, row, shape or json.dumps(args))
@@ -193,9 +197,30 @@ def same_list(oracle: dict, served: read_engine_client.EngineReply, logged: dict
     assert served.intents == [{"kind": "query_log", **logged}], shape
 
 
+def same_count(oracle: dict, served: read_engine_client.EngineReply, logged: dict | None, shape: str) -> None:
+    """`same_search` for the numbers of the categories, which name no page. Python logs the one search that it counts them by."""
+    assert (served.status, served.reason, served.records) == ("served", None, []), (shape, oracle)
+    assert json.dumps(served.reply) == json.dumps(oracle), shape
+    assert served.intents == ([{"kind": "query_log", **logged}] if logged else []), shape
+
+
+async def refused_alike(client, service, args: dict) -> dict:
+    """Python's refusal of a search that the engine, asked first, refuses in the same words."""
+    served = await asyncio.to_thread(engine_search, service.engine, service.root, args)
+    before = len(logged_searches(service.log))
+    oracle = await python_search(client, args)
+    same_error(oracle, served, logged_searches(service.log)[before:], json.dumps(args))
+    return oracle["error"]
+
+
 async def refused(service, args: dict, reason: str = "args_unported", **search) -> None:
     served = await asyncio.to_thread(engine_search, service.engine, service.root, args, **search)
-    assert (served.status, served.reason, served.reply) == ("not_served", reason, None), args
+    options = args.get("options") or {}
+    units = ((args.get("query") or "").strip() and options.get("mode") != "keyword"
+             and (options.get("categories") or options.get("kinds")))
+    # A search that ranks units by words names one reason for every argument that it leaves to Python.
+    named = "unit_search_unported" if units and reason.startswith("args_unported") else reason
+    assert (served.status, served.reason, served.reply) == ("not_served", named, None), args
 
 
 async def every_page(client, service, args: dict) -> list[dict]:
@@ -242,13 +267,14 @@ def test_the_paged_cases_have_pythons_bytes(service):
 
             asked = [case for case in cases.load(BENCHMARK / "public_cases.jsonl")
                      if case.op == "search" and case.fixture == "signals"]
-            assert REFUSED.keys() <= {case.id for case in asked}
+            assert REFUSED.keys() | ERRORS <= {case.id for case in asked}
             pages = {}
             for case in asked:
                 args = await continued(case.args)
                 if case.id in REFUSED:
-                    named = "args_unported_result_level" if REFUSED[case.id] == UNITS else "args_unported"
-                    await refused(service, args, NEAR if case.id in SHORT else named)
+                    await refused(service, args, NEAR if case.id in SHORT else "args_unported")
+                elif case.id in ERRORS:
+                    await refused_alike(client, service, args)
                 else:
                     pages[case.id] = await same_page(client, service, args, case.id)
             shown = {name.removeprefix("search-ranked-"): page for name, page in pages.items()}
@@ -318,7 +344,7 @@ def test_every_page_of_a_search_has_pythons_bytes(service, monkeypatch):
                 {**first, "more": f"{more}="}, {**first, "more": ""}, {**first, "more": more, "query": "gulls"},
                 {**first, "more": more, "options": {"rerank": False}},
             ):
-                await refused(service, args)
+                await refused_alike(client, service, args)
             await same_page(client, service, {**first, "more": more, "detail": "full"})
             await refused(service, {**first, "more": more}, release_gate=1000)
 
@@ -345,8 +371,51 @@ def test_every_page_of_a_search_has_pythons_bytes(service, monkeypatch):
             assert third["list_changed"] and "To start over" in third["next_action"]["say"], third
             fourth = await same_page(client, service, {**first, "more": third["continuation"]})
             assert fourth["list_changed"], fourth
-            missing = await python_search(client, {"query": "gull", "limit": 3, "more": more, "types": ["insight"]})
-            assert "error" in missing, "control: Python words the error of a value of another search"
+    asyncio.run(scenario())
+
+
+def test_a_drawn_value_gets_pythons_page_or_its_refusal(service, monkeypatch):
+    """Catches a value that one side takes and the other refuses, and a refusal in the words of another one."""
+    digests, digest = [], unit_listing.request_digest
+    monkeypatch.setattr(unit_listing, "request_digest", lambda fields: digests.append(digest(fields)) or digests[-1])
+    rng = random.Random(20261228)
+
+    def edited(value: str) -> str:
+        at = rng.randrange(len(value))
+        return rng.choice((
+            value[:at], value[at:], f"{value[:at]}{rng.choice('a27z=A1')}{value[at + 1:]}", value + rng.choice("a= "),
+            value.replace("rp1.", "ul1.").replace("ul1.", rng.choice(("ul1.", "rp1.")), 1), value.upper(), "harbor"))
+
+    async def scenario():
+        async with serving() as client:
+            await call(client, "create_note", {
+                "title": "Gull watch", "type": "insight", "unlinked_reason": "standalone",
+                "content": "Gull watch notes.\n\n## Observations\n- [fact] A gull sat on the quay"})
+            pages = {f"{FOLDER}/Gull tally {number}.md": (
+                f"---\ntype: insight\nupdated: 2025-01-{number:02d}\n---\n\n# Gull tally {number}\n\n"
+                f"{'A gull rested. ' * number}\n\n- [fact] Gull {number} rested\n") for number in range(1, 8)}
+            for path, text in pages.items():
+                await asyncio.to_thread(save, service.root, path, text)
+            await settled(service.root, list(pages))
+            await current(service.root)
+            facts = {"options": {"categories": ["fact"]}}
+            shapes = [{"limit": 2, **shape} for shape in (
+                {"query": "gull"}, {"query": "gull", "types": ["insight"]}, {"query": ""}, facts, {"query": "gull", **facts})]
+            values = []
+            for shape in shapes:
+                values.append((await python_search(client, shape))["continuation"])
+                # The value of a complete list for the search, which only the search with a list gives.
+                values.append(unit_listing.encode(unit_listing.Cursor(2, "0" * 16, (0, "2025-01-06", "Gull.md", 0)), digests[-1]))
+            answers = collections.Counter()
+            for _ in range(240):
+                value = rng.choice(values)
+                args = {**rng.choice(shapes), "more": edited(value) if rng.randrange(3) == 0 else value}
+                served = await asyncio.to_thread(engine_search, service.engine, service.root, args)
+                oracle = await python_search(client, args)
+                assert served.status == "served", (served.reason, args)
+                assert json.dumps(served.reply) == json.dumps(oracle), args
+                answers[oracle.get("error", {}).get("message", "a page")] += 1
+            assert len(answers) == 4 and min(answers.values()) > 5, answers
 
     asyncio.run(scenario())
 
@@ -371,6 +440,96 @@ def test_the_deepest_page_is_a_hundred_hits(service):
             first, second = await every_page(client, service, {"query": "tern", "limit": 60})
             assert (len(first["hits"]), len(second["hits"])) == (60, 40), second["user_summary"]
             assert second["more_may_match"] and second["next_action"]["state"] == "narrow_search"
+
+    asyncio.run(scenario())
+
+
+def test_the_numbers_of_the_categories_are_pythons(service):
+    """Catches a number that counts another unit than Python's, a category that is left out or added, and a request that
+    Python refuses."""
+
+    async def scenario():
+        async with serving() as client:
+            await asyncio.to_thread(save, service.root, f"{SCHEMA}/semantic-language-registry.yaml",
+                                    OVERLAY.replace("  yard_rule: {description: A rule of one project, scope: {projects: [yard]}}\n", ""))
+            await call(client, "create_note", {
+                "title": "Quay watch", "type": "insight", "unlinked_reason": "standalone",
+                "content": "Quay watch.\n\n## Observations\n- [fact] A watch was kept"})
+
+            async def count(args: dict, options: dict) -> tuple[dict, bool]:
+                """Python's numbers, which the engine gave before in the same bytes, and whether Python logged a search."""
+                args = {**args, "options": {"list_categories": True, **options}}
+                served = await asyncio.to_thread(engine_search, service.engine, service.root, args)
+                before = len(logged_searches(service.log))
+                oracle = await python_search(client, args)
+                logged = logged_searches(service.log)[before:]
+                same_count(oracle, served, *logged or [None], json.dumps(args))
+                return oracle, bool(logged)
+
+            # Two pages under one id, and a page whose units have one name twice, count as Python counts them.
+            pages = unit_pages() | {
+                f"{FOLDER}/Slip log.md": "---\nexomem_id: 00000000-0000-4000-8000-000000000081\nproject: yard\n---\n\n# Slip log\n\n"
+                "- [fact] One name ^slip\n- [fact] The same name ^slip\n- [risk] No name\n\n## Tide\n\n- id: slip\n- category: risk\n\nNo known heading.\n"}
+            del pages["Loose/Outside.md"]
+            for path, text in pages.items():
+                await asyncio.to_thread(save, service.root, path, text)
+            await settled(service.root, list(pages))
+            await current(service.root)
+
+            whole, _ = await count({}, {})
+            numbers = {entry["category"]: entry["count"] for entry in whole["categories_in_use"]}
+            assert numbers["signal"] == 23 and numbers.keys() >= {"fact", "decision", "harbour_rule"}, numbers
+            listed = (await python_search(client, {"limit": 100, "options": {"categories": ["decision"]}}))["hits"]
+            assert numbers["decision"] == len(listed) + 1, "control: Python counts a unit that no list shows"
+            assert whole["categories_beyond_pool"] == 0 and whole["user_summary"].endswith("and more.")
+            for args, options in (
+                ({"query": " \n"}, {"rerank": False, "result_level": "unit"}), ({}, {"scope": "vault", "mode": "keyword"}), ({"limit": 1}, {"categories": []}),
+                ({"limit": 50}, {"categories": ["Facts", "quay rule", "fact", ""]}), ({}, {"categories": ["gannet"], "widen_categories": False}),
+                ({}, {"kinds": ["Decisions", "claim"]}), ({}, {"kinds": ["observation"], "categories": ["fact", "decision", "claim"]}),
+                ({"types": ["pattern"]}, {}), ({"tags": ["nowhere"]}, {}), ({"projects": ["yard"]}, {}), ({"projects": ["nowhere"]}, {"categories": ["fact"]}),
+                ({"filters": {"page.status": {"$ne": "superseded"}}}, {}), ({"filters": {"page.status": "draft"}}, {"categories": ["fact", "decision"]}),
+            ):
+                reply, logged = await count(args, options)
+                assert reply["categories_not_counted"] == 0 and logged, (args, options, reply)
+            assert not (await count({}, {"result_level": "passage"}))[1]
+            assert (await count({}, {"kinds": ["gannet"]}))[0]["user_summary"] == "No categories are in use in this scope."
+
+            # More categories than one request counts: the most used ones, and at one number the first by name.
+            many = {f"{FOLDER}/Many {part}.md": f"---\nexomem_id: 00000000-0000-4000-8000-00000000007{part}\n---\n\n# Many {part}\n\n" + "".join(
+                f"- [cargo {name:02d}] Load {name}\n" * (1 + name % 2) for name in range(part * 30, part * 30 + 30)) for part in range(3)}
+            for path, text in many.items():
+                await asyncio.to_thread(save, service.root, path, text)
+            await settled(service.root, list(many))
+            for args in ({}, {"types": ["pattern"]}):
+                reply, _ = await count(args, {})
+                assert reply["categories_beyond_pool"] > 20, reply
+            reply, _ = await count({"types": ["nowhere"]}, {})
+            assert reply["user_summary"].startswith("None of the most used categories"), reply
+
+            facts = {"categories": ["fact"]}
+            for args, options in (
+                ({"query": "quay"}, {}), ({"query": "quay"}, {"result_level": "passage"}), ({"more": "ul1.invented"}, {}), ({"more": ""}, facts),
+                ({}, {"categories": [f"cargo {name}" for name in range(65)]}), ({}, {"categories": ["", " "]}), ({}, {"categories": ["fact", "7"]}),
+                ({}, {**facts, "widen_categories": True}), ({"query": "quay"}, {"widen_categories": True}),
+                ({}, {"list_categories": False, "widen_categories": True, "categories": []}),
+                ({}, {**facts, "widen_categories": True, "result_level": "passage"}),
+            ):
+                await refused_alike(client, service, {**args, "options": {"list_categories": True, **options}})
+            for args, options in (
+                ({}, {"result_level": "page"}), ({"detail": "full"}, {}), ({"limit": 0}, {}), ({}, {"kinds": []}), ({}, {"people": ["Ada"]}),
+                ({}, {"list_categories": 1}), ({}, {"categories": "fact"}), ({"filters": {"unit.kind": "decision"}}, {}),
+                ({}, {"list_categories": False, "widen_categories": True, **facts}),
+            ):
+                await refused(service, {**args, "options": {"list_categories": True, **options}})
+            await refused(service, {"options": {"list_categories": True}}, release_gate=1000)
+
+            # A category that holds for one project only is read by the page's project, which the engine does not know.
+            await asyncio.to_thread(save, service.root, f"{SCHEMA}/semantic-language-registry.yaml", OVERLAY)
+            yard = f"{FOLDER}/Yard log.md"
+            await asyncio.to_thread(save, service.root, yard, "---\nexomem_id: 00000000-0000-4000-8000-000000000092\nproject: yard\n---\n\n# Yard log\n\n- [yard rule] A rule\n")
+            await settled(service.root, [yard])
+            await refused(service, {"options": {"list_categories": True}}, "page_unported")
+            await count({}, {"categories": ["signal"]})
 
     asyncio.run(scenario())
 
@@ -403,6 +562,22 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                 {"limit": 9, "options": {"categories": ["signal"]}}, {"limit": 22, "options": {"categories": ["signal"]}},
                 {"limit": 23, "detail": "compact", "filters": {}, "options": {"categories": ["signal"]}},
                 {"limit": 250, "options": {"categories": ["signal", "fact"], "kinds": None}},
+                {"limit": 2, "tags": [], "options": {"categories": ["fact"], "mode": "keyword", "result_level": "unit"}},
+                {"limit": 2, "types": ["insight"], "options": {"categories": ["fact"], "mode": "hybrid"}},
+                {"limit": 3, "filters": {"page.status": {"$ne": "superseded"}}, "options": {"categories": ["fact"]}},
+                {"limit": 2, "query": "a", "options": {"kinds": ["observation", "decision"], "mode": "keyword"}},
+                {"query": "gannet", "options": {"kinds": ["observation"], "mode": "keyword"}},
+                {"limit": 3, "query": "quay", "options": {"result_level": "unit"}},
+                {"limit": 10, "query": "Lamp lit", "options": {"result_level": "unit"}},
+                {"limit": 4, "query": "rule fact quay", "types": ["insight"], "options": {"result_level": "unit"}},
+                {"query": "gannet", "options": {"result_level": "unit"}},
+                # Words within a category or a kind rank every unit of it, whatever the pages of the others hold.
+                {"limit": 2, "query": "quay", "options": {"categories": ["fact"]}},
+                {"limit": 3, "query": "rule of the log", "options": {"categories": ["quay rule", "decision", "fact"], "rerank": False}},
+                {"limit": 4, "query": "a mooring at the quay", "options": {"kinds": ["berths", "observation", "decision"]}},
+                {"limit": 1, "query": "old rule", "types": ["insight"], "options": {"categories": ["fact"]}},
+                {"query": "sent decision", "options": {"kinds": ["decision"]}},
+                {"query": "gannet", "options": {"categories": ["fact"]}}, {"query": "a", "options": {"kinds": ["slipway"]}},
             ):
                 walks[json.dumps(shape)] = await every_page(client, service, shape)
             everything = [hit for page in walks[json.dumps({"limit": 1, "options": {"categories": ["fact"]}})] for hit in page["hits"]]
@@ -412,6 +587,17 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
             assert any(hit.get("categories") for hit in everything), "control: a unit has two categories"
             assert any("[[" in hit["excerpt"] for hit in everything), "control: a unit has a link"
             assert any(len(hit["excerpt"]) == 320 for hit in everything), "control: a unit is cut"
+
+            literal = [hit for page in walks[json.dumps({"limit": 2, "query": "a", "options": {
+                "kinds": ["observation", "decision"], "mode": "keyword"}})] for hit in page["hits"]]
+            assert [hit["parent_title"] for hit in literal[-2:]] == ["Old log"] * 2, "control: a replaced page comes last"
+
+            within = [hit for shape, pages in walks.items() if "query" in (asked := json.loads(shape)) and asked["query"].strip()
+                      and asked["options"].keys() & {"categories", "kinds"} and "mode" not in asked["options"]
+                      for page in pages for hit in page["hits"]]
+            assert any("[[" in hit["excerpt"] for hit in within), "control: a ranked unit has a link"
+            assert {hit["parent_title"] for hit in within} >= {"Tide log", "Moon log", "Old log"}, "control: a replaced page"
+            assert not any("sent" in hit["excerpt"] for hit in within), "control: a unit is kept out of the ranking"
 
             decisions = [hit["excerpt"] for page in walks[json.dumps({"limit": 3, "options": {"kinds": ["Decisions", "claim"]}})]
                          for hit in page["hits"]]
@@ -433,16 +619,14 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                 {**facts, "more": ""}, {**facts, "more": ranked}, {**facts, "more": tiered}, {**facts, "more": more, "query": ""},
                 {**facts, "more": more, "options": {"categories": ["facts"]}},
             ):
-                assert "error" in await python_search(client, args) or "query" in args, args
                 if "query" not in args:
-                    await refused(service, args)
+                    await refused_alike(client, service, args)
             for args in (
-                {**facts, "query": "quay"}, {**facts, "detail": "full"}, {**facts, "types": ["insight"]}, {**facts, "tags": []},
-                {**facts, "projects": ["yard"]}, {**facts, "file_types": ["image"]}, {**facts, "deep": True},
+                {**facts, "detail": "full"}, {**facts, "file_types": ["image"]}, {**facts, "deep": True},
                 {**facts, "filters": {"unit.kind": "decision"}}, {**facts, "limit": 0}, {**facts, "limit": 2.0},
                 *({"options": {"categories": ["fact"], **options}} for options in (
-                    {"mode": "keyword"}, {"mode": "hybrid"}, {"result_level": "unit"}, {"relations": ["supports"]},
-                    {"people": ["Ada"]}, {"widen_categories": True}, {"list_categories": True}, {"kinds": []},
+                    {"mode": "graph"}, {"result_level": "page"}, {"relations": ["supports"]},
+                    {"people": ["Ada"]}, {"widen_categories": True}, {"kinds": []},
                     {"scope": "yard"}, {"prefer_active": False}, {"file_types": ["image"]})),
                 *({"options": {"categories": categories}} for categories in (
                     [], ["fact"] * 65, ["fact", 1], ["1 fact"], [""], ["x" * 65], "fact", ["yard rule"],
@@ -456,9 +640,13 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                     unit_listing.decode(more, request), position=2**63 - 5), request)},
             ):
                 await refused(service, args)
+            # The engine lists no words within a project.
+            await refused(service, {**facts, "query": "quay", "projects": ["yard"], "options": {"categories": ["fact"], "mode": "keyword"}})
+            await refused(service, {**facts, "projects": ["yard"]}, NEAR)
             await refused(service, facts, release_gate=1000)
             # The store keeps no bytes of a page outside the managed folder, so no record can name its revision.
-            await refused(service, {"options": {"categories": ["fact"], "scope": "vault"}}, "page_unported")
+            for query in ("", "quay"):
+                await refused(service, {"query": query, "options": {"categories": ["fact"], "scope": "vault"}}, "page_unported")
             # Python names the categories near a list this short.
             await refused(service, {"options": {"categories": ["harbour_rule"]}}, NEAR)
             assert "error" not in await python_search(client, {"options": {"categories": ["harbour_rule"]}})
@@ -471,13 +659,22 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
             odd |= {f"{FOLDER}/Twin day {name}.md": "---\nexomem_id: 00000000-0000-4000-8000-000000000095\n"
                     f"updated: {updated}\n---\n\n# Twin day {name}\n\n- [twin day] same ^one\n- [twin day] other ^two\n"
                     for name, updated in (("A", "2025-07-01"), ("B", "2025-06-01"))}
+            # The list names one of two pages with one id, and the door could not tell which.
+            odd[f"{FOLDER}/Twin day A.md"] += "".join(f"- [lone day] line {line}\n" for line in range(4))
             for path, text in odd.items():
                 await asyncio.to_thread(save, service.root, path, text)
             await settled(service.root, list(odd))
-            for categories in (["public0"], ["twin day"]):
-                await refused(service, {"limit": 50, "options": {"categories": categories}}, "page_unported")
-                assert "error" not in await python_search(client, {"limit": 50, "options": {"categories": categories}})
+            for categories in (["public0"], ["twin day"], ["lone day"]):
+                for query in ("", "same line"):
+                    args = {"limit": 50, "query": query, "options": {"categories": categories}}
+                    await refused(service, args, "page_unported")
+                    assert "error" not in await python_search(client, args)
             await same_page(client, service, {"limit": 50, "options": {"categories": ["public1"]}})
+            # Such a page counts for the ranking, and only a hit of it is Python's to show.
+            mixed = {"limit": 1, "options": {"categories": ["public0", "lone day", "signal"]}}
+            [hit] = (await same_page(client, service, {**mixed, "query": "Lamp 7 was lit"}))["hits"]
+            assert hit["excerpt"] == "Lamp 7 was lit"
+            await refused(service, {**mixed, "query": "line 1"}, "page_unported")
 
             # A list goes on after a save, and says so to its end.
             first = await same_page(client, service, facts)
@@ -494,14 +691,19 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
             yard = f"{FOLDER}/Yard log.md"
             await asyncio.to_thread(save, service.root, yard, "---\nexomem_id: 00000000-0000-4000-8000-000000000092\nproject: yard\n---\n\n# Yard log\n\n- [fact, yard rule] A rule\n")
             await settled(service.root, [yard])
-            await refused(service, {"options": {"categories": ["fact"]}}, "page_unported")
+            for query in ("", "a rule"):
+                await refused(service, {"query": query, "options": {"categories": ["fact"]}}, "page_unported")
             await same_page(client, service, {"options": {"categories": ["signal"]}})
+            await same_page(client, service, {"query": "Lamp 7", "limit": 1, "options": {"categories": ["signal", "fact"]}})
 
-            # A page without an id of its own goes by its path, which the engine does not spell.
+            # A page without an id of its own goes by its path, and so do its units.
             plain = f"{FOLDER}/Plain log.md"
-            await asyncio.to_thread(save, service.root, plain, "# Plain log\n\n- [claim] No id\n")
+            await asyncio.to_thread(save, service.root, plain, "# Plain log\n\n" + "".join(
+                f"- [plain day] No id {line}{' ^named' if line == 2 else ''}\n" for line in range(4)))
             await settled(service.root, [plain])
-            await refused(service, {"limit": 250, "options": {"kinds": ["observation"]}}, "page_unported")
+            for query in ("", "no id 2"):
+                page = await same_page(client, service, {"query": query, "options": {"categories": ["plain day"]}})
+                assert len({hit["unit_ref"] for hit in page["hits"]}) == 4, page
 
             # A pass that reads pages again for categories beyond an earlier limit has not reached every page.
             with closing(sqlite3.connect(connection.store_path(service.root), isolation_level=None)) as store:
@@ -521,7 +723,8 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service):
                                     OVERLAY.replace("{description: A rule of the harbour, aliases: [quay rule]}", "[a rule]"))
             await settled(service.root, [])
             assert read_engine_search_state.search_frame_state(service.root)["listing"]["invalid"]
-            await refused(service, {"options": {"categories": ["signal"]}})
+            for query in ("", "lamp"):
+                await refused(service, {"query": query, "options": {"categories": ["signal"]}})
 
             # A rule may keep a folder's pages from their owner too, so the engine stays out of the whole vault.
             for folder, text in GOVERNED.items():

@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::search::query::space;
-use crate::search::words;
+pub(super) use crate::units::label;
 
 /// What the worker's registries say about units (`read_engine_search_state._units`).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -44,21 +44,11 @@ type Day = (u32, u32, u32);
 impl Vocabulary {
     /// The kind of the unit that a heading opens, if it opens one.
     fn kind(&self, title: &str) -> Result<Option<&String>, Reason> {
-        let key = match label(title) {
-            Ok(key) => key,
-            Err(_) if self.outside(title) => return Ok(None),
-            Err(reason) => return Err(reason),
-        };
+        let key = label(title)?;
         if self.scoped.contains(&key) {
             return Err(Reason::PageUnported);
         }
         Ok(self.headings.get(&key))
-    }
-
-    /// Whether a heading keeps, however it folds, a letter of a script that none of the registry's own headings uses.
-    fn outside(&self, title: &str) -> bool {
-        let kept = title.chars().any(|c| c.is_alphabetic() && !words::portable(c.encode_utf8(&mut [0; 4])));
-        kept && words::foreign(title) && self.headings.keys().chain(&self.scoped).all(|known| words::portable(known))
     }
 
     /// Whether a date row takes this precision (`date_precision.accepts`).
@@ -80,18 +70,6 @@ impl Vocabulary {
             _ => (year, month, day) < today,
         }
     }
-}
-
-/// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
-pub fn label(written: &str) -> Result<String, Reason> {
-    let label = written.trim_matches(space).trim_end_matches(':').trim_matches(space);
-    if !words::portable(label) {
-        return Err(Reason::PageUnported);
-    }
-    let folded: String = words::folded(label);
-    let parts: Vec<&str> =
-        folded.split(|c: char| space(c) || c == '_' || c == '-').filter(|part| !part.is_empty()).collect();
-    Ok(parts.join("_"))
 }
 
 /// The occurrences that a page's parser stored.

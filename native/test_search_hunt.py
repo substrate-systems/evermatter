@@ -42,6 +42,7 @@ from test_search_parity import (  # noqa: E402
     file_page,
     filed,
     python_search,
+    same_search,
     serving,
     settled,
 )
@@ -88,6 +89,10 @@ def logged_searches(log: Path) -> list[dict]:
 class Side:
     def __init__(self, root: Path, engine_client, log: Path, folder: str) -> None:
         self.root, self.engine, self.log, self.folder = root, engine_client, log, folder
+        #: How many of Python's replies said something of the matches that no hit shows, showed a hit, and were an error.
+        self.notices = self.shown = self.errors = 0
+        #: The last search with the value of its next page, if Python gave one.
+        self.further: dict | None = None
 
     async def write(self, pages: dict[str, str]) -> None:
         """Write the exact bytes of these pages in one commit and wait for the index."""
@@ -118,6 +123,10 @@ class Side:
         before = len(logged_searches(self.log))
         oracle = await python_search(client, args)
         rows = logged_searches(self.log)[before:]
+        self.notices += "notice" in oracle
+        self.shown += bool(oracle.get("hits"))
+        self.errors += "error" in oracle
+        self.further = {**args, "more": oracle["continuation"]} if "continuation" in oracle else None
         return served, oracle, rows[0] if rows else {}
 
 
@@ -130,6 +139,8 @@ def difference(served, oracle: dict, logged: dict) -> str:
     if not found and "hits" in oracle:
         units = [json.loads(record["fragment"] or "null") for record in served.records]
         found += [f"no record of hit {hit.get('title')!r}" for hit in oracle["hits"] if hit not in units]
+    if bool(served.intents) != bool(logged):
+        found.append("only one side logs the search")
     for intent in served.intents or ():
         expected = {"kind": "query_log", **logged}
         wrong = [key for key in {**intent, **expected} if intent.get(key) != expected.get(key)]
@@ -154,6 +165,8 @@ async def compared(side: Side, client, args: dict) -> tuple[str, str]:
 
 # --- The generator ---------------------------------------------------------------------------
 
+#: Labels of observations as people write them: the shipped ones, other spellings of them, and one that nothing declares.
+UNIT_LABELS = ("finding", "findings", "Finding", "decision", "risk", "fact", "constraint", "design", "zolvarn")
 WORDS = ("harbor tide kelp crane winch barrel lantern quay pilot fee marks measured boats running ran runner stones holds "
          "the a of is what how who and for to on two 7 12 2025 2025-03-01 v1.2 3.5 e-mail don't it's co-op re_use C++ "
          "relational generously skies dying news inning early only singly bias").split()
@@ -353,21 +366,158 @@ def request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict
     return {**args, "options": options} if options else args
 
 
+def page_of_units(rng: random.Random, title: str, pages: dict[str, str], odd: float, flavour: Flavour) -> str:
+    """A page as above that also holds observations and headed statements, as people write their labels."""
+    units = []
+    for _ in range(rng.choice((0, 1, 2, 5))):
+        words = " ".join(some(rng, 1, 9, odd / 4, flavour))
+        labels = rng.sample(UNIT_LABELS, rng.choice((1, 1, 2, 3)))
+        end = rng.choice(("", "", " #kelp", " (at the quay)", " ^slip", f" {link_to(rng, pages)}" if rng.random() < 0.2 else ""))
+        if rng.random() < 0.6:
+            units.append(f"- [{rng.choice((', ', ',')).join(labels)}] {words}{end}")
+        else:
+            rows = rng.sample(("- id: plan", f"- category: {', '.join(labels)}", "- tags: kelp, harbor", "- context: at dusk"), rng.randint(0, 3))
+            units.append("\n".join((f"\n## {rng.choice(('Decision', 'Finding', 'Open question', 'Tide', 'decision'))}\n", *rows, "", words, "")))
+    return page(rng, title, pages, odd / 4, flavour) + "\n\n" + "\n".join(units) + "\n"
+
+
+def newer_request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict:
+    """A search in a form that the engine took over later: by category or kind, or with a limit below one."""
+    args = request(rng, pages, flavour)
+    if rng.random() < 0.25:
+        return args | {"limit": rng.choice((0, 0, -1, -7, -(2 ** 63)))} | rng.choice(({}, {"more": None}))
+    options = {name: args.get("options", {})[name] for name in ("scope", "rerank") if name in args.get("options", {})}
+    axis = rng.random()
+    if axis < 0.7:
+        options["categories"] = rng.sample(UNIT_LABELS, rng.choice((1, 1, 2)))
+    if axis > 0.5:
+        options["kinds"] = rng.sample(("observation", "Observation", "decision", "finding", "open question", "tide"), rng.choice((1, 1, 2)))
+    options |= rng.choice(({}, {}, {"mode": "keyword"}, {"mode": "hybrid"}, {"result_level": "unit"}, {"result_level": "auto"}))
+    asked = {name: args[name] for name in ("limit", "detail", "types", "tags") if name in args}
+    if rng.random() < 0.15:
+        asked["projects"] = [rng.choice(("tide-pool", "quay", "nonsense"))]
+    if rng.random() < 0.5:
+        asked["query"] = rng.choice((args["query"], " ".join(some(rng, 1, 2, 0, flavour)), " "))
+    return asked | {"options": options}
+
+
+def project_request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict:
+    """A search within a project, which also counts the matches that belong to none."""
+    return request(rng, pages, flavour) | {"projects": rng.choice((["tide-pool"], [" tide-pool "], ["quay", "tide-pool"], ["nonsense"]))}
+
+
+#: What an expression can ask of a page, by the field.
+STATED = {
+    "page.type": (*KINDS[:5], "ins"), "page.status": (*STATES[:7], ""), "page.file_type": ("image", "Image", "pdf", "md", "video"),
+    "page.source_kind": ("session", "paper", "Paper"), "page.domain": ("harbor", "Harbor works", "Zölvarn"), "page.capture_date_source": ("exif", "user"),
+    "page.project": ("tide-pool", " Tide Pool ", "quay"), "page.tags": ("kelp", "Kelp", "quay tag", "harbor"), "page.speakers": ("Mira", "tam"),
+}
+
+
+def page_of_facts(rng: random.Random, title: str, pages: dict[str, str], odd: float, flavour: Flavour) -> str:
+    """A page as above that also states its domain, its speakers and how its day was found."""
+    values = {"domain": ("harbor", "Harbor works", "Zölvarn", "[harbor]"), "speakers": ("[Mira, Tam]", "Mira", "[]"),
+              "capture_date_source": ("exif", "user", "null")}
+    facts = "".join(f"{name}: {rng.choice(stated)}\n" for name, stated in values.items() if rng.random() < 0.4)
+    return page(rng, title, pages, odd, flavour).replace("---\n", f"---\n{facts}", 1)
+
+
+def expression(rng: random.Random, levels: int) -> dict:
+    """Tests on what a page states of itself, alone or joined, and now and then one that the engine leaves to Python."""
+    join = rng.choice(("$and", "$or", "$not")) if levels and rng.random() < 0.5 else None
+    if join:
+        return {join: expression(rng, levels - 1) if join == "$not" else [expression(rng, levels - 1) for _ in range(rng.randint(1, 3))]}
+    tests = {}
+    for field in rng.sample([*STATED], rng.choice((1, 1, 2))):
+        values, many = STATED[field], field in ("page.project", "page.tags", "page.speakers")
+        some_of = rng.sample(values, rng.randint(1, 2))
+        tests[field] = rng.choice((
+            {"$in": some_of}, {"$exists": rng.random() < 0.5}, {"$contains": some_of[0][:rng.choice((3, 99))]},
+            {"$all": some_of} if many else {"$eq": some_of[0]}, {"$all": some_of[:1]} if many else {"$ne": some_of[0]},
+            {"$in": values[:3], "$exists": True}))
+    if rng.random() < 0.03:
+        tests["page.updated"] = {"$exists": True}
+    return tests
+
+
+def filter_request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict:
+    """A search whose pages must pass an expression, or that names a field which no page has."""
+    args = rng.choice((request, request, project_request, listing_request))(rng, pages, flavour)
+    unknown = rng.choice(("status", "type", "x-harbor.fee", "it's", "page.colour"))
+    return args | {"filters": {unknown: rng.choice(("active", {"$eq": 1}, None))} if rng.random() < 0.15 else expression(rng, 2)}
+
+
+def unit_request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict:
+    """A search that ranks units by words, or a list of them that words or facts of the pages cut."""
+    drawn = request(rng, pages, flavour)
+    args = {name: drawn[name] for name in ("types", "tags") if name in drawn and rng.random() < 0.5}
+    if rng.random() < 0.7:
+        args["limit"] = rng.choice((1, 2, 3, 5, 100))
+    if rng.random() < 0.3:
+        args["filters"] = expression(rng, 1)
+    options = {name: drawn["options"][name] for name in ("scope", "rerank") if name in drawn.get("options", {}) and rng.random() < 0.4}
+    form = rng.random()
+    if form < 0.5:
+        return args | {"query": " ".join(some(rng, 1, 3, 0, flavour)), "options": options | {"result_level": "unit"}}
+    if form < 0.8:
+        args["query"], options["mode"] = " ".join(some(rng, 1, 2, 0, flavour))[:rng.choice((2, 4, 99))], "keyword"
+    if rng.random() < 0.5:
+        options["categories"] = rng.sample(UNIT_LABELS, 3)
+    else:
+        options["kinds"] = rng.sample(("observation", "Observation", "decision", "finding"), rng.choice((1, 2)))
+    return args | {"options": options}
+
+
+def counting_request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict:
+    """A request for the numbers of the categories in place of hits, some of which Python refuses."""
+    drawn = rng.choice((unit_request, filter_request, project_request))(rng, pages, flavour)
+    args = {name: drawn[name] for name in ("types", "tags", "projects", "filters", "limit") if name in drawn and rng.random() < 0.5}
+    options = {name: drawn["options"][name] for name in ("scope", "rerank", "kinds", "mode") if name in drawn.get("options", {})}
+    if rng.random() < 0.5:
+        options["categories"] = rng.sample((*UNIT_LABELS, "open question", "tide", "nowhere", ""), rng.choice((1, 2, 5)))
+    if rng.random() < 0.1:
+        options |= rng.choice(({"result_level": "unit"}, {"result_level": "passage"}, {"widen_categories": True}, {"categories": ["7"]}))
+    if rng.random() < 0.1:
+        args |= rng.choice(({"query": "kelp"}, {"query": " "}, {"more": "ul1.invented"}))
+    return args | {"options": options | {"list_categories": True}}
+
+
+def listing_request(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict:
+    """A search without words, which lists the newest pages."""
+    args = request(rng, pages, flavour)
+    del args["query"]
+    args |= rng.choice(({}, {"query": ""}, {"query": ""}, {"query": None}, {"query": " \t"}))
+    if rng.random() < 0.2:
+        args["projects"] = [rng.choice(("tide-pool", "quay", "nonsense"))]
+    if rng.random() < 0.05:
+        args["limit"] = rng.choice((0, -1))
+    return args
+
+
 class Tally:
     """What the generator compared, and each difference with the vault that shows it."""
 
     def __init__(self) -> None:
-        self.vaults = self.requests = 0
+        self.vaults = self.requests = self.further = 0
         self.outcomes: Counter = Counter()
         self.found: list[dict] = []
 
 
-async def generate(side: Side, client, rng: random.Random, tally: Tally, until: float, asked: int = 40, layout: str = "nested") -> None:
-    """Change the vault and search it, again and again, until the time `until`."""
+async def generate(side: Side, client, rng: random.Random, tally: Tally, until: float, asked: int = 40, layout: str = "nested",
+                   asks=request, writes=page, walks: float = 0) -> None:
+    """Change the vault and search it, again and again, until the time `until`: `writes` draws a page, `asks` a search, and
+    a share `walks` of the searches asks for the next page of the one before."""
     flavour = Flavour(rng)
     files = rng.random() < 0.6
     pages: dict[str, str] = {}
     texts: dict[str, str] = {}
+
+    def leave(document: str) -> None:
+        """The parts of a document go with it when it is deleted or moved."""
+        folder = f"{extraction_parts.folder_for(Path(document)).as_posix()}/"
+        for part in [path for path in pages if path.startswith(folder)]:
+            pages.pop(part), texts.pop(part)
+
     while time.monotonic() < until:
         odd = rng.choice((0.0, 0.03, 0.2))
         batch = {}
@@ -378,7 +528,7 @@ async def generate(side: Side, client, rng: random.Random, tally: Tally, until: 
             path = rng.choice([*pages]) if pages and rng.random() < 0.3 else f"{rng.choice(folders(layout))}/{name}.md"
             batch[path] = title
         known = {**pages, **batch}
-        written = {path: page(rng, title, known, odd, flavour) for path, title in batch.items()}
+        written = {path: writes(rng, title, known, odd, flavour) for path, title in batch.items()}
         for path, text in written.items():
             try:
                 await side.write({path: text})
@@ -400,7 +550,7 @@ async def generate(side: Side, client, rng: random.Random, tally: Tally, until: 
             except Exception as refusal:  # noqa: BLE001 - as above
                 tally.outcomes[f"remove:{refusal}"[:60]] += 1
                 continue
-            pages.pop(path), texts.pop(path)
+            pages.pop(path), texts.pop(path), leave(path)
             tally.outcomes["removed"] += 1
         for path in rng.sample([*pages], min(len(pages), rng.choice((0, 0, 1, 2)))):
             moved = f"{rng.choice(folders(layout))}/Moved {rng.randint(1, 99)}.md"
@@ -410,11 +560,13 @@ async def generate(side: Side, client, rng: random.Random, tally: Tally, until: 
                 tally.outcomes[f"move:{refusal}"[:60]] += 1
                 continue
             pages[moved], texts[moved] = pages.pop(path), texts.pop(path)
+            leave(path)
             tally.outcomes["moved"] += 1
         await settled(side.root, [*pages])
         tally.vaults += 1
         for _ in range(asked):
-            args = request(rng, pages, flavour)
+            args = side.further if walks and side.further and rng.random() < walks else asks(rng, pages, flavour)
+            tally.further += "more" in args
             outcome, found = await compared(side, client, args)
             tally.requests += 1
             tally.outcomes[outcome] += 1
@@ -436,6 +588,104 @@ def test_generated_vaults_and_searches_agree(side):
     asyncio.run(run())
     assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
     assert tally.outcomes["served"] > 40, tally.outcomes
+
+
+def test_generated_vaults_and_the_newer_searches_agree(side):
+    """The same over pages with labelled statements, with searches by category and kind and limits below one."""
+    tally = Tally()
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await generate(side, client, random.Random(20250311), tally, time.monotonic() + 35,
+                           asks=newer_request, writes=page_of_units)
+
+    asyncio.run(run())
+    assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
+    assert tally.outcomes["served"] > 30, tally.outcomes
+
+
+def test_generated_vaults_and_the_lists_of_their_newest_pages_agree(side):
+    """The same with searches without words."""
+    tally = Tally()
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await generate(side, client, random.Random(20250408), tally, time.monotonic() + 35, asks=listing_request)
+
+    asyncio.run(run())
+    assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
+    assert tally.outcomes["served"] > 20, tally.outcomes
+
+
+def test_generated_vaults_and_the_searches_within_projects_agree(side):
+    """The same with a project filter: Python counts the matches of no project by a second search, by the words alone."""
+    tally = Tally()
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await generate(side, client, random.Random(20250602), tally, time.monotonic() + 35, asks=project_request)
+
+    asyncio.run(run())
+    assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
+    assert tally.outcomes["served"] > 30, tally.outcomes
+    assert side.notices > 15, f"control: Python counted such matches in {side.notices} replies"
+
+
+def test_generated_vaults_and_the_searches_with_an_expression_agree(side):
+    """The same with an expression of filters: a wrong test shows pages that the caller left out, or hides some."""
+    tally = Tally()
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await generate(side, client, random.Random(20250714), tally, time.monotonic() + 35, asks=filter_request, writes=page_of_facts)
+
+    asyncio.run(run())
+    assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
+    assert tally.outcomes["served"] > 60, tally.outcomes
+    assert side.shown > 20 and side.errors > 3, f"control: Python showed a hit in {side.shown} replies and refused {side.errors}"
+
+
+def test_generated_vaults_and_the_searches_of_units_agree(side):
+    """The same with units ranked by words and cut lists of them, and their further pages: a wrong order or window loses or
+    repeats a unit from one page to the next."""
+    tally = Tally()
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await generate(side, client, random.Random(20250821), tally, time.monotonic() + 45, asks=unit_request,
+                           writes=page_of_units, walks=0.6)
+
+    asyncio.run(run())
+    assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
+    assert tally.outcomes["served"] > 60, tally.outcomes
+    assert side.shown > 40 and tally.further > 10, f"control: a hit in {side.shown} replies, {tally.further} further pages"
+
+
+def test_generated_vaults_and_the_numbers_of_their_categories_agree(side):
+    """The same with the numbers of the categories in place of hits: a wrong one tells a person that something is in use
+    which no list then shows, or the other way round."""
+    tally = Tally()
+    counted: Counter = Counter()
+
+    def asks(rng: random.Random, pages: dict[str, str], flavour: Flavour) -> dict:
+        args = counting_request(rng, pages, flavour)
+        counted["named" if args["options"].get("categories") else "most used"] += 1
+        return args
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await generate(side, client, random.Random(20250917), tally, time.monotonic() + 45, asks=asks, writes=page_of_units)
+
+    asyncio.run(run())
+    assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
+    assert tally.outcomes["served"] > 60 and min(counted.values()) > 20, (tally.outcomes, counted)
+    assert side.errors > 3, f"control: Python refused {side.errors}"
 
 
 # --- What the generator found ----------------------------------------------------------------
@@ -598,7 +848,7 @@ def test_a_letter_that_python_does_not_know_is_left_to_python(side, letter):
             query = {"query": f"kelpaq{letter}strand"}
             served, oracle, _ = await side.ask(client, query)
             assert oracle["hits"]
-            assert (served.status, served.reason) == ("not_served", "args_unported")
+            assert (served.status, served.reason) == ("not_served", "question_unicode_version")
 
     asyncio.run(run())
 
@@ -618,6 +868,25 @@ def test_a_status_that_is_no_text_is_no_status(side, status):
     asyncio.run(run())
 
 
+def test_the_statements_of_a_page_with_another_line_break_are_left_to_python(side):
+    """A pasted text brings a line separator into the second of three statements. Python counts the lines of the third in two
+    ways, gives none of the page's statements and says that pages may be missing. An engine that shows the first does not."""
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            text = "## Observations\n\n- [risk] the lantern leaks\n- [fact] the kelp{}drifts\n- [fact] the tide turns"
+            search = {"query": "lantern", "options": {"categories": ["risk"]}}
+            await side.write({f"{side.folder}/Quay bell.md": file_page(1, "Quay bell", text.format(" "), type="insight")})
+            served, oracle, logged = await side.ask(client, search)
+            assert len(oracle["hits"]) == 1 and not difference(served, oracle, logged), "control"
+            await side.write({f"{side.folder}/Quay bell.md": file_page(1, "Quay bell", text.format("\u2028"), type="insight")})
+            served, oracle, _ = await side.ask(client, search)
+            assert oracle["hits"] == [] and "may miss" in oracle["notice"], oracle
+            assert (served.status, served.reason) == ("not_served", "page_unported"), served
+
+    asyncio.run(run())
+
+
 #: A question as a person writes one, of sixty-two words. It says ``the`` fifteen times.
 ORDINARY = ("Which notes say what the harbor keeper wrote about the tide and the kelp on the morning when the storm took the old"
             " crane from the harbor wall, who repaired the crane after the tide went out, what did the repair of the wall and"
@@ -625,9 +894,7 @@ ORDINARY = ("Which notes say what the harbor keeper wrote about the tide and the
 
 
 def test_a_pasted_text_does_not_hold_the_engine_where_a_page_is_long(side):
-    """A person searches for a pasted text of four hundred words, and one page of the vault is long. SQLite ranks that page in
-    one step, which no deadline ends, so the engine would go on for many seconds after the caller went to Python, with the store
-    open. It leaves the question to Python by name. An ordinary question over the same page still gets the engine's answer."""
+    """The long page used to block one FTS step. Preserve the ordinary answer and serve the pasted question in time."""
     async def run() -> None:
         async with serving() as client:
             await side.begin(client)
@@ -637,7 +904,93 @@ def test_a_pasted_text_does_not_hold_the_engine_where_a_page_is_long(side):
             await side.write(pages)
             assert await compared(side, client, {"query": ORDINARY}) == ("served", "")
             pasted = {"query": "harbor tide " * 200}
+            start = time.perf_counter()
             served = await asyncio.to_thread(engine_search, side.engine, side.root, pasted)
-            assert (served.status, served.reason) == ("not_served", "question_too_long")
+            assert (served.status, served.reason) == ("served", None)
+            assert time.perf_counter() - start < 2
+            assert served.reply["hits"] and served.records
 
+    asyncio.run(run())
+
+
+def test_drawn_questions_with_unicode_and_long_text(side):
+    seed = 628_419
+    draws = random.Random(seed)
+    print(f"search questions seed={seed} requests=240")
+    pairs = (
+        ("cafe\u0301", "Café"), ("ǰavren", "ǰavren"), ("ſilmek", "silmek"),
+        ("İldev", "İldev"), ("ꭰꭱ", "ᎠᎡ"), ("velk²", "velk²"),
+        ("silmⅣ", "silmiv"), ("𐐀𐐁", "𐐨𐐩"), ("velk\u200d", "velk"),
+        ("velk㐀字", "velk㐀字"), ("morlen™silm", "morlen silm"), ("morlenα", "morlenα"),
+    )
+
+    async def run():
+        async with serving() as client:
+            await side.begin(client)
+            await side.write({
+                f"{side.folder}/Ledger {index}.md": file_page(index, f"Ledger {index}", f"Zelquar {body} narvem.", type="insight")
+                for index, (_, body) in enumerate(pairs, 40)
+            })
+            for at in range(240):
+                needle, _ = draws.choice(pairs)
+                gap = draws.choice((" ", "\t", "\u2002", "\x1c"))
+                extra = draws.choice(("Zelquar", "narvem"))
+                phrase = draws.choice((needle, f'" {needle} "', f'{needle}{gap}{extra}'))
+                if at % 12 == 0:
+                    phrase = gap.join([phrase, *([extra, needle] * 100)])
+                args = {"query": phrase, "limit": draws.randint(1, 5), "options": {"rerank": False}}
+                served, oracle, logged = await side.ask(client, args)
+                same_search(oracle, served, logged, repr(args))
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("query", "reason"), [
+    ("ᾳνερα", "question_stemmer"), ("ꙗром", "question_stemmer"),
+    ("մելվան", "question_stemmer"), ("２ colleague", "question_numeric_cue"),
+])
+def test_unported_question_forms_have_their_own_reason(side, query, reason):
+    async def run():
+        async with serving() as client:
+            await side.begin(client)
+            served, _, _ = await side.ask(client, {"query": query})
+            assert (served.status, served.reason, served.reply) == ("not_served", reason, None)
+    asyncio.run(run())
+
+
+def test_a_deleted_hit_is_absent_from_the_reply_and_release_records(side):
+    async def run():
+        async with serving() as client:
+            await side.begin(client)
+            old, kept = (f"{side.folder}/{name}.md" for name in ("Velqen ledger", "Velqen inventory"))
+            await side.write({
+                old: file_page(32, "Velqen ledger", "Café velqen carries the lost receipt.", type="insight"),
+                kept: file_page(33, "Velqen inventory", "Café velqen carries the parcel.", type="insight"),
+            })
+            args = {"query": "cafe\u0301 velqen", "options": {"rerank": False}}
+            served, oracle, logged = await side.ask(client, args)
+            same_search(oracle, served, logged, repr(args))
+            assert {old, kept} <= {record["path"] for record in served.records}
+            await side.remove(old)
+            await settled(side.root, [kept])
+            served, oracle, logged = await side.ask(client, args)
+            same_search(oracle, served, logged, repr(args))
+            assert {record["path"] for record in served.records} == {kept}
+            assert "lost receipt" not in json.dumps(served.reply)
+    asyncio.run(run())
+
+
+def test_a_long_literal_checks_needles_beyond_the_trigram_prefix(side):
+    async def run():
+        async with serving() as client:
+            await side.begin(client)
+            terms = [f"velqen{index}" for index in range(25)]
+            whole = " ".join(terms)
+            await side.write({
+                f"{side.folder}/Whole.md": file_page(31, "Whole", whole, type="insight"),
+                f"{side.folder}/Prefix.md": file_page(32, "Prefix", " ".join(terms[:-1]), type="insight"),
+            })
+            args = {"query": whole, "limit": 4, "options": {"rerank": False}}
+            served, oracle, logged = await side.ask(client, args)
+            same_search(oracle, served, logged, repr(args))
+            assert oracle["hits"][0]["title"] == "Whole"
     asyncio.run(run())
