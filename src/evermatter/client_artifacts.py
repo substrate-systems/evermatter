@@ -2437,14 +2437,17 @@ def _commit_staged_sources(
                     source_imports.ImportCapture.bind(vault_root, key, artifact, title=item_title, source_fields=source_fields)
                     if key is not None else None
                 )
+                # Looked up before the guard, so a title index that still loads never lengthens the hold.
+                if belongs_to is not None and links is None:
+                    links = file_belonging.resolve(vault_root, belongs_to)
                 with manager.absorbing_mutation_guard(
                     vault_root,
                     request_id=active_mutation_request_id(),
                     operation="capture_source_artifacts_commit",
                 ):
                     body_started = True
-                    if belongs_to is not None and links is None:
-                        links = file_belonging.resolve(vault_root, belongs_to)
+                    if links is not None:
+                        links = links.rechecked(vault_root)
                     sent = {**source_fields, "belongs_to": links.links} if links else source_fields
                     resumed = None
                     if import_capture is not None:
@@ -2928,6 +2931,9 @@ def preserve_artifacts(
                     )
                     continue
                 transcription = transcribed.get(index)
+                # Looked up before the guard, so a title index that still loads never lengthens the hold.
+                if belongs_to and links is None:
+                    links = file_belonging.resolve(vault_root, belongs_to)
                 with commit_guard():
                     resolve_access = _EVIDENCE_SOURCE_ACCESS.get()
                     current_protection, current_sensitivity = (
@@ -2941,8 +2947,8 @@ def preserve_artifacts(
                     # second copy of one fact into an append-only tree, and two identical files, in this
                     # batch or two calls, must not both find nothing. So the lookup runs under the same hold
                     # that stores a miss.
-                    if belongs_to and links is None:
-                        links = file_belonging.resolve(vault_root, belongs_to)
+                    if links is not None:
+                        links = links.rechecked(vault_root)
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
                         filename=artifact.filename, description=description, sensitivity=current_sensitivity,

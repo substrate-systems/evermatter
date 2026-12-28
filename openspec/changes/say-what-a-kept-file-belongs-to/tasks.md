@@ -20,6 +20,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [x] 1.14 In `tests/test_tool_surface_contract.py`, test "The save tools ask which pages a file belongs to". Keep the tests of the sentence on linking named identities unchanged.
 - [x] 1.15 In `tests/test_source_corrections.py`, test "A Source correction keeps what the Source belongs to". Cover a correction of details only, one with a new file, one with new text, one through `upload`, one whose only name has no page, and one with both. Compare the restricted caller's reply with that of a second vault without the hidden link.
 - [ ] 1.16 In `native/test_page_links_parity.py`, add a page with a frontmatter link in `belongs_to`, and compare the page's links in both engines.
+- [ ] 1.17 In `tests/test_belongs_to.py`, test "Another save arrives while page titles load" with two callers through the dispatcher, for a file, for Evidence text and for Source text. Keep the title index loading for the whole test. Assert both saves, one sentence per title, and that no wait for the index runs while the write boundary is held.
 
 ## 2. Code
 
@@ -30,6 +31,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [x] 2.5 Resolve the names of an upload before its ticket is issued, for each tool. Carry the refs and the words of the call to the arriving save, and its answer back to the sender (design D5).
 - [x] 2.6 Compare the pages of a repeat, and bound what `kept` names (design D6).
 - [x] 2.7 Add the fixed sentence to the reply of a link fetch (design D10).
+- [ ] 2.8 Ask for the title index once in a call, never wait for it while the write boundary is held, and look the names of a file save up before its boundary (design D2).
 
 ## 3. Tool texts and contracts
 

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from . import (
     duplicates,
     memory_refs,
+    mutation_lock,
     page_names,
     request_budget,
     reserved_paths,
@@ -45,6 +47,33 @@ class Resolution:
     pages: tuple[page_names.PageIdentity, ...]
     missed: tuple[str, ...]
     bindings: dict[str, str]
+    #: The caller's words for each page, as the reply shows them.
+    shown: tuple[str, ...] = ()
+
+    def rechecked(self, root: Path) -> Resolution:
+        """This resolution inside the write hold, when the names were looked up before it.
+
+        A page that was removed or hidden since then links nothing. This reads each page's own state and no
+        title index, so it never waits for one.
+        """
+        kept: list[int] = []
+        missed = list(self.missed)
+        for index, page in enumerate(self.pages):
+            shown = self.shown[index] if index < len(self.shown) else _display(page.path)
+            try:
+                if _linkable(root, page.path):
+                    kept.append(index)
+                else:
+                    missed.append(_missing(shown))
+            except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the save survives lookup faults
+                log.debug("Could not check a page named in belongs_to again", exc_info=True)
+                missed.append(f"{shown} could not be checked")
+        if len(kept) == len(self.pages):
+            return self
+        return replace(
+            self, pages=tuple(self.pages[index] for index in kept), missed=tuple(missed),
+            shown=tuple(self.shown[index] for index in kept if index < len(self.shown)),
+        )
 
     def for_write(self, requested: list[str] | None) -> tuple[str, ...] | None:
         # Only an explicit empty list clears a correction. A failed lookup carries the old links.
@@ -88,6 +117,42 @@ def _display(value: str) -> str:
     return f"“{line[:_VALUE_LIMIT]}{'…' if len(line) > _VALUE_LIMIT else ''}”"
 
 
+def _missing(shown: str) -> str:
+    return f"{shown} named no page that could take a link"
+
+
+def _linkable(root: Path, path: str) -> bool:
+    return (not transcript_links.WIKILINK_DELIMITERS.intersection(path)
+            and vault.in_append_only_tree(path) is None
+            # A stale title index must not count a deleted page towards ambiguity.
+            and store_read.holds_file(root, path)
+            and not duplicates.withheld(root, path))
+
+
+def _title_index(root: Path) -> Callable[[], Any]:
+    """One answer of the title index for all names of a call.
+
+    A name by path or id never asks for it. The first title does, and an index that still loads gives every
+    later title of the call the same answer without another wait. While this thread holds the write boundary
+    the lookup does not wait at all (`page_names.title_index`).
+    """
+    answer: list[Any] = []
+
+    def titles() -> Any:
+        if not answer:
+            try:
+                answer.append(page_names.title_index(
+                    root, await_build=not mutation_lock.current_thread_holds_boundary(),
+                ))
+            except (page_names.PageTitlesWarming, page_names.PageLookupDeadline) as error:
+                answer.append(error)
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+
+    return titles
+
+
 def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bool = False) -> Resolution:
     """Resolve each exact name in the caller's view, in call order, once per page."""
     found: dict[str, page_names.PageIdentity] = {}
@@ -105,24 +170,25 @@ def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bo
         raise OpError("INVALID_ARGUMENT", f"Give belongs_to as a list of up to {MAX_PAGES} page names.")
 
     def linkable(path: str) -> bool:
-        return (not transcript_links.WIKILINK_DELIMITERS.intersection(path)
-                and vault.in_append_only_tree(path) is None
-                # A stale title index must not count a deleted page towards ambiguity.
-                and store_read.holds_file(root, path)
-                and not duplicates.withheld(root, path))
+        return _linkable(root, path)
+
+    titles = _title_index(root)
+    words: dict[str, str] = {}
 
     for value in values or ():
         named = value.strip()
         if named.startswith("[[") and named.endswith("]]"):
             named = named[2:-2].strip()
         shown = _display(values[value] if bound else value)
-        missing = f"{shown} named no page that could take a link"
+        missing = _missing(shown)
         try:
             # A path stays literal, even if another page has that title.
             if bound and not memory_refs.names_reference(named):
                 path = named
             else:
-                path = page_names.resolve_page(root, named, field=FIELD, prefer=page_names.prefer_editable, admit=linkable)
+                path = page_names.resolve_page(
+                    root, named, field=FIELD, prefer=page_names.prefer_editable, admit=linkable, resolver_for=titles,
+                )
             if not path.endswith(".md"):
                 path += ".md"
             # An unresolved name comes back as a path. Read the actual Markdown from the file or the store.
@@ -137,6 +203,7 @@ def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bo
                 if ticket:
                     bindings.setdefault(memory_refs.ref_from_markdown(raw.decode("utf-8")) or path, value)
                 found.setdefault(path, identity)
+                words.setdefault(path, shown)
         except page_names.AmbiguousTitle as error:
             if bound:
                 missed.append(missing)
@@ -159,7 +226,7 @@ def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bo
         except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the save survives lookup faults
             log.debug("Could not check a page named in belongs_to", exc_info=True)
             missed.append(f"{shown} could not be checked")
-    return Resolution(tuple(found.values()), tuple(missed), bindings)
+    return Resolution(tuple(found.values()), tuple(missed), bindings, tuple(words[path] for path in found))
 
 
 def prepare_upload(root: Path, *, command: str, values: list[str] | None, arguments: dict, **upload) -> dict:

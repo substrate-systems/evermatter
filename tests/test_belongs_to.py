@@ -6,6 +6,8 @@ import asyncio
 import datetime as dt
 import json
 import shutil
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,10 +22,13 @@ from evermatter import (
     client_artifacts,
     commands,
     duplicates,
+    find,
     freshness,
     memory_refs,
+    mutation_lock,
     page_names,
     preserve,
+    request_budget,
     schema,
     server,
     state_migration,
@@ -201,6 +206,68 @@ def test_a_lookup_failure_keeps_the_file(vault, monkeypatch, problem):
 
     assert "could not be checked" in reply["not_linked"][0]
     assert "linked_to" not in reply
+
+
+def _as_a_client(root: Path, name: str, *args, **arguments) -> dict:
+    command = next(item for item in commands.product_commands_for("mcp") if item.name == name)
+    with library_scope(), request_budget.bound_to(request_budget.MCP_REQUEST_BUDGET_SECONDS):
+        return writer_lease.invoke_command(command, root, *args, **arguments)
+
+
+@pytest.mark.parametrize("lane", ["file", "evidence-text", "source-text"])
+def test_titles_that_still_load_do_not_hold_up_a_second_save(vault, monkeypatch, stage_files, lane):
+    note(vault, "pilot", FIRST)
+    names = [f"Unknown berth {number}" for number in range(3)]
+    waited_in_the_hold: list[bool] = []
+
+    def still_loading(_root, seconds):
+        waited_in_the_hold.append(mutation_lock.current_thread_holds_boundary())
+        time.sleep(seconds)
+
+    for borrow in ("borrow_preview_resolver", "borrow_query_resolver"):
+        monkeypatch.setattr(find, borrow, lambda *_args, **_kwargs: None)
+    for wait in ("await_query_resolver_build", "await_store_title_resolver"):
+        monkeypatch.setattr(find, wait, still_loading)
+    # No real build in the background: the index stays "still loading" for the whole test.
+    monkeypatch.setattr(find, "start_title_build", lambda _root: None, raising=False)
+    replies: dict[str, object] = {}
+
+    def first():
+        if lane == "file":
+            return _as_a_client(vault, "preserve_artifacts", scope="quay", category="raw",
+                                files=[handle("chart.pdf")], description="Chart", belongs_to=names)
+        if lane == "evidence-text":
+            return _as_a_client(vault, "preserve_evidence", scope="quay", category="raw", filename="first.txt",
+                                content="First text", belongs_to=names)
+        return _as_a_client(vault, "capture_source", schema.load_source_schema(vault), title="First text",
+                            source_kind="session", content="First text. Two boats tied up.", belongs_to=names)
+
+    def second():
+        time.sleep(0.5)
+        return _as_a_client(vault, "preserve_evidence", scope="quay", category="raw", filename="second.txt",
+                            content="Second text")
+
+    def run(key, call):
+        try:
+            replies[key] = call()
+        except BaseException as error:  # noqa: BLE001 - the assertions below show what a caller got
+            replies[key] = error
+
+    callers = [threading.Thread(target=run, args=item) for item in (("first", first), ("second", second))]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join(120)
+
+    assert isinstance(replies["second"], dict) and replies["second"].get("path"), replies["second"]
+    saved = replies["first"]
+    assert isinstance(saved, dict), saved
+    assert [row["outcome"] for row in saved["files"]] == ["stored"] if lane == "file" else saved.get("path"), saved
+    assert len(saved["not_linked"]) == len(names), saved
+    for name, sentence in zip(names, saved["not_linked"], strict=True):
+        assert name in sentence and "while page titles load" in sentence
+    # At most one wait for the title index in a call, and none while the write boundary is held.
+    assert waited_in_the_hold in ([], [False])
 
 
 def test_mixed_names_have_distinct_answers(vault, monkeypatch):

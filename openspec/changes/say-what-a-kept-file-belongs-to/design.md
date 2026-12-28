@@ -51,6 +51,16 @@ One function (to be built) serves both tools. For each value it takes off the li
 
 When a current page and an archived or replaced one share a title, the lookup gives the current page. An ambiguous title raises `AmbiguousTitle`, which already lists only candidates that the caller may see. A title that cannot be checked yet raises `PageTitlesWarming` or `PageLookupDeadline`. The function turns each into its own sentence. No unexpected error of the lookup may stop the save either. It counts as "could not be checked".
 
+**A lookup never waits while the save holds the write boundary.** Titles are read in an index that loads after a start. A lookup under a request budget waits a few seconds for that load (`_TITLES_BUILD_WAIT_SECONDS`), and every other save waits for the one that holds the write boundary. A wait per name inside the hold could therefore refuse a second caller's save. Three rules prevent it:
+
+- The function asks for the index once in a call (`page_names.title_index`, to be built). All titles of the call share the answer. When the index still loads, each of them gets the same sentence without another wait. Paths and ids need no index and still resolve.
+- While the calling thread holds the write boundary, the function does not wait at all. It starts the one background load (`find.start_title_build`, to be built) and answers that the title could not be checked.
+- A file save looks its names up before it takes the boundary, so it may wait once. Inside the boundary it checks again that each page still exists and that the caller may read it (`Resolution.rechecked`, to be built). That check reads the page's own state and no index.
+
+A text save holds the boundary for its whole command, so it never waits: while the titles load, it links by path and id only, and each sentence says how to link the title later. The same holds for a file save when the server runs with the wide boundary. Moving the lookup of a text save before its boundary was rejected, because the dispatcher takes that boundary for every command of its kind, outside this change.
+
+A call without a request budget, such as the command line, builds the index itself, as every write there does today. This stays.
+
 ### D3. Two reply keys, not warnings
 
 `linked_to` and `not_linked` (both to be built) stand at the top level of the reply, beside `cite_as`. Warnings are the wrong place for three reasons in `mutation_terminal`:
@@ -193,6 +203,7 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | | Two pages have one title | 1.6, 4.3 |
 | | One of two pages with one title is hidden | 1.6 |
 | | Page titles are not ready | 1.6 |
+| | Another save arrives while page titles load | 1.17 |
 | A: The reply of a save names the pages it linked | Files and text through both tools | 1.7 |
 | | A file and a repeat in one call | 1.7 |
 | | The reply was lost | 1.7 |

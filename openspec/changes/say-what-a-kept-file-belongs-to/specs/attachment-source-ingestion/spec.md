@@ -101,7 +101,7 @@ A value SHALL name a page by its ref, id, path or whole title, with or without l
 
 ### Requirement: A name that links nothing never stops a save
 
-When the save cannot link a value, it SHALL still store the file and link the other values. The reply SHALL then hold one sentence for that value in `not_linked`. The sentence SHALL name the value and say how to link the file later. The words SHALL be the same for a missing page, one that the caller may not read in full and one that takes no link.
+When the save cannot link a value, it SHALL still store the file and link the other values. The reply SHALL then hold one sentence for that value in `not_linked`. The sentence SHALL name the value and say how to link the file later. The words SHALL be the same for a missing page, one that the caller may not read in full and one that takes no link. A save SHALL NOT keep another save waiting longer because the page titles still load.
 
 #### Scenario: One name of three has no page
 
@@ -134,6 +134,13 @@ When the save cannot link a value, it SHALL still store the file and link the ot
 
 - **WHEN** a call gives a title while the server still loads the page titles
 - **THEN** the file is stored, and the sentence says that the title could not be checked
+
+#### Scenario: Another save arrives while page titles load
+
+- **WHEN** one caller saves a file or text with three titles while the server still loads the page titles, and a second caller saves text a moment later
+- **THEN** both saves are stored
+- **AND** the first reply holds one sentence for each title
+- **AND** the first save waits for the titles at most once, and never while it holds the write boundary
 
 ### Requirement: The reply of a save names the pages it linked
 
