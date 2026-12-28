@@ -301,6 +301,14 @@ def by_contents(arguments: Mapping[str, Any], contents: Contents, declared: File
     return written
 
 
+def with_no_more_files(landed: Mapping[str, Any], kept: Mapping[str, Any], declared: FileParameters) -> dict[str, Any]:
+    """`landed` without the files that `kept` does not name, both named by their bytes: one more file loses nothing."""
+    lists = {name: items for name, items in _file_lists(landed, declared)}
+    lists |= {name: items for name in declared.transcriptions if isinstance(items := landed.get(name), list)}
+    return {**landed, **{name: [item for item in items if item in kept[name]]
+                         for name, items in lists.items() if isinstance(kept.get(name), list)}}
+
+
 def _release(file: Waiting) -> None:
     try:
         file.release()

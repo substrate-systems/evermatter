@@ -2749,8 +2749,8 @@ class DetachedCatalog:
     retired_through: int | None = None
 
 
-class _DetachedBuildCancelled(Exception):
-    """A discard asked a detached build to stop."""
+class _CatalogueBuildCancelled(Exception):
+    """A standby discard or managed stop ended work before its live write."""
 
 
 #: Detached catalogues this process holds, by temp path. A standby that is
@@ -3417,7 +3417,7 @@ def preserve_pending_managed_repair(vault_root: Path) -> None:
         return
     try:
         # One record write at shutdown: a waiting stop's marker must not lose the queued repair.
-        permit = managed_stop.claim_work(past_stop_marker=True)
+        permit = managed_stop.claim_work(past_stop_marker=True, name="exomem-lexical-repair-record")
     except (OSError, ValueError):
         log.warning("could not claim the managed repair record at shutdown", exc_info=True)
         return
@@ -3907,7 +3907,7 @@ def _schedule_repair(
         # Whether the flight's full pass is waiting for space. A targeted pass after it must not hide the wait.
         waiting = False
 
-        def flight_result(default: str) -> str:
+        def flight_result(default: str | None = None) -> str | None:
             return _WAITING_FOR_SPACE if waiting else (outcome or default)
 
         # The pass whose finish event is still owed, and when it started.
@@ -3918,6 +3918,14 @@ def _schedule_repair(
             store = get_store(vault_root)
             while True:
                 with _REPAIRS_LOCK:
+                    if permit.stop_waits() and _pending_repair_lag(key) is not None:
+                        # Each pass before this one is committed, and what is still queued stays queued: for this
+                        # worker's next flight if the stop is withdrawn, else in the managed repair record.
+                        _FULL_REBUILD_REOBSERVED.pop(key, None)
+                        _REPAIRS_IN_FLIGHT.discard(key)
+                        _set_repair_progress(key, "idle", result=flight_result())
+                        log.info("lexical background repair paused between two passes: a managed stop waits")
+                        return
                     published_handoff = False
                     lag_only = False
                     full_requested = key in _FULL_REBUILD_REQUESTED
@@ -4051,6 +4059,18 @@ def _schedule_repair(
                         (time.monotonic() - targeted_started) * 1000.0,
                     )
                 if full_pass:
+                    if permit.stop_waits():
+                        # Save the request without opening a temp for a stop that already waits.
+                        with _REPAIRS_LOCK:
+                            _request_full_rebuild(key, lag_only=lag_only)
+                            _REPAIR_CAUSES.setdefault(key, set()).update(causes)
+                            if paths:
+                                _DEFERRED_UPSERTS.setdefault(key, set()).update(paths)
+                            _FULL_REBUILD_REOBSERVED.pop(key, None)
+                            _REPAIRS_IN_FLIGHT.discard(key)
+                            _set_repair_progress(key, "idle", result=flight_result())
+                        log.info("lexical full rebuild not begun: a managed stop waits")
+                        return
                     if full_passes >= _MAX_FULL_REBUILDS_PER_FLIGHT:
                         # A targeted retry after this worker's full pass just
                         # proved that another full repair is necessary. Keep
@@ -9913,7 +9933,7 @@ class LexicalStore:
         """One pass over both walks: membership flags + file signatures.
 
         A set ``cancel`` stops the walk between files with
-        `_DetachedBuildCancelled`, so a discarded standby's build does not first
+        `_CatalogueBuildCancelled`, so a discarded standby's build does not first
         finish walking the whole vault.
         """
         from . import find as find_module
@@ -9925,7 +9945,7 @@ class LexicalStore:
         members: dict[Path, list[bool]] = {}  # abs path -> [in_kb, in_vault]
         def check() -> None:
             if cancel is not None and cancel.is_set():
-                raise _DetachedBuildCancelled
+                raise _CatalogueBuildCancelled
 
         if kb.is_dir():
             for p in foreground_priority.yielding_in_bulk(find_module._walk_md(kb)):
@@ -9982,16 +10002,22 @@ class LexicalStore:
         """Fence the legacy reader's full rebuild before its first schema change."""
         from . import managed_stop
 
-        permit = managed_stop.claim_work()
+        permit = managed_stop.claim_work(name="exomem-lexical-rebuild")
         if permit is None:
             return False
-        with contextlib.closing(permit):
-            if setup:
-                self._ensure_schema(conn)
-            self._rebuild(conn)
+        try:
+            with contextlib.closing(permit):
+                if setup or permit.stop is not None:
+                    self._rebuild(conn, cancel=permit.stop, setup=setup)
+                else:
+                    self._rebuild(conn)
+        except _CatalogueBuildCancelled:
+            return False
         return True
 
-    def _rebuild(self, conn: sqlite3.Connection) -> None:
+    def _rebuild(
+        self, conn: sqlite3.Connection, *, cancel: threading.Event | None = None, setup: bool = False,
+    ) -> None:
         """Wipe and repopulate pages+fts+tri from the markdown walks — the
         migration for pre-existing vaults and the heal for any drift. The
         walks also yield both scopes' exact triples for free, so the rebuild
@@ -10003,7 +10029,12 @@ class LexicalStore:
             for scope in ("kb", "vault")
         }
         started = time.monotonic()
-        members, signatures = self._walk_entries()
+        members, signatures = self._walk_entries() if cancel is None else self._walk_entries(cancel)
+        if cancel is not None and cancel.is_set():
+            raise _CatalogueBuildCancelled
+        # Schema setup can drop old tables, so it belongs after the cancellable walk.
+        if setup:
+            self._ensure_schema(conn)
         log.info(
             "lexical sync: rebuilding %s from %d markdown file(s)",
             self.path.name,
@@ -11295,7 +11326,7 @@ class LexicalStore:
         from . import managed_stop
         from .vault import VaultLockError
 
-        permit = managed_stop.claim_work()
+        permit = managed_stop.claim_work(name="exomem-lexical-refresh")
         if permit is None:
             serves = _store_serves(self.vault_root)
             if serves is None:
@@ -11310,7 +11341,10 @@ class LexicalStore:
 
         try:
             with contextlib.closing(permit), self._publication_lock():
-                self._ensure_fresh_locked(repair_legacy_structure=repair_legacy_structure)
+                self._ensure_fresh_locked(repair_legacy_structure=repair_legacy_structure, cancel=permit.stop)
+        except _CatalogueBuildCancelled:
+            _schedule_repair(self.vault_root)
+            return REFRESH_SCHEDULED
         except VaultLockError as e:
             log.info("lexical ensure_fresh deferred (%s); live sidecar preserved", e)
             return REFRESH_DEFERRED
@@ -11322,10 +11356,21 @@ class LexicalStore:
             return REFRESH_FAILED
         return REFRESH_FAILED if self._failed else REFRESH_CURRENT
 
-    def _ensure_fresh_locked(self, *, repair_legacy_structure: bool) -> None:
+    def _ensure_fresh_locked(
+        self, *, repair_legacy_structure: bool, cancel: threading.Event | None = None,
+    ) -> None:
         """`ensure_fresh` body with the publication barrier already held."""
         conn = self._connect_setup()
         try:
+            if cancel is not None:
+                if cancel.is_set():
+                    raise _CatalogueBuildCancelled
+                if (
+                    not self._schema_is_current(conn)
+                    or self._meta_catalog_identity(conn) != catalog_semantic_identity(self.vault_root)
+                ):
+                    self._rebuild(conn, cancel=cancel, setup=True)
+                    return
             if not self._ensure_schema(conn):
                 self._rebuild(conn)
                 return
@@ -11566,6 +11611,9 @@ class LexicalStore:
                         )
                     finally:
                         self._last_parked_seconds = foreground_priority.pass_waited() - parked_before
+            except _CatalogueBuildCancelled:
+                # The flight keeps the repair owed. Only the temp was written.
+                return self._decline_rebuild("deferred_for_stop")
             except _RebuildWaitingForSpace as e:
                 # The temp is removed below; the worker retries on its schedule, and the gate above waits until
                 # the volume holds what this build had taken plus the reserve.
@@ -11612,9 +11660,11 @@ class LexicalStore:
         retired_through: int | None,
     ) -> bool:
         from . import freshness as freshness_module
-        from . import source_custody
+        from . import managed_stop, source_custody
 
-        members, signatures = self._walk_entries()  # the corpus scan
+        cancel = managed_stop.work_stop()
+        walk = self._walk_entries
+        members, signatures = walk() if cancel is None else walk(cancel)
         # The projection identity must not have shifted under the scan.
         if catalog_semantic_identity(self.vault_root) != start_identity:
             return self._decline_rebuild("identity_changed")
@@ -11640,15 +11690,24 @@ class LexicalStore:
                 checkpoint = base._replace(triple=walk_triple)
                 scope_targets[scope] = ("walk", None, checkpoint, walk_triple)
 
-        if not self._materialize_catalog(
-            temp_path,
-            members,
-            signatures,
-            scope_targets,
-            reuse_identity=start_identity,
-            watch_space=True,
-        ):
+        try:
+            with foreground_priority.bulk(stop=cancel):
+                built = self._materialize_catalog(
+                    temp_path,
+                    members,
+                    signatures,
+                    scope_targets,
+                    reuse_identity=start_identity,
+                    watch_space=True,
+                )
+        except foreground_priority.BulkCancelled:
+            if cancel is None:
+                raise
+            raise _CatalogueBuildCancelled from None
+        if not built:
             return False
+        if cancel is not None and cancel.is_set():
+            raise _CatalogueBuildCancelled
 
         # Work observed while the temp rows were being materialized is not part
         # of the earlier target capture. Replay that retained suffix now, before
@@ -11677,7 +11736,7 @@ class LexicalStore:
             if catalog_semantic_identity(self.vault_root) != start_identity:
                 self._last_rebuild_result = "identity_changed"
                 return False
-            final_members, final_signatures = self._walk_entries()
+            final_members, final_signatures = walk() if cancel is None else walk(cancel)
             final_entries: dict[str, list[tuple[str, object]]] = {}
             final_triples = {}
             for scope, idx in (("kb", 0), ("vault", 1)):
@@ -11764,6 +11823,8 @@ class LexicalStore:
         # live catalog is never overwritten and the replace is snapshot-consistent.
         catchup_attempts = 0
         while True:
+            if cancel is not None and cancel.is_set():
+                raise _CatalogueBuildCancelled
             _mark_active_repair_phase(self.vault_root, "publishing")
             needs_off_barrier_catchup = False
             self._last_rebuild_stage = RepairStage.BARRIER_REPLAY
@@ -11820,6 +11881,8 @@ class LexicalStore:
                         # declines too, as a detached adoption does: it cannot rule an erasure out.
                         log.info("lexical atomic publish aborted: a Source was retired during the build")
                         return self._decline_rebuild("source_changed")
+                    if cancel is not None and cancel.is_set():
+                        raise _CatalogueBuildCancelled
                     published = self._replace_live_catalog(temp_path)
                     if published:
                         # The whole catalogue replaced the adopted one, so no heal is owed.
@@ -11892,7 +11955,7 @@ class LexicalStore:
         reads the live catalogue: no live write, no publication barrier. True
         only when the temp is a single self-contained main file that may later
         replace the live one. A set ``cancel`` stops the build between pages
-        with `_DetachedBuildCancelled`. A ``reuse_identity`` lets the temp start
+        with `_CatalogueBuildCancelled`. A ``reuse_identity`` lets the temp start
         from the live catalogue built under that identity (`_seed_from_live`).
         A ``retired_through`` stamps the Source retirement generation read
         before the walk, for a process that adopts the file later. With
@@ -11920,8 +11983,9 @@ class LexicalStore:
                         self._watching_space(pages, temp_path) if watch_space else pages
                     ):
                         if cancel is not None and cancel.is_set():
-                            raise _DetachedBuildCancelled
+                            raise _CatalogueBuildCancelled
                         self._insert_page(conn, path, signatures[path][0], in_kb, in_vault, type_basis)
+                foreground_priority.check_stopped()
                 self._stamp_whole_build(conn)
             _log_catalogue_materialized(
                 "reconciled" if counts is not None else "rebuilt",
@@ -12031,6 +12095,7 @@ class LexicalStore:
         # `-wal`, and the first commit would fold it into the main file, which holds the catalogue twice beside the
         # live one. A catalogue's free pages were under 1% of its size when measured (8,000 pages), so
         # `VACUUM INTO` would save little and rewrite every index.
+        foreground_priority.check_stopped()
         source = self._connect()
         try:
             # One backup step copies one consistent snapshot of the live main
@@ -12038,6 +12103,7 @@ class LexicalStore:
             source.backup(conn)
         finally:
             source.close()
+        foreground_priority.check_stopped()
         # The copy carries the live catalogue's header, which names WAL mode, so the temp reads WAL again.
         if not self._use_rollback_journal(conn):
             return "journal_mode"
@@ -12049,7 +12115,10 @@ class LexicalStore:
             return "release"
         # A whole-corpus build reads nothing from the live file; a copy would
         # carry its damage into every later repair, so check the copy once.
-        if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+        foreground_priority.check_stopped()
+        integrity = conn.execute("PRAGMA quick_check").fetchall()
+        foreground_priority.check_stopped()
+        if integrity != [("ok",)]:
             return "integrity"
         fresh = _sqlite_connect(":memory:")
         try:
@@ -12163,6 +12232,7 @@ class LexicalStore:
 
         walk: dict[str, tuple[Path, int, bool, bool]] = {}
         for path, (in_kb, in_vault) in members.items():
+            foreground_priority.check_stopped()
             rel = self._rel(path)
             if rel is not None:
                 walk[rel] = (path, signatures[path][0], bool(in_kb), bool(in_vault))
@@ -12174,6 +12244,7 @@ class LexicalStore:
             "SELECT path, rowid, mtime_ns, in_kb, in_vault, content_hash, structure_json "
             f"FROM {lexical_source(conn, 'pages')}"
         ):
+            foreground_priority.check_stopped()
             inputs = None
             if content_hash is not None and generation_current(
                 rel, content_hash, structure_json
@@ -12189,6 +12260,7 @@ class LexicalStore:
             if self._index_rows_missing(conn):
                 return None
             for rel, (rowid, _inputs) in stored.items():
+                foreground_priority.check_stopped()
                 if rel not in walk:
                     self._delete_rowid(conn, rowid)
                     removed += 1
@@ -12479,9 +12551,9 @@ class LexicalStore:
                     _DETACHED.get(temp_path) is detached and not detached.cancelled.is_set()
                 )
             if not built:
-                raise _DetachedBuildCancelled
+                raise _CatalogueBuildCancelled
             return detached
-        except _DetachedBuildCancelled:
+        except _CatalogueBuildCancelled:
             log.info("lexical detached build discarded while it ran")
             return None
         except (sqlite3.Error, OSError, RuntimeError) as e:

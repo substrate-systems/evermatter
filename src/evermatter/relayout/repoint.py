@@ -8,8 +8,9 @@ from dataclasses import dataclass
 
 from .. import record_formats, vault
 from ..cli_ops import OpError
+from ..header_links import escaped, quoted_text
 from .facts import INGESTED_INTO
-from .links import _CLOSE, _OPEN, LinkEdit, quoted_text
+from .links import _CLOSE, _OPEN, LinkEdit
 from .pointers import PointerEdit
 
 Locator = tuple[str | int, ...]
@@ -26,15 +27,6 @@ def _unsafe(path: str, locator: Locator) -> OpError:
         f"{path}: the relayout cannot rewrite the frontmatter value `{field}` so that it still reads as planned. "
         "Put that value in double quotes, then run relayout --plan again.",
     )
-
-
-def _escaped(style: str, text: str) -> str:
-    """`text` as it must stand inside a YAML scalar of `style` to read back as itself."""
-    if style == "'":
-        return text.replace("'", "''")
-    if style == '"':
-        return json.dumps(text, ensure_ascii=False)[1:-1]
-    return text
 
 
 def _read_as(path: str, locator: Locator, style: str, text: str) -> str:
@@ -182,7 +174,7 @@ def _frontmatter_links(path: str, text: str, links: Sequence[LinkEdit]) -> tuple
             if style in "|>" and any("\n" in edit.new for edit in group):
                 raise _unsafe(path, locator)
             edits.extend(
-                TextEdit(edit.start, edit.old, edit.new if edit.recorded else _escaped(style, edit.new)) for edit in group
+                TextEdit(edit.start, edit.old, edit.new if edit.recorded else escaped(style, edit.new)) for edit in group
             )
         else:
             edits.extend(TextEdit(edit.start, edit.old, edit.new) for edit in group)
