@@ -52,6 +52,11 @@ ACTIVE = "store"
 DECISION_KEY = "vault_store_decision"
 CLAIM_KEY = "vault_store_claim"
 _KEYS = (KEY, DECISION_KEY, CLAIM_KEY)
+#: What this store file still owes after a rollback: the clean-up that takes the text of the dropped pages out of it.
+#: The rollback writes it in the commit that leaves store mode, and it goes once the clean-up succeeded. It is about
+#: one file. A copy of the table, in a replica, an export or a store that took one over, can keep the row. It says
+#: nothing there: only a store whose mode row says ``file`` owes a clean-up, and a copy has no mode row.
+CLEAN_UP_KEY = "vault_store_clean_up"
 
 #: A decision's ``mode``: the two values of ``store_mode.mode``, which schema 15 fixes. This module
 #: defines no vocabulary of its own for them.
@@ -412,6 +417,58 @@ def replica_stale(vault_root: Path, store: sqlite3.Connection) -> bool:
     if not found.readable or not found.order.known:
         return False
     return here.n > found.order.n
+
+
+def hand_back_owed(vault_root: Path) -> bool:
+    """Whether this store decided ``file`` and the vault's replica does not say so yet, because a step stopped
+    before its hand-back or inside it.
+
+    An absent replica alone is no debt: it may never have arrived. It is one while the store still records a
+    publication that did not finish: that one took the former replica's name. The admission of the store
+    settles both, in a service start and in ``admission.store_mode_route``.
+
+    A store that is there and cannot be read raises, because no answer would be known to be true.
+    """
+    found = read_replica(vault_root)
+    path = connection.store_path(vault_root)
+    if found.state not in (STORE, ABSENT) or not path.is_file():
+        return False
+    with closing(connection.open_head_reader(path)) as reader:
+        here = order(read_meta(reader))
+        publishing = reader.execute(
+            "SELECT 1 FROM store_meta WHERE key = ?", (schema.META_PENDING_REPLICA_PUBLICATION,)
+        ).fetchone() is not None
+    if here.decision is None or here.decision.mode != mode.FILE_MODE:
+        return False
+    if found.state == ABSENT:
+        return publishing
+    return found.order.known and here.n > found.order.n
+
+
+#: What an earlier rollback can still owe a vault that is in file mode.
+HAND_BACK_OWED = "hand_back_owed"
+CLEAN_UP_OWED = "clean_up_owed"
+
+
+def rollback_owes(vault_root: Path) -> str | None:
+    """``HAND_BACK_OWED`` or ``CLEAN_UP_OWED`` for a vault in file mode, or None. An unreadable store raises.
+
+    While the replica does not say file, another state root may hold the pages, so no clean-up is owed here.
+    """
+    if hand_back_owed(vault_root):
+        return HAND_BACK_OWED
+    if read_replica(vault_root).state == CLEAR and mode.file_store_records(vault_root, CLEAN_UP_KEY):
+        return CLEAN_UP_OWED
+    return None
+
+
+def owe_clean_up(tx: sqlite3.Connection) -> None:
+    """Record ``CLEAN_UP_KEY``. A store that has it already is not written, because its disk may be full."""
+    tx.execute("INSERT OR IGNORE INTO store_meta(key, value) VALUES (?, 'owed')", (CLEAN_UP_KEY,))
+
+
+def clean_up_done(tx: sqlite3.Connection) -> None:
+    _put(tx, CLEAN_UP_KEY, None)
 
 
 @dataclass(frozen=True, slots=True)
