@@ -121,7 +121,7 @@ class TickSignals:
     #: Seconds since the last completed tick, or since the worker started before
     #: the first one; the worker supplies it. None reads as "no bound reached".
     seconds_since_tick: float | None = None
-    #: Whether the last tick left pages of a reseed that no tick has tried yet.
+    #: Whether the last tick left pages of the backlog that no tick has tried yet.
     reseeding: bool = False
 
 

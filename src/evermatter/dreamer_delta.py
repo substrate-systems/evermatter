@@ -423,7 +423,8 @@ def _queue_diff(
     )
     # Another source: what was recorded describes another vault state, so every page runs once.
     changed = [rel for rel, sig in live.items() if moved or seen.get(rel) != sig]
-    if changed and (moved or not seen):
+    first = moved or covered is None or not seen
+    if changed and first:
         store.set_meta(conn, "reseeding", True)
     gone = [rel for rel in seen if rel not in live]
     # What a reseed owes: every page at first, later the pages it queued and has not read. A page
@@ -433,10 +434,7 @@ def _queue_diff(
         rel
         for rel in changed
         if moved
-        or (
-            (covered is None or rel in queued)
-            and (rel not in seen or seen[rel].startswith(_STORE_SIG) != stored)
-        )
+        or ((first or rel in queued) and (rel not in seen or seen[rel].startswith(_STORE_SIG) != stored))
     }
     store.pending_add(conn, sorted(backlog))
     store.pending_add(conn, sorted({*changed, *gone} - backlog), changed=True)

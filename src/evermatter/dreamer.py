@@ -168,8 +168,13 @@ class _State:
     achieved_at: float | None = None
     achieved_mono: float | None = None
     ledger: CpuLedger = field(default_factory=CpuLedger)
-    #: Whether the last tick on record left pages of a reseed that no tick has tried yet.
+    #: Whether the last tick on record left pages of the backlog that no tick has tried yet.
     reseeding: bool = False
+    #: What the ticks of such a backlog spent. It has its own bound, so upkeep goes on after it.
+    reseed_ledger: CpuLedger = field(default_factory=CpuLedger)
+
+    def hour_cpu_used(self, now: float) -> float:
+        return self.ledger.used(now) + self.reseed_ledger.used(now)
     #: The waiting reason last written to the sidecar, and when (monotonic).
     recorded_reason: str | None = None
     recorded_mono: float | None = None
@@ -569,8 +574,8 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
             0.0,
             now - (_STATE.started_mono if _STATE.last_tick_mono is None else _STATE.last_tick_mono),
         )
-        hour_cpu = _STATE.ledger.used(now)
         reseeding = _STATE.reseeding
+        hour_cpu = (_STATE.reseed_ledger if reseeding else _STATE.ledger).used(now)
     try:
         from . import epistemic_graph
 
@@ -910,7 +915,7 @@ def _record_tick(
     now_mono = clock.monotonic()
     with _LOCK:
         state = _STATE
-        state.ledger.add(now_mono, cpu)
+        (state.reseed_ledger if state.reseeding else state.ledger).add(now_mono, cpu)
         # A tick cut off at page 0 by a request or a vault change did no upkeep,
         # so it must not restart the bound that keeps upkeep from going stale.
         if processed or stop not in {"foreground", "generation"}:
@@ -956,12 +961,10 @@ def _record_tick(
         # with nothing pending has drained.
         reseeding = bool(store.get_meta(conn, "reseeding")) and pending > 0
         health["reseed_remaining"] = pending if reseeding else 0
-        # A page that can never run keeps a reseed open, so the larger budget follows the pages
-        # that no tick has tried. What it spent does not count against the ordinary budget.
-        larger = reseeding and store.pending_untried(conn, backlog_only=True)
+        # The larger budget follows the pages of the backlog that no tick has tried: a page that
+        # can never run keeps the flag, and an older release left a backlog without the flag.
+        larger = store.pending_untried(conn, backlog_only=True)
         with _LOCK:
-            if _STATE.reseeding and not larger:
-                _STATE.ledger = CpuLedger()
             _STATE.reseeding = larger
         # A global family's membership is incomplete while a reseed drains and
         # once the size cap stops it recording; nothing of it is delivered then.
@@ -996,7 +999,7 @@ def _health_locked(now_mono: float) -> dict[str, Any]:
         "last_error_code": state.last_error_code,
         "consecutive_failures": state.consecutive_failures,
         "failed_since": state.failed_since,
-        "hour_cpu_used": state.ledger.used(now_mono),
+        "hour_cpu_used": state.hour_cpu_used(now_mono),
         "ticks": state.ticks,
         "pages_processed": state.pages_processed,
     }
@@ -1030,7 +1033,7 @@ def status(vault_root: Path | None = None) -> dict[str, Any]:
             "last_tick_at": state.last_tick_at,
             "last_stop_reason": state.last_stop_reason,
             "last_error_code": state.last_error_code,
-            "hour_cpu_used": state.ledger.used(_time.monotonic()),
+            "hour_cpu_used": state.hour_cpu_used(_time.monotonic()),
             "ticks": state.ticks,
             "pages_processed": state.pages_processed,
         }

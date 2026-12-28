@@ -373,3 +373,25 @@ def test_the_backlog_gets_its_turn_when_each_tick_has_time_for_one_page(tmp_path
         taken.append(page[:3])
     assert taken == ["new", "new", "new", "old"] * 2
     conn.close()
+
+
+def test_the_first_pages_of_a_vault_that_was_empty_are_a_backlog(tmp_path: Path) -> None:
+    """Fails when a large import into a new vault is queued as so many changed pages, all ahead of a later one."""
+    vault = tmp_path / "vault"
+    _write(vault, "Knowledge Base/log.md")
+    _seed(vault)
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+    with store.write(conn):
+        assert dreamer_delta.next_paths(store, conn, vault, limit=5).paths == []
+    pages = [
+        _write(vault, f"Knowledge Base/Notes/Insights/page-{index:02d}.md").relative_to(vault).as_posix()
+        for index in range(3)
+    ]
+    freshness.clear()
+    _seed(vault)
+    with store.write(conn):
+        work = dreamer_delta.next_paths(store, conn, vault, limit=5)
+    assert work.paths == pages and work.reseeding
+    assert not any(store.pending_is_changed(conn, rel) for rel in pages)
+    conn.close()

@@ -466,7 +466,16 @@ def test_the_larger_budget_ends_with_the_last_untried_page_and_leaves_the_ordina
     )])
     dreamer.run_once(vault, budget=dreamer.Budget(pages=1, cpu=600.0, wall=600.0))
     assert dreamer.gather_signals(vault).reseeding is True
-    dreamer._STATE.ledger.add(time.monotonic(), dreamer_policy.HOURLY_CPU_SECONDS + 1.0)
+    # A backlog from an older release may not have the flag of a reseed.
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+    with store.write(conn):
+        store.set_meta(conn, "reseeding", None)
+    conn.close()
+    dreamer.run_once(vault, budget=dreamer.Budget(pages=0, cpu=600.0, wall=600.0))
+    dreamer._STATE.reseed_ledger.add(time.monotonic(), dreamer_policy.HOURLY_CPU_SECONDS + 1.0)
+    signals = dreamer.gather_signals(vault)
+    assert signals.reseeding is True and signals.hour_cpu_used > dreamer_policy.HOURLY_CPU_SECONDS
 
     assert len(dreamer.run_once(vault, budget=dreamer.Budget(cpu=600.0, wall=600.0)).processed) == 2
     signals = dreamer.gather_signals(vault)
