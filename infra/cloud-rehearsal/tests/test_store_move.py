@@ -23,6 +23,7 @@ from cellctl.manifests import (
     TARGET_APPLIED_ANNOTATION,
     UPGRADE_TARGET_ANNOTATION,
 )
+
 from cloud_rehearsal import build, images, store_move
 from cloud_rehearsal.__main__ import _parser, main
 from cloud_rehearsal.report import StepFailure, StepRecord
