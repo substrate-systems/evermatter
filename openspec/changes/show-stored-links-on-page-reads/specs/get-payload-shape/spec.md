@@ -258,7 +258,7 @@ A Markdown file that is kept as an original has a page beside it, and a stored l
 
 ### Requirement: A withheld stored link leaves no trace
 
-A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with two exceptions: outside an exact look, a link to or from a replaced Source does not show when its successor is withheld, and a direction says `unchecked` when the withheld links reach the limit that "The work on withheld pages does not show in a reply" names.
+A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links. "Three exceptions to the rule on withheld links" names the only exceptions.
 
 #### Scenario: One of two linking pages is withheld
 
@@ -281,11 +281,25 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 - **WHEN** a unit of a withheld page links the file, the store has not yet derived the last save of that page, and a restricted caller reads the file's page
 - **THEN** the reply equals the one from a vault without the withheld page, and it carries no `stored_links_unchecked`
 
+### Requirement: Three exceptions to the rule on withheld links
+
+The rule that a withheld stored link leaves no trace SHALL have three exceptions:
+
+- Outside an exact look, a link to or from a replaced Source does not show when its successor is withheld.
+- Outside an exact look, such a link does not show when the successor was renamed and a withheld Source cannot be classified.
+- A direction says `unchecked` when the withheld links reach the limit that "The work on withheld pages does not show in a reply" names.
+
 #### Scenario: The successor of a linked Source is withheld
 
 - **WHEN** a unit links a Source that a correction replaced, and a restricted caller may see that Source but not its successor
 - **THEN** the read of the unit's page neither shows nor counts the link
 - **AND** the read of the replaced Source is refused, with the same words as when no link exists
+
+#### Scenario: A withheld Source hides which page answers
+
+- **WHEN** a unit links a replaced Source whose successor was renamed, a withheld Source cannot be classified, and a restricted caller may see the page of the unit and both versions
+- **THEN** the read of the unit's page neither shows nor counts the link, and it carries no `stored_links_unchecked`
+- **AND** the read of the replaced Source is refused, as it is when no link exists
 
 ### Requirement: The work on withheld pages does not show in a reply
 
