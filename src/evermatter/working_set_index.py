@@ -486,7 +486,7 @@ _FILE_EXTENSION = re.compile(r"[^.]\.[A-Za-z0-9]{1,8}$")
 
 def _vault_path(kb: str, text: str) -> str:
     """Keep the final segment of paths into the indexed folder, even with spaces."""
-    if kb not in text:
+    if f"{kb}/" not in text and f"{kb}\\" not in text:
         return text
 
     bare_ends: dict[int, int] = {}
