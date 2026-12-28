@@ -1142,13 +1142,15 @@ def has_page_beside(root: Path, rel_path: str) -> bool:
 
     It says which answers may be kept, and it decides none: `describing_pages` finds the page.
     """
-    from ..vault_store import read
+    from ..vault_store import mode, read
 
     if not is_captured_text(rel_path):
         return False
     names = dict.fromkeys((rel_path, reserved_paths.open_spelling(rel_path), unicodedata.normalize("NFD", rel_path)))
+    # `read.serves`, with the mode asked first and once: without a store, no place needs its owner worked out.
+    stored = mode.store_mode_for_reads(Path(root))
     return any(
-        read.page_exists(root, place) if read.serves(root, place) else _may_be_there(Path(root) / place)
+        read.page_exists(root, place) if stored and read.owned_as_page(root, place) else _may_be_there(Path(root) / place)
         for name in names for place in page_places(name))
 
 

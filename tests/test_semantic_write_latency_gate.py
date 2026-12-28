@@ -615,25 +615,6 @@ def test_the_historical_baseline_stays_pinned_to_the_python_rung(monkeypatch) ->
     assert os.environ.get("EVERMATTER_LEXICAL_BACKEND") == "sentinel"
 
 
-def test_the_measured_searches_are_the_owners(tmp_path, monkeypatch) -> None:
-    """The service names its caller. An unnamed one counts as an unknown guest, whose search checks more."""
-    from evermatter.governance import egress
-
-    module = load_module()
-    restricted: list[bool] = []
-    monkeypatch.setattr(
-        module,
-        "_measure",
-        lambda root, *_a, **_k: restricted.append(
-            egress.caller_restricted(root, principal=egress.effective_principal())
-        ) or {},
-    )
-
-    module.measure(tmp_path, 2_000, 5)
-
-    assert restricted == [False]
-
-
 def test_the_fast_ack_rows_run_on_the_production_backend_selection(monkeypatch) -> None:
     """`auto` inside, warmed and quiet before any sample, restored after."""
     module = load_module()
@@ -761,18 +742,24 @@ def test_the_file_watcher_switch_does_not_gate_admission(tmp_path, monkeypatch) 
 
 
 def test_the_immediate_searches_run_as_a_callers_request_does(tmp_path, monkeypatch) -> None:
-    """Every dispatched command holds background builds back; an unmarked search would time their contention."""
+    """A dispatched search holds background builds back and reads host configuration once, in a scope of its own.
+
+    Its caller stays unnamed: that is a guest, whose search checks the most.
+    """
     from types import SimpleNamespace
 
-    from evermatter import foreground_priority
+    from evermatter import foreground_priority, state_paths
+    from evermatter.governance import principal
 
     module = load_module()
     page = tmp_path / "page.md"
     page.write_text("---\ntitle: page\n---\n\nbody\n", encoding="utf-8")
-    marked = {}
+    marked, scopes = {}, []
 
     def search(_root, *, query, mode, **_kwargs):
         marked[mode] = foreground_priority.in_flight()
+        scopes.append(state_paths.request_memo_scope())
+        assert principal.current_principal() is None
         return [SimpleNamespace(path="page.md", excerpt=f"{query} body")]
 
     monkeypatch.setattr(module.find, "find", search)
@@ -780,4 +767,5 @@ def test_the_immediate_searches_run_as_a_callers_request_does(tmp_path, monkeypa
     module._immediate_reads(tmp_path, "page.md", 3)
 
     assert marked == {"keyword": 1, "hybrid": 1}
+    assert None not in scopes and scopes[0] is not scopes[1]
     assert foreground_priority.in_flight() == 0

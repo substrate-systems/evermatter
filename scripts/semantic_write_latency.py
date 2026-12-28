@@ -41,11 +41,11 @@ from evermatter import (  # noqa: E402
     readiness,
     semantic_contract,
     semantic_writes,
+    state_paths,
     vault,
     working_set_runtime,
     writer_lease,
 )
-from evermatter.governance.principal import library_scope  # noqa: E402
 from evermatter.vault import walk_vault_md  # noqa: E402
 
 DEFAULT_SIZES = (2_000, 8_000)
@@ -486,10 +486,12 @@ def _immediate_reads(
     The searches carry the foreground mark that every dispatched command
     carries, so the background builds that a write starts give way to them as
     they do to a caller's request.
+    Each also has the request scope of a dispatched search, which reads host
+    configuration once and not once per page.
     """
     marker = f"Synthetic write latency version {version} "
     keyword_started = time.perf_counter()
-    with foreground_priority.request_foreground():
+    with foreground_priority.request_foreground(), state_paths.resolution_scope():
         keyword_hits = find.find(
             vault_root, query=marker.strip(), scope="kb", mode="keyword", limit=5
         )
@@ -500,7 +502,7 @@ def _immediate_reads(
         )
 
     hybrid_started = time.perf_counter()
-    with foreground_priority.request_foreground():
+    with foreground_priority.request_foreground(), state_paths.resolution_scope():
         hybrid_hits = find.find(
             vault_root, query=marker.strip(), scope="kb", mode="hybrid", limit=5
         )
@@ -592,10 +594,7 @@ def measure(
     # the shipped read path rather than the baseline: the focused FTS5
     # visibility measurement, and the fast-acknowledgement rows, which run
     # under the production `auto` selection (ruling R4).
-    #
-    # The caller is the owner, as in the service this stands for. A caller that
-    # nothing names counts as an unknown guest, and a guest's search checks more.
-    with library_scope(), _lexical_backend("python"):
+    with _lexical_backend("python"):
         return _measure(vault_root, size, samples, fts5_visibility=fts5_visibility)
 
 

@@ -1454,6 +1454,21 @@ def test_a_walk_decides_an_ordinary_page_without_path_objects(monkeypatch) -> No
     assert not membership.may_inherit("Knowledge Base/Notes/Insights/plain.md")
 
 
+def test_a_store_of_files_finds_a_page_beside_without_asking_who_owns_the_place(vault: Path, monkeypatch) -> None:
+    """A first search asks this of every captured page; only a store that owns pages needs the owner of a place."""
+    from evermatter.vault_store import read
+
+    original = "Knowledge Base/Sources/Articles/harbour.md"
+    _write_page(vault, original, "type: source")
+    monkeypatch.setattr(read, "owned_as_page", lambda *_args: pytest.fail("the owner of a place was worked out"))
+
+    assert not membership.has_page_beside(vault, original)
+    for place in membership.page_places(original):
+        _write_page(vault, place, "type: source")
+        assert membership.has_page_beside(vault, original), place
+        (vault / place).unlink()
+
+
 def test_a_video_parent_cannot_remove_a_frames_residual_scope(vault: Path) -> None:
     """A parent claim must not open an unclassified frame, including after a warm read."""
     _video_with_a_frame(vault)
