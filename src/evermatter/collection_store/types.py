@@ -336,6 +336,7 @@ def stored_contract(declaration: object) -> object:
     """
     if not isinstance(declaration, Mapping):
         return declaration
+    # nosemgrep: ep-word-membership -- keys of the closed declaration shape (_DECLARATION_KEYS), not a vocabulary.
     return {key: value for key, value in declaration.items() if key not in ("title", "description", "views")}
 
 

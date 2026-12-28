@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 import yaml
@@ -13,7 +14,8 @@ from evermatter.collection_store import connection, types
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
 
-EARLIER_PLANNING = "a4298fac6d637f67a3e6ae55a7ec9b77ce25ce42c397727d90c0e807c21e86e9"
+#: The Planning declaration that releases before 0.263.0 shipped, byte for byte.
+EARLIER_PLANNING = Path(__file__).parent / "fixtures/collection_types/planning-before-0.263.0.yaml"
 
 
 def test_register_builtins_is_durable_idempotent_and_exact(tmp_path):
@@ -55,19 +57,9 @@ def test_registry_never_silently_adopts_a_different_shipped_version(tmp_path, cu
         assert conn.execute("SELECT COUNT(*) FROM collection_types").fetchone()[0] == 1
 
 
-def earlier_planning():
-    """The Planning declaration as releases before 0.263.0 shipped it, byte for byte."""
-    text = types.declaration_text("planning")
-    comment = text[text.index("# The scaffold writes these"):text.index("views:\n")]
-    earlier = text.replace(comment, "").replace(
-        "      - {column: status, op: nin, value: [completed, cancelled]}\n", "")
-    assert hashlib.sha256(earlier.encode()).hexdigest() == EARLIER_PLANNING
-    return earlier
-
-
 def register_earlier(conn, **planning):
     """Register the built-in types as a release before 0.263.0 did, with these keys of Planning changed."""
-    for name, text in (("planning", earlier_planning()), ("records", types.declaration_text("records"))):
+    for name, text in (("planning", EARLIER_PLANNING.read_text(encoding="utf-8")), ("records", types.declaration_text("records"))):
         declared = yaml.safe_load(text) | (planning if name == "planning" else {})
         declaration = json.dumps(declared, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         conn.execute("INSERT INTO collection_types VALUES (?, 1, 1)", (name,))
