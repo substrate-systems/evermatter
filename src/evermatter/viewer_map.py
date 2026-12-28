@@ -224,7 +224,7 @@ def _viewer_map(
         if store_read.parser_pass_serving(conn):
             # Unseen edges can change both ranking and totals, even if the bounded scan finishes.
             stop("inspection_edges", store_read.PARSER_PASS_LANE, None)
-            notice = store_read.request_registry_notice(vault_root)
+            notice = store_read.request_registry_notice(vault_root, restricted=restricted_store_read)
             if notice:
                 notice = store_read.notice_for_caller(notice, restricted=restricted_store_read)
                 result["notice"] = notice["notice"]
@@ -443,7 +443,7 @@ def _viewer_map(
                 "relation_identity": {"instance": instance, "definition_key": definition.key},
             }
 
-        def raw_edges() -> Iterator[tuple[str, int, dict[str, Any]]]:
+        def raw_edges() -> Iterator[tuple[str, bool, int, dict[str, Any]]]:
             nonlocal edge_after
             if not edge_coverage:
                 return
@@ -467,19 +467,20 @@ def _viewer_map(
                         return
                     if author not in paths or not view.allowed(str(author)):
                         continue
-                    if author not in changed:
-                        yield str(author), int(position), graph._edge_row_to_dict(columns)
+                    edge = graph._edge_row_to_dict(columns)
+                    if author not in changed or graph._is_stored_relationship(edge):
+                        yield str(author), True, int(position), edge
 
-        def replacement_edges() -> Iterator[tuple[str, int, dict[str, Any]]]:
+        def replacement_edges() -> Iterator[tuple[str, bool, int, dict[str, Any]]]:
             for author in sorted(changed):
                 for position, edge in enumerate(changed[author]):
                     if expired("inspection_edges"):
                         return
-                    yield author, position, edge
+                    yield author, False, position, edge
 
         with cut_at_the_deadline("inspection_edges"):
-            for author, position, raw in merge(
-                raw_edges(), replacement_edges(), key=lambda row: row[:2],
+            for author, stored_row, position, raw in merge(
+                raw_edges(), replacement_edges(), key=lambda row: row[:3],
             ):
                 if expired("inspection_edges"):
                     break
@@ -487,8 +488,9 @@ def _viewer_map(
                 if edge is not None and observed_edges == edge_limit:
                     stop("inspection_edges", "work_limit", edge_limit)
                     break
-                observed_after = author, position
-                if author in changed:
+                if stored_row:
+                    observed_after = author, position
+                else:
                     observed_replacements[author] = position + 1
                 if edge is not None:
                     observed_edges += 1
@@ -549,7 +551,7 @@ def _viewer_map(
             }
 
         # The draw query excludes endpoints outside the selected page set, including unit parents.
-        def drawing_rows() -> Iterator[tuple[str, int, dict[str, Any]]]:
+        def drawing_rows() -> Iterator[tuple[str, bool, int, dict[str, Any]]]:
             encoded_paths = json.dumps(chosen_paths)
             encoded_authors = json.dumps([author for author in authors if author not in view.interrupted])
             cursor = ("", 0)
@@ -575,18 +577,19 @@ def _viewer_map(
                     break
                 for author, position, *columns in rows:
                     cursor = str(author), int(position)
-                    if author not in changed:
-                        yield str(author), int(position), graph._edge_row_to_dict(columns)
+                    edge = graph._edge_row_to_dict(columns)
+                    if author not in changed or graph._is_stored_relationship(edge):
+                        yield str(author), True, int(position), edge
 
-        def drawing_replacements() -> Iterator[tuple[str, int, dict[str, Any]]]:
+        def drawing_replacements() -> Iterator[tuple[str, bool, int, dict[str, Any]]]:
             for author in sorted(changed):
                 for position, edge in enumerate(changed[author][:observed_replacements.get(author, 0)]):
-                    yield author, position, edge
+                    yield author, False, position, edge
 
         if chosen_paths and not expired("drawing"):
             # Both streams keep author order before the cap, including authors with no stored row.
-            for _author, _position, raw in merge(
-                drawing_rows(), drawing_replacements(), key=lambda row: row[:2],
+            for _author, _stored_row, _position, raw in merge(
+                drawing_rows(), drawing_replacements(), key=lambda row: row[:3],
             ):
                 if expired("drawing"):
                     break

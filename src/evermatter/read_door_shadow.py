@@ -878,13 +878,14 @@ def moment(root: Path) -> tuple[Any, ...]:
 def moved(before: tuple[Any, ...], after: tuple[Any, ...], worker: WorkerReply | None) -> bool:
     """Whether a commit, or a change of a setting or a rule, may lie between the two reads. ``before`` and ``after`` are
     the moments around the door's own. The worker's may have begun a little earlier, so a change since it was asked counts
-    too."""
+    too. A time ahead of the clock tells of no change: the clock was set back, or the file came with that time."""
     if before != after:
         return True
     if worker is None:
         return False
-    asked_at = time.time() - (time.monotonic() - worker.ended) - worker.ms / 1000 - _FILE_TICK_SECONDS
-    return any(at >= asked_at * 1e9 for _, at, _ in before)
+    now = time.time()
+    asked_at = now - (time.monotonic() - worker.ended) - worker.ms / 1000 - _FILE_TICK_SECONDS
+    return any(asked_at * 1e9 <= at <= now * 1e9 for _, at, _ in before)
 
 
 # -- what became of them ----------------------------------------------------------------------------------------
