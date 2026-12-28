@@ -1241,12 +1241,12 @@
     }
   },
   "read_instructions": {
-    "description": "Read how to use this memory: the user's rules, or help text on one tool or operation. Returns text and runs nothing.",
+    "description": "Read how to use this memory: the user's rules, or help on one tool or operation. Returns text, runs nothing.",
     "inputSchema": {
       "properties": {
         "topic": {
           "type": "string",
-          "description": "The tool name, or operation such as records.describe, to read about."
+          "description": "A tool name, or an operation such as records.describe."
         },
         "profile": {
           "type": "string",

@@ -456,7 +456,7 @@ def _read_page(wire: dict[str, Any], ctx: Context) -> Translated:
 class ReadInstructions(Wire):
     topic: str | None = Field(
         default=None,
-        description="The tool name, or operation such as records.describe, to read about.",
+        description="A tool name, or an operation such as records.describe.",
     )
     profile: str | None = Field(default=None, description="compact (default), full, diagnostics, or session (with skill_contract).")
     section: str | None = Field(default=None, description="One part of the compact policy; index lists the parts.")
@@ -1620,7 +1620,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),
     _tool("read_instructions", "Read instructions",
-          "Read how to use this memory: the user's rules, or help text on one tool or operation. Returns text and runs nothing.",
+          "Read how to use this memory: the user's rules, or help on one tool or operation. Returns text, runs nothing.",
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
     _tool("create_note", "Create note",
