@@ -1949,7 +1949,6 @@ mod tests {
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
             json!({"query": "tide", "detail": "whole"}),
             json!({"query": "tide", "limit": 0}),
-            json!({"query": "tide", "more": 3}),
             json!({"query": "tide", "limit": true}),
             json!({"query": "tide", "deep": false}),
             json!({"query": "tide", "options": {"scope": "kb-only"}}),
@@ -1962,6 +1961,7 @@ mod tests {
             assert_eq!(arguments(&args, 15), Err(Reason::ArgsUnported), "{args}");
         }
         for (args, reason) in [
+            (json!({"query": "tide", "more": 3}), "args_unported_more"),
             (json!({"query": "tide", "people": ["alpha"]}), "args_unported_people"),
             (json!({"query": "tide", "projects": ["alpha"]}), "args_unported_projects"),
             (json!({"query": "tide", "filters": {"page.type": "alpha"}}), "args_unported_filters"),
