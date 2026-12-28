@@ -576,7 +576,7 @@ class AskScreen(EvermatterScreen):
                     self._retrieved_line(f"{len(self._outcome.hits) if self._outcome else 0} results")
                     + [receipt(self.app.skin, "done", "saved", truncate_path(path, 44), budget=self.content_budget())]
                 )
-                self.app.notify(f"Saved: {path}")
+                self.app.notify(f"Saved: {path}", markup=False)
 
             def failed(error: BackendError) -> None:
                 if isinstance(error, RelationReviewRequired):

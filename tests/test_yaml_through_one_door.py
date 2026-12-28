@@ -16,9 +16,6 @@ _BUILDERS = frozenset({
 _LOADER_METHODS = frozenset({"get_single_data", "get_single_node"})
 _SHARED_METHODS = frozenset({"get_data", "get_node", "check_data", "check_node"})
 
-# This one call goes through `bounded_yaml` later: remove the entry, and its use below, when it does.
-_WAITING = ("relayout/repoint.py", "after, before = (vault.yaml.safe_load(text) for text in (edit.old, edit.new))")
-
 
 def _named(node: ast.AST) -> str:
     """The last name of `a.b.c`, of `C` in `C(text)`, or nothing."""
@@ -58,17 +55,12 @@ def _builds_yaml(source: str) -> list[int]:
 def test_only_the_bounded_module_builds_a_yaml_tree():
     """`access` keeps a loader of its own for its own file."""
     found = {}
-    waiting = 1
     for path in sorted(SOURCE.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         if "yaml" not in text and "get_single_" not in text:
             continue
-        rel, written = path.relative_to(SOURCE).as_posix(), text.split("\n")
-        for line in _builds_yaml(text):
-            if waiting and (rel, written[line - 1].strip()) == _WAITING:
-                waiting -= 1
-            else:
-                found[rel] = found.get(rel, 0) + 1
+        if lines := _builds_yaml(text):
+            found[path.relative_to(SOURCE).as_posix()] = len(lines)
 
     assert found == {"access.py": 2, "bounded_yaml.py": 2}
 

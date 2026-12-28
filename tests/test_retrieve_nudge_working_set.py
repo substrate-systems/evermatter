@@ -991,6 +991,53 @@ def test_a_raising_transport_requests_native_activation(
     assert checkpoint.MEMORY_CITATION_GUIDANCE in context
 
 
+@pytest.mark.parametrize("mode", ["mcp", "working_set"])
+@pytest.mark.parametrize(("level", "prompt", "asked"), [
+    ("balanced", "[Image #7]", True),
+    ("maximal", "[Image #3] [Image #4] what do you make of these?", True),
+    ("light", "[Image #7] what is this?", False),
+    ("maximal", "Which image should go on the cover?", False),
+])
+def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
+    monkeypatch, capsys, tmp_path, mode, level, prompt, asked,
+) -> None:
+    """Catches a prompt that is only a picture and gets no line, a line at `light`, and a line without a picture."""
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
+    _serve(monkeypatch, None)
+
+    context = _context(_run(monkeypatch, capsys, _event(prompt), tmp_path / "home"))
+
+    assert context.count(hook._PICTURE_CAPTURE) == int(asked)
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("mode", ["working_set", "mcp"])
+def test_a_pasted_picture_leaves_room_for_the_lines_that_follow_the_context(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    every_prompt: None, client: str, mode: str,
+) -> None:
+    """Catches a full reply that the picture's line pushes past the client's limit, so that the client cuts it."""
+    from evermatter import prominence
+
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    sizes = []
+    for count in range(4, 40, 2):
+        packet = _shaped_packet("map", None)
+        packet["capture_policy"] = prominence.capture_policy("silent", "advisory")
+        packet["skills"] = {"state": "ready", "items": [
+            {"name": f"skill-{at:03d}", "summary": "Stock control. " * 16, "ref": f"exomem://skill/{at}"}
+            for at in range(count)
+        ]}
+        _serve(monkeypatch, packet)
+        context = _context(_run(monkeypatch, capsys, _event("[Image #1]"), tmp_path / str(count)))
+        assert hook._PICTURE_CAPTURE in context
+        sizes.append(len(context.encode()) if client == "codex" else len(context))
+    assert max(sizes) <= hook.HOOK_CONTEXT_MAX_CHARS - hook._HOOK_CONTEXT_EXTRAS_CHARS
+
+
 def test_a_malformed_response_is_not_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hook._parse_packet({"success": True, "data": [1, 2]}) is None
     assert hook._parse_packet({"success": False, "data": {}}) is None
@@ -2676,6 +2723,13 @@ def test_status_only_block_renders_one_line() -> None:
     ]
     both = {**_packet(), "upkeep": {"status": "failed", "since": "x", "items": [_upkeep_item()]}}
     assert len(_upkeep_lines(hook._format_working_set_block(both, 4000))) == 2
+
+
+def test_late_upkeep_renders_the_standstill() -> None:
+    packet = {**_packet(), "upkeep": {"status": "late", "since": "2026-09-20T08:00:00Z"}}
+    assert _upkeep_lines(hook._format_working_set_block(packet, 4000)) == [
+        "- upkeep: the background pass has made no progress since 2026-09-20T08:00:00Z."
+    ]
 
 
 def test_a_unit_carried_beside_the_anchor_says_so_for_three_bytes() -> None:

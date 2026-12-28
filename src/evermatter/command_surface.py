@@ -30,6 +30,7 @@ from . import (
     fastmcp_types,
     mutation_journal,
     operation_entries,
+    recall_delivery,
     request_budget,
     reserved_paths,
     thread_cpu,
@@ -374,6 +375,9 @@ PRODUCT_SURFACES: tuple[str, ...] = ("primary", "advanced", "service")  # nosemg
 # These operations fetch caller-supplied temporary HTTPS artifact handles.
 # A URL recorded only as source provenance does not make a tool open-world.
 OPEN_WORLD_OPS: frozenset[str] = frozenset({"capture_source", "preserve_artifacts"})
+#: Reads that search a public site. They fetch no handle of the caller, so the busy rules of the set above leave them alone.
+# nosemgrep: ep-word-set -- operation names of this module's own protocol, not vocabulary.
+PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts"})
 
 
 def mcp_tool_annotations(
@@ -485,6 +489,12 @@ class Command:
     prepare_arguments: Callable[..., dict[str, typing.Any]] | None = field(
         default=None, compare=False, hash=False
     )
+    #: The read that the write needs and that grows with the vault, `(vault_root, kwargs)`: a key
+    #: and the read (`request_side.LookUp`), or None. The thread that sends the write runs it
+    #: (`request_side.before_sending`).
+    look_up_first: Callable[..., tuple[typing.Any, Callable[[], typing.Any]] | None] | None = field(
+        default=None, compare=False, hash=False
+    )
     #: Admit the call's target, `(vault_root, kwargs)`, before the dispatcher's key replay, so a replay never
     #: answers for a page the caller may not write or see. It refuses by raising; it writes nothing.
     admit_before_replay: Callable[..., None] | None = field(default=None, compare=False, hash=False)
@@ -552,7 +562,7 @@ class Command:
         if self.mcp_annotation_pin is not None:
             return fastmcp_types.ToolAnnotations(**dict(self.mcp_annotation_pin))
         return mcp_tool_annotations(
-            self.name, read_only=self.read_only, open_world=self.name in OPEN_WORLD_OPS,
+            self.name, read_only=self.read_only, open_world=self.name in OPEN_WORLD_OPS | PUBLIC_SITE_READS,
             public_title=self.public_title or self.public_name.replace("_", " ").title(),
         )
 
@@ -711,6 +721,8 @@ def resolve_invocation(
         error.command = command
         error.arguments = flat
         error.rendering = rendering
+        # The operation's own fields, for a refusal that the arguments alone cannot decide.
+        error.operation_fields = dict(parsed[1]) if parsed is not None else {}
         raise
 
 
@@ -1188,13 +1200,11 @@ def bind_vault(
         # existing `mcp_retry_scope()` identity derivation (design D5). Bound
         # for the whole invocation so every read leaf under it decides against
         # the same principal; stdio resolves to `owner`.
-        from . import vocabulary_delta
-
-        # Only a compact recall leaves out what does not fit, so only it holds back the record of a delivery.
-        fits = command is not None and command.name == "activate_context" and (
-            str(kwargs.get("response_detail") or "compact") == "compact")
+        recalls = command is not None and command.name == "activate_context"
+        # Only a compact recall leaves out what does not fit.
+        fits = recalls and str(kwargs.get("response_detail") or "compact") == "compact"
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
-              vocabulary_delta.held(fits) as owed):
+              recall_delivery.held(recalls) as owed):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
@@ -1346,6 +1356,13 @@ def bind_vault(
                         )
                         call_spans.mark("command.leaf_done")
                         done_cpu_ns = time.thread_time_ns()
+                if recalls:
+                    # The release is proved and its receipt is written: from here on the recall counts as given out.
+                    request_budget.begin_release()
+                    owed.release(result)
+                    fits = fits and isinstance(result, dict) and "user_summary" in result
+                    if not fits and isinstance(result, dict):
+                        owed.record(result)
                 from .governance import scrubber as governance_scrubber
 
                 if governance_scrubber._issuance_projection_context(result) is not None:
@@ -1413,7 +1430,7 @@ def bind_vault(
                 result = with_service_notice(result)
                 result = with_disk_warning(result, tool_name, principal, injected[0])
                 result = with_access_warning(result, principal, injected[0])
-                if fits and isinstance(released, dict) and "user_summary" in released:
+                if fits:
                     result = fitted_recall(
                         released, result, [key for key in result if key not in projected], kwargs, injected[0], owed)
                 else:
@@ -1443,6 +1460,9 @@ def bind_vault(
                 from . import cli_ops
 
                 stopped = isinstance(error, request_budget.ReadBudgetExhausted)
+                owed.drop(error)
+                if stopped and recalls and request_budget.caller_left():
+                    raise  # Nobody waits for an answer.
                 if stopped:
                     if request_budget.current_checkpoint() is not None:
                         raise  # The caller that set this allowance answers for it.
@@ -2106,26 +2126,22 @@ def _finds(fitted: typing.Any) -> tuple[int, ...]:
 
 def fitted_recall(
     released: dict[str, typing.Any], reply: dict[str, typing.Any], appended: Iterable[str],
-    arguments: Mapping[str, typing.Any], vault_root: Path,
-    owed: Iterable[Callable[[dict[str, typing.Any]], None]] = (),
+    arguments: Mapping[str, typing.Any], vault_root: Path, owed: recall_delivery.Queue,
 ) -> dict[str, typing.Any]:
     """The compact recall `reply` within the caller's `max_chars`, with only what it holds recorded as delivered.
 
     The connector's last step for a recall: `released` is the packet as the terminal filter released it, whichever
-    engine compiled it, and `appended` names the fields that this seam put beside its projection. `owed` holds the
-    vocabulary notice's own record of its delivery (`vocabulary_delta.held`).
+    engine compiled it, and `appended` names the fields that this seam put beside its projection. `owed` holds what the
+    recall gives out only once (`recall_delivery`).
     """
     from . import (
         capture_carrier,
         cli_ops,
-        episode_nudge,
         read_door_serve,
         recall_fit,
         release_notes,
         reporting_detail,
-        served_context,
         working_set,
-        working_set_learning,
         write_intake,
         write_intake_recall,
     )
@@ -2164,16 +2180,10 @@ def fitted_recall(
         most = max(map(_finds, forms.values()))
         if most > _finds(fitted):
             form, fitted = next((level, found) for level, found in forms.items() if _finds(found) == most)
-    row = released.get("served_context_id")
-    if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
-        episode_nudge.undelivered(vault_root)
-    if "learning" in released and (fitted is None or "learning" in fitted.cut):
-        working_set_learning.undelivered(vault_root, released)
     if fitted is None:
         if in_door():
             # A refusal is worded, logged and timed by the worker.
             read_door_serve.hand_back("refused")
-        served_context.restate(vault_root, row, None)
         wider = ({"max_chars": working_set.DEFAULT_BUDGET_CHARS} if size < working_set.DEFAULT_BUDGET_CHARS
                  else {"max_chars": working_set.MAX_BUDGET_CHARS, "response_detail": "full"})
         raise cli_ops.OpError(
@@ -2181,13 +2191,8 @@ def fitted_recall(
             details={"retry_with": wider},
         )
     reply = fitted.reply
-    for deliver in owed:
-        # It takes the block out of the packet when it could not record the delivery.
-        deliver(fitted.packet)
-    if "vocabulary_delta" not in fitted.packet:
-        reply.pop("vocabulary_delta", None)
+    owed.record(fitted.packet, reply)
     if fitted.cut:
-        served_context.restate(vault_root, row, fitted.packet)
         left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]

@@ -51,6 +51,7 @@ from . import (
     capture_metadata,
     document_identity,
     evidence_title,
+    header_links,
     indexes,
     media_capacity,
     memory_refs,
@@ -74,6 +75,7 @@ from .vault import (
     DefiniteNoEffect,
     FrontmatterError,
     PathGuard,
+    PathGuardError,
     PlannedWrite,
     PreparedBinaryContent,
     _is_reparse,
@@ -604,6 +606,8 @@ def _evidence_segments(vault_root: Path, scope: str, category: str) -> tuple[str
 
     A scope or category that differs from an existing sibling only by separators takes that sibling's spelling too.
     """
+    if not scope or not category:
+        return "Evidence", scope, category  # `preserve` refuses an empty segment and names the field
     relative = respell_new_path(
         vault_root,
         (kb_root(vault_root) / "Evidence" / scope / category).relative_to(vault_root).as_posix(),
@@ -1325,6 +1329,9 @@ def preserve(
     except _NativePrepared:
         raise
     except Exception as e:
+        if isinstance(e, PathGuardError) and e.code == "PATH_VARIANT_EXISTS":
+            # The batch wrote nothing: another spelling of the folder stands on disk where the file needs one.
+            raise PreserveError(e.code, [], e.reason) from e
         if privacy_log.content_private_logging_enabled():
             log.error(
                 "hosted preserve failed code=HOSTED_PRESERVE_FAILED artifact_written=%s",
@@ -2580,7 +2587,7 @@ def set_prior_extractions(content: str, links: Sequence[str]) -> str:
     """
     if not links:
         return content
-    listed = ", ".join(yaml_json(f"[[{link}]]") for link in links)
+    listed = ", ".join(map(header_links.link_value, links))
     return _set_frontmatter_field(content, "prior_extractions", f"[{listed}]")
 
 
@@ -2993,6 +3000,9 @@ def commit_media_sidecar_writes(
             "GOVERNANCE_CATALOG_PUBLICATION_UNCERTAIN",
             str(error),
         ) from error
+    from . import due_state
+
+    due_state.refresh_rewritten_pages(vault_root, [write.path for write in writes])
     return written
 
 

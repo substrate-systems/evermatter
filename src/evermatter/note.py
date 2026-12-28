@@ -48,6 +48,7 @@ from . import (
     access,
     capabilities,
     corpus_aware,
+    header_links,
     indexes,
     layout,
     memory_refs,
@@ -190,11 +191,14 @@ class NoteResult:
     # and the resulting relation fails to resolve. Declared last so the
     # positional NoteResult(...) construction below stays valid.
     slug: str = ""
+    input_omitted: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         out: dict = {"path": self.path, "ref": self.ref, "warnings": self.warnings}
         if self.slug:
             out["slug"] = self.slug
+        if self.input_omitted:
+            out["input_omitted"] = list(self.input_omitted)
         if self.suggestions:
             out["suggestions"] = self.suggestions
         if self.write_feedback:
@@ -276,6 +280,7 @@ class _PreparedNote:
     finish: _NoteFinish | None = None
     #: The domains this note registers; the committer records them as promotions.
     topic_plan: source_taxonomy.TaxonomyPlan | None = None
+    input_omitted: tuple[str, ...] = ()
 
 
 def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _NavigationPlan:
@@ -557,6 +562,8 @@ def _legacy_note(
 
     # Apply the type's default status if the caller didn't specify one.
     type_definition = _definition_for_write(vault_root, note_type)
+    if type_definition.key != note_type.strip().casefold():
+        note_type = type_definition.key
     if status is None:
         status = type_definition.statuses[0]
 
@@ -953,6 +960,7 @@ def _legacy_note(
         suggestions=corpus_suggestions,
         write_feedback=write_feedback,
         slug=filename_slug,
+        input_omitted=adjusted_arguments.get("input_omitted", ()),
     )
 
 
@@ -978,7 +986,7 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
     and a deprecated type's refusal names the type to write instead.
     """
     basis = note_types.Basis(vault_root)
-    definition = basis.resolve(note_type).require()
+    definition = basis.resolve_input(note_type).require()
     reason = note_types.write_refusal(basis, note_type, definition)
     if reason is not None or definition is None:
         raise NoteError("INVALID_NOTE", ["note_type"], reason or "")
@@ -1034,7 +1042,7 @@ def _validate(
     reasons: list[str] = []
 
     basis = basis or note_types.Basis(vault_root)
-    resolution = basis.resolve(note_type)
+    resolution = basis.resolve_input(note_type)
     if not resolution.available:
         raise note_types.unavailable_error(unassigned=resolution.unassigned)
     refusal = note_types.write_refusal(basis, note_type, resolution.note_type)
@@ -1109,6 +1117,8 @@ def _validate(
                 ),
             )
         if projects:
+            if adjust is not None and any(named != project for named in projects):
+                adjust["input_omitted"] = ("projects",)
             reasons.append(
                 f"{note_type} uses singular `project`, not `projects`; "
                 "the `projects` arg was ignored"
@@ -1122,6 +1132,8 @@ def _validate(
                 f"{note_type} takes plural `projects`; `project` was applied as projects: [{project}]"
             )
         elif project:
+            if adjust is not None and project not in (projects or ()):
+                adjust["input_omitted"] = ("project",)
             reasons.append(
                 f"{note_type} uses plural `projects`, not `project`; the `project` arg was ignored"
             )
@@ -1664,7 +1676,7 @@ def _render_note(
     if sources:
         lines.append("sources:")
         for s in sources:
-            lines.append(f"  - {yaml_json(f'[[{s}]]')}")
+            lines.append(f"  - {header_links.link_value(s)}")
     else:
         lines.append("sources: []")
 
@@ -2184,7 +2196,9 @@ def note(
         # The replaced page already holds these keys, so they register nothing and ask for no decision.
         topics = list(_carried_topics)
     type_basis = note_types.Basis(root)
-    type_definition = type_basis.resolve(note_type).require()
+    type_definition = type_basis.resolve_input(note_type).require()
+    if type_definition is not None and type_definition.key != note_type.strip().casefold():
+        note_type = type_definition.key
     if status is None:
         status = type_definition.statuses[0] if type_definition is not None else "active"
 
@@ -2322,6 +2336,7 @@ def note(
         resolver=link_snapshot if has_links else None,
         title=title,
         identity=identity,
+        planned=_path_date is not None and draft_id is not None,
     )
     if token_value is None:
         note_path = _resolve_path(
@@ -2432,7 +2447,7 @@ def note(
         verbatim_body=_verbatim_body,
     )
     if _supersedes_target is not None:
-        marker = f"supersedes: {yaml_json(f'[[{_supersedes_target}]]')}"
+        marker = f"supersedes: {header_links.link_value(_supersedes_target)}"
         if marker not in source:
             boundary = source.find("\n---\n", 4)
             if boundary == -1:
@@ -2596,6 +2611,7 @@ def note(
                 destination,
                 encoded_token,
                 topic_plan=topic_plan,
+                input_omitted=adjusted_arguments.get("input_omitted", ()),
             )
     # Feedback shares the candidate's selected definitions, without a post-commit page reread.
     feedback_registry = semantic_contract._authored_relations(
@@ -2638,6 +2654,7 @@ def note(
             navigation,
             finish,
             topic_plan,
+            adjusted_arguments.get("input_omitted", ()),
         )
     commit_started = time.perf_counter()
     from . import writer_lease
@@ -2670,6 +2687,7 @@ def note(
         committed=committed,
         commit_ms=(time.perf_counter() - commit_started) * 1000.0,
         total_started=write_started,
+        input_omitted=adjusted_arguments.get("input_omitted", ()),
     )
 
 
@@ -2684,6 +2702,7 @@ def _finish_note(
     committed: semantic_writes.CreationCommit,
     commit_ms: float,
     total_started: float,
+    input_omitted: tuple[str, ...] = (),
 ) -> NoteResult:
     """Answer for one committed note: the advisory sweep, the write feedback and the result."""
     from . import writer_lease
@@ -2763,6 +2782,7 @@ def _finish_note(
         feedback,
         committed.as_dict(),
         slug=finish.slug,
+        input_omitted=input_omitted,
     )
 
 
@@ -2827,6 +2847,7 @@ def commit_prepared_notes(
                     committed=outcome,
                     commit_ms=commit_ms,
                     total_started=started,
+                    input_omitted=item.input_omitted,
                 )
             )
         except Exception as error:  # noqa: BLE001 - after the write a failure is this note's own outcome

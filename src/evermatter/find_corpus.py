@@ -382,8 +382,20 @@ def stored_relative(path: Path, vault_root: Path) -> str | None:
     return rel if rel is not None and read.owned_as_page(vault_root, rel) else None
 
 
+def stores_page(vault_root: Path, rel: str) -> bool:
+    """`stored_relative` for a caller that holds the page's vault-relative path."""
+    from .vault_store import read
+
+    return store_serves(vault_root) and read.owned_as_page(vault_root, rel)
+
+
 def _vault_relative(path: Path, vault_root: Path) -> str | None:
     """The vault-relative spelling of ``path``, or None when it lies outside the vault."""
+    # `relative_to` compares spellings part by part. An absolute root that starts the path as text gives the same
+    # answer at once, which a corpus build asks for once a page; any other spelling takes the full comparison.
+    root = str(vault_root)
+    if vault_root.is_absolute() and str(path).startswith(root + os.sep):
+        return path.as_posix()[len(root) + 1 :]
     try:
         return path.absolute().relative_to(vault_root.absolute()).as_posix()
     except ValueError:
@@ -767,6 +779,7 @@ def corpus_pages(
     *,
     keep: Callable[[str, bytes | None], bool],
     replaced: source_corrections.Silence | None = None,
+    on_unreadable: Callable[[], None] | None = None,
 ) -> Iterable[ParsedPage]:
     """Parse admitted corpus sources without a query or a file probe per stored page.
 
@@ -785,8 +798,11 @@ def corpus_pages(
         try:
             page = source.parse(file_page)
         except OSError:
-            continue
-        if page is not None and not replaced.covers_page(page):
+            page = None
+        if page is None:
+            if on_unreadable is not None:
+                on_unreadable()
+        elif not replaced.covers_page(page):
             yield page
 
 

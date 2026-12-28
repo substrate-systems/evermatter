@@ -10,9 +10,23 @@ deterministic `legacy_backlog` with exact observed, available, omitted and upstr
 bounded samples. Use `detail="full"` to enumerate the raw findings. `legacy_sample_limit` accepts integers from 0
 through 50 and changes the actionable samples only, never the checks or the stored knowledge.
 
+Each requested check reports its current count or an unknown count under `meta.coverage.checks`. When a folder, a page
+or a schema file cannot be read, `meta.coverage.unreadable_inputs` counts it and names examples, and a check says
+`readable_only`: its count leaves those inputs out, so never report its zero as clean. Tell the user which file to repair.
+After an incomplete default audit, use `detail="counts"` without a category filter to check progress.
+This returns any dated counts from the latest attempt and the last full pass without scanning pages. In a full pass
+every check ran to its end; a check without a count could not be measured, for example because its index is off.
+Use those dates when reporting older counts. Current counts that were unknown stay unknown.
+
 `list_review_items()` with no `queue` serves the default review surface. A category marked opt-in appears there
 only when you pass it in `categories`, for example `list_review_items(categories=["duplicate_content"])`. The
 `maintenance.audit` operation takes the same `categories`.
+
+Use `maintenance.audit` with `categories=["row_link_reach"]` to check declared links in stored rows, including child tables.
+Open the listed rows when you can confirm a link needs repair. An incomplete report gives the reasons for any unchecked fields or collections.
+Links to a list that is gone or not open to you appear separately, with the rows that hold them.
+Link columns declared only for display are checked too. A link into a list kept in files is listed as unchecked. The check excludes external links, text with no declared target, Planning parent and area, and file and derived collections.
+For one collection, use `records.inspect` for counts on its declared references.
 
 - **Orphans** — compiled pages with zero inbound links and zero outbound links beyond their `sources` block. Propose: link or archive.
 - **Broken wikilinks** — `[[X]]` where `X` does not resolve. The audit skips wikilinks inside fenced code blocks and inline code spans. A bare name resolves against filename stems and frontmatter `title:`, so a date-prefixed source with a matching title is not flagged. A link with an explicit non-`.md` extension (`[[…/scan.pdf]]`) resolves if that file exists on disk. Findings inside append-only trees (`Sources/`, `Evidence/`), which cannot be repaired in place, are `info`, which keeps them out of the actionable `warn` set. Propose: fix the path or create a stub entity.

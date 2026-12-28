@@ -28,9 +28,10 @@ RETRY_POLL_SECONDS = 1.0
 MIN_WAKE_SECONDS = 0.05
 PROOF_LIMIT = 64
 # On an overloaded machine three parts rest to one part work leave most of the time to the person's own programs;
-# the limit keeps a very long turn from putting off the next one for hours.
+# the limit keeps a very long turn from putting off the next one for hours. It is below the 15 minutes after which an
+# unused model is unloaded, so a rest does not make the next turn load the model again.
 OVERLOAD_REST_FACTOR = 3.0
-OVERLOAD_REST_MAX_SECONDS = 15 * 60.0
+OVERLOAD_REST_MAX_SECONDS = 10 * 60.0
 _LOCK = threading.Lock()
 _ACTIVE: dict[str, SemanticDrain] = {}
 _STORE_ACTIVE: dict[str, StoreVectorDrain] = {}
@@ -45,7 +46,7 @@ def preparation_policy(root: Path) -> str:
     from . import embeddings, recall_space, semantic_index
 
     values = (
-        "service-semantic-preparation-v1", runtime_resources.SEMANTIC_PREPARATION_BYTES,
+        "service-semantic-preparation-v2", runtime_resources.SEMANTIC_PREPARATION_BYTES,
         runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES, runtime_resources.SEMANTIC_SOURCE_MAX_BYTES,
         semantic_index.PARSER_VERSION, recall_space.configured_recall_model(),
         recall_space.current_dim(), embeddings.get_embedding_index(root).identity,
@@ -70,7 +71,7 @@ def _small_parent(root: Path, path: Path) -> bool:
     try:
         if path.stat().st_size > 1024:
             return False
-        with runtime_resources.semantic_preparation(root, path) as prepared:
+        with runtime_resources.semantic_preparation(root, path, vectors=True) as prepared:
             page = find_corpus.parse_page(
                 path, path.stat().st_mtime, root,
                 content=prepared.source.encode("utf-8"),
@@ -249,7 +250,8 @@ def _load_average() -> float | None:
 def _overload_rest(took: float) -> float:
     """The seconds to rest after a turn of `took` seconds: none unless the machine is overloaded."""
     load = _load_average()
-    if load is None or load <= runtime_resources.effective_online_cpus():
+    # The load average counts the whole machine, so it is compared with all its processors, not with this process's share.
+    if load is None or load <= (os.cpu_count() or 1):
         return 0.0
     return min(OVERLOAD_REST_FACTOR * took, OVERLOAD_REST_MAX_SECONDS)
 

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import (
     extraction_parts,
+    header_links,
     lifecycle_statuses,
     media_readings,
     memory_refs,
@@ -36,7 +37,6 @@ from .vault import (
     parse_frontmatter,
     with_newline,
     yaml_flow_list,
-    yaml_json,
     yaml_scalar,
 )
 
@@ -190,7 +190,7 @@ def render(
         f"captured: {date_iso}",
         f"status: {superseded}",
         "superseded_by:",
-        f"  - {yaml_json(f'[[{sidecar_link}]]')}",
+        f"  - {header_links.link_value(sidecar_link)}",
         f"updated: {date_iso}",
         *extraction,
         *preserve._part_field_lines(parts),

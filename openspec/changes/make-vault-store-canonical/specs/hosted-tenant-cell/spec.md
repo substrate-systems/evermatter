@@ -118,8 +118,9 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 
 #### Scenario: A restore returns a successfully migrated cell to files
 
-- **WHEN** a listed cell returns to file mode after a successful conversion and no retry permission is pending
-- **THEN** it may migrate under a new restore point
+- **WHEN** a listed cell converts, does not become ready in time and is restored to file mode
+- **THEN** that conversion SHALL count as failed, readiness SHALL supply its `retry_after` reference, and no new attempt starts until the operator names it
+- **AND** the same rule applies to a rollback that a restore undid
 
 #### Scenario: A used retry entry stays in the values
 
@@ -130,6 +131,60 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 
 - **WHEN** the operator lists a cell to migrate, or an image that creates a store, while store backup checks are off
 - **THEN** the chart and cellctl refuse the configuration, and a rollback list alone stays valid
+
+#### Scenario: A cell with Source erasure is listed
+
+- **WHEN** the operator lists a cell to migrate whose owner enabled captured-Source erasure
+- **THEN** the chart and cellctl refuse the configuration, because store mode refuses every erasure
+
+### Requirement: A named cell changes its store mode on the image it runs
+
+cellctl SHALL start an upgrade hold for a cell that the operator names for migration or rollback, also when no other image is due, with the image that the cell runs as the hold's target. It SHALL start such a hold only inside the cell's own upgrade window and never while the rollout is paused. A named cell that waits for another image SHALL start no such hold: the upgrade hold that changes its image SHALL carry the action.
+
+#### Scenario: A named cell moves without a release
+
+- **WHEN** the operator names a file-mode cell that already runs the current image and its upgrade window opens
+- **THEN** cellctl stops the cell, records a restore point, starts the same image with the migrate key and ends the hold when the cell is ready
+- **AND** an image update that is due for another cell waits until that hold ends
+
+#### Scenario: The restore point cannot be taken
+
+- **WHEN** the restore point of a hold that keeps the cell's image fails
+- **THEN** the hold ends without applying a key and the cell serves as before
+- **AND** the row records the move as failed with the reason, and no named cell starts until the operator takes that cell off the list
+
+#### Scenario: A move misses its readiness deadline
+
+- **WHEN** a cell does not become ready in time after the migrate key was applied on its own image
+- **THEN** cellctl restores the restore point on that image and pauses the rollout, and no other named cell starts
+
+#### Scenario: A cell is lost after it served in its new mode
+
+- **WHEN** a cell became ready after its store action and its pod is lost before the hold ends
+- **THEN** cellctl pauses the rollout and keeps the target running, and restores nothing over the saves made since
+
+### Requirement: Named cells change their store mode one after another
+
+A hold with a store action SHALL run alone: it starts beside no upgrade, restore or move of another cell, and no upgrade of another cell starts while it runs. Of several named cells that could start in one pass, only the first in the named order SHALL start. No cell SHALL start its action while another named cell's attempt runs, failed or cannot be read; its image update MAY go on without the action.
+
+#### Scenario: One named cell failed
+
+- **WHEN** a named cell's attempt failed and the next named cell's window opens
+- **THEN** the next cell stays as it is until the failed cell moves or the operator no longer names it
+
+### Requirement: A store move is known by its own mark and its recorded state
+
+The upgrade hold of a store move SHALL carry its own mark that it changes no image, and cellctl SHALL treat its target as applied only after it recorded that apply. The cell's custody record SHALL name the wanted action, SHALL say whether it is `listed`, `moving`, `moved`, `failed` or `unclear` and since when, and SHALL drop a `listed` record of a cell that the operator no longer names.
+
+#### Scenario: A move starts while a catalogue build yields
+
+- **WHEN** a move's hold starts by annotation, because catalogue builds on the node must end first, and the cell still runs
+- **THEN** the next pass stops the cell and takes the restore point, and records no failure
+
+#### Scenario: A rollback that a restore undid
+
+- **WHEN** a cell named for rollback serves the store after an attempt that a restore put back
+- **THEN** its record says `failed` with the action `rollback`
 
 ### Requirement: cell-init acts at most once on each key on one volume
 
@@ -150,6 +205,30 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 - **WHEN** a migration, or the clean-up that follows it, is killed before the store commit and the cell starts again
 - **THEN** cell-init returns the vault to plain file mode before it serves, and the strict backup check passes
 - **AND** a retry that the operator names can record its restore point and migrate
+
+### Requirement: A cell finishes a move's collections step before it serves
+
+When a file-mode cell starts and the collections step of an earlier move put its store in place without finishing, cell-init SHALL finish that step before the cell serves, also without a key. A failure to finish it SHALL be logged by its code, SHALL keep the pages served, and SHALL be tried again at the next start. A move SHALL NOT go on to the pages while that step is unfinished.
+
+#### Scenario: A move is killed inside its collections step
+
+- **WHEN** cell-init is killed after the store holds the collections and before its fence, copy or marker is finished, and the cell starts again
+- **THEN** the cell serves its pages from files and its Records and Planning from the store, with every row
+- **AND** a retry that the operator names moves the cell
+
+#### Scenario: The copy of the store fails once
+
+- **WHEN** the disk is full while a move writes the store's copy, and has room again when the same start tries once more
+- **THEN** the move counts as failed and the cell serves its Records and Planning
+
+### Requirement: Readiness says when a move left collections in files
+
+When a cell's move succeeded but left Records or Planning collections in files, the `vault_store` block SHALL carry `collections_in_files`: their number at the end of the move, or `unknown` when it could not be read. The block SHALL omit it when every collection moved.
+
+#### Scenario: One collection's import refuses
+
+- **WHEN** a cell moves and one of its collections cannot be imported
+- **THEN** its pages are in the store, every collection stays in files, and readiness carries their number
 
 ### Requirement: An import does not take a store-mode cell back to files
 

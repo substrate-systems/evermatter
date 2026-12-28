@@ -451,8 +451,8 @@ class Gate:
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
         taken = DOOR.takes(
             attempt, scope, body, compares=read_door.header(scope, read_door.COMPARES_HEADER) is not None)
-        before = self._moment(DOOR.routes.command(scope, body)) if taken and attempt.sampled else ()
         try:
+            before = self._moment(DOOR.routes.command(scope, body)) if taken and attempt.sampled else ()
             if taken:
                 reply = await self._attempt(attempt, scope, body, receive)
             if not attempt.served:
@@ -468,7 +468,9 @@ class Gate:
                 # A sampled read also noted its receipt, which it has written itself. An end waits ``FINISH_SECONDS`` for
                 # this read, so it finds these in the queue. A search or a recall that sends its reply just after that
                 # loses them, and its receipt stands.
-                DOOR.link.record([intent for intent in attempt.intents if intent["kind"] != "receipt"])
+                DOOR.link.record([
+                    *(intent for intent in attempt.intents if intent["kind"] != "receipt"),
+                    *([] if attempt.transit is None else [{"kind": "transit", "credential": attempt.transit}])])
         finally:
             DOOR.finished(attempt, taken=taken)
 

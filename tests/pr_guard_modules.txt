@@ -10,6 +10,7 @@ tests/test_ci_reruns.py
 tests/test_connector_guardrails.py
 tests/test_corpus_context_flight_join.py
 tests/test_epistemic_projector.py
+tests/test_every_command_is_known.py
 tests/test_lazy_imports.py
 tests/test_mcp_schema_fidelity.py
 tests/test_media_openers.py
@@ -18,6 +19,7 @@ tests/test_membench_utility_cell_fixture.py
 tests/test_page_deciders.py
 tests/test_preferred_command_names.py
 tests/test_read_engine_literals.py
+tests/test_reading_modes_are_named.py
 tests/test_release_exits.py
 tests/test_remote_owner_invariants.py
 tests/test_repository_docs_reads.py

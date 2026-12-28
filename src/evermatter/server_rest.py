@@ -445,7 +445,7 @@ def register_rest_facade(
     expose_tier2, rest_commands = _commands()
     surface_descriptor = surface()
 
-    def _rest_principal(request: Request) -> tuple[bool, str | None]:
+    async def _rest_principal(request: Request) -> tuple[bool, str | None]:
         if rest_api_key is not None:
             header = request.headers.get("authorization", "")
             if header.startswith("Bearer "):
@@ -456,9 +456,12 @@ def register_rest_facade(
                     return True, None
                 if upload_tokens.verify(presented, rest_api_key, scope="rest"):
                     return True, None
-        if transfer_config.cf_jwks is not None and not cf_access.from_another_site(request.headers):
-            claims = cf_access.verified_claims(
-                request.headers.get("cf-access-jwt-assertion"),
+        assertion = request.headers.get(cf_access.ASSERTION_HEADER)
+        if transfer_config.cf_jwks is not None and assertion and not cf_access.from_another_site(request.headers):
+            claims = await cf_access.in_thread(
+                request.headers,
+                cf_access.verified_claims,
+                assertion,
                 jwks_client=transfer_config.cf_jwks,
                 team_domain=transfer_config.cf_team,
                 audience=transfer_config.cf_aud,
@@ -481,7 +484,7 @@ def register_rest_facade(
             status_code=status,
         )
 
-    def _rest_gate(request: Request) -> tuple[JSONResponse | None, str | None]:
+    async def _rest_gate(request: Request) -> tuple[JSONResponse | None, str | None]:
         if not rest_enabled:
             return (
                 _rest_err(
@@ -491,7 +494,7 @@ def register_rest_facade(
                 ),
                 None,
             )
-        authorized, principal_scope = _rest_principal(request)
+        authorized, principal_scope = await _rest_principal(request)
         if not authorized:
             # The access log shows only a 401; this line says a credential, a bearer key or an Access assertion, was
             # presented and refused, never its text.
@@ -562,7 +565,7 @@ def register_rest_facade(
             # a local client token; nothing else is accepted there.
             local_grant = local_ingress.current_grant()
             if local_grant is None:
-                gate, principal_scope = _rest_gate(request)
+                gate, principal_scope = await _rest_gate(request)
                 if gate is not None:
                     await run_in_threadpool(_observe_rest, _cmd.name, outcome="refused")
                     return gate

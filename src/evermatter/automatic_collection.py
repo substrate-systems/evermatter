@@ -332,15 +332,15 @@ def creates_from_row(action: Any, collection: Any, new_collection: Any) -> bool:
 
 def minimal_manifest(
     vault_root: Path, title: str, item: Mapping[str, Any], natural_key: Sequence[str],
-    references: Mapping[str, str] | None = None,
+    references: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> MinimalCollection:
     """The minimal Records collection that holds `item` as its first row.
 
     One field per key of `item`, typed from its value; the declared natural key is required, so a row
     without a complete key is refused by the ordinary validation and a repeated row updates its own. A key
     that `item` does not carry is declared as a string, so that same validation names it. No views,
-    rollups or derived rows; `references` maps a field to the id of the collection it refers to, which the create's
-    own reference check then judges. Storage is what this vault creates: sqlite beside a collection
+    rollups or derived rows; `references` maps a field to the reference it declares (the target's id, and the key it
+    maps for a target with several key fields), which the create's own reference check then judges. Storage is what this vault creates: sqlite beside a collection
     store, Markdown items without one (`records.require_create_storage` is the authority). The bounds
     stay `require_bounds` and the daily count's: this only drafts.
     """
@@ -361,7 +361,7 @@ def minimal_manifest(
     for name in natural_key:
         fields.setdefault(name, "string")
     for name, target in (references or {}).items():
-        fields[name] = {"type": "string", "references": {"collection": target}}
+        fields[name] = {"type": "string", "references": dict(target)}
     manifest = _minimal_front(title, memory_refs.new_id(), create_storage(vault_root), natural_key, fields)
     return MinimalCollection(
         manifest_path(vault.sanitize_title_filename(title)), manifest_text(manifest), tuple(natural_key), fields
@@ -478,21 +478,21 @@ def _refuse_fields(bound: str, reason: str, **details: Any) -> Never:
 
 def fields_to_add(
     manifest: collections.CollectionManifest, values: Mapping[str, Any], vault_root: Path | None = None,
-    references: Mapping[str, str] | None = None,
+    references: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, str | dict[str, Any]]:
     """The fields `values` names that `manifest` does not declare yet, each typed from its value.
 
     A name the collection already declares adds nothing, so a replayed call is the same call, and the row's own
     validation judges its value against the declared type: `new_fields` never retypes a field. A new field whose
     value gives no scalar type (null, a list, an object other than `{value, unit}`) cannot be typed from one row.
-    `references` maps a new field to the id of the collection it refers to.
+    `references` maps a new field to the reference it declares, as in `minimal_manifest`.
     """
     added: dict[str, str | dict[str, Any]] = {}
     for name, value in values.items():
         if name in manifest.schema.fields:
             continue
         if name in (references or {}):
-            added[name] = {"type": "string", "references": {"collection": references[name]}}
+            added[name] = {"type": "string", "references": dict(references[name])}
             continue
         field_type = _label_type(name, value) or _field_type(value, vault_root)
         if field_type is None:
