@@ -64,6 +64,18 @@
 - **THEN** the reply bounds each title and offers a continuation for the next items
 - **AND** a changed snapshot requires a fresh list
 
+#### Scenario: A memory with many older Sources
+
+- **WHEN** the asked days name none of the Sources that were saved on other days
+- **THEN** the reply reads, looks up and decides none of them
+- **AND** it builds the names and the words of facts only for the items that it lists
+
+#### Scenario: An entry with an earlier time than the entries before it
+
+- **WHEN** a draft was validated, other pages were then saved, deleted or moved, and the draft was committed last
+- **THEN** the reply reads the log in the order in which it was written
+- **AND** the deleted page counts as removed and the moved page shows its present title
+
 #### Scenario: A new person
 
 - **WHEN** a page of a person is created

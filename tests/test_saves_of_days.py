@@ -22,12 +22,14 @@ from evermatter import (
     saves_of_days,
     saves_of_days_reply,
     semantic_index,
+    source_corrections,
     time_zone_setting,
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
-from evermatter.governance import policy
+from evermatter.governance import egress, policy
 from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.vault_store import read as store_read
 
 KB = "Knowledge Base"
 NOW = dt.datetime(2026, 12, 26, 12, 0, tzinfo=dt.UTC)
@@ -420,9 +422,99 @@ def test_a_range_lists_the_newest_fifty_and_says_how_many_are_left_out(memory: M
     with library_scope(), backend_writer(memory.root):
         body = f"# {'Grains' * 100}\n\nAbout it.\n"
         vault_module.batch_atomic_write([vault_module.PlannedWrite(page, body)], vault_root=memory.root)
+    assert len(memory.ask("2026-12-24", "2026-12-25")["items"][0]["name"]) <= 160
+    # A new name is no other list. A page that is gone since makes one.
+    with library_scope():
+        assert saves_of_days_reply.reply(memory.root, continuation=said["continuation"], now=NOW)["items"] == rest["items"]
+    memory.entry("2026-12-26T08:00:00Z", "delete_file (trash)", "Notes/Insights/Glaze 00", _moved(
+        "Trashed", f"{KB}/Notes/Insights/Glaze 00.md", f"{KB}/_Trash/2026-12-26/Glaze 00.md"))
+    with library_scope(), backend_writer(memory.root):
+        vault_module.batch_atomic_write(
+            [vault_module.PlannedWrite(memory.root / KB / "log.md", memory.log)], vault_root=memory.root)
     with library_scope(), pytest.raises(saves_of_days_reply.OpError, match="changed"):
         saves_of_days_reply.reply(memory.root, continuation=said["continuation"], now=NOW)
-    assert len(memory.ask("2026-12-24", "2026-12-25")["items"][0]["name"]) <= 160
+
+
+#: What the reply asks about a page: whether it stands, its words, its facts, and whether the caller may read it.
+PAGE_QUESTIONS = (
+    (store_read, "holds_file"), (vault_module, "read_guarded_text"), (semantic_index, "selected_parent_index_state"),
+    (source_corrections, "speaking_path"), (egress, "admitted"), (egress, "release_among"),
+    (egress, "release_level_for_mention"),
+)
+
+
+def _asked(monkeypatch: pytest.MonkeyPatch, questions=PAGE_QUESTIONS) -> list[str]:
+    """Every path that a page question names from now on, once for each time that it is named."""
+    asked: list[str] = []
+
+    def paths(value):
+        if isinstance(value, Path):
+            yield value.as_posix()
+        elif isinstance(value, str):
+            yield value
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            for one in value:
+                yield from paths(one)
+
+    def record(module, name: str) -> None:
+        real = getattr(module, name)
+
+        def recorded(*arguments, **options):
+            asked.extend(path for argument in arguments for path in paths(argument))
+            return real(*arguments, **options)
+
+        monkeypatch.setattr(module, name, recorded)
+
+    for module, name in questions:
+        record(module, name)
+    return asked
+
+
+def test_a_day_asks_nothing_about_the_sources_of_other_days(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every Source ever saved stands in the log. A reply that read each of them would slow down with the memory's age."""
+    for number in range(30):
+        key = f"Sources/Sessions/old talk {number:02d}"
+        memory.page(key if number else "Sources/Later/old talk 00", title=f"Old talk {number:02d}")
+        memory.entry(f"2026-11-{number + 1:02d}T08:00:00Z", "add", key)
+    memory.entry("2026-12-01T08:00:00Z", "move_file", "Sources/Later/old talk 00", _moved(
+        "Moved", f"{KB}/Sources/Sessions/old talk 00.md", f"{KB}/Sources/Later/old talk 00.md"))
+    memory.page("Notes/Insights/Clay")
+    memory.entry("2026-12-25T08:00:00Z", "note", "Notes/Insights/Clay")
+    memory.entry("2026-12-26T08:00:00Z", "add", "Sources/Later/old talk 00")
+    memory.serve()
+    asked = _asked(monkeypatch)
+
+    def named(word: str) -> int:
+        return sum(word in path for path in asked)
+
+    assert memory.ask()["outcome"] == "No saves are recorded for that day."
+    assert (named("old talk"), named("Clay")) == (0, 0)
+
+    assert memory.ask("2026-12-25")["outcome"] == "On 25 December: 1 note kept."
+    assert named("old talk") == 0 and named("Clay")
+
+    # The Source that was saved again is a changed page, also after its move. Only that one is asked about.
+    said = memory.ask("2026-12-26")
+    assert (said["outcome"], _shown(said["items"][0])[:3]) == ("On 26 December: 1 page changed.", ("changed", "page", "Old talk 00"))
+    assert named("old talk") == named("old talk 00") > 0
+
+
+def test_a_reply_reads_the_facts_of_its_own_lines_only(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:
+    for number in range(53):
+        memory.page(f"Notes/Insights/Glaze {number:02d}")
+        memory.fact(f"2026-12-24T08:{number:02d}:00Z", f"Notes/Insights/Glaze {number:02d}", "abcdefg")
+    memory.serve()
+    read = _asked(monkeypatch, [(semantic_index, "selected_parent_index_state")])
+
+    said = memory.ask()
+
+    assert (said["outcome"], len(said["items"]), said["not_listed"]) == ("On 24 December: 53 facts kept.", 50, 3)
+    assert len({path for path in read if "Glaze" in path}) == 50
+    del read[:]
+    with library_scope():
+        rest = saves_of_days_reply.reply(memory.root, continuation=said["continuation"], now=NOW)
+    assert len(rest["items"]) == 3
+    assert len({path for path in read if "Glaze" in path}) == 3
 
 
 def test_fall_back_hour_orders_by_instant(memory: Memory, monkeypatch: pytest.MonkeyPatch) -> None:

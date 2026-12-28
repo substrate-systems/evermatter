@@ -102,11 +102,14 @@ def reply(vault_root: Path, first: str | None = None, last: str | None = None,
         if imports:
             kept["file"] += imports.fields()["count"]
             items.append(imports)
-        shown = [_shown(item) for item in sorted([*items, *rows.items], key=lambda item: item.stamp.order, reverse=True)]
+        items = sorted([*items, *rows.items], key=lambda item: item.stamp.order, reverse=True)
+        # Only the lines of this reply are built: a name costs a read of its page, and the list can hold many more.
+        offset = cursor.get("offset", 0)
+        shown = [_shown(item) for item in items[offset:offset + MOST_ITEMS]]
     except _STORE_READ_FAILURES:
         log.whole = False
         log.store_unread = True
-        kept, changed, removed, others, shown = Counter(), Counter(), 0, 0, []
+        kept, changed, removed, others, items, shown = Counter(), Counter(), 0, 0, [], []
     result: dict[str, Any] = {
         "outcome": " ".join((
             _lead(_when(days, today), days, log, rows, kept, changed, removed, others), *_queue_sentences(queue))),
@@ -116,7 +119,7 @@ def reply(vault_root: Path, first: str | None = None, last: str | None = None,
         "not_covered": _NOT_COVERED,
     }
     result["limits"] = list(_limits(log, rows, zone))
-    _page_result(result, shown, cursor)
+    _page_result(result, items, shown, cursor)
     if any(count for name, count in queue.items() if name != "state"):
         result["next_call"] = review
     return result
@@ -137,20 +140,25 @@ def _cursor(continuation: str | None) -> dict[str, Any]:
                   "Start the list again with the dates you want.")
 
 
-def _page_result(result: dict[str, Any], shown: list[dict[str, Any]], cursor: dict[str, Any]) -> None:
-    """Resume only if the visible list still has the same contents and order."""
+def _page_result(result: dict[str, Any], items: Sequence[Item], shown: list[dict[str, Any]], cursor: dict[str, Any]) -> None:
+    """Put the lines of this reply into `result`. Resume only if the list still holds the same things in the same order.
+
+    The snapshot is taken over the counts and over each line's time and mark, never over its name: that would read
+    the page of every line for each reply. A page that was renamed since shows its new name.
+    """
     scope = {"from": result["from"], "to": result["to"]}
     offset = cursor.get("offset", 0)
     end = offset + MOST_ITEMS
-    if cursor or end < len(shown):
-        snapshot = hashlib.sha256(json.dumps([result, shown], sort_keys=True).encode()).hexdigest()
-        if cursor and (cursor != {**scope, "offset": offset, "snapshot": snapshot} or offset >= len(shown)):
+    if cursor or end < len(items):
+        marks = [[item.stamp.order.isoformat(), item.stamp.day.isoformat(), item.mark] for item in items]
+        snapshot = hashlib.sha256(json.dumps([result, marks], sort_keys=True).encode()).hexdigest()
+        if cursor and (cursor != {**scope, "offset": offset, "snapshot": snapshot} or offset >= len(items)):
             raise OpError("STALE_SAVED_DAYS_SNAPSHOT", "the list changed since the previous reply",
                           "Start the list again with the same dates.")
-        if end < len(shown):
-            result["not_listed"] = len(shown) - end
+        if end < len(items):
+            result["not_listed"] = len(items) - end
             result["continuation"] = json.dumps({**scope, "offset": end, "snapshot": snapshot}, sort_keys=True)
-    result["items"] = shown[offset:end]
+    result["items"] = shown
 
 
 def _require_owner(root: Path, who: Any, review: str) -> None:
@@ -431,7 +439,8 @@ def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter,
             else:
                 changed["page"] += 1
             items.append(Item(page.stamp, lambda page=page, path=path, uncertain=uncertain:
-                              _page_fields(pages, page, path, uncertain)))
+                              _page_fields(pages, page, path, uncertain),
+                              ["page", REMOVED if page.removed else _did(page), path or page.key, uncertain]))
         for fact in page.facts.values() if pages.whole(place) else ():
             gone = page.removed or fact.removed and not _still_there(pages, fact, path)
             if gone:
@@ -439,7 +448,8 @@ def _read_pages(pages: _Pages, found: Iterable[Page]) -> tuple[Counter, Counter,
             else:
                 (changed if fact.kept is None else kept)["fact"] += 1
             items.append(Item(fact.stamp, lambda fact=fact, path=path, gone=gone, key=page.key if uncertain else None:
-                              _fact_fields(pages, fact, path, gone, key)))
+                              _fact_fields(pages, fact, path, gone, key),
+                              ["fact", REMOVED if gone else _did(fact), path or page.key, fact.head, uncertain]))
     return kept, changed, removed, items
 
 
@@ -512,7 +522,8 @@ def _visible_imports(pages: _Pages, imports: Sequence[Import]) -> Item | None:
     if not shown:
         return None
     return Item(max(shown.values(), key=lambda stamp: stamp.order), lambda: {
-        "did": KEPT, "kind": "import", "name": "files that an import copied", "count": len(shown)})
+        "did": KEPT, "kind": "import", "name": "files that an import copied", "count": len(shown)},
+        ["import", sorted(shown)])
 
 
 def _shown(item: Item) -> dict[str, Any]:

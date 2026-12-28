@@ -46,6 +46,9 @@ class Item(NamedTuple):
 
     stamp: Stamp
     fields: Callable[[], dict[str, Any]]
+    #: What tells this line from any other without a read: what it is, where it stands and what became of it.
+    #: A continuation compares these, so that a later reply builds only its own lines.
+    mark: Any
 
 
 @dataclass
@@ -81,7 +84,7 @@ class Rows:
 
 
 def _item(stamp: Stamp, fields: dict[str, Any]) -> Item:
-    return Item(stamp, lambda: fields)
+    return Item(stamp, lambda: dict(fields), fields)
 
 
 @dataclass(eq=False)

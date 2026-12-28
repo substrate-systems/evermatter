@@ -86,11 +86,28 @@ An unreadable log or store snapshot makes its count unknown. A readable day with
 
 The description of `inspect_memory` directs an assistant to the operation for "what did you keep today?" and "did you save X last week?", including after a search miss. It explains how to continue and where to read the limits.
 
+### 8. What a reply costs
+
+The log is read in the order in which it was written. The writer puts a new entry right under the line of dashes, and at the end of a log that has none, so the reader of the log knows the order of each file without a look at the stamps. A stamp can be earlier than the one written before it: a draft is stamped when it is validated, and a capture when its place is allocated.
+
+A reply reads, looks up and decides only the pages that an entry of the asked days names: a page with a save or a fact in the days, the files of an import, the collection of a row and the page of an operation that the table does not name. A Source of another day is remembered by its key alone, so that a save of it in the asked days counts as a revision. Nothing is read, looked up or decided for it. The names and the words of facts are built only for the 50 items of one reply. So a continuation compares the counts and, for each item, its time, what it is and where it stands. It does not compare names: a page that was renamed between two replies shows its new name.
+
+These parts still grow:
+
+- The log and its archives are read and parsed whole on each call.
+- A folder that was moved or deleted is compared with the key of every remembered Source, in memory.
+- The transactions of the store have no index on the time of the commit. The reader walks back from the newest one to the first asked day, so an earlier day costs more.
+- For a collection that the store took over from files, every row of the collection is read to find the keys that the log names.
+- The count of failed and waiting saves reads the receipts of the calling app without an index on the time of acceptance.
+- Every page that the asked days name is decided and read once, also when only 50 are listed. The 31 days bound the range, not the number of saves in it.
+
+No threshold judges the operation yet: `request_latency_contract.json` lists it among the commands that are measured without one. Tasks 3.5 and 3.25 are open for the measurement and the threshold.
+
 ## Risks / Trade-offs
 
 - [The list looks complete and is not] → Decision 6.
 - [A new writer adds an operation name] → The test of decision 3, and the count of other changes.
-- [A long range on a large log] → The log is read whole, as today for its other readers. Its time on a large made-up memory is measured before the merge.
+- [A reply that slows down as the memory grows] → Decision 8 says what is bounded and what still grows. No time is measured yet.
 
 ## Proof
 

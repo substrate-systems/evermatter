@@ -239,11 +239,21 @@ class Paths:
         if not self._relayouts.steps:
             return key
         if key not in self._keys:
-            path = key[2:] if key.startswith("./") else managed_join(key, layout=Layout.NESTED)
-            new = next((new for old in (f"{path}.md", path) if (new := self.today(old)) != old), None)
-            shared = not key.startswith("./") and any(map(self.holds, (f"{key}.md", key)))
-            self._keys[key] = key if new is None or shared else key_of(new)
+            new = self.settled(key)
+            shared = new != key and not key.startswith("./") and any(map(self.holds, (f"{key}.md", key)))
+            self._keys[key] = key if shared else new
         return self._keys[key]
+
+    def settled(self, key: str) -> str:
+        """The key of today as the record of the relayouts alone gives it, without a look at what the memory holds.
+
+        `key` gives this or `key` itself. So a caller can rule a key out first, and pay a lookup only for a likely one.
+        """
+        if not self._relayouts.steps:
+            return key
+        path = key[2:] if key.startswith("./") else managed_join(key, layout=Layout.NESTED)
+        new = next((new for old in (f"{path}.md", path) if (new := self.today(old)) != old), None)
+        return key if new is None else key_of(new)
 
     def places(self, key: str) -> tuple[str, ...]:
         """The paths that a key can stand for: a page or a file, below the managed root or outside it."""
@@ -267,15 +277,21 @@ class _Tracks:
         self.paths = paths
         self.pages: dict[str, Page] = {}
         self.seen: list[Page] = []
+        #: The Sources of other days that no entry of the asked days names: the settled key of each, with its key at
+        #: this point of the log. They are no pages here, so the reply reads and decides nothing for them. A memory
+        #: holds far more of them than a range of days does, and each page costs its reader a read and some lookups.
+        self.sources: dict[str, str] = {}
 
     def get(self, key: str) -> Page | None:
-        now = self.paths.key(key)
-        page = self.pages.get(now)
+        # `paths.key` can look a page up. It gives `key` or its settled form, so a key that names no page costs nothing.
+        page = None
+        if key in self.pages or self.paths.settled(key) in self.pages:
+            page = self.pages.get(self.paths.key(key))
         if page is None and key.startswith("./"):
             for legacy in self.paths.headings(key[2:]):
                 if legacy in self.pages and self._legacy_matches(key, legacy):
                     page = self.pages.pop(legacy)
-                    self.pages[now] = page
+                    self.pages[self.paths.key(key)] = page
                     page.key = page.home = key
                     break
         return page
@@ -283,9 +299,28 @@ class _Tracks:
     def at(self, key: str) -> Page:
         page = self.get(key)
         if page is None:
-            page = self.pages[self.paths.key(key)] = Page(key, key)
+            page = self.pages[self.paths.key(key)] = Page(key, key, is_source=self._was_source(key))
             self.seen.append(page)
         return page
+
+    def source_of_another_day(self, key: str) -> None:
+        """Remember that a Source was saved at `key` outside the asked days. Its next save is then a revision."""
+        page = self.get(key)
+        if page is None:
+            self.sources[self.paths.settled(key)] = key
+        else:
+            page.is_page = page.is_source = True
+
+    def _was_source(self, key: str) -> bool:
+        """Whether a Source of another day stands at `key`. It becomes a page of the asked days with this call."""
+        found = next((name for name in (self.paths.key(key), self.paths.settled(key)) if name in self.sources), None)
+        if found is None and key.startswith("./"):
+            found = next((legacy for legacy in self.paths.headings(key[2:])
+                          if legacy in self.sources and self._legacy_matches(key, legacy)), None)
+        if found is None:
+            return False
+        del self.sources[found]
+        return True
 
     def _legacy_matches(self, exact: str, legacy: str) -> bool:
         alternate = managed_join(legacy) if exact[2:] == legacy else legacy
@@ -315,10 +350,25 @@ class _Tracks:
                 if not page.removed:
                     page.home = page.key
                 self.pages[self.paths.key(page.key)] = page
+            for key, below in self._sources_below(name, folder=folder):
+                if name != old and not self._legacy_matches(old + below, name + below):
+                    continue
+                del self.sources[key]
+                self.sources[self.paths.settled(new + below)] = new + below
+
+    def _sources_below(self, old: str, *, folder: bool) -> list[tuple[str, str]]:
+        """`_below` for the Sources of other days. It compares names and looks nothing up."""
+        if not folder:
+            now = self.paths.settled(old)
+            return [(now, "")] if now in self.sources else []
+        return [(key, named[len(old):]) for key, at in self.sources.items()
+                if (named := next((name for name in (at, key) if name.startswith(f"{old}/")), None)) is not None]
 
     def _below(self, old: str, *, folder: bool) -> list[tuple[str, str]]:
         """The tracked keys at or below `old`, each with its rest. A relayout can stand between a page and a folder's move."""
         if not folder:
+            if old not in self.pages and self.paths.settled(old) not in self.pages:
+                return []
             now = self.paths.key(old)
             return [(now, "")] if now in self.pages else []
         found = []
@@ -379,14 +429,15 @@ def read_log(vault_root: Path, days: Days, paths: Paths | None = None) -> LogRea
                 reading.imports.append(Import(stamp, pages))
             if isinstance(chunk, str):
                 chunks.add(chunk)
-        elif how in (KEPT, CHANGED) and (inside or entry["op"] == "add"):
+        elif how in (KEPT, CHANGED) and inside:
             page = tracks.at(_page_key(entry))
             page.is_page = True
-            if inside:
-                # A revision of a Source logs `add` once more.
-                page.count(CHANGED if page.is_source else how, stamp)
+            # A revision of a Source logs `add` once more.
+            page.count(CHANGED if page.is_source else how, stamp)
             page.is_source = page.is_source or entry["op"] == "add"
             page.is_file = page.is_file or entry["op"] == "preserve"
+        elif entry["op"] == "add":
+            tracks.source_of_another_day(_page_key(entry))
         if inside and how is None:
             reading.others.append(tracks.at(_entry_key(entry)))
     tracks.settle()
