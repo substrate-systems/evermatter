@@ -39,6 +39,10 @@ log = logging.getLogger(__name__)
 #: their casefolded spelling columns. A mismatch wipes the file and reseeds,
 #: which also resets the delivery ledger.
 SCHEMA_VERSION = 4
+
+#: `pending.held` of a page queued because it changed. Each hold adds one, so every value
+#: below zero is a changed page, and zero and above is the backlog of a reseed.
+PENDING_CHANGED = -1_000_000_000
 SIDECAR_NAME = "dreamer.sqlite"
 
 #: The size cap (`size_cap_bytes`): past it the global-count families stop
@@ -477,25 +481,49 @@ class DreamerStore:
         return {str(path): str(sig) for path, sig in conn.execute("SELECT path, sig FROM seen")}
 
     @staticmethod
-    def pending_add(conn: sqlite3.Connection, paths: Iterable[str]) -> None:
+    def pending_add(conn: sqlite3.Connection, paths: Iterable[str], *, changed: bool = False) -> None:
+        """Queue `paths`. `changed` puts them ahead of the backlog, also when they are in it."""
+        if changed:
+            conn.executemany(
+                "INSERT INTO pending(path, held) VALUES (?, ?) "
+                "ON CONFLICT(path) DO UPDATE SET held=excluded.held",
+                ((path, PENDING_CHANGED) for path in paths),
+            )
+            return
         conn.executemany(
             "INSERT OR IGNORE INTO pending(path) VALUES (?)", ((path,) for path in paths)
         )
 
     @staticmethod
     def pending_next(conn: sqlite3.Connection, limit: int) -> list[str]:
+        """Changed pages, then a few changed pages that were held, then the backlog, then the held rest.
+
+        A held changed page keeps its place before the backlog, because it mostly waits for a
+        derivation that is seconds away. Only a few go first: pages that can never run must not
+        take every turn.
+        """
+        limit = max(0, int(limit))
+
+        def those(where: str) -> list[str]:
+            rows = conn.execute(f"SELECT path FROM pending WHERE {where} ORDER BY held, path LIMIT ?", (limit,))
+            return [str(row[0]) for row in rows]
+
+        waiting = those(f"held>{PENDING_CHANGED} AND held<0")
+        few = max(1, limit // 4)
         return [
-            str(row[0])
-            for row in conn.execute(
-                "SELECT path FROM pending ORDER BY held, path LIMIT ?", (max(0, int(limit)),)
-            )
-        ]
+            *those(f"held={PENDING_CHANGED}"), *waiting[:few], *those("held=0"), *waiting[few:], *those("held>0"),
+        ][:limit]
 
     @staticmethod
     def pending_hold(conn: sqlite3.Connection, path: str) -> None:
-        """Keep `path` pending, behind every page that was held less often: pages that
-        can never run must not keep a held page that now can from its turn."""
+        """Keep `path` pending, behind every page of its kind that was held less often: pages
+        that can never run must not keep a held page that now can from its turn."""
         conn.execute("UPDATE pending SET held=held+1 WHERE path=?", (path,))
+
+    @staticmethod
+    def pending_is_changed(conn: sqlite3.Connection, path: str) -> bool:
+        """Whether `path` is queued as a changed page."""
+        return conn.execute("SELECT 1 FROM pending WHERE path=? AND held<0", (path,)).fetchone() is not None
 
     @staticmethod
     def pending_remove(conn: sqlite3.Connection, path: str) -> None:
@@ -504,11 +532,6 @@ class DreamerStore:
     @staticmethod
     def pending_count(conn: sqlite3.Connection) -> int:
         return int(conn.execute("SELECT count(*) FROM pending").fetchone()[0])
-
-    @staticmethod
-    def pending_ready(conn: sqlite3.Connection) -> bool:
-        """Whether a pending page has not been held yet."""
-        return conn.execute("SELECT 1 FROM pending WHERE held=0 LIMIT 1").fetchone() is not None
 
     # ------------------------------------------------------------------
     # capacity

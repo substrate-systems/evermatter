@@ -267,6 +267,24 @@ def test_a_pending_derivation_holds_its_page(
     assert seen_pages == [NEW]
 
 
+def test_a_change_during_a_reseed_goes_first_also_when_it_waited_for_its_derivation(
+    stored, writer, seen_pages, monkeypatch  # noqa: F811
+):
+    """Fails when a changed page is processed only after the backlog, or falls behind it while its rows are due."""
+    one = dreamer.Budget(pages=1, cpu=600.0, wall=600.0)
+    assert len(dreamer.run_once(stored, budget=one).processed) == 1
+    store = dreamer_store.DreamerStore(stored)
+    with closing(store.connect()) as conn:
+        assert store.pending_count(conn) > 1 and store.get_meta(conn, "reseeding")
+    with monkeypatch.context() as busy:
+        busy.setattr(derivation, "drain", lambda *_args, **_kwargs: derivation.Drained(cut=True))
+        commit(writer, puts=(write.PagePut(NEW, body("New.")),))
+    held = dreamer.run_once(stored, budget=one)
+    assert (held.processed, held.waiting) == ((), "derivation_pending")
+    derivation.drain(stored, writer)
+    assert dreamer.run_once(stored, budget=one).processed == (NEW,)
+
+
 def test_a_failed_derivation_holds_only_its_own_page(
     stored, writer, seen_pages, monkeypatch  # noqa: F811
 ):

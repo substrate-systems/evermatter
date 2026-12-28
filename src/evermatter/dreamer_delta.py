@@ -25,8 +25,8 @@ hash of its stored bytes. It is not the modification time, which the projector
 rewrites without an audit row. When the log cannot name the changes, the diff
 runs over the metadata of every stored page.
 
-A page that is held (`dreamer_families.Deferred`) does not stop discovery: once
-only held pages remain, new changes are queued from `pending_checkpoint`.
+Neither a backlog nor a held page (`dreamer_families.Deferred`) stops discovery: each
+tick first queues what changed after `pending_checkpoint`, ahead of the backlog.
 
 Nothing here needs a consistent vault-wide snapshot. Each page's contribution
 is recomputed from that page alone and keyed by its signature, so a write that
@@ -317,10 +317,8 @@ def next_paths(
         store.set_meta(conn, "reseeding", None)
     # What the queue already covers. Past `checkpoint` while pages are held.
     covered = _decode_checkpoint(store.get_meta(conn, "pending_checkpoint")) or checkpoint(store, conn)
-    # Pages queued from another source would be processed twice, so the new source is read first.
-    if not store.pending_ready(conn) or (
-        covered is not None and _source(covered) != _source(current)
-    ):
+    # Read what changed also while a backlog drains, so a changed page does not wait for its end.
+    if covered is None or covered[:2] != current[:2]:
         _queue_changes(store, conn, vault_root, covered)
     remaining = store.pending_count(conn)
     return Work(
@@ -400,7 +398,7 @@ def _queue_named(
         for rel in sorted(rels)
         if (rel not in live or eligible(vault_root, rel))
         and live.get(rel) != store.seen_get(conn, rel)
-    ])
+    ], changed=True)
     _cover(store, conn, to)
 
 
@@ -427,7 +425,18 @@ def _queue_diff(
     changed = [rel for rel, sig in live.items() if moved or seen.get(rel) != sig]
     if changed and (moved or not seen):
         store.set_meta(conn, "reseeding", True)
-    store.pending_add(conn, sorted({*changed, *(rel for rel in seen if rel not in live)}))
+    gone = [rel for rel in seen if rel not in live]
+    # What a reseed still owes: no signature, or one of the other source. A page made since
+    # reads the same, and the diff cannot tell it apart.
+    reseeding = bool(store.get_meta(conn, "reseeding"))
+    backlog = {
+        rel
+        for rel in changed
+        if moved
+        or (reseeding and (rel not in seen or seen[rel].startswith(_STORE_SIG) != stored))
+    }
+    store.pending_add(conn, sorted(backlog))
+    store.pending_add(conn, sorted({*changed, *gone} - backlog), changed=True)
     _cover(store, conn, to)
 
 

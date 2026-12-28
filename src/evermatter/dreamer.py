@@ -188,6 +188,10 @@ _STATE = _State()
 _DISPOSED: dict[tuple[str, str], None] = {}
 _DISPOSED_LIMIT = 512
 
+#: The link resolver's maps between ticks (`dreamer_families.RESOLVER_MEMO`). Only the tick
+#: reads and writes it, and a tick that leaves nothing to go on with empties it.
+_RESOLVER: dict[str, Any] = {}
+
 
 def setting() -> str:
     """The resolved operator setting: env, then config file, then `off`."""
@@ -239,6 +243,7 @@ def reset_for_tests() -> None:
     with _LOCK:
         _STATE = _State()
         _DISPOSED.clear()
+        _RESOLVER.clear()
 
 
 # ----------------------------------------------------------------------
@@ -633,7 +638,7 @@ def run_once(
     from . import state_paths
 
     #: One tick's memo, shared by every page it processes.
-    shared: dict[str, Any] = {}
+    shared: dict[str, Any] = {dreamer_families.RESOLVER_MEMO: _RESOLVER}
     try:
         conn = store.connect()
         # One tick is one unit of placement: resolve the state directory once.
@@ -771,6 +776,8 @@ def run_once(
             if store.is_damaged():
                 log.warning("dreamer: sidecar damaged; wiping it for a reseed")
                 store.wipe()
+    if conn is None or not processed or not store.pending_count(conn):
+        _RESOLVER.clear()
     if conn is not None:
         try:
             # Pruned rows and replaced contributions leave free pages: hand
