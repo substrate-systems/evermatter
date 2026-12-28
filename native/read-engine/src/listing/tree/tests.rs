@@ -145,7 +145,7 @@ fn later() -> Instant {
 fn both(listing: &Listing, root: &Path, all: bool) -> [Result<Vec<String>, Reason>; 2] {
     let (layers, skipped) = (["Base/Rows".to_owned()], [".git".to_owned()]);
     let rule = match all {
-        true => Rule { root, managed: "", layers: &[], skipped: &[], append_only: &[] },
+        true => Rule { root, managed: "Nowhere", layers: &[], skipped: &[], append_only: &[] },
         false => Rule { root, managed: "Base", layers: &layers, skipped: &skipped, append_only: &[] },
     };
     let kept = listing.walk(root, later(), |read| loose::walk(&rule, later(), read));
@@ -269,7 +269,7 @@ fn a_refused_watch_leaves_the_walk() {
     assert_eq!(assert_same(&listing, &vault.root, true, "five folders and three watches"), ["a/b/x.md", "c/d/y.md"]);
     let is_off = |held: &super::super::Held| held.tree.is_none() && held.refused.is_some();
     assert!(is_off(&listing.lock()));
-    assert_eq!(listing.state(), "walks");
+    assert_eq!((listing.state(), listing.is_kept()), ("walks", false));
     shell.make("mv a/b/x.md c/d/z.md");
     assert_eq!(assert_same(&listing, &vault.root, true, "the refusal"), ["c/d/y.md", "c/d/z.md"]);
 }
@@ -281,7 +281,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
     let mut shell = Shell::new(&vault.root);
     shell.make("for i in 0 1 2 3 4 5 6 7 8 9; do mkdir $i && true > $i/x.md; done");
     let listing = Listing::new();
-    let rule = Rule { root: &vault.root, managed: "", layers: &[], skipped: &[], append_only: &[] };
+    let rule = Rule { root: &vault.root, managed: "Nowhere", layers: &[], skipped: &[], append_only: &[] };
     let stopped = listing.walk(&vault.root, later(), |read| {
         let mut left = 5;
         loose::walk(&rule, later(), &mut |folder: &str| {
@@ -300,7 +300,7 @@ fn a_listing_goes_on_where_the_time_ran_out() {
     assert_eq!((late, count(&listing)), (Some(Reason::Deadline), 5));
     shell.make("mv 9 10 && rm 0/x.md");
     assert_eq!(assert_same(&listing, &vault.root, true, "a walk that stopped").len(), 9);
-    assert_eq!((count(&listing), listing.state()), (11, "kept"));
+    assert_eq!((count(&listing), listing.state(), listing.is_kept()), (11, "kept", true));
 }
 
 /// Catches a second request that reads the vault while the first one does, or that waits past its own deadline.

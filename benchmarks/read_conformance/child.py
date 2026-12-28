@@ -232,6 +232,8 @@ async def run(arguments: argparse.Namespace) -> int:
         if not arguments.vault and not all(warm.values()):
             # Work that an earlier write left would look like something that a case wrote.
             raise SystemExit(f"the {arguments.fixture} vault did not come to rest: {warm}")
+        if generated_store:
+            await door.settle_names()
         if generated_store and any(case.op == "recall" for case in cases):
             await door.settle_recall()
         # Python shows a page's links as they are stored until a background pass has read the newest save.
@@ -246,6 +248,8 @@ async def run(arguments: argparse.Namespace) -> int:
 
         context = engine_module.Engine(Path(arguments.engine), vault) if arguments.engine else nullcontext()
         with context as engine, Path(arguments.out).open("w", encoding="utf-8") as out:
+            if engine is not None:
+                engine.list_folders()
             if engine is not None and any(case.op == "recall" for case in cases):
                 await engine.settle_recall(lambda: door.call("recall_context", {"turn": "warm up"}))
             for case in cases:

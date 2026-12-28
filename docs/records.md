@@ -164,17 +164,17 @@ collection.
 For the owner, an index of row names answers. It covers every plain text field of up to 300 characters that is no link,
 so a collection needs no declaration. For example, `{"title":"the glass harbour"}` finds a row titled "The Glass
 Harbour". Letter case, spacing, accents and apostrophes do not count. A leading stopword such as "the" does not count
-either when at least two other words follow it. Rows with the exact spelling come first. When a field holds a title both with and without its leading "the", a search that types the
-"the" finds only the title that has it. When more than five rows share the value, and the field is neither the key nor the declared
-title, `shared` gives the collection, the count and the filter that lists the rows. The index follows each save within
-moments. `EVERMATTER_RECALL_ROW_NAMES=off` switches it off.
+either when at least two other words follow it. Rows with the title as you typed it come first, then rows with another
+spelling of it, then rows that hold it without its leading stopword. When more than five rows share the value, and the
+field is neither the key nor the declared title, `shared` gives the collection, the count and the filter that lists the
+rows. The index follows each save within moments. `EVERMATTER_RECALL_ROW_NAMES=off` switches it off.
 
 A declared title index answers for every other caller, and wherever the index of row names cannot. It matches the exact
 spelling and case. It is also the only way to find a title that is longer than 300 characters or made only of signs.
 
 `coverage` reports whether the lookup checked all visible Records collections, checked some, or could not check any.
-Coverage is partial when a collection is stored as files, its rules vary by row, or the index of row names has not read
-its last save yet. For a caller without that index, a collection with no title declaration makes it partial too. The
+Coverage is partial when a collection is stored as files, its rules vary by row, the index of row names has not read its
+last save yet, or the collection could not give its matches. The reply names collections of the last kind. For a caller without that index, a collection with no title declaration makes it partial too. The
 summary counts these collections. If the reply includes `next_cursor`, pass it as `more` with the same title, collection
 and limit to read the next page.
 
