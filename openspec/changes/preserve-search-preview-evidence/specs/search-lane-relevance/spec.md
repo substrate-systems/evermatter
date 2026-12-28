@@ -11,7 +11,8 @@ For an unrestricted owner, a preview of a page, a chunk or a dataset's rows and 
 
 #### Scenario: A cut link repeats a word of the query
 
-- **WHEN** a cut link holds a query word that also stands elsewhere in the preview, or holds its letters inside another word
+- **WHEN** a cut link holds a query word that also stands elsewhere in the preview, or holds a word of up to three characters only inside another word
+- **AND** the trim removes no other word, phrase or stem of the query from the preview
 - **THEN** the preview serves the trim
 
 #### Scenario: A trim leaves only punctuation or marks

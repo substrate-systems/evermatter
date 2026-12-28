@@ -68,7 +68,7 @@ fn preview(
 type Proposal = (String, bool, bool);
 
 /// `_offer_trim`: a readable proposal in which each matched word and quoted phrase of the plain window still stands
-/// somewhere, however often the cut link repeats it. A needle is lost only from the start of a word.
+/// somewhere, however often the cut link repeats it.
 /// `query`: None for a preview that no words were asked for, whose proposal is not weighed.
 fn offer_trim(
     body: &[char],
@@ -88,7 +88,7 @@ fn offer_trim(
         let plain = collapse(body[span.0..span.1].iter().copied());
         let kept = collapse(shown.chars());
         let (before, after) = (plain.to_lowercase(), kept.to_lowercase());
-        if query.needles.iter().any(|needle| !after.contains(needle.as_str()) && starts_a_word(&before, needle)) {
+        if query.needles.iter().any(|needle| !after.contains(needle.as_str()) && asked_for_in(&before, needle)) {
             return Ok(None);
         }
         let mut wanted = stems(query)?;
@@ -107,10 +107,14 @@ fn offer_trim(
     Ok(Some((shown, left, right)))
 }
 
-/// `_starts_a_word`: whether `needle` stands in `text` with no letter or number before it.
-fn starts_a_word(text: &str, needle: &str) -> bool {
+/// `_ANYWHERE`: a shorter needle counts only at the start of a word.
+const ANYWHERE: usize = 4;
+
+/// `_asked_for_in`: whether `needle` stands in `text` as more than the letters of another word.
+fn asked_for_in(text: &str, needle: &str) -> bool {
+    let anywhere = needle.chars().count() >= ANYWHERE || needle.chars().next().is_some_and(words::unspaced);
     text.match_indices(needle)
-        .any(|(at, _)| !text[..at].chars().next_back().is_some_and(words::letter_or_number))
+        .any(|(at, _)| anywhere || !text[..at].chars().next_back().is_some_and(words::letter_or_number))
 }
 
 fn searched(body: &[char], span: (usize, usize), query: &Query, right: bool) -> Result<String, Unported> {
@@ -420,6 +424,14 @@ mod tests {
         }
         let phrase = format!("racks by a bicycle {} [[Notes/bicycle racks {}]]", "x".repeat(60), "q".repeat(90));
         assert!(literal(&text("", &phrase), &query("\"bicycle racks\" by")).unwrap().unwrap().contains("[[Notes/bicycle racks"));
+    }
+
+    /// A short word counts from the start of a word; a longer one inside a compound, and any one where no space is written.
+    #[test]
+    fn a_needle_counts_as_more_than_letters_of_another_word() {
+        assert!(!asked_for_in("history", "is") && asked_for_in("it is", "is") && asked_for_in("notes/is", "is"));
+        assert!(asked_for_in("fahrradständer", "ständer") && !asked_for_in("late", "ate"));
+        assert!(asked_for_in("喝茶记录", "茶") && !asked_for_in("喝水", "茶"));
     }
 
     #[test]

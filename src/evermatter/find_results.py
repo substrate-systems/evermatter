@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import preview_links
+from . import preview_links, text_scripts
 from .find_types import ParsedPage, RankingInputs
 from .markdown_regions import heading_line
 from .semantic_units import SemanticUnit
@@ -357,9 +357,7 @@ def _offer_trim(
 ) -> tuple[str, bool, bool] | None:
     """Accept only a readable proposal in which each matched word of the plain window still stands.
 
-    What still stands anywhere in the preview is not lost, however often the cut link repeats it. A
-    needle is lost only from the start of a word, or else the "is" of a question would keep every
-    "history" in a path. The stems find what an unspaced script writes in the middle of a run.
+    What still stands anywhere in the preview is not lost, however often the cut link repeats it.
     """
     from . import bm25
 
@@ -370,7 +368,7 @@ def _offer_trim(
     plain, kept = collapse(body[start:end]), collapse(proposed[0])
     before, after = plain.lower(), kept.lower()
     if any(
-        needle not in after and _starts_a_word(before, needle)
+        needle not in after and _asked_for_in(before, needle)
         for needle in literal_needles(query_norm)
     ):
         return None
@@ -380,9 +378,19 @@ def _offer_trim(
     return proposed
 
 
-def _starts_a_word(text: str, needle: str) -> bool:
-    """Whether `needle` stands in `text` with no letter or number before it."""
+#: A shorter needle counts only at the start of a word: the "is" of a question stands in every "history".
+_ANYWHERE = 4
+
+
+def _asked_for_in(text: str, needle: str) -> bool:
+    """Whether `needle` stands in `text` as more than the letters of another word.
+
+    A longer one counts inside a compound, as the literal lane matches it, and one of an unspaced script
+    counts anywhere, since nothing marks where a word starts there.
+    """
     at = text.find(needle)
+    if len(needle) >= _ANYWHERE or text_scripts.is_scriptio_continua(needle[0]):
+        return at >= 0
     while at > 0 and text[at - 1].isalnum():
         at = text.find(needle, at + max(1, len(needle)))
     return at >= 0

@@ -6,7 +6,7 @@ A search preview is a window of the page, and its edge can fall inside a link. T
 
 - Compare a proposed trim with the ordinary preview window.
 - Read the links of a row preview in the rows, before their white space is folded. The compact cut reads the excerpt that it receives, which is usually folded.
-- Keep a half link that a preview still has after the search offered it a trim, in the reply that shows links by title. Every other reply still loses it.
+- Keep a half link that a preview still has after the search offered it a trim, in the reply that shows links by title. Every other caller's reply of that kind still loses it.
 - Use the page to locate a chunk whose index-time whitespace was collapsed.
 - Say what a recognised link is. A bare address is not one, and a cut inside it stays as it is.
 - Require the plain cut for every caller except the unrestricted owner, in the worker and in the read engine.

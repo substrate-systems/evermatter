@@ -429,7 +429,7 @@ def test_a_restricted_reader_sees_no_piece_of_a_hidden_link(vault, monkeypatch):
 @pytest.mark.parametrize(("body", "query", "title"), [
     ("zovrel " + "x" * 60 + " [label](https://a.example/pevran/" + "q" * 80 + ")", "zovrel pevran", ""),
     ("\u0345 [](https://a.example/" + "q" * 300 + ")", "zovrel", "Zovrel"),
-    ("start [label](Notes/" + "İ" * 18 + "/pevran/" + "q" * 300 + ")", "pevran", ""),
+    ("start [label](Notes/" + "İ" * 18 + "pevran/" + "q" * 300 + ")", "pevran", ""),
 ])
 def test_a_trim_keeps_the_matches_and_readability_of_the_plain_window(body, query, title):
     source = page(body, title)
@@ -445,6 +445,16 @@ def test_a_letter_or_a_repeated_word_in_a_cut_path_does_not_keep_it(asked_for):
     body = "bicycle racks by the write " + "x" * 50 + " [[Notes/History/bicycle-racks-" + "q" * 90 + "]]"
     shown = excerpts.stem_anchored_excerpt(page(body, ""), asked_for, whole_links=True)
     assert shown == "bicycle racks by the write " + "x" * 50 + "…"
+
+
+@pytest.mark.parametrize(("path", "asked_for", "kept"), [
+    ("Fahrradst\u00e4nder", "stoneware st\u00e4nder", True), ("\u559d\u8336\u8bb0\u5f55", "stoneware \u8336", True),
+    ("History", "stoneware is", False),
+], ids=["a compound", "a script without spaces", "letters of another word"])
+def test_the_only_place_of_a_second_word_keeps_the_cut(path, asked_for, kept):
+    body = "stoneware " + "x" * 60 + f" [[Notes/{path}/" + "q" * 90 + "]]"
+    shown = excerpts.stem_anchored_excerpt(page(body, ""), asked_for, whole_links=True)
+    assert (path in shown) is kept
 
 
 def test_a_quoted_phrase_in_a_cut_path_stays():
