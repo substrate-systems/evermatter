@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,11 @@ _GRAMMAR = (
     "_LOCAL_SUBJECTS", "_NEUTRAL_HEADS", "_AUXILIARIES", "_PREPOSITIONS", "_POSSESSIVES", "_NOMINAL_MODIFIERS",
     "_DISCOURSE", "_WH_WORDS", "_SELECTORS", "_SUBORDINATORS", "_ADJUNCT_PREPOSITIONS", "_COMPLEMENT_MODIFIERS",
     "_WEATHER_HEADS", "_DISTANCE_HEADS", "_DATE_CLOCK_HEADS", "_CLOSING_IDIOMS", "_ACKNOWLEDGEMENT_WORDS",
+    "_RELATIVE_MARKERS", "_COORDINATORS", "_CLAUSE_RESTARTS", "_HISTORICAL_PREPOSITIONS", "_ARTICLES",
+    "_SPEECH_PARTICIPANTS", "_NEGATIONS", "_ELLIPTICAL_CLAUSES", "_INVERTED_STARTS", "_PERFECT_AUXILIARIES",
+    "_IRREGULAR_PARTICIPLES", "_PRESENTATION_STARTS", "_MANNER_HEADS", "_NON_REQUEST_OPENERS", "_PLACE_COMPLEMENTS",
+    "_ALTERNATIVE_SEPARATORS", "_ALTERNATIVE_COORDINATORS", "_DUMMY_AUXILIARIES", "_FRONTED_TIME_CLAUSES",
+    "_FRONTED_ADJUNCT_HEADS",
 )
 
 #: Whether the engine answers a recall from an index or a catalogue that is behind the store, when no page that changed
@@ -171,21 +177,42 @@ def _grammar() -> dict[str, Any]:
 
 
 @kept
-def _language(root: Path) -> str:
-    """What a turn is read by (``working_set_resolve.analyze_turn``), as JSON."""
+def _language_basis(root: Path) -> dict[str, Any]:
+    """The referential conventions and token rules of the vault."""
     from . import activation_conventions, working_set_index, working_set_resolve
     from .kbdir import managed_root_parts
 
     vocabulary = activation_conventions.load_conventions(root).conventions.referential
-    return json.dumps({
+    return {
         "phrases": list(vocabulary.phrases),
         "filler": sorted(vocabulary.filler),
         "stopwords": sorted(working_set_resolve._STOPWORDS),
         "hosts": working_set_index._HOST_TLDS,
         "roots": list(managed_root_parts()),
         "follow_up_markers": sorted(working_set_resolve.FOLLOW_UP_MARKERS),
-        "grammar": _grammar(),
-    }, sort_keys=True)
+    }
+
+
+#: The objects that ``_language`` wrote its last text from, which nobody changes in place, and that text.
+_written: tuple[tuple[Any, ...], str] = ((), "")
+
+
+def _language(root: Path) -> str:
+    """The turn grammar and the cue that makes an authored day a deadline, written anew when one of them is another."""
+    from . import working_set_anaphora, working_set_currency
+
+    global _written
+    conventions, deadline = _language_basis(root), working_set_currency._DEADLINE_CUE
+    now = (conventions, deadline, *(getattr(working_set_anaphora, name) for name in _GRAMMAR))
+    held, text = _written
+    if len(held) != len(now) or any(one is not other for one, other in zip(held, now, strict=True)):
+        text = json.dumps({
+            **conventions,
+            "grammar": _grammar(),
+            "deadline": deadline.pattern if deadline.flags == (re.IGNORECASE | re.UNICODE) else None,
+        }, separators=(",", ":"), sort_keys=True)
+        _written = now, text
+    return text
 
 
 @kept

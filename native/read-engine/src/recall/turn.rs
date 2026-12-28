@@ -1,12 +1,15 @@
 //! What a turn says, before anything is looked up (`working_set_resolve.analyze_turn`).
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
+use regex::Regex;
 use serde::Deserialize;
+use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategoryGroup as Group, UnicodeGeneralCategory};
 
+use crate::fold;
 use crate::protocol::Reason;
 use crate::search::query::space;
 use crate::search::words;
@@ -42,10 +45,12 @@ struct Sent {
     roots: Vec<String>,
     follow_up_markers: Words,
     grammar: Grammar,
+    deadline: Value,
 }
 
 /// The language that a turn is read by.
 pub struct Language {
+    pub deadline: Regex,
     sent: Sent,
     references: References,
     /// The words of the vault's own cues.
@@ -55,21 +60,43 @@ pub struct Language {
 /// The language of this frame, kept while the worker sends the same one.
 pub fn language(sent: &str) -> Result<Arc<Language>, Reason> {
     static KNOWN: Mutex<Option<(String, Arc<Language>)>> = Mutex::new(None);
-    let known = || KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((_, language)) = known().as_ref().filter(|(text, _)| text == sent) {
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, language)) = known.as_ref().filter(|(held, _)| held == sent) {
         return Ok(language.clone());
     }
-    let mut read: Sent = serde_json::from_str(sent).map_err(|_| Reason::BadFrame)?;
+    let mut read: Sent = serde_json::from_str(sent).map_err(|_| Reason::RecallLanguageUnavailable)?;
+    let deadline = deadline(read.deadline.as_str().ok_or(Reason::RecallDeadlineUnported)?)?;
     read.grammar.prepare();
     // A cue in another script stays as it is: no turn that the engine reads holds it inside a word.
     let words = read.phrases.iter().flat_map(|phrase| phrase.split(space)).filter(|word| !word.is_empty());
     let language = Arc::new(Language {
+        deadline,
         references: References::new(&read.hosts, &read.roots)?,
         cues: words.chain(read.filler.iter().map(String::as_str)).map(str::to_owned).collect(),
         sent: read,
     });
-    *known() = Some((sent.to_owned(), language.clone()));
+    *known = Some((sent.to_owned(), language.clone()));
     Ok(language)
+}
+
+/// The Python deadline cue accepts case-insensitive, word-initial ASCII phrases. The word suffix, optional
+/// whitespace-led word and trailing separators use Python's character classes. This shape makes each
+/// boundary a word start and lets the final separator consume a final newline, so Python's dollar anchor
+/// and Rust's end-of-text anchor agree on whether there is a match.
+pub(super) fn deadline(pattern: &str) -> Result<Regex, Reason> {
+    static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
+        let phrase = r"\x5cb[A-Za-z]+(?: [A-Za-z]+)*(?:\x5cw\*)?";
+        Regex::new(&format!(
+            r"\A\(\?:{phrase}(?:\|{phrase})*\)\(\?:\x5cs\+[A-Za-z]+\)\?\[\x5cs:,-\]\*\$\z"
+        ))
+        .expect("a fixed pattern shape")
+    });
+    if !SHAPE.is_match(pattern) {
+        return Err(Reason::RecallDeadlineUnported);
+    }
+    // Folding a Unicode character class would let some combining marks count as letters.
+    let pattern = pattern.replace(r"\b", r"(?-i:\b)").replace(r"\w", r"(?-i:\w)");
+    Regex::new(&format!("(?i){}", fold::python_pattern(&pattern))).map_err(|_| Reason::RecallDeadlineUnported)
 }
 
 /// `TurnAnalysis`. A turn that would have `words`, which are those inside a run of an unspaced script, is refused.
