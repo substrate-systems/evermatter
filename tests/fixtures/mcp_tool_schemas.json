@@ -19,7 +19,7 @@
               "type": "array"
             }
           ],
-          "description": "Observation category, such as decision or finding. A list, primary first, files it under each."
+          "description": "One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact (a line that states a fact and draws a limit from it lists fact then constraint), finding, insight, constraint (a line that states a fact and draws a limit from it lists fact then constraint), requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
         },
         "text": {
           "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
@@ -425,7 +425,7 @@
     }
   },
   "download_files": {
-    "description": "Get the original files of pages back out of memory. The reply gives a link for each, for the person or the skill's download step.",
+    "description": "Get the original files of pages back out of memory. The reply gives a link for each, for the person. When present, `fetch` holds an address and a short-lived ticket for one file, for the skill's fetch command.",
     "inputSchema": {
       "properties": {
         "pages": {
@@ -602,7 +602,7 @@
               "type": "array"
             }
           ],
-          "description": "Omit to keep the categories."
+          "description": "Omit to keep categories. Choose keys as add_observation's category says."
         },
         "text": {
           "type": "string"
@@ -1809,7 +1809,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: mode, rerank, scope, relations, categories, kinds, pending_write_refs."
+          "description": "Rare settings: mode, rerank, scope, relations, categories, widen_categories, kinds, list_categories, pending_write_refs."
         },
         "deep": {
           "type": "boolean",
@@ -1828,6 +1828,40 @@
             "full"
           ],
           "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "search_public_transcripts": {
+    "description": "What a maker or other people say in public videos, when no link was given. Also look in saved transcripts with search_memory: this tool does not see them. Sends topic and maker to the site; saves nothing.",
+    "inputSchema": {
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "A speaker's words for it, with other names: fridge refrigerator leaks. Nothing personal."
+        },
+        "maker": {
+          "type": "string",
+          "description": "Name or nickname as the person said it, @handle or channel link."
+        },
+        "read": {
+          "type": "boolean",
+          "description": "false: only list videos."
+        },
+        "link": {
+          "type": "string",
+          "description": "With at: an earlier reply's link."
+        },
+        "at": {
+          "type": "string",
+          "description": "Minute to read around: 16:02."
+        },
+        "platform": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
         }
       },
       "type": "object"

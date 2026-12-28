@@ -161,7 +161,12 @@ QUESTIONS: dict[str, list[dict[str, Any]]] = {
     "ask_memory": [
         {"query": SECRET}, {"query": "harbour quay", "detail": "full"}, {"query": SECRET, "result_level": "unit"},
         {"query": "words", "relation_of": OPEN}, {"query": "words", "tags": ["quays"]}, {"query": "words", "projects": ["tides"]},
-        {"query": "loose words", "scope": "all", "widen_outside_kb": True}, {"query": "Shared Title"}],
+        {"query": "loose words", "scope": "all", "widen_outside_kb": True}, {"query": "Shared Title"},
+        # The counts of a list of statements: whole, widened, and by the categories in use.
+        {"query": "", "result_level": "unit", "list_categories": True},
+        {"query": "", "result_level": "unit", "categories": ["decision"], "limit": 1},
+        {"query": "", "result_level": "unit", "categories": ["decision"], "limit": 1, "widen_categories": True},
+        {"query": "", "result_level": "unit", "categories": ["decisoin"]}],
     "bootstrap": _sections(),
     "activate_context trigger=user_turn": _each("turn", TURNS),
     "activate_context trigger=task_refresh": _each("turn", TURNS[:1]),
@@ -268,6 +273,7 @@ UNMOVED = {
     **_all("it needs a part that no test machine has: a signing key, vectors, a store of originals or a model of faces",
            "transfer_artifact operation=download", "review_memory mode=contradiction", "manage_faces action=status",
            *_of("maintain_memory", "mode", "convert-originals", "markdown-originals")),
+    "search_public_transcripts": "it asks a public site, which no test does; test_video_research.py closes the folder of a saved video",
     "record_memory action=find_title": "it looks up only a collection that indexes its titles",
 }
 #: The same for a vault with a store.

@@ -2083,7 +2083,7 @@ def reconstruct_publication(vault_root: Path, path: Path) -> EmbeddingPublicatio
     if not index.path.exists() or not recall_policy.is_recall_candidate(vault_root, path):
         return None
     try:
-        with runtime_resources.semantic_preparation(vault_root, path) as prepared:
+        with runtime_resources.semantic_preparation(vault_root, path, vectors=True) as prepared:
             policy = recall_policy.recall_policy_identity(vault_root)
             page = find_corpus.parse_page(
                 path, path.stat().st_mtime, vault_root,
@@ -2195,7 +2195,7 @@ def upsert_after_write_status(
     publication: EmbeddingPublication | None = None
     for path in eligible:
         try:
-            with runtime_resources.semantic_preparation(vault_root, path) as preparation:
+            with runtime_resources.semantic_preparation(vault_root, path, vectors=True) as preparation:
                 status = _upsert_after_write_status(
                     vault_root, [path], defer_during_warm=defer_during_warm,
                     batch_size=1, preparation=preparation,
@@ -2460,6 +2460,8 @@ def _upsert_after_write_status(
                 if preparation is not None:
                     preparation.check_page(page, vector_dim=width)
                 chunks = _chunks_for_page(vault_root, page)
+        except (runtime_resources.PreparationBudgetExceeded, runtime_resources.PreparationCapacityBusy):
+            raise  # The caller parks a page over the budget. As a failed cut it would be tried without end.
         except Exception as e:  # noqa: BLE001 - chunk extraction is best-effort
             log.warning("embedding chunks could not be prepared: %s", e)
             failure_code = "embedding_chunking_failed"
@@ -2920,15 +2922,24 @@ def _embed_live_chunks_reusing(
 def _embed_live_chunks(chunks: list[str]) -> np.ndarray:
     """Encode one file in bounded slices while preserving chunk order."""
     limit = _live_embed_max_chunks()
-    parts = [
-        embed_texts(chunks[offset : offset + limit], is_query=False)
-        for offset in range(0, len(chunks), limit)
-    ]
-    if not parts:
+    if not chunks:
         return np.zeros((0, recall_space.current_dim()), dtype=np.float32)
-    if len(parts) == 1:
-        return np.asarray(parts[0], dtype=np.float32)
-    return np.concatenate(parts, axis=0)
+
+    def encode(texts: list[str]) -> np.ndarray:
+        part = np.asarray(embed_texts(texts, is_query=False), dtype=np.float32)
+        if len(part) != len(texts):
+            raise ValueError(f"the encoder returned {len(part)} vectors for {len(texts)} texts")
+        return part
+
+    first = encode(chunks[:limit])
+    if len(chunks) <= limit:
+        return first
+    # One array for the whole file: a list of slices would double the vectors when it is joined.
+    vectors = np.empty((len(chunks), first.shape[1]), dtype=np.float32)
+    vectors[: len(first)] = first
+    for offset in range(limit, len(chunks), limit):
+        vectors[offset : offset + limit] = encode(chunks[offset : offset + limit])
+    return vectors
 
 
 @dataclass(frozen=True, slots=True)

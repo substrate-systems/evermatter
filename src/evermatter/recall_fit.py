@@ -58,10 +58,6 @@ _STATUS = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the act
     "capture_scopes", "pending_write_refs", "unsettled_writes", "served_context_id", "continuity", "notice",
     "later_turns",
 })
-#: What the fit words anew in a reply that it cut, beside the blocks that `omitted` names.
-_REWORDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
-    "user_summary", "limits", "next_action", "continuity", "update_notice",
-})
 #: The lists that a block shortens from the end before it goes: the projection's own, and the rows' whole entries.
 _LISTS: Mapping[str, tuple[str, ...]] = {
     **{name: lists for name, lists in recall_summary._BLOCK_ITEM_LISTS.items() if name != "skills"},  # noqa: SLF001
@@ -127,21 +123,6 @@ class Fitted(NamedTuple):
     packet: dict[str, Any]
     reply: dict[str, Any]
     cut: tuple[str, ...] = ()
-
-
-def uncut(one: Mapping[str, Any], other: Mapping[str, Any], also: tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
-    """Two replies to one turn without what their fits may have made different: the blocks that either names in `omitted`,
-    the text that a rules block explains itself with, and the fields that a fit words anew. None when neither was cut.
-    `also` names the blocks that had less room in one of the packets, which its summary and its limits tell too."""
-    def about(reply: Mapping[str, Any]) -> Any:
-        return block.get("about") if isinstance(block := reply.get(_RULES), Mapping) else None
-
-    cut = {*also, *(name for reply in (one, other) for name in reply.get(OMITTED) or ())}
-    if not cut and about(one) == about(other):
-        return None
-    return [{key: {name: item for name, item in value.items() if name != "about"} if key == _RULES and isinstance(value, Mapping)
-             else value for key, value in reply.items() if key not in cut and key not in _REWORDED and key != OMITTED}
-            for reply in (one, other)]
 
 
 def text_chars(reply: Any) -> int:
@@ -220,12 +201,17 @@ class _Cutting:
         ordered = dict.fromkeys(name for name, _ in _STEPS)
         self.steps = [(name, _GONE) for name in named if name not in ordered] + [
             step for step in _STEPS if step[0] in self.full]
+        if "records" in self.forms:
+            self.steps[self.steps.index(("records", _GONE))] = ("records", _LEAD)
         self.reached = [name for name in named if name in _REACHED and _items(packet[name], name)]
         self.rules = len(_items(packet[_RULES], _RULES)) if _RULES in named else 0
         self.leads = "task_context" in self.reached and _items(packet["task_context"], "task_context")[0] != _APPROACHES
         #: The steps of the shortest status, where the first lead yields last: no shorter form is left to make it room.
         gone = ("task_context", _GONE)
         self.last = [("task_context", _LEAD) if step == gone else step for step in self.steps] + [gone] if self.leads else self.steps
+        if "records" in self.forms:
+            self.steps = [*self.steps, ("records", _GONE)]
+            self.last = [*self.last, ("records", _GONE)]
         self.wants = self._held(self.full, _WHOLE)
 
     def _fullest(self, name: str) -> int:
@@ -399,6 +385,14 @@ class _Cutting:
                        for sentence in trimmed.get("limits") or () if not sentence.startswith(said)]
         trimmed["user_summary"] = f"{summary} {suffix}"
         trimmed["limits"] = limits
+        if "records" in self.forms and "records" in cut:
+            entry = self.forms["records"][0]["entries"][0]
+            args = {"action": "find_title", "title": entry["matched"]["title"], "collection": entry["collection"]["ref"]}
+            from .records_digest import Cut
+
+            move = read_next_action.move(self.packet, records=[Cut(entry["collection"]["title"], args)])
+            if move and move["state"] == read_next_action.RECORDS_QUERY:
+                trimmed["next_action"] = move
         if isinstance(trimmed.get("next_action"), Mapping):
             trimmed["next_action"] = self._move(trimmed, form)
 
@@ -414,6 +408,8 @@ class _Cutting:
     def _move(self, trimmed: dict[str, Any], form: int) -> dict[str, Any]:
         """The next step for what the reply still holds."""
         released = trimmed["next_action"]
+        if released.get("state") == read_next_action.RECORDS_QUERY and "title" in (released.get("args") or {}):
+            return dict(released)
         if form >= _SHORT and released.get("state") == _AMBIGUOUS and not _points_nowhere(released, trimmed):
             tool = capabilities.active_spell_call("activate_context", {})[0]
             chosen = {"tool": tool, "say": f"Call {tool} again with `anchor` set to the ref you mean."}
@@ -462,6 +458,15 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
 
     `rest` ends each shorter form of the policy: it says where the rest is.
     """
+    if name == "records":
+        entries = block.get("entries", [])
+        for entry in entries:
+            if title := (entry.get("matched") or {}).get("title"):
+                header = {key: entry[key] for key in ("collection", "matched", "reached_by")}
+                args = {"action": "find_title", "collection": entry["collection"]["ref"], "title": title}
+                call = capabilities.active_call_text("record_memory", args)
+                header.update(state="header", summary=f"Read the matches with {call}.")
+                return [{"entries": [header], "state": "partial", "omitted": block.get("omitted", 0) + len(entries) - 1}, block]
     if name == _POLICY:
         lead = prominence.capture_lead(block["disposition"])
         if setting := block.get("link_acceptance"):

@@ -243,7 +243,11 @@ class _Connection:
         said = frame
         while True:
             try:
+                # The last receive left its own limit on the socket.
+                self.sock.settimeout(max(0.001, deadline - time.monotonic()))
                 _send(self.sock, said)
+            except TimeoutError as error:
+                raise EngineFailure("engine_timeout") from error
             except OSError as error:
                 raise EngineFailure("engine_exit") from error
             reply = _receive(self.sock, deadline)
@@ -270,7 +274,10 @@ class _Connection:
 
 
 def _connect(path: Path, deadline: float) -> _Connection:
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError as error:  # this process has no descriptor left
+        raise EngineFailure("engine_unavailable") from error
     try:
         sock.settimeout(max(0.001, deadline - time.monotonic()))
         try:
@@ -1036,6 +1043,8 @@ def records_frame_state(
         record_currency,
         record_governance,
         record_page,
+        records_rows,
+        row_names,
         vault,
     )
     from . import structured_collections as collections
@@ -1069,6 +1078,7 @@ def records_frame_state(
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
         "list": None if members is None else {"members": members, "unreflected": unreflected},
         "titles": {
+            "row_names": row_names.enabled() and records_rows.edits_whole(root),
             "default_rows": ir.Page().limit,
             "max_rows": title_lookup._MAX_PAGE,  # noqa: SLF001
             "max_collections": collections._MAX_DISCOVERY_CANDIDATES,  # noqa: SLF001

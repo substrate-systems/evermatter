@@ -32,6 +32,7 @@ from typing import Any
 
 from . import (
     access,
+    header_links,
     indexes,
     lifecycle_statuses,
     memory_refs,
@@ -162,6 +163,7 @@ class ReplaceResult:
     #: On a replay of a committed draft, the hash of the page that the draft wrote. A service reply reports it;
     #: `as_dict` leaves it out, so the typed tool's reply does not change.
     committed_content_hash: str | None = None
+    input_omitted: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         value = {
@@ -171,6 +173,8 @@ class ReplaceResult:
             "old_ref": self.old_ref,
             "new_ref": self.new_ref,
         }
+        if self.input_omitted:
+            value["input_omitted"] = list(self.input_omitted)
         if self.semantic is not None:
             value["semantic"] = self.semantic
         if self.creation is not None:
@@ -338,6 +342,7 @@ def _legacy_replace(
         warnings=warnings,
         old_ref=memory_refs.ReferenceIndex(vault_root).ref_for_path(rel_old_with_ext),
         new_ref=new_result.ref,
+        input_omitted=new_result.input_omitted,
     )
 
 
@@ -476,7 +481,8 @@ def _inject_supersedes(text: str, rel_old_no_ext: str) -> str:
         return text
     if "supersedes" not in fields:
         return render_frontmatter_document(
-            m.group(1).rstrip() + f'\nsupersedes: "{link}"', m.group(2), newline=document_newline(text)
+            m.group(1).rstrip() + f"\nsupersedes: {header_links.link_value(rel_old_no_ext)}", m.group(2),
+            newline=document_newline(text),
         )
     value = [held, link] if isinstance(held, str) and held.strip() else link
     return set_frontmatter_entries(text, ("supersedes",), {"supersedes": value}) or text
@@ -504,7 +510,7 @@ def _mark_superseded(text: str, rel_new_no_ext: str, date_iso: str) -> str:
         # All or nothing: status and `updated` without the pointer to the
         # successor would strand a reader on a page that names no replacement.
         return linked if isinstance(listed, list) and new_link in listed else text
-    fm_text = fm_text.rstrip() + f'\nsuperseded_by:\n  - "{new_link}"'
+    fm_text = fm_text.rstrip() + f"\nsuperseded_by:\n  - {header_links.link_value(rel_new_no_ext)}"
     return render_frontmatter_document(fm_text, body, newline=newline)
 
 
@@ -937,6 +943,7 @@ def replace(
         memory_refs.ReferenceIndex(root).ref_for_path(rel_old_with_ext),
         memory_refs.memory_ref(prepared.identity),
         committed.as_dict(),
+        input_omitted=prepared.input_omitted,
     )
 
 

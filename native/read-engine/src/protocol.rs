@@ -27,6 +27,8 @@ pub enum Reason {
     SavesPending,
     /// The engine does not serve this operation yet.
     NotPorted,
+    /// A title search reads the index of row names, which the engine does not search for titles yet.
+    TitleNames,
     BadFrame,
     HandshakeRequired,
     VersionMismatch,
@@ -82,6 +84,10 @@ pub enum Reason {
     CustodyUnknown,
     /// The recall's index or catalogue is not there, or no build of it has finished.
     IndexMissing,
+    /// The recall frame does not carry the worker's complete language rules.
+    RecallLanguageUnavailable,
+    /// The worker's deadline cue has semantics the engine does not implement.
+    RecallDeadlineUnported,
     /// The index of anchors has not followed the pages, the project registry or a collection that it could not read.
     IndexBehind,
     /// The catalogue has not followed the pages, or the index that it takes its anchors from.
@@ -163,6 +169,7 @@ impl Reason {
             Reason::Deadline => "deadline",
             Reason::SavesPending => "saves_pending",
             Reason::NotPorted => "not_ported",
+            Reason::TitleNames => "title_names",
             Reason::BadFrame => "bad_frame",
             Reason::HandshakeRequired => "handshake_required",
             Reason::VersionMismatch => "version_mismatch",
@@ -200,6 +207,8 @@ impl Reason {
             Reason::PendingWrites => "pending_writes",
             Reason::CustodyUnknown => "custody_unknown",
             Reason::IndexMissing => "index_missing",
+            Reason::RecallLanguageUnavailable => "recall_language_unavailable",
+            Reason::RecallDeadlineUnported => "recall_deadline_unported",
             Reason::IndexBehind => "index_behind",
             Reason::CatalogueBehind => "catalogue_behind",
             Reason::EntriesBehind => "entries_behind",

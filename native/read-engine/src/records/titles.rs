@@ -17,6 +17,8 @@ use crate::yaml::Y;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Lookup {
+    #[serde(default)]
+    pub(super) row_names: bool,
     /// `ir.Page().limit` and `_MAX_PAGE`.
     default_rows: usize,
     max_rows: usize,
