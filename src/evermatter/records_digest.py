@@ -190,26 +190,28 @@ def settings_for(vault_root: Path) -> _Settings | None:
     return _Settings(int(chars), int(collections), int(rows), float(deadline) / 1000, int(scan))
 
 
-def _window(settings: _Settings) -> float:
+def _window(settings: _Settings, bound: float | None = None) -> float:
     """Seconds the block may read: its own bound, or what the request has left beyond the guard's reserve."""
+    bound = settings.deadline_s if bound is None else bound
     budget = request_budget.current()
     if budget is None:
-        return settings.deadline_s
-    return min(settings.deadline_s, budget.remaining() - request_budget.ACTIVATION_STAGE_RESERVE_SECONDS)
+        return bound
+    return min(bound, budget.remaining() - request_budget.ACTIVATION_STAGE_RESERVE_SECONDS)
 
 
 @contextmanager
-def open_reads(vault_root: Path, purpose: str | None = None) -> Iterator[runtime.SharedSnapshot | None]:
+def open_reads(vault_root: Path, purpose: str | None = None, *,
+               bound: float | None = None) -> Iterator[runtime.SharedSnapshot | None]:
     """The request's shared store snapshot for its optional blocks, or None when none should read this request.
 
     It carries the block's wall-clock bound and leaves one reader slot free for the agent's own query, and it opens
     nothing until a block reads. None means the block is off, the recall budget is spent or the vault has no store;
-    a block then reads on its own or not at all.
+    a block then reads on its own or not at all. `bound` takes the place of the block's own bound in seconds.
     """
     root = Path(vault_root)
     settings = settings_for(root)
     by_view = None
-    if settings is not None and _window(settings) > 0 and connection.store_path(root).exists():
+    if settings is not None and _window(settings, bound) > 0 and connection.store_path(root).exists():
         from .governance import egress
         from .governance.principal import declared_purpose_scope
 
@@ -223,7 +225,7 @@ def open_reads(vault_root: Path, purpose: str | None = None) -> Iterator[runtime
         except Exception:  # noqa: BLE001 - an optional block never fails recall; its read then makes its own reader
             log.debug("records digest: the caller's reader could not be made ready", exc_info=True)
             by_view = None
-    with _reads_within(root, _window(settings) if settings is not None else 0.0, by_view) as reads:
+    with _reads_within(root, _window(settings, bound) if settings is not None else 0.0, by_view) as reads:
         yield reads
 
 
@@ -240,14 +242,17 @@ def _reads_within(root: Path, seconds: float, by_view: Any = None) -> Iterator[r
         yield reads
 
 
-def lookup_names(root, packet, reads, turn, focus):
+def lookup_names(root, packet, turn, focus, *, purpose=None):
+    """The names of rows that the turn writes, or None when it is not looked up. It runs before the optional blocks open
+    their shared reader, on a reader and a time of its own, so neither takes from the other."""
     if not (turn.strip() or (focus or "").strip()) or packet.get("abstained") or not row_name_recall.applies(root):
         return None
     settings = settings_for(root)
     if settings is None:
         return row_name_recall.INCOMPLETE
-    seconds = _left(reads, time.monotonic(), _window(settings))
-    return row_name_recall.find(root, (focus or "", turn), reads, seconds)
+    with open_reads(root, purpose, bound=row_name_recall.SECONDS) as reads:
+        seconds = _left(reads, time.monotonic(), _window(settings, row_name_recall.SECONDS))
+        return row_name_recall.find(root, (focus or "", turn), reads, seconds)
 
 
 def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSnapshot | None = None, *,
@@ -293,14 +298,13 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
         skipped = skipped or window <= 0
         now = dt.datetime.now(dt.UTC)
         with ExitStack() as stack:
+            if check_names and names is None and not skipped:
+                names = lookup_names(root, packet, turn, focus)
             if reads is None and not skipped:
                 reads = stack.enter_context(open_reads(root))
-            if check_names and names is None:
-                names = lookup_names(root, packet, reads, turn, focus)
             found = record_word_recall.Found()
             if texts:
-                reached, found = _by_words(root, reached, texts, reads, window, skipped=skipped,
-                                           names_took=names.seconds if names is not None else 0.0)
+                reached, found = _by_words(root, reached, texts, reads, window, skipped=skipped)
                 looked_up = found
                 _note_lookup(root, packet, found)
             if names is not None:
@@ -620,7 +624,7 @@ def _served_ids(packet: Mapping[str, Any]) -> frozenset[str]:
 
 
 def _by_words(root: Path, reached: list[Reach], texts: Sequence[str], reads: runtime.SharedSnapshot | None,
-              window: float, *, skipped: bool, names_took: float) -> tuple[list[Reach], record_word_recall.Found]:
+              window: float, *, skipped: bool) -> tuple[list[Reach], record_word_recall.Found]:
     """``reached`` with the collections that only words of the turn reached, after the strong ones, and what they found.
 
     A weak reach that words reach too becomes strong by its rows; it falls back to its header when none is served.
@@ -633,11 +637,8 @@ def _by_words(root: Path, reached: list[Reach], texts: Sequence[str], reads: run
         with reads.session(root) as session:
             strong = [reach for reach in reached if reach.strong]
             held = _store_held(session, strong)
-            left = _left(reads, time.monotonic(), window)
-            # The lookup of names before this one takes nothing from it, and the rows keep time to be read.
-            seconds = min(left + names_took, left / (1 - row_name_recall.SHARE))
             found = record_word_recall.find(root, texts, named=frozenset(held.values()), store=session.connection,
-                                            seconds=seconds)
+                                            seconds=_left(reads, time.monotonic(), window))
             more = [collection_id for collection_id in found.matches if collection_id not in held.values()]
             paths = {collection_id: path for path, collection_id in _held_collections(session, [], more).items()}
             if lost := [collection_id for collection_id in more if collection_id not in paths]:
