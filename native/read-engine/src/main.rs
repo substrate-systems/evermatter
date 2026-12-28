@@ -27,6 +27,7 @@ mod page;
 mod protocol;
 mod prove;
 mod read;
+mod read_parts;
 mod recall;
 mod records;
 mod resident;

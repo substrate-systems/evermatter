@@ -10,6 +10,8 @@
 //! The door computes the frame's `state.read` with the worker's own functions
 //! (`read_engine_client.read_frame_state`): configuration and constants, never a stage's result.
 
+mod corrections;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read};
@@ -24,13 +26,14 @@ use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::backlinks;
-use crate::citations::{self, Citations};
+use crate::citations::Citations;
 use crate::evidence;
 use crate::fold;
 use crate::held::{self, Root};
 use crate::json::J;
 use crate::loose::{self, Files, Title, Wanted};
 use crate::protocol::{unported, Reason, Record, Reply, Request, Status, Timings};
+use crate::read_parts;
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
 use crate::silence::{self, Silence};
@@ -100,6 +103,8 @@ enum Part {
     Raw,
     /// The frontmatter alone.
     Header,
+    /// The text, its activity log and its retained revisions.
+    History,
     /// The text, and the page's units.
     Units,
     /// The unit at this address alone.
@@ -494,6 +499,9 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     }
     pack()?;
     governance_inert(&state.vault)?;
+    if part == Part::History && request.state.get("history") != Some(&Value::Bool(true)) {
+        return Err(Reason::HistoryUnported);
+    }
     let name = name_of(&page, &state)?;
     let root = Path::new(&state.vault.root);
     // `page_names._named_file`: each path spelling goes first, so a file at one takes the name.
@@ -516,13 +524,23 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
 }
 
 /// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its units (`part`), for its frontmatter
-/// alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`). With its text it can ask for the links
-/// too (`options.links`).
+/// alone (`options.frontmatter_only`), for one unit of it (`options.unit_ref`) or with its activity (`part: history`).
+/// With its text it can ask for the links too (`options.links`).
 /// `part: brief` stays with Python. A brief ranks the topic's pages with an index that the worker holds, and writes what
 /// it showed to whom.
 fn arguments(args: &Value) -> Result<Asked, Reason> {
     let args = args.as_object().ok_or(Reason::ArgsUnported)?;
     let given = |name: &str| args.get(name).filter(|value| !value.is_null());
+    if given("part").and_then(Value::as_str) == Some("history") {
+        let page = given("page").and_then(Value::as_str).ok_or(Reason::HistoryUnported)?;
+        if given("more").is_some()
+            || !args.keys().all(|key| matches!(key.as_str(), "page" | "part" | "more" | "options"))
+            || given("options").is_some_and(|options| !options.as_object().is_some_and(Map::is_empty))
+        {
+            return Err(Reason::HistoryUnported);
+        }
+        return Ok(Asked { page: page.to_owned(), part: Part::History, links: false });
+    }
     if let Some(key) = args.keys().find(|key| !matches!(key.as_str(), "page" | "part" | "more" | "options")) {
         return Err(unported(key));
     }
@@ -558,7 +576,7 @@ fn arguments(args: &Value) -> Result<Asked, Reason> {
         (Some(Some("units")), Part::Text(None)) => Part::Units,
         // Python shows the one unit, whatever part the read names beside it.
         (Some(Some("units")), Part::Unit(reference)) => Part::Unit(reference),
-        (Some(Some(part @ ("brief" | "history"))), _) => return Err(unported(part)),
+        (Some(Some("brief")), _) => return Err(unported("brief")),
         (Some(Some("units")), _) => return Err(unported("options")),
         _ => return Err(Reason::ArgsUnported),
     };
@@ -1712,7 +1730,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             }
         }
     };
+    let history = admitted.part == Part::History;
     let page = match resolved {
+        Resolved::MissingRef(_) if history => return Err(Reason::NameUnresolved),
         Resolved::MissingRef(id) => return Ok(missing_ref(request, &id, revision)),
         Resolved::Page(page) => page,
     };
@@ -1721,22 +1741,36 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         return Err(Reason::PageUnported);
     }
     no_symlinks(state, &page.path)?;
+    let raw = raw_page(&page, state)?;
+    let (page, correction) = match identity(&page.frontmatter, &state.names.identity_keys)? {
+        Identity::Valid(id) if raw && !matches!(admitted.part, Part::Unit(_)) => corrections::follow(&reader, page, &id)?,
+        Identity::Valid(id) => {
+            state.current(&id)?;
+            (page, None)
+        }
+        Identity::Missing => (page, None),
+    };
     let held = identity(&page.frontmatter, &state.names.identity_keys)?;
-    if let Identity::Valid(id) = &held {
-        // Python follows the receipt to the page that speaks now.
-        state.current(id)?;
-    }
     let header_only = admitted.part == Part::Header;
+    if manifest && history {
+        return Err(Reason::HistoryUnported);
+    }
     if manifest && matches!(admitted.part, Part::Units | Part::Unit(_)) {
         return Err(Reason::PageUnported);
     }
-    let raw = raw_page(&page, state)?;
     if !header_only && state.sources.may_be_video(&page.frontmatter) {
         return Err(Reason::PageUnported);
     }
     let whole = admitted.part == Part::Raw;
     let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
     let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
+    // Python releases the replaced file's own bytes before it follows the correction, so a secret in them refuses the read.
+    if correction.is_some() && (whole || history || cut.is_some() || admitted.part == Part::Units) {
+        return Err(Reason::Replaced);
+    }
+    if history && cut.is_some() {
+        return Err(Reason::HistoryUnported);
+    }
     let ocr = state.sources.ocr_told(&page.frontmatter);
     if (cut.is_some() && !matches!(admitted.part, Part::Text(_))) || (ocr.is_some() && matches!(admitted.part, Part::Unit(_))) {
         return Err(Reason::PageUnported);
@@ -1776,7 +1810,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let skill = skill_of(&page, state)?;
     if header_only {
         control.stop_reason().map_or(Ok(()), Err)?;
-        return header(request, &page, skill.as_deref(), reference.as_deref(), ocr, state, revision);
+        let mut reply = header(request, &page, skill.as_deref(), reference.as_deref(), ocr, state, revision)?;
+        if let Some(correction) = correction {
+            correction.finish(&mut reply, &control, true)?;
+        }
+        return Ok(reply);
     }
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
@@ -1812,12 +1850,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     // A part of a page says nothing of what cites it (`commands._with_cited_by`).
     let cited = match &reference {
         Some(id) if cut.is_none() => {
-            let mut cited = Citations::open(conn, &control)?.of(id, citations::LISTED)?;
+            let (cited, records, count) = Citations::page(conn, &control, id, correction.is_some())?;
             // Python finds a cited page in its index of the derived pages, which has a page that was just saved only later.
-            if cited.count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
+            if count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
                 return Err(Reason::DerivationBehind);
             }
-            Some((cited.reply(), cited.records))
+            Some((cited, records))
         }
         _ => None,
     };
@@ -1825,7 +1863,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     // captured with.
     let titled = state.surface.links_by_title && !raw;
     let body = cut.as_ref().map_or(&page.body, |cut| &cut.body);
-    let silence = Silence::read(&reader)?;
+    // Only a link asks which Sources are silent.
+    let silence =
+        if admitted.links || body.contains("[[") { Silence::read(&reader)? } else { Silence::default() };
     let (shown, listed) = shown_text(&reader, admitted, body, titled, units.as_ref(), &silence)?;
     // Python takes the page's own links from its whole stored text, also where the reply shows one window of it.
     let (linked, linking) = if admitted.links {
@@ -1865,12 +1905,26 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         ]);
         fields.extend(linked);
         fields.extend(content);
-        fields.extend(evidence_version(&page).filter(|_| raw));
     }
-    fields.extend(listed.map(|units| ("units".to_owned(), units)));
     let mut records = shown.records;
     let known: HashSet<String> = records.iter().map(|record| record.path.clone()).collect();
     records.extend(linking.into_iter().filter(|record| !known.contains(&record.path)));
+    // Python binds a history to the page's id. It serves a page without one with no revisions, and then withdraws the
+    // version of the evidence with them (`egress.guard_tool_result`).
+    let bound = !history || memory_ref.is_some();
+    let history = if history {
+        let history = read_parts::history(&reader, &page.path, memory_ref.as_deref())?;
+        fields.push(("history".to_owned(), history.entries));
+        records.extend(history.log);
+        history.revisions
+    } else {
+        None
+    };
+    if cut.is_none() {
+        fields.extend(evidence_version(&page).filter(|_| raw && bound));
+    }
+    fields.extend(history.map(|revisions| ("revision_history".to_owned(), revisions)));
+    fields.extend(listed.map(|units| ("units".to_owned(), units)));
     if let Some((reply, citing)) = cited {
         fields.push(("cited_by".to_owned(), reply));
         records.extend(citing);
@@ -1884,6 +1938,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     fields.extend(ocr);
     let mut reply = served(request, &page, memory_ref, fields, records, false, revision);
     reply.records[0].fragment = stored;
+    if let Some(correction) = correction {
+        correction.finish(&mut reply, &control, false)?;
+    }
     Ok(reply)
 }
 
@@ -2117,30 +2174,40 @@ fn served(
         whole: false,
     }];
     records.extend(others);
+    let include_history = fields.iter().any(|(name, _)| name == "history");
+    let mut intents = read_intents(&page.path, header_only, include_history);
+    if include_history {
+        // The revisions read the page once more (`compiled_history.read`).
+        intents.extend(read_intents(&page.path, false, false));
+    }
     Reply {
         id: Some(request.id.clone()),
         status: Status::Served,
         reason: None,
         reply: J::Obj(fields),
         records,
-        intents: vec![
-            // `query_log.log_get_call` and `working_set_heat.note_selection` (commands.py:5089-5094).
-            J::obj([
-                ("kind", J::str("query_log")),
-                ("tool", J::str("get")),
-                ("read_path", J::str(&page.path)),
-                ("frontmatter_only", J::Bool(header_only)),
-                ("include_history", J::Bool(false)),
-            ]),
-            J::obj([
-                ("kind", J::str("heat")),
-                ("paths", J::Arr(vec![J::str(&page.path)])),
-                ("reason", J::str("read")),
-            ]),
-        ],
+        intents,
         revision,
         timings: Timings::default(),
     }
+}
+
+fn read_intents(path: &str, header_only: bool, include_history: bool) -> Vec<J> {
+    vec![
+        // `query_log.log_get_call` and `working_set_heat.note_selection`.
+        J::obj([
+            ("kind", J::str("query_log")),
+            ("tool", J::str("get")),
+            ("read_path", J::str(path)),
+            ("frontmatter_only", J::Bool(header_only)),
+            ("include_history", J::Bool(include_history)),
+        ]),
+        J::obj([
+            ("kind", J::str("heat")),
+            ("paths", J::Arr(vec![J::str(path)])),
+            ("reason", J::str("read")),
+        ]),
+    ]
 }
 
 /// The refusal Python answers for a ref no page holds: `memory_refs.ReferenceError`

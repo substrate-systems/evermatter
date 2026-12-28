@@ -43,6 +43,8 @@ pub enum Reason {
     ArgsUnported,
     /// The same with the argument's own name, which [`unported`] gives.
     Unported(&'static str),
+    /// The history log or a retained snapshot needs the worker's admission.
+    HistoryUnported,
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -138,7 +140,7 @@ macro_rules! named {
 /// What the tools' descriptions offer and the port does not serve, so that the shadow counts each by itself. A name
 /// that is not here comes from the caller, and no count may carry it.
 const NAMED: &[(&str, &str)] = named!(
-    "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters" "history"
+    "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters"
     "include_agent_history" "item_key" "kinds" "links" "mode" "more" "options" "output_format" "pending_write_refs"
     "people" "projects" "query" "relations" "relationship_after" "relationship_limit" "result_level" "timeline" "view"
 );
@@ -174,6 +176,7 @@ impl Reason {
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
             Reason::Unported(token) => token,
+            Reason::HistoryUnported => "history_unported",
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",
