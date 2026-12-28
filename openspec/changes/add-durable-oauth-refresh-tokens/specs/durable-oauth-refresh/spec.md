@@ -55,6 +55,45 @@ A consumed refresh token presented more than 300 seconds after its first redempt
 - **THEN** family state is rechecked at the security boundary and the family ends revoked
 - **AND** no access token remains usable after revocation is authoritative
 
+### Requirement: An app document that cannot be read never makes the app unknown
+When an app's public metadata document or its signing keys cannot be read because of a timeout, a lost connection, a name that leads to no public address, or a host that is busy or turns the service away, Evermatter SHALL NOT answer `invalid_client`, because clients then delete their tokens and registration. It SHALL use the last valid copy, and without one it SHALL answer HTTP 503 `temporarily_unavailable` with `Retry-After`.
+
+#### Scenario: The document's host is out of reach during a renewal
+- **WHEN** a client renews its sign-in, the document's cache period is over, and the host does not answer
+- **THEN** the renewal succeeds with the kept copy
+
+#### Scenario: An app signs its requests and its keys cannot be read
+- **WHEN** the cache periods of the document and the keys are over and their host does not answer
+- **THEN** a request signed with a kept key succeeds
+- **AND** a request that names a key outside the kept ones gets 503
+- **AND** a request whose signature does not match the kept key gets `invalid_client`
+
+#### Scenario: No copy is kept
+- **WHEN** a client renews after a restart of the service and the document cannot be read
+- **THEN** the token endpoint answers 503 `temporarily_unavailable`
+- **AND** the refresh token is not redeemed and stays valid
+
+#### Scenario: An earlier release stored the app
+- **WHEN** the document cannot be read, no copy is kept, and an earlier release stored the app with its document
+- **THEN** Evermatter uses the stored record, as it does until the first successful read
+
+#### Scenario: A stranger names an internal host
+- **WHEN** a request names an app address, or an app document names a key address, whose host has only a private address
+- **THEN** the answer is the same as for a host name that does not exist
+- **AND** Evermatter sends nothing to that host
+
+### Requirement: A kept app document is bounded
+Evermatter SHALL use a kept document or key for at most 24 hours after its cache period, and each read SHALL wait at most 3 seconds while a copy can stand in. After a failed read the copy answers at once for 30 seconds. It MUST NOT use a document or key this way whose host sent `no-store`, `no-cache`, `must-revalidate` or `proxy-revalidate`. A document that is gone, moved, too large or invalid SHALL end the app's access as before, and SHALL remove the kept copy.
+
+#### Scenario: The document is withdrawn
+- **WHEN** the host answers that the document is gone
+- **THEN** the token endpoint answers `invalid_client`
+- **AND** a later outage of the host does not bring the kept copy back
+
+#### Scenario: A newer document was read but its key host cannot be looked up
+- **WHEN** the host serves a changed document, and the name lookup of its key host fails or takes longer than the wait
+- **THEN** the token endpoint answers 503 and the older copy is removed
+
 ### Requirement: Revocation and signing rotation fail closed
 Revoking a refresh token or v2 access token SHALL revoke its complete family so the credential cannot silently resurrect through refresh. Replacing the signing generation SHALL invalidate every legacy session, v2 access token, and refresh family issued under the old generation. Revocation endpoints MUST NOT disclose whether an unknown token existed.
 
