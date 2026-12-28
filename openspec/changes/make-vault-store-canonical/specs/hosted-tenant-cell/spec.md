@@ -75,6 +75,50 @@ With store creation enabled, cellctl SHALL record first provisioning durably bef
 - **THEN** cellctl does not call the cell ready, and the row reports `STORE_CREATION_WRONG_MODE`, or `STORE_CREATION_UNCONFIRMED` until a mode is read
 - **AND** the cell becomes ready when it reports a store, or when the operator names no creation image any more
 
+### Requirement: A new cell can start in the store
+
+On the first initialization of an empty volume with `EVERMATTER_CLOUD_STORE_CREATE=1`, cell-init SHALL create the vault in store mode, and SHALL first record the creation outside the backup roots. A later start SHALL finish an unfinished creation, also without the signal. When the cell has a recorded backup and its vault is on files, cell-init SHALL withdraw the creation instead. The signal SHALL NOT change an existing vault.
+
+#### Scenario: A new cell starts in the store
+
+- **WHEN** cell-init runs on an empty volume with the creation signal
+- **THEN** the vault is in store mode before the cell first serves
+
+#### Scenario: A first start is killed
+
+- **WHEN** the process dies at any point of the creation and the cell starts again without the signal
+- **THEN** the creation finishes, or starts again where nothing was published, and the cell never serves files
+
+#### Scenario: An earlier image served the vault of an unfinished creation
+
+- **WHEN** a creation was killed, an image that does not know the creation record served the vault on files, and the cell with its recorded backup starts on this image
+- **THEN** the vault stays on files with its pages, the record is gone, and only the operator's key can move the cell
+
+#### Scenario: The signal meets an existing vault
+
+- **WHEN** the signal is present and the volume already holds a file-mode vault
+- **THEN** cell-init leaves that vault in file mode
+
+### Requirement: A cell created in the store never starts a second history
+
+A cell that was created in the store and lost its store SHALL refuse in cell-init with `VAULT_STORE_ELSEWHERE`, and its serving process SHALL refuse too. When its volume holds no vault at all, cell-init SHALL refuse with `CELL_STORE_LOST` instead of creating a new one. A whole-vault import SHALL refuse in both cases. The creation record SHALL NOT decide the mode of a vault that exists: a rollback on the operator's key and a restore each leave the cell in the mode that its vault holds.
+
+#### Scenario: The store of a created cell is missing
+
+- **WHEN** a cell that was created in the store starts with its vault and without its store
+- **THEN** cell-init refuses with `VAULT_STORE_ELSEWHERE`, and neither it nor the serving process opens an empty or a file-mode vault
+
+#### Scenario: The vault of a created cell is missing
+
+- **WHEN** a cell that was created in the store starts on a volume without a vault
+- **THEN** cell-init refuses with `CELL_STORE_LOST` and creates no vault
+- **AND** a cell for which cellctl reports a recorded backup is refused with `CELL_INIT_EMPTY_VOLUME_REFUSED` instead
+
+#### Scenario: A created cell is restored to its file period
+
+- **WHEN** a created cell was rolled back, moved in again, and is then restored from the restore point of its file period
+- **THEN** it starts on files and offers the operator another attempt
+
 ### Requirement: cell-init changes an existing vault's store mode only on a key rendered inside an admitted upgrade hold
 
 cell-init SHALL migrate a vault to store mode, or roll it back to file mode, only on a key that cellctl renders inside an admitted upgrade hold. cellctl SHALL render the key only after a recorded, tagged, off-node restore point exists for that hold, keep that restore point for 14 days, and render the key to cell-init's container alone. A hold exit SHALL drop the key from the rendered Secret. A restore or a relocation SHALL leave the vault in the mode that the restored data holds.
