@@ -117,7 +117,7 @@ impl Vocabulary {
 }
 
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
-fn label(written: &str) -> Result<String, Reason> {
+pub(crate) fn label(written: &str) -> Result<String, Reason> {
     let label = written.trim_matches(is_space).trim_end_matches(':').trim_matches(is_space);
     let folded = fold::label_key(label).ok_or(Reason::PageUnported)?;
     let parts: Vec<&str> =
@@ -350,6 +350,12 @@ pub fn vault_ref(path: &str) -> String {
     format!("{}vault/{}", SCHEMES[1], path.split('/').map(quoted).collect::<Vec<_>>().join("/"))
 }
 
+/// The anonymous address belongs to the revision that issued it.
+pub(crate) fn source_bound(fingerprint: &str, hash: &str, revision: i64) -> String {
+    let image = format!("{fingerprint}\0{hash}\0{revision}");
+    format!("unit-{}", sha256::hex_digest(image.as_bytes()))
+}
+
 /// A unit with its author's words.
 struct Shown<'a> {
     unit: Unit,
@@ -459,8 +465,7 @@ impl<'a> Units<'a> {
                     (sharing[&address] == 1 && !shadowed.contains(&stored(&address))).then_some(address)
                 }
                 None => {
-                    let image = format!("{}\0{}\0{}", unit.fingerprint, source.sha256, source.revision);
-                    Some(format!("{}#unit-{}", source.parent, sha256::hex_digest(image.as_bytes())))
+                    Some(format!("{}#{}", source.parent, source_bound(&unit.fingerprint, source.sha256, source.revision)))
                 }
             };
             let unit = Shown {
@@ -1089,7 +1094,7 @@ fn moved(reader: &Reader, addresses: &[String]) -> Result<Moved, Reason> {
 }
 
 /// The addresses of this page that belong to a unit which left it, as stored (`unit_anchors.shadowed_refs`).
-fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet<String>, Reason> {
+pub(crate) fn shadowed(reader: &Reader, path: &str, addresses: &[String]) -> Result<HashSet<String>, Reason> {
     let moved = moved(reader, addresses)?.into_iter().filter(|(address, (page, name, parent))| {
         let parent = parent.clone().unwrap_or_else(|| vault_ref(page));
         page != path || *address != stored(&format!("{parent}#{}", quoted(name)))
