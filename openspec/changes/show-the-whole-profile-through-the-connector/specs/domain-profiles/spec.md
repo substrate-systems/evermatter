@@ -5,6 +5,11 @@
 Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_profiles` with `state`, `profiles`, `omitted` and `selection`.
 Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`, `omitted`, `expired` and `basis`. Each line SHALL be an admitted `{ref, text}` with `review_due` when applicable.
 
+#### Scenario: A connector recall serves the authored line
+- **WHEN** a connector recall of at least the default size serves a profile line
+- **THEN** its `text` SHALL be the sentence as its author wrote it, with its tags and the context in brackets at its end
+- **AND** every other response SHALL serve the line without them
+
 #### Scenario: Selection uses admitted profile pages
 - **WHEN** a maps request reaches profile selection
 - **THEN** The product SHALL decide which domains a turn selects by retrieval restricted to the caller's admitted profile pages. A page that is not a profile never touches a domain. The working subject's domains are touched in addition, under the requirement "Recall touches the working subject's domains".
@@ -15,7 +20,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** Pages selected by their semantic score SHALL rank before pages selected by their keyword score, and within each group by the selecting score divided by its floor, and the response SHALL keep at most `budgets.profile_domains_max` selected domains. A selected domain that this cap cuts SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, within the bound that a compact connector recall has for that list, after the same admission as a served one, unless it is already served as an ancestor of a kept domain. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
 - **AND** The three limits are vault-owned activation conventions with shipped defaults of 0.50, 8.5 and 2. The floors accept a number in 0..1 and 0..100, and the cap accepts a whole number in 1..8.
 - **AND** `selection` SHALL be `semantic` when the vector reading ran, `lexical` when it could not run and only the keyword reading did, and `none` when neither reading could run.
-- **AND** For a caller who sees only part of the vault, each reading SHALL score only the profile pages that caller can see, and the keyword reading SHALL take its statistics over those pages, so that no hidden page moves a score.
+- **AND** For a caller from whom egress may withhold a page or a line, the semantic reading SHALL NOT run, and the selection SHALL treat the turn's vector as not available, because a stored chunk also covers withheld lines. The product SHALL admit every line of the profile pages that caller can see before it selects. The keyword reading SHALL score the title, the topic and the admitted lines of each of those pages, with statistics over that text alone, and SHALL NOT query the catalogue. So no withheld page or line moves a score or selects a profile.
 - **AND** It SHALL make no model call.
 - **AND** The selection SHALL hold no list of domains or words, and no limit, in code. The bound on the names of profiles without room is not part of the selection.
 - **AND** A turn that touches no domain with a profile, by selection or as a working subject, SHALL receive no domain profile.
@@ -25,7 +30,8 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **THEN** Each profile SHALL fit whole lines within the vault's `budgets.domain_profile_max_chars`.
 - **AND** All domain profiles together SHALL fit within `budgets.profiles_max_chars`.
 - **AND** Both are vault-owned activation conventions, with shipped defaults of 1200 and 2400. Each accepts a whole number in 0..8000.
-- **AND** For a compact connector recall of at least the default size, `budgets.connector_profiles_max_chars` SHALL take the place of each of the two budgets that is smaller, unless one of them is 0. Its shipped default is 12000 and it accepts a whole number in 0..16000.
+- **AND** A connector recall of at least the default size SHALL serve a profile whole while a larger budget holds it: `budgets.connector_profiles_max_chars` in the place of each of the two budgets that is smaller, unless one of them is 0. Its shipped default is 12000 and it accepts a whole number in 0..16000.
+- **AND** From the first profile that has no room in the larger budget on, such a recall SHALL fit each profile within `budgets.domain_profile_max_chars`, and SHALL leave these profiles at least `budgets.profiles_max_chars` together, whatever the profiles before them used.
 - **AND** The block SHALL have its own bound. It SHALL neither reduce the request's `max_chars` nor count in `budget.used_chars`.
 
 #### Scenario: The profile block applies the fitting and release rules
@@ -34,7 +40,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **AND** For other callers, the fitter SHALL consider each directly touched domain immediately followed by its ancestors, nearest first, the turn's selected domains before the working subject's.
 - **AND** The block SHALL keep the fitter's order and include each domain once.
 - **AND** When unrestricted source access changes the fitting order of a nonempty block, the packet guard and command release SHALL recheck access. If access has narrowed, the fitted reply, its continuation and its compiled generation SHALL be withheld. The dispatcher SHALL recheck collection ownership and full-source access before recording served context or one-time notices.
-- **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, so the agent can read it on demand. A compact connector recall bounds that list, under the requirement "A compact connector recall names few of the profiles that it leaves out".
+- **AND** A profile that fits in no form that the response may serve SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, so the agent can read it on demand. A compact connector recall bounds that list, under the requirement "A compact connector recall names few of the profiles that it leaves out".
 - **AND** Lines SHALL follow page path and unit order.
 - **AND** When several profile pages exist for one domain, their lines SHALL be joined in page path order.
 
@@ -42,6 +48,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **WHEN** the response assembles the profile block
 - **THEN** Every line SHALL pass the same unit and terminal egress checks as stance lines.
 - **AND** A caller-withheld page or unit SHALL affect no count and no generation.
+- **AND** The terminal check SHALL decide every admitted line that the block rests on: each shown line, each line of a profile that counts missing or expired lines or that has no room, and each line behind an `unchanged` profile. When one of them may no longer be released, the block SHALL be `unavailable` and hold no profile.
 - **AND** State SHALL be `ready` when at least one profile is served or `unchanged`, `empty` when the turn touches no domain with a profile, and `unavailable` when compilation fails or, for a non-empty turn, no reading could run while profile pages exist and no working subject's domain has a profile page the caller sees.
 - **AND** When no reading could run and such a subject exists, the block SHALL serve the subject's domains with `selection` `none`.
 - **AND** A compilation failure SHALL leave the map, stance, skills and turn context available.
@@ -63,8 +70,19 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 
 #### Scenario: A small catalogue selects by meaning at the shipped floors
 
-- **WHEN** the catalogue is too small for the turn slice to encode the turn, an encoder is resident, and the turn's vector lies near the games profile's page
+- **WHEN** the catalogue is too small for the turn slice to encode the turn, an encoder is resident, the caller has unrestricted source access, and the turn's vector lies near the games profile's page
 - **THEN** `selection` is `semantic`, the games profile is served, and the vault has not lowered any floor
+
+#### Scenario: A caller with limited access gets profiles by the words that it may see
+
+- **WHEN** a caller from whom egress may withhold a line sends a turn whose vector lies near the games profile's page and which shares no word with the title, the topic and the admitted lines of that page
+- **THEN** `selection` is `lexical` and the games profile is not served
+- **AND** a turn that shares a word only with a withheld line of the page gets the same reply as without that line
+
+#### Scenario: A counted line is withheld before the reply leaves
+
+- **WHEN** a profile counts a line that it does not show, and that line may no longer be released when the terminal check runs
+- **THEN** `domain_profiles.state` is `unavailable` and the block holds no line and no count
 
 #### Scenario: Without a turn vector the block reports a keyword-only read
 
@@ -146,14 +164,32 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 
 ### Requirement: A connector recall brings the whole profile of the product
 
-A compact connector recall of at least the default size SHALL bring every line of a touched profile that the caller may see, while the budget for connector recalls holds it. A profile without room SHALL NOT count as delivered. From the default size up, each profile with lines SHALL state before them how many it shows. A profile shown in a compact connector recall of any size SHALL state how many lines are missing when that count is nonzero.
+A connector recall of at least the default size, compact or in full detail, SHALL bring every line of a touched profile that the caller may see, while the budget for connector recalls holds it. A profile without room there SHALL be served in its ordinary budget with the count of its missing lines, and SHALL be named in `omitted` only when that has no room either. A profile served short or only named SHALL NOT count as delivered whole.
+
+#### Scenario: The count of the lines
+- **WHEN** a compact connector recall of any size shows a profile with missing lines
+- **THEN** the profile SHALL state how many are missing
+- **AND** from the default size up, each profile with lines SHALL state before them how many it shows
 
 #### Scenario: A goal past the ordinary budget
 - **WHEN** an assistant without hooks recalls for the first time about a product whose profile is longer than the ordinary budget
 - **THEN** the reply holds every line of that profile
 
+#### Scenario: Two products of which one has room whole
+- **WHEN** one message is about two products, and the larger budget holds the whole profile of the first and not of the second
+- **THEN** the reply holds every line of the first profile, and the lines of the second that its ordinary budget holds, with the count of the others
+- **AND** the read engine and Python give the same reply
+
+#### Scenario: The first product fills the larger budget
+- **WHEN** the first profile is itself cut to the larger budget
+- **THEN** the second profile is still served in its ordinary budget
+
+#### Scenario: The short form has no room
+- **WHEN** a second profile has room neither whole nor in its ordinary budget
+- **THEN** it holds no line and is named in `omitted`
+
 #### Scenario: Two products, then the second alone
-- **WHEN** one message is about two products and only the first profile has room, and the next message is about the second product
+- **WHEN** one message is about two products and only the first profile has room whole, and the next message is about the second product
 - **THEN** the second reply holds every line of the second profile
 
 #### Scenario: The last goal was edited
@@ -163,6 +199,10 @@ A compact connector recall of at least the default size SHALL bring every line o
 #### Scenario: A small recall came first
 - **WHEN** a caller asked for less than the default size and then recalls at the default size about the same product
 - **THEN** the second reply holds every line of the profile
+
+#### Scenario: Full detail between two recalls
+- **WHEN** a caller holds a whole profile, recalls about the same product in full detail at the default size with its token, and then recalls once more with the new token
+- **THEN** the profile is `unchanged` in both replies and its lines are not sent again
 
 ### Requirement: A compact connector recall names few of the profiles that it leaves out
 

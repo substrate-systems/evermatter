@@ -101,3 +101,11 @@ The note that the list of skills may be behind SHALL count only skill pages that
 #### Scenario: A skill in a closed folder was just written
 - **WHEN** a skill page in an `excluded` folder waits to enter the list
 - **THEN** no reply has the note for it, the owner's included
+
+### Requirement: The release check decides every skill that the list rests on
+
+On every surface, the terminal egress check SHALL decide each skill and collection that the skills block describes, names or counts, and each that an `unchanged` block stands for. When one of them may no longer be released, the block SHALL be `unavailable` and hold no item, name or count.
+
+#### Scenario: A counted skill is withheld before the reply leaves
+- **WHEN** the block counts a skill that it does not name, and that skill may no longer be released when the terminal check runs
+- **THEN** `skills.state` is `unavailable` and the block holds no item and no count
