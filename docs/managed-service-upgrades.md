@@ -1480,6 +1480,12 @@ lease time-to-live and tries the collections step once more. When that fails too
 or the time limit stops that step, `in_store.collections_unfinished` is true.
 Upgrade again, or do the steps under "A pending migration" above.
 
+The swap of an existing collection store keeps the old store under a second name first,
+so a stop leaves the old store or the new one live. On a filesystem without hard links,
+and after an older release, a stop can leave no `collections.sqlite` beside a
+superseded one. `in_store.collections_set_aside` is then true. Stop the service, do step 2 of
+"A migrator that timed out or left the store unsafe" above, start the service, and upgrade again.
+
 A supervisor from before these checks shows less: it records a refusal without its
 reason, and it looks for the operator credential only after the second stop.
 `bash scripts/upgrade.sh --refresh-launcher` replaces it.
