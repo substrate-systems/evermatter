@@ -256,7 +256,7 @@ def test_failure_backoff_doubles_and_caps() -> None:
 
 
 def test_a_first_read_of_the_vault_has_a_larger_but_bounded_budget() -> None:
-    """Fails when a large vault waits weeks for its first upkeep, or when a reseed runs without a bound."""
+    """Fails when a large vault waits a long time for its first upkeep, or when a reseed runs without a bound."""
     spent = _ready(hour_cpu_used=policy.HOURLY_CPU_SECONDS)
     assert policy.decide(spent).reason == "budget_exhausted"
     assert policy.decide(dataclasses.replace(spent, reseeding=True)).run is True

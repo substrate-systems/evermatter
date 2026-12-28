@@ -64,7 +64,7 @@ class Deferred(Exception):
     """A page cannot be processed right now (a derived read is unavailable).
 
     Not a failure: the tick skips the page, which stays pending behind the
-    pages that can run, and a later tick retries it. Raised instead of
+    untried pages of its kind, and a later tick retries it. Raised instead of
     proposing from a partial view. `reason` is a closed code status reports.
     `page_alone` says that the page waits for something of its own, so the
     wait says nothing about any other page.
@@ -255,17 +255,15 @@ class Context:
                     f"SELECT path, title FROM {self.tables().nodes} WHERE kind = 'file'"
                 )
             )
-            kept = self.shared.setdefault(RESOLVER_MEMO, {})
-            if kept.get("root") != self.vault_root or kept.get("pages") != pages:
-                kept.clear()
-                kept.update(
-                    root=self.vault_root,
-                    pages=pages,
-                    resolver=vault_module.WikilinkResolver.from_entries(self.vault_root, pages),
-                )
+            memo = self.shared.setdefault(RESOLVER_MEMO, {})
+            # One entry, read once and replaced whole: a stopped worker may still finish its tick.
+            root, held, resolver = memo.get("kept") or (None, None, None)
+            if root == self.vault_root and held == pages:
+                resolver.drop_kept_reads()
             else:
-                kept["resolver"].drop_kept_reads()
-            self._resolver.append(kept["resolver"])
+                resolver = vault_module.WikilinkResolver.from_entries(self.vault_root, pages)
+                memo["kept"] = (self.vault_root, pages, resolver)
+            self._resolver.append(resolver)
         return self._resolver[0]
 
     def authored(self, page: Any) -> set[tuple[str, str]]:

@@ -450,6 +450,38 @@ def test_the_worker_gives_only_a_reseed_the_larger_tick(tmp_path: Path, monkeypa
     assert budgets == [None, larger, None]
 
 
+def test_the_larger_budget_ends_with_the_last_untried_page_and_leaves_the_ordinary_one_whole(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Fails when one page that can never run keeps the larger budget, or when upkeep pauses for an hour after a reseed."""
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    vault = _vault(tmp_path, 3)
+
+    def on_page(_ctx, rel: str) -> None:
+        if rel.endswith("page-00.md"):
+            raise dreamer_families.Deferred("derivation_pending", page_alone=True)
+
+    monkeypatch.setattr(dreamer_families, "REGISTRY", [dreamer_families.Family(
+        name="recorder", kinds=(), on_page=on_page, on_delete=on_page, revalidate=lambda *_args: None,
+    )])
+    dreamer.run_once(vault, budget=dreamer.Budget(pages=1, cpu=600.0, wall=600.0))
+    assert dreamer.gather_signals(vault).reseeding is True
+    dreamer._STATE.ledger.add(time.monotonic(), dreamer_policy.HOURLY_CPU_SECONDS + 1.0)
+
+    assert len(dreamer.run_once(vault, budget=dreamer.Budget(cpu=600.0, wall=600.0)).processed) == 2
+    signals = dreamer.gather_signals(vault)
+    assert signals.reseeding is False, "only the page that cannot run is left"
+    assert signals.hour_cpu_used < dreamer_policy.HOURLY_CPU_SECONDS
+
+
+def test_a_worker_that_may_not_run_keeps_no_copy_of_the_names(tmp_path: Path, monkeypatch, recorder) -> None:
+    monkeypatch.setenv("EVERMATTER_DREAMER", "paused")
+    vault = _vault(tmp_path, 1)
+    dreamer._RESOLVER["kept"] = (vault, frozenset(), object())
+    dreamer._loop_once(vault, dreamer.Clock())
+    assert dreamer._RESOLVER == {}
+
+
 def test_the_bound_counts_from_the_last_completed_tick(
     tmp_path: Path, monkeypatch, recorder
 ) -> None:

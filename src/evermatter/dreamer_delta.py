@@ -10,8 +10,8 @@ Three sources, one work list (the store's `pending` table):
    size)` do not depend on the process, so the diff is exact and a restart
    costs O(pages) dict comparisons and not one filesystem call.
 3. **First enable, or a lost sidecar.** `seen` is empty, so the same diff marks
-   every live page changed: the reseed. It drains through the same table in
-   sorted path order, so it is deterministic and resumable.
+   every live page changed: the reseed. This backlog drains through the same table
+   in sorted path order, behind the pages that changed since, so it is resumable.
 
 The freshness checkpoint captured before a diff (or the delta's target) is
 held as `pending_checkpoint` and committed only once `pending` is empty, so the
@@ -426,14 +426,17 @@ def _queue_diff(
     if changed and (moved or not seen):
         store.set_meta(conn, "reseeding", True)
     gone = [rel for rel in seen if rel not in live]
-    # What a reseed still owes: no signature, or one of the other source. A page made since
-    # reads the same, and the diff cannot tell it apart.
-    reseeding = bool(store.get_meta(conn, "reseeding"))
+    # What a reseed owes: every page at first, later the pages it queued and has not read. A page
+    # that is neither recorded nor queued was made since.
+    queued = store.pending_paths(conn)
     backlog = {
         rel
         for rel in changed
         if moved
-        or (reseeding and (rel not in seen or seen[rel].startswith(_STORE_SIG) != stored))
+        or (
+            (covered is None or rel in queued)
+            and (rel not in seen or seen[rel].startswith(_STORE_SIG) != stored)
+        )
     }
     store.pending_add(conn, sorted(backlog))
     store.pending_add(conn, sorted({*changed, *gone} - backlog), changed=True)

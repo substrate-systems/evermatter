@@ -75,7 +75,7 @@ HOURLY_CPU_SECONDS = 60.0
 CPU_WINDOW_SECONDS = 3600.0
 
 #: While a reseed drains (the first read of every page): the CPU and wall time of a tick, and
-#: the CPU per rolling hour. Prevents a large vault from waiting weeks for its first upkeep. A
+#: the CPU per rolling hour. Prevents a large vault from waiting a long time for its first upkeep. A
 #: request still waits for at most one page, because the tick looks for one before each page,
 #: and the duty cycle still bounds a burst.
 RESEED_TICK_CPU_SECONDS = 1.0
@@ -121,7 +121,7 @@ class TickSignals:
     #: Seconds since the last completed tick, or since the worker started before
     #: the first one; the worker supplies it. None reads as "no bound reached".
     seconds_since_tick: float | None = None
-    #: Whether the last tick left a reseed unfinished.
+    #: Whether the last tick left pages of a reseed that no tick has tried yet.
     reseeding: bool = False
 
 

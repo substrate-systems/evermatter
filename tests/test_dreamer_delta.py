@@ -326,12 +326,14 @@ def test_a_restart_during_a_reseed_finds_the_changed_page_first(tmp_path: Path) 
         work = dreamer_delta.next_paths(store, conn, vault, limit=5)
         for rel in work.paths[:2] + work.paths[4:]:
             dreamer_delta.mark_processed(store, conn, vault, rel)
-    _write(vault, pages[4], "edited while the service was down")
+    # Both while the service was down.
+    _write(vault, pages[4], "edited")
+    made = _write(vault, "Knowledge Base/Notes/Insights/page-99.md").relative_to(vault).as_posix()
     freshness.clear()
     _seed(vault)
     with store.write(conn):
         work = dreamer_delta.next_paths(store, conn, vault, limit=10)
-    assert work.paths == [pages[4], pages[2], pages[3], pages[5]]
+    assert work.paths == [pages[4], made, pages[2], pages[3], pages[5]]
     assert work.reseeding
     conn.close()
 
@@ -345,11 +347,29 @@ def test_changed_pages_and_the_backlog_share_the_turns(tmp_path: Path) -> None:
         store.pending_hold(conn, "new-0")
         store.pending_hold(conn, "new-1")
         store.pending_hold(conn, "new-1")
+        store.pending_remove(conn, "old-0")
         # A plain request for a page that is queued as changed leaves its place.
         store.pending_add(conn, ["new-2"])
-    assert store.pending_next(conn, 4) == ["new-2", "old-8", "new-0", "old-0"]
-    assert store.pending_next(conn, 20)[:6] == ["new-2", "old-8", "new-0", "old-0", "new-1", "old-1"]
+    assert store.pending_next(conn, 4) == ["new-2", "old-8", "new-0", "old-1"]
+    assert store.pending_next(conn, 20)[:6] == ["new-2", "old-8", "new-0", "old-1", "new-1", "old-2"]
     with store.write(conn):
         store.pending_add(conn, ["new-1"], changed=True)
     assert store.pending_next(conn, 1) == ["new-1"], "a new change is a new turn"
+    conn.close()
+
+
+def test_the_backlog_gets_its_turn_when_each_tick_has_time_for_one_page(tmp_path: Path) -> None:
+    """Fails when pages that keep changing hold up a first read for ever, because no tick is long enough."""
+    store = dreamer_store.DreamerStore(tmp_path)
+    conn = store.connect()
+    with store.write(conn):
+        store.pending_add(conn, ["old-0", "old-1"])
+    taken = []
+    for turn in range(8):
+        with store.write(conn):
+            store.pending_add(conn, [f"new-{turn}"], changed=True)
+            (page,) = store.pending_next(conn, 1)
+            store.pending_remove(conn, page)
+        taken.append(page[:3])
+    assert taken == ["new", "new", "new", "old"] * 2
     conn.close()

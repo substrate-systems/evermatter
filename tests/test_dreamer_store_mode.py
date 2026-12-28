@@ -482,9 +482,11 @@ def test_the_link_resolver_is_kept_until_a_name_or_a_title_changes(stored, write
     commit(writer, puts=(write.PagePut(NEW, titled("First name")),))
     derivation.drain(stored, writer)
     first = resolver()
+    first.folder_memo["a read of the vault"] = object()
     commit(writer, puts=(write.PagePut(NEW, titled("First name") + b"\nMore text.\n"),))
     derivation.drain(stored, writer)
     assert resolver() is first, "a page's text changes no name"
+    assert first.folder_memo == {}, "what it read beside the names is read again"
 
     commit(writer, puts=(write.PagePut(NEW, titled("Second name")),))
     derivation.drain(stored, writer)
@@ -492,10 +494,25 @@ def test_the_link_resolver_is_kept_until_a_name_or_a_title_changes(stored, write
     assert second is not first
     assert "second name" in second.titles and "first name" not in second.titles
 
-    dreamer._RESOLVER.update(shared[dreamer_families.RESOLVER_MEMO])
-    while dreamer.run_once(stored).stop_reason not in {"drained", "idle", "deferred"}:
+
+
+def test_ticks_share_the_link_resolver_and_an_idle_worker_drops_it(
+    stored, writer, monkeypatch  # noqa: F811
+):
+    """Fails when a tick does not hand the resolver to the next one, or when it is kept with nothing left to do."""
+    used = []
+
+    def on_page(ctx, _rel) -> None:
+        used.append(ctx.resolver())
+
+    monkeypatch.setattr(dreamer_families, "REGISTRY", [dreamer_families.Family(
+        name="recorder", kinds=(), on_page=on_page, on_delete=on_page, revalidate=lambda *_args: None,
+    )])
+    one = dreamer.Budget(pages=1, cpu=600.0, wall=600.0)
+    while dreamer.run_once(stored, budget=one).processed:
         pass
-    assert dreamer._RESOLVER == {}, "an idle worker holds no copy of the vault's names"
+    assert len(used) > 1 and all(item is used[0] for item in used)
+    assert dreamer._RESOLVER == {}
 
 
 def test_one_page_is_processed_at_one_revision(stored, writer, monkeypatch):  # noqa: F811

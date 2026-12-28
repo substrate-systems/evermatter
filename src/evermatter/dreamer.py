@@ -57,6 +57,7 @@ a tick that leaves nothing else has done its work.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -167,7 +168,7 @@ class _State:
     achieved_at: float | None = None
     achieved_mono: float | None = None
     ledger: CpuLedger = field(default_factory=CpuLedger)
-    #: Whether the last tick on record left a reseed unfinished.
+    #: Whether the last tick on record left pages of a reseed that no tick has tried yet.
     reseeding: bool = False
     #: The waiting reason last written to the sidecar, and when (monotonic).
     recorded_reason: str | None = None
@@ -190,8 +191,8 @@ _STATE = _State()
 _DISPOSED: dict[tuple[str, str], None] = {}
 _DISPOSED_LIMIT = 512
 
-#: The link resolver's maps between ticks (`dreamer_families.RESOLVER_MEMO`). Only the tick
-#: reads and writes it, and a tick that leaves nothing to go on with empties it.
+#: The link resolver's maps between ticks (`dreamer_families.RESOLVER_MEMO`). Only the worker
+#: uses it. It empties it when no untried page is left, when it may not run, and when it stops.
 _RESOLVER: dict[str, Any] = {}
 
 
@@ -418,6 +419,7 @@ def _run(vault_root: Path, stop_event: threading.Event) -> None:
                 break
         # What this process delivered since the last write outlives the thread.
         _flush_deliveries(vault_root)
+        _RESOLVER.clear()
 
 
 def _wait(vault_root: Path, clock: Clock, stop_event: threading.Event, sleep: float) -> bool:
@@ -464,6 +466,8 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
     sensor_worker.supervise(vault_root, gate_run=sensor.run, gate_reason=sensor.reason)
     if not decision.run:
         _note_waiting(decision.reason, clock)
+        if decision.reason in {"off", "paused", "standby", "pressure"}:
+            _RESOLVER.clear()
         if signals.setting == "on" and not signals.standby:
             # Off and paused create no sidecar, and a standby owns no state.
             _record_waiting(vault_root, clock)
@@ -690,7 +694,7 @@ def run_once(
                     with dreamer_delta.one_view(vault_root):
                         _process(store, conn, vault_root, rel, now=clock.time(), shared=shared)
                 except dreamer_families.Deferred as deferred:
-                    # Not now: the page stays pending, behind the pages that can run.
+                    # Not now: the page stays pending, behind the untried pages of its kind.
                     with store.write(conn):
                         store.pending_hold(conn, rel)
                     held.append(rel)
@@ -785,7 +789,11 @@ def run_once(
             if store.is_damaged():
                 log.warning("dreamer: sidecar damaged; wiping it for a reseed")
                 store.wipe()
-    if conn is None or not processed or not store.pending_count(conn):
+    more = False
+    if conn is not None:
+        with contextlib.suppress(sqlite3.Error):
+            more = store.pending_untried(conn)
+    if not more:
         _RESOLVER.clear()
     if conn is not None:
         try:
@@ -948,8 +956,13 @@ def _record_tick(
         # with nothing pending has drained.
         reseeding = bool(store.get_meta(conn, "reseeding")) and pending > 0
         health["reseed_remaining"] = pending if reseeding else 0
+        # A page that can never run keeps a reseed open, so the larger budget follows the pages
+        # that no tick has tried. What it spent does not count against the ordinary budget.
+        larger = reseeding and store.pending_untried(conn, backlog_only=True)
         with _LOCK:
-            _STATE.reseeding = reseeding
+            if _STATE.reseeding and not larger:
+                _STATE.ledger = CpuLedger()
+            _STATE.reseeding = larger
         # A global family's membership is incomplete while a reseed drains and
         # once the size cap stops it recording; nothing of it is delivered then.
         partial = (

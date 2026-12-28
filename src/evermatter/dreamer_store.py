@@ -43,6 +43,10 @@ SCHEMA_VERSION = 4
 #: `pending.held` of a page queued because it changed. Each hold adds one, so every value
 #: below zero is a changed page, and zero and above is the backlog of a reseed.
 PENDING_CHANGED = -1_000_000_000
+#: The turns that changed pages take before the backlog gets one, and the meta key that
+#: counts them, so that a tick too short for all of them goes on where the last one stopped.
+CHANGED_TURNS = 3
+_TURNS_META = "changed_turns"
 SIDECAR_NAME = "dreamer.sqlite"
 
 #: The size cap (`size_cap_bytes`): past it the global-count families stop
@@ -100,7 +104,7 @@ _CODE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _TABLES = (
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)",
     "CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, sig TEXT NOT NULL)",
-    # `held` orders a page that could not run yet behind the rest of the queue.
+    # `held` orders the queue: see `PENDING_CHANGED`.
     "CREATE TABLE IF NOT EXISTS pending (path TEXT PRIMARY KEY, held INTEGER NOT NULL DEFAULT 0)",
     """
     CREATE TABLE IF NOT EXISTS candidates (
@@ -496,7 +500,7 @@ class DreamerStore:
 
     @staticmethod
     def pending_next(conn: sqlite3.Connection, limit: int) -> list[str]:
-        """The next pages: three changed ones, then one of the backlog, and so on.
+        """The next pages: `CHANGED_TURNS` changed ones, then one of the backlog, and so on.
 
         A changed page that was held stays among the changed ones, because it mostly waits for
         a derivation that is seconds away. Only a few of them do: pages that can never run must
@@ -514,15 +518,29 @@ class DreamerStore:
         first = [*those(f"held={PENDING_CHANGED}"), *waiting[:few]]
         rest = [*those("held=0"), *waiting[few:], *those("held>0")]
         turns: list[str] = []
+        left = max(0, CHANGED_TURNS - int(DreamerStore.get_meta(conn, _TURNS_META) or 0))
         while len(turns) < limit and (first or rest):
-            turns += [*first[:3], *rest[:1]]
-            first, rest = first[3:], rest[1:]
+            turns += [*first[:left], *rest[:1]]
+            first, rest, left = first[left:], rest[1:], CHANGED_TURNS
         return turns[:limit]
+
+    @staticmethod
+    def _count_turn(conn: sqlite3.Connection, path: str) -> None:
+        """Record whose turn `path` took, before it leaves its place in the queue."""
+        row = conn.execute("SELECT held FROM pending WHERE path=?", (path,)).fetchone()
+        if row is None:
+            return
+        taken = int(DreamerStore.get_meta(conn, _TURNS_META) or 0)
+        # After the last changed turn, any page ends the round: held pages may fill the backlog's place.
+        now = (taken + 1) % (CHANGED_TURNS + 1) if int(row[0]) < 0 else 0
+        if now != taken:
+            DreamerStore.set_meta(conn, _TURNS_META, now)
 
     @staticmethod
     def pending_hold(conn: sqlite3.Connection, path: str) -> None:
         """Keep `path` pending, behind every page of its kind that was held less often: pages
         that can never run must not keep a held page that now can from its turn."""
+        DreamerStore._count_turn(conn, path)
         conn.execute("UPDATE pending SET held=held+1 WHERE path=?", (path,))
 
     @staticmethod
@@ -532,11 +550,22 @@ class DreamerStore:
 
     @staticmethod
     def pending_remove(conn: sqlite3.Connection, path: str) -> None:
+        DreamerStore._count_turn(conn, path)
         conn.execute("DELETE FROM pending WHERE path=?", (path,))
 
     @staticmethod
     def pending_count(conn: sqlite3.Connection) -> int:
         return int(conn.execute("SELECT count(*) FROM pending").fetchone()[0])
+
+    @staticmethod
+    def pending_paths(conn: sqlite3.Connection) -> set[str]:
+        return {str(row[0]) for row in conn.execute("SELECT path FROM pending")}
+
+    @staticmethod
+    def pending_untried(conn: sqlite3.Connection, *, backlog_only: bool = False) -> bool:
+        """Whether a queued page, or a page of the backlog, has not been held yet."""
+        tried = "held=0" if backlog_only else f"held IN (0, {PENDING_CHANGED})"
+        return conn.execute(f"SELECT 1 FROM pending WHERE {tried} LIMIT 1").fetchone() is not None
 
     # ------------------------------------------------------------------
     # capacity
