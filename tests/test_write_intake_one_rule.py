@@ -227,7 +227,10 @@ EXAMPLES: dict[tuple[str, str], list[dict[str, Any]]] = {
         **_NOTE, "suggestions": True, "summary": Text("A wet field by the river."), "topics": ["farm", "land"],
         "sensitivity": CLASSES,
     }],
-    ("replace_memory", "0"): [{**_NOTE, "topics": ["farm", "land"], "old_path": PAGE, "reason": WHY}],
+    ("replace_memory", "0"): [
+        {**_NOTE, "topics": ["farm", "land"], "old_path": PAGE, "reason": WHY},
+        {"old_path": PAGE, "by": "Knowledge Base/Notes/Dry meadow.md", "reason": WHY},
+    ],
 }
 
 
