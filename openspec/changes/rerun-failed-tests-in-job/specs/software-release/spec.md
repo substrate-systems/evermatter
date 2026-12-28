@@ -68,7 +68,7 @@ CI SHALL run, for each pull request, draft or ready, the partial-tier jobs other
 
 ### Requirement: A shard reruns a failed test once outside the pull request tier
 
-On a merge queue run, a push to main and a Full run, a core or harness test shard SHALL rerun a failed test once, in the same worker and immediately, on the first run attempt only. The shard SHALL pass only if every failed test passes on its rerun. A worker crash or a test that the session did not run SHALL still fail the shard, so the shards SHALL distribute tests by file. A pull request run SHALL rerun no test that the pull request adds or changes, and no guard module's test.
+On a merge queue run, a push to main and a Full run, a core or harness test shard SHALL rerun a failed test once, in the same worker and immediately, on the first run attempt only. The shard SHALL pass only if every failed test passes on its rerun. A worker crash or a test that the session did not run SHALL still fail the shard, so the shards SHALL distribute tests by file. A pull request run SHALL rerun no test that the pull request adds or changes, and no guard module's test. The Windows job of the held-filesystem tests SHALL do the same on every run, a pull request's run included, because its list of tests is fixed in the workflow.
 
 #### Scenario: A flaky test passes on its rerun
 - **WHEN** a test fails in a core shard of a queue run on run attempt 1 and passes when it runs again
@@ -85,6 +85,10 @@ On a merge queue run, a push to main and a Full run, a core or harness test shar
 #### Scenario: A later attempt and a pull request never rerun
 - **WHEN** a test fails on run attempt 2 or later, or in the changed-tests jobs of a pull request
 - **THEN** the job fails without a rerun
+
+#### Scenario: A slow disk of the Windows runner fails a test once
+- **WHEN** a test of the Windows job of the held-filesystem tests fails on run attempt 1 and passes when it runs again
+- **THEN** the job goes on to the run in a new process, also on a pull request
 
 ### Requirement: A test that passed only on its rerun runs again in a new process
 
