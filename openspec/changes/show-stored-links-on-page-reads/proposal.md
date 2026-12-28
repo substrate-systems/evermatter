@@ -15,7 +15,7 @@ The links are in the store already. The readers of a page do not look for them.
 - Show a stored link only while both of its ends stand, and only to a caller that may see both.
 - Count a link to a file that a correction replaced for the version that answers now, and name the version that the line links.
 - Name the lines that link a page or a file in the reply that deletes it. Today that reply can say 0.
-- Keep the read engine from answering for a linked page until it builds the field itself.
+- Let the read engine build the same field for a linked page. It leaves to Python only what it cannot decide exactly.
 - State what a one-line observation with several kinds of link does in store mode. The specification says that it refuses; the store keeps the links.
 - Find a page whose title ends in `.md` when a link names it by that title. This repairs a promise that the specification makes already.
 
@@ -40,5 +40,4 @@ None.
 - **Code:** the store's relationship reads, the page read, the inbound read, the delete reply, link suggestions, the graph view, link name resolution, and the read engine.
 - **Replies:** a page read, a graph reply and the reply to a delete keep their bytes in file mode. Two things change in both modes: a link that names a page by a title that ends in `.md` now finds it, in a save too, and the inbound read makes one choice among the visible pages of the same name. A read of a page without stored links keeps its bytes, as long as the store can answer.
 - **Callers with limited access:** they hear that recent saves wait only when a page that they may see is among them. Before, a withheld page alone could cause that sentence in search, recall, the map, the brief, the graph and the settings.
-- **Order:** the engine's refusals and the Python part ship in one release (see `design.md`, "D8").
-- **Later work outside this change:** the owner of the read engine ports the field.
+- **Order:** the engine's part and the Python part ship in one release (see `design.md`, "D8").

@@ -83,7 +83,13 @@ def _precisions() -> dict[str, dict[str, Any]]:
 
 
 def _units(root: Path, language: Any, relations: Any) -> dict[str, Any] | None:
-    from . import semantic_blocks, semantic_kinds, semantic_labels, semantic_unit_read, semantic_units
+    from . import (
+        semantic_blocks,
+        semantic_kinds,
+        semantic_labels,
+        semantic_unit_read,
+        semantic_units,
+    )
     from .vocabulary.registry import RegistryError
 
     try:

@@ -186,14 +186,14 @@ def test_an_engine_refusal_for_linked_pages_goes_back_to_the_worker(on, door, va
         ))
         # The links are read only once the store has recorded the running parser.
         settle_to_the_end(vault, writer)
-    way, reply, receipts = door(OTHER, refusal="unit_links")
-    assert (way, reply, receipts) == ("unit_links", None, [])
+    way, reply, receipts = door(OTHER, refusal="link_page")
+    assert (way, reply, receipts) == ("link_page", None, [])
 
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
     from_the_worker = []
 
     def engine(attempt):
-        attempt.reason, refused, _ = door(OTHER, refusal="unit_links")
+        attempt.reason, refused, _ = door(OTHER, refusal="link_page")
         return refused
 
     def worker():
@@ -206,7 +206,7 @@ def test_an_engine_refusal_for_linked_pages_goes_back_to_the_worker(on, door, va
             on.engine, on.worker = engine, worker
             worker()
             # `read` asserts that the caller gets this reply, whole.
-            assert await on.read(gets=from_the_worker[0]) == "unit_links"
+            assert await on.read(gets=from_the_worker[0]) == "link_page"
             assert on.in_door == on.in_worker == ["read_page"]
 
     asyncio.run(scenario())

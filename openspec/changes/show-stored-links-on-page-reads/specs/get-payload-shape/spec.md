@@ -321,29 +321,48 @@ When the store cannot answer at all, a restricted caller SHALL get `stored_links
 
 ### Requirement: Every route of a page read decides about stored links
 
-A read engine that does not build `stored_links` SHALL leave a page read to the route that builds it when an active stored relationship starts on a unit of the page, ends on a unit of it or ends on the page. It SHALL also leave a page that counts the links of another page. It SHALL look in the snapshot from which it would serve the page. This SHALL hold for the text, `include_raw` and `units` forms and for each window of a long extracted text.
+Each route that answers a page read SHALL give the same `stored_links`, or the same sentence, for the same page and caller. This SHALL hold for the text, `include_raw` and `units` forms and for each window of a long extracted text. A read engine SHALL take the links from the snapshot from which it serves the page, and SHALL keep the time limit of the lookup.
 
 #### Scenario: The engine meets a linked page
 
-- **WHEN** the read engine receives a page read in the text, `include_raw` or `units` form, or for a window, and a stored relationship touches the page at any of the three places
-- **THEN** the engine leaves the read, and the caller gets the reply that carries `stored_links`
+- **WHEN** the read engine receives a page read in the text, `include_raw` or `units` form, or for a window, and a stored relationship touches the page at a line or as a whole
+- **THEN** the engine's reply equals the other route's reply, with `stored_links` at the same place
 
 #### Scenario: The engine meets a page that counts the links of another page
 
-- **WHEN** the read engine receives the read of the successor of a replaced Source, of a kept Markdown file or of the page beside such a file
-- **THEN** the engine leaves the read, whether or not a stored link ends on the other page
+- **WHEN** the read engine receives the read of the successor of a replaced Source, of a kept Markdown file or of the page beside such a file, and a stored link ends on the other page
+- **THEN** the engine's reply counts that link as the other route does
+
+#### Scenario: The engine's lookup runs out of time
+
+- **WHEN** the time limit of the lookup ends while the engine reads one direction of a linked page
+- **THEN** the engine's reply gives no total for that direction and the outcome says that it could not be checked, as the other route does
 
 #### Scenario: The engine meets a page without stored links
 
 - **WHEN** no active stored relationship touches the page, or each one that did is retired, and the page counts no links of another page
-- **THEN** the engine may answer the read, and its reply equals the other route's reply byte for byte
+- **THEN** the engine's reply equals the other route's reply byte for byte, and neither holds the field
 
 #### Scenario: The engine meets a frontmatter-only read
 
 - **WHEN** the read engine receives a frontmatter-only read of a linked page
-- **THEN** the engine may answer the read, because that reply carries no `stored_links` on either route
+- **THEN** the engine answers without a look for links, because that reply carries no `stored_links` on either route
 
 #### Scenario: A link is saved between two reads
 
 - **WHEN** the engine answered a read of a page, a caller then saves a stored link that touches the page, and the page is read again
 - **THEN** the second reply carries `stored_links`
+
+### Requirement: The read engine leaves what it cannot decide about stored links
+
+When the engine cannot decide a link as the other route does, it SHALL leave the read to that route and name the reason. It SHALL NOT leave the link out, and it SHALL NOT give a total without it. It SHALL leave every read of a caller from whom anything could be withheld, before it looks at the page.
+
+#### Scenario: The engine meets a link that it cannot decide
+
+- **WHEN** an end of a stored link is a page that the engine does not read as the other route does
+- **THEN** the engine leaves the read with a reason that names this case, and the caller gets the other route's reply
+
+#### Scenario: A limited caller asks the engine
+
+- **WHEN** a caller from whom a page is withheld reads a page that the withheld page links, and the same caller reads it in a vault without the withheld page
+- **THEN** the engine leaves both reads with the same reason, and the replies of the other route are equal byte for byte

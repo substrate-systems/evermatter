@@ -99,7 +99,7 @@ The page read gets no sentence at its very top. An agent would then tell the per
 
 For a caller from whom nothing is withheld, the read first asks the three indexes whether an active row touches the page. It asks the same for each other page whose links the page counts (D11). When none does, nothing more is read. A page without links pays for that look only. A look that fails has told nothing, so the page then gets the sentence.
 
-The engine's look (D8) leaves every page for which this look can find a row. The engine therefore never answers for a page that can have the field or the sentence. A store without the table `store_relationships` can hold no stored link, so both looks find none.
+The engine (D8) takes the same look before it builds anything. A store without the table `store_relationships` can hold no stored link, so both looks find none.
 
 A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. The reply must tell nothing of withheld pages. These are all the exceptions:
 
@@ -137,21 +137,33 @@ The source page alone is not enough. An edit of the target page can remove the l
 
 The edges that the view resolves again use the same fields in the same order as edges from the index. The order of the fields would otherwise reveal which written links the view resolved again.
 
-### D8. The engine leaves a linked page to Python, and does so first
+### D8. The engine builds the field, and leaves to Python what it cannot decide
 
-The read engine serves page reads as text, raw and units, and a shadow compares its whole reply with Python's. `units::unlinked` refuses the read of one linked unit with `Reason::UnitLinks`. The engine gets the same refusal for a page, with the look that "Every route of a page read decides about stored links" describes. The engine already leaves every vault with a sharing policy to Python, so it never answers a restricted caller.
+The read engine serves page reads as text, raw and units, and a shadow compares its whole reply with Python's. `stored_links.rs` builds the field from the snapshot from which the engine serves the page. "The stored links field has fixed parts, order and place" is the one place that names the parts and their order.
 
-A page that counts the links of another page (D11) is left whether or not a link ends on the other page. That spares the engine a walk from one page to the other. The engine knows these pages by their own words and names:
+A first version of this change let the engine leave each linked page to Python. Each saved link would then have cost its two pages the faster read, and a memory with many links would have gained little from the engine.
 
-- **The successor of a replaced Source.** The page is raw (`raw_page`), and its frontmatter holds `supersedes`.
-- **A kept Markdown file.** `_sidecar_paths` gives its page one of two names. For `guide.md`, the engine therefore seeks `guide-notes.md` and `guide.md.md` in the store (`stored`). It leaves the page when one of them exists.
-- **The page beside a Markdown file.** Its name ends in `-notes.md` or `.md.md`, in any letter case. The engine makes no lookup.
+The worker sends with each page read what the engine does not know itself: the relations that the vault defines, the headings of units, the precisions of a date, the number of items, the sentence of an unchecked page, the time limit and the day. The engine holds no list of them.
 
-The engine cannot read which file a page names, and it needs no such code here. It also leaves an ordinary page with such a name. That costs a slower read and changes no reply.
+The rows, the two ends and the pages whose links a page counts follow the Python functions that D1 and D11 name. The engine looks at the three indexes first, for every page that the read can count. Where no link touches one of them, the reply has no field, and the reasons below do not arise. Two cases are exceptions, because the engine must first know which pages to look at: the corrections of a Source that it cannot follow, and a date in the place of a kept file's name.
 
-`native/test_read_units_parity.py` compares unit lists of pages that hold stored links ("stored", "told twice" and "an address that is taken"). The three cases therefore become refusals. Both parts are in this change and ship in one release. A refusal costs time and changes no reply.
+**The time limit.** The lookup may take `READ_WAIT_SECONDS`, as in Python, and the limit also ends a statement that is still running. The engine reads the outgoing direction first. The direction that it could not finish says "unavailable", and the outcome names it. When neither direction gave a link, the reply holds the sentence. A total is therefore exact or absent. The end of the whole request still refuses the read.
 
-The engine's owner ports the field later, outside this change. "The stored links field has fixed parts, order and place" is the one place that names the parts and their order.
+**A caller with limited access.** The engine refuses such a caller before it opens the snapshot, whatever the page holds. It refuses in the same way when an access rule or a policy hides any page. So no count, order, notice, size or time of an engine reply can depend on a link that the caller may not see. Python answers these callers under D2 and D5.
+
+**What stays with Python.** Each of these cases has a reason of its own, and the engine gives no shorter list in place of it:
+
+| Reason | The case | Why |
+|---|---|---|
+| `link_vocabulary` | The worker could not read a vocabulary of the vault, or the vault's owner chose which vocabularies apply where | The engine cannot tell which relations and headings count |
+| `link_place` | An end of a link lies outside the folders whose pages the engine serves | The store does not say which rules hold there |
+| `link_page` | A page at an end holds text or frontmatter that the engine does not read as Python does, or its line has a name that an address reads in another way | The engine cannot tell whether the line stands |
+| `link_correction` | The corrections of a Source do not form one plain line of intact receipts | Python then reads all Sources to find the one that speaks |
+| `unit_links` | The read of one unit that has stored links | That reply names links in another form, which this change does not alter |
+
+A page at an end that still waits for the parser is no such case. Its direction is unchecked, as in Python.
+
+The reasons that every engine read has stay as they are. The engine leaves each read of a store that waits for a new parser (`rows_outdated`), whether or not the page has links.
 
 ### D9. The one-line observation in store mode is a correction of the specification
 
@@ -199,7 +211,7 @@ A refusal `INBOUND_LINKS` protects the text of other pages, which a delete would
 
 ## Order
 
-1. The engine's refusals, with their parity cases, and the Python part, in one release.
+1. The engine's part, with its parity cases, and the Python part, in one release.
 2. The counts before and after, on the live store and read-only.
 
 An undo of the Python part removes the field and leaves no trace in the store.
@@ -257,11 +269,14 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | A waiting page is withheld now or gone | 2.22 |
 | G: An unchecked reply does not tell which pages have links | The store is behind for a restricted caller | 2.8 |
 | | Only withheld pages are left in a parser pass | 2.16 |
-| G: Every route of a page read decides about stored links | The engine meets a linked page | 1.1 |
-| | The engine meets a page that counts the links of another page | 1.1 |
-| | The engine meets a page without stored links | 1.1 |
+| G: Every route of a page read decides about stored links | The engine meets a linked page | 6.1 |
+| | The engine meets a page that counts the links of another page | 6.2 |
+| | The engine's lookup runs out of time | 6.4 |
+| | The engine meets a page without stored links | 1.1, 6.4 |
 | | The engine meets a frontmatter-only read | 1.1 |
 | | A link is saved between two reads | 1.3 |
+| G: The read engine leaves what it cannot decide about stored links | The engine meets a link that it cannot decide | 6.3 |
+| | A limited caller asks the engine | 6.5 |
 | E: The inbound read lists stored links apart from wikilinks | A file that only a line uses | 2.9 |
 | | Written and stored links to one page | 2.9 |
 | | The store is behind for the inbound read | 2.8 |
@@ -371,8 +386,8 @@ Each name was read at its line. The table holds the names that stood before this
 | `wikilink_page_key` | `src/evermatter/vault.py` 12276 | Removes `.md` and outer slashes from a link name |
 | `_normalize_wikilink` | `src/evermatter/vault.py` 12502 | Resolves a link name to a page for a save |
 | `arguments` | `native/read-engine/src/read.rs` 490 | Names the forms of a read that the engine takes |
-| `units::unlinked` | `native/read-engine/src/units.rs` 1109 | Refuses the read of one linked unit |
-| `stored`, `raw_page` | `native/read-engine/src/read.rs` 1137, 1806 | Tell whether the store holds a page at a path, and whether a page is raw |
+| `units::unlinked` | `native/read-engine/src/units.rs` 1167 | Refuses the read of one linked unit |
+| `corrections::follow` | `native/read-engine/src/read/corrections.rs` 150 | Follows the receipts of a replaced Source to the one that speaks now |
 | `Reason::UnitLinks` | `native/read-engine/src/protocol.rs` 125 | The reason of that refusal, `unit_links` on the wire |
 | the engine's name rule | `native/read-engine/src/shown.rs` 531, `links.rs` 207, `search/links.rs` 146 | The three copies of the link name rule |
 | the parity cases | `native/test_read_units_parity.py` 339, 364, 369 | Compare unit lists of pages that hold stored links |

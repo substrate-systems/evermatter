@@ -4,7 +4,7 @@ Requirement and scenario titles stand in quotation marks. Each test uses invente
 
 ## 1. Read engine: leave a linked page to Python
 
-This group ships in the same release as the Python part (design D8).
+This group ships in the same release as the Python part (design D8). Group 6 replaces its refusals.
 
 - [x] 1.1 Add Rust tests beside the test of `units::unlinked` in `native/read-engine/src/read.rs`. Cover text, raw, units and a window. Cover a link that starts on a unit of the page, ends on a unit of it, and ends on the page. Cover a page whose links are all retired, and a frontmatter-only read. Cover the successor of a replaced Source. Cover a kept Markdown file with its page, for both names that the page can have. Cover a note named `guide.md` without such a partner, which the engine still serves.
 - [x] 1.2 Refuse the page read with `Reason::UnitLinks`, as "Every route of a page read decides about stored links" requires. Look in the reader's own snapshot, through the three indexes of active links. Refuse a page that counts the links of another page in the same way, by the three tests of design D8.
@@ -69,21 +69,30 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 5.1 Confirm that a test holds each scenario of the three `semantic-write-contract` requirements, except the one of task 5.2. Name those tests in the pull request. Add a test for each scenario that has none.
 - [x] 5.2 In `tests/test_vault_store_relationships.py`, add the test for "A rich unit edited without its kind in store mode".
 
-## 6. Review and delivery
+## 6. Read engine: build the field
 
-- [ ] 6.1 Run `uv run python scripts/test_change.py` for each pull request, and the native parity tests for groups 1 and 4.
-- [x] 6.2 Get a blind review of the Python part by a reviewer who did not write it.
-- [ ] 6.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it to accept or refuse the two rules of design D5 about a parser pass and about the time of a reply, and the exception of "A withheld stored link leaves no trace" (design D11).
-- [ ] 6.4 Confirm that group 1 is on `main` and in the engine that the release ships. Then merge the Python part.
+- [ ] 6.1 Build `stored_links` in `native/read-engine/src/stored_links.rs` for text, raw, units and windows (design D8). In `native/test_read_units_parity.py`, compare a page that has each kind of link with Python's reply, in every form. Turn the refusals of task 1.3 back into comparisons.
+- [ ] 6.2 In the same file, compare a kept Markdown file with its page, and the successor of a replaced Source.
+- [ ] 6.3 In the same file, hold each remaining reason of design D8 with a page that only this reason leaves to Python.
+- [ ] 6.4 Beside the code, end the lookup after each number of looks at the clock, and assert the exact totals and the sentence of the direction that is not read. Assert from each query plan that no statement reads a whole table.
+- [ ] 6.5 In `native/test_read_units_parity.py`, read a vault as a caller with limited access, first without a withheld page and then with that page and its links. Compare the bytes of each reply and the engine's reason.
+- [ ] 6.6 In `tests/test_read_door_shadow.py`, assert that the shadow counts a difference in the field.
 
-## 7. Counts before and after
+## 7. Review and delivery
+
+- [ ] 7.1 Run `uv run python scripts/test_change.py` for each pull request, and the native parity tests for groups 1 and 4.
+- [x] 7.2 Get a blind review of the Python part by a reviewer who did not write it.
+- [ ] 7.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it to accept or refuse the two rules of design D5 about a parser pass and about the time of a reply, and the exception of "A withheld stored link leaves no trace" (design D11).
+- [ ] 7.4 Confirm that groups 1 and 6 are in the engine that the release ships with the Python part.
+
+## 8. Counts before and after
 
 The orchestrator runs this group, read-only, under the rules of `docs/agent-guidance/live-cell.md`. The numbers stay out of the repository.
 
-- [ ] 7.1 Before the release, count the lines whose links a reader of the page cannot see. These are the units that stand on their page and have an active stored relationship to another page. Check the query plan first, and stop if it scans a whole table.
-- [ ] 7.2 After the release, read the pages of those lines and the linked pages through the served readers. Count the lines whose links neither read shows. Explain each one by a rule of "Both ends decide whether a stored link shows", or treat it as a fault.
-- [ ] 7.3 Read the page of one line and one linked file through a real client. Confirm that the outcome sentence names the link.
+- [ ] 8.1 Before the release, count the lines whose links a reader of the page cannot see. These are the units that stand on their page and have an active stored relationship to another page. Check the query plan first, and stop if it scans a whole table.
+- [ ] 8.2 After the release, read the pages of those lines and the linked pages through the served readers. Count the lines whose links neither read shows. Explain each one by a rule of "Both ends decide whether a stored link shows", or treat it as a fault.
+- [ ] 8.3 Read the page of one line and one linked file through a real client. Confirm that the outcome sentence names the link.
 
-## 8. Closure
+## 9. Closure
 
-- [ ] 8.1 Synchronize the deltas into the canonical specs and archive the change with `openspec archive`.
+- [ ] 9.1 Synchronize the deltas into the canonical specs and archive the change with `openspec archive`.
