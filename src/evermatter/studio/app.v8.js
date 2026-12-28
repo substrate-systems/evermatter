@@ -426,7 +426,8 @@ function renderEvolution(section = {}) {
       li.append(element("p", [version.date, version.status, version.path, version.ref].filter(Boolean).join(" · "), "fine-print"));
       for (const claim of version.claims || []) li.append(element("p", String(claim)));
       if (version.transition) {
-        li.append(element("p", `Recorded transition: ${version.transition.reason || "No reason stored"}${version.transition.date ? ` · ${version.transition.date}` : ""}`, "reason"));
+        const {reason, date, replaced_by: newer} = version.transition;
+        li.append(element("p", `Replaced by ${newer.title || newer.path}: ${reason || "No reason stored"}${date ? ` · ${date}` : ""}`, "reason"));
       }
       rows.push(li);
     }

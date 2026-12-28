@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 
 pytest.importorskip("textual")
@@ -233,3 +235,25 @@ async def test_mouse_capture_can_be_released_for_native_selection(make_app):
         await _settle(app, pilot)
         assert app.mouse is False
         assert app.screen.SCREEN_TITLE == "Home", "releasing the mouse must not break the UI"
+
+
+async def test_a_drawn_line_holds_no_control_code(make_app):
+    """Catches a saved title that the terminal obeys, such as one that renames its window."""
+    from rich.style import Style
+    from rich.text import Text
+    from textual.widgets import Input, OptionList, Static, TextArea
+
+    coded = "Plan\x1b]0;other\x07 \x9b2J \x7fend"
+    app = make_app()
+    async with app.run_test(size=(100, 60)) as pilot:
+        await _settle(app, pilot)
+        linked = Text(coded, style=Style(link="https://example.com/\x1b\\x"))
+        widgets = [Static(linked), OptionList(coded), Input(coded), TextArea(coded)]
+        await app.screen.mount(*widgets)
+        await _settle(app, pilot)
+        # What the terminal gets: the lines after every filter of the app.
+        lines = ["".join(part.text for part in line) for line in app.screen._compositor.render_strips()]
+        assert sum("Plan]0;other 2J end" in line for line in lines) == len(widgets), lines
+        assert [char for char in "".join(lines) if unicodedata.category(char) == "Cc"] == []
+        links = {part.style.link for line in app.screen._compositor.render_strips() for part in line if part.style}
+        assert [link for link in links if link and "\x1b" in link] == []

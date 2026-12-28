@@ -46,6 +46,7 @@ from . import (
 )
 from .cli_ops import OpError
 from .governance import egress
+from .governance.principal import invocation_served
 from .kbdir import kb_page_target, managed_join
 
 #: A refusal names at most this many pages to choose from.
@@ -427,7 +428,7 @@ def _paths_for_head(root: Path, head: str, *, serve_stale: bool) -> list[str]:
     def unowned(paths: Iterable[str]) -> list[str]:
         with egress.decide_without_receipt(root):
             return sorted(
-                path for path in paths if (visible is None or visible(path)) and _carries_head(root, path, head)
+                path for path in paths if (visible is None or visible(path)) and _has_head(root, path, head)
             )
 
     # A file-mode vault without a current projection reads its stored ids from every page, so for a page that
@@ -456,7 +457,7 @@ def _titled_for_head(root: Path, head: str, resolver: Any) -> list[str]:
             for candidate in candidates
             if page_ids.id_head(None, candidate.path) == head
             and (visible is None or visible(candidate.path))
-            and _carries_head(root, candidate.path, head)
+            and _has_head(root, candidate.path, head)
         })
 
 
@@ -481,8 +482,8 @@ def _current(root: Path, paths: list[str]) -> list[str]:
     return current
 
 
-def _carries_head(root: Path, rel_path: str, head: str) -> bool:
-    """Whether the page at `rel_path` has no id of its own, so that its path hash is its head."""
+def _has_head(root: Path, rel_path: str, head: str) -> bool:
+    """Whether `head` is the head of the short id of the page at `rel_path`."""
     found = read_identity(root, rel_path)
     return found is not None and found.id.split(".", 1)[0] == head
 
@@ -781,6 +782,94 @@ def resolve_ref(root: Path, value: str, *, field: str = "ref") -> str:
             return value
     owner = memory_refs.read_reference_owner(Path(root), Path(root) / path)
     return memory_refs.memory_ref(owner) if owner else value
+
+
+class InexactName(OpError):
+    """A title or a file name where only an exact name serves (`exact_page`)."""
+
+    #: A kept call would hold the same title.
+    nothing_to_keep = True
+
+
+def exact_page(root: Path, value: str, *, field: str) -> str:
+    """The path of the page that `value` names exactly for an edit: by a path, a reference or a short id.
+
+    Any other name that means a page now is refused with that page's reference: a save that lands before this call
+    runs can give a title or a file name to another page, and the caller can mean either. A value that names no page,
+    several, or one hidden from this caller, answers as in `resolve_page`, so the refusal shows nothing about it.
+    """
+    root, raw = Path(root), str(value or "").strip()
+    exact = memory_refs.names_reference(raw) or names_file(root, raw)
+    path = resolve_page(root, raw, prefer=prefer_editable, field=field, by_stem=True)
+    if exact or page_ids.is_page_id(raw) and _has_head(root, path, raw.split(".", 1)[0]):
+        return path
+    if (now := _lasting_ref(root, path)) is None:
+        return path
+    raise InexactName(
+        "AMBIGUOUS_REFERENCE",
+        f"`{field}` takes a path, a memory reference or a short id, and \u201c{raw}\u201d is none of them. "
+        "A title can mean another note by the time the call runs. Nothing was written.",
+        remediation=f"If you mean the note that has this name now, send the call again with `{field}` set to {now}.",
+    )
+
+
+def _lasting_ref(root: Path, path: str) -> str | None:
+    """The memory ref of the page at `path`, or its full path where it has no id that is its own alone; None where
+    this caller sees no page there."""
+    with egress.decide_without_receipt(root):
+        path = kb_page_target(root, path)[1]
+        if not names_file(root, path) or vault.excluded_path(root, path):
+            return None
+        owner = memory_refs.read_reference_owner(root, root / path)
+        if owner is None:
+            return path
+        ref = memory_refs.memory_ref(owner)
+        try:
+            return ref if egress.resolve_visible_identifier(root, ref) == path else path
+        except memory_refs.ReferenceError:
+            return path
+
+
+def lasting_name(root: Path, value: str, *, field: str) -> str:
+    """The name that finds the page that `value` names exactly also after it moved (`exact_page`, `_lasting_ref`).
+
+    Only a memory reference already is such a name: the address `evermatter://vault/<path>` names a page by its place,
+    as a path does. A title is refused. A value that names no page, or whose lookup did not answer, is returned unchanged, and the
+    operation refuses it as before.
+    """
+    if context_refs.parse_ref(str(value or "").strip(), memory_refs.NAMESPACE) is not None:
+        return value
+    root = Path(root)
+    try:
+        with egress.decide_without_receipt(root):
+            return _lasting_ref(root, exact_page(root, value, field=field)) or value
+    except InexactName:
+        raise
+    # `ReadBudgetExhausted` is a `BaseException`: the operation meets the same deadline and answers it.
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the operation gives its own refusal
+        return value
+
+
+def bind_on_arrival(root: Path, roles: Iterable[reserved_paths.PathRole], arguments: Mapping[str, Any]) -> dict[str, str]:
+    """The value that each argument whose role is `bound_on_arrival` carries from here on, by argument (`lasting_name`)."""
+    return {
+        role.argument: lasting_name(root, sent, field=role.argument)
+        for role in roles
+        if role.bound_on_arrival and isinstance(sent := arguments.get(role.argument), str) and sent.strip()
+    }
+
+
+def remember_arrival(value: str, sent: str | None) -> None:
+    """Record that this call carries `value` since it arrived, and the name `sent` for it, None where that is not kept."""
+    if (served := invocation_served()) is not None:
+        served[(remember_arrival, value)] = sent
+
+
+def arrival(value: str) -> tuple[bool, str | None]:
+    """Whether this call carries `value` since it arrived, and the name it was sent by (`remember_arrival`)."""
+    served = invocation_served() or {}
+    key = (remember_arrival, value)
+    return key in served, served.get(key)
 
 
 def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:

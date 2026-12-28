@@ -148,13 +148,13 @@ def _command(name: str):
     return next(c for c in commands.product_commands_for("mcp") if c.name == name)
 
 
-def _remember_kwargs(vault: Path, number: int) -> dict:
+def _remember_kwargs(vault: Path, number: int, title: str | None = None) -> dict:
     kwargs = {
         "content": (
             f"# Queued save {number}\n\n## Observations\n\n"
             "- [operating constraint] A busy vault must not lose a save #reliability\n"
         ),
-        "title": f"Queued save {number}",
+        "title": title or f"Queued save {number}",
         "slug": f"queued-save-{number}",
         "suggestions": False,
     }
@@ -3651,10 +3651,11 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
 
 @pytest.mark.parametrize(("command", "call"), [
     ("remember", {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- relates_to [[{_OTHER}]]\n"}),
+    ("remember", {**_NOTE, "note_type": "note", "content": f"# Rollout\n\n## Relations\n\n- relates_to [[{_OTHER}]]\n"}),
     ("observe_memory", {"path": f"{_HUB}.md", "operation": "add", "kind": "finding", "category": "finding",
                         "content": "A staged rollout caught the regression early",
                         "relations": [{"kind": "relates_to", "target": _OTHER}]}),
-], ids=["note", "observation"])
+], ids=["note", "note-alias", "observation"])
 def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpus_resident(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict,
 ) -> None:
