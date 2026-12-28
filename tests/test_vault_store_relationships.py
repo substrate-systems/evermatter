@@ -2633,11 +2633,11 @@ def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_s
 
 
 def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(
-    served, writer, source_schema,  # noqa: F811
+    served, writer, source_schema, monkeypatch,  # noqa: F811
 ):
-    """Defect (2026-12-28): after a rename of the successor, one other Source that could not be classified made each
-    link to the replaced Source vanish without a word."""
-    from evermatter import add
+    """Defect (2026-12-28): after a rename of the successor, a search that could not finish made each link to the
+    replaced Source vanish without a word."""
+    from evermatter import add, cli_ops, memory_refs, source_capture
 
     _claim_with_stored_links(served, writer, 0)
     with library_scope():
@@ -2656,49 +2656,65 @@ def test_a_link_to_a_replaced_source_says_when_no_page_is_known_to_answer(
         renamed = f"{current.path.removesuffix('.md')} filed.md"
         commands.op_move_file(served, current.path, renamed)
 
+    def keep(path, body):
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Keep another page.", puts=(write.PagePut(path, body),),
+        ))
+        derivation.drain(served, writer)
+
+    keep("Knowledge Base/Sources/Tide table page.md",
+         b"---\ntype: source\nevidence_file: Knowledge Base/Sources/Tide table.md\n---\n\n# Tide table\n")
+    with library_scope():
         page = commands.op_read_memory(served, path=SIGNAL, units=True)
         [link] = page["stored_links"]["outgoing"]["items"]
-        assert (link["target_path"], link["linked_version"]) == (renamed, old.ref)
+        assert (link["target_path"], link["linked_version"]) == (renamed, old.ref), "another Source changes nothing"
         [unit] = page["units"]
         assert _unit_read(served, unit["unit_ref"])["stored_relationships"]["total"] == 1
 
-    unclassified = "Knowledge Base/Sources/Tide table page.md"
-    write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "Keep the page of a file that is gone.", puts=(write.PagePut(
-            unclassified,
-            b"---\ntype: source\nevidence_file: Knowledge Base/Sources/Tide table.md\n---\n\n# Tide table\n",
-        ),),
-    ))
-    with library_scope():
-        for path in (SIGNAL, renamed):
-            page = commands.op_read_memory(served, path=path)
-            assert page.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED, path
-            assert "stored_links" not in page
-        alone = _unit_read(served, unit["unit_ref"])
-        assert "stored_relationships_unchecked" in alone and "stored_relationships" not in alone
-        for path in (old.path, renamed):
-            inbound = commands.op_list_inbound_links(served, target=path)
-            assert inbound.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED, path
+    def says_unchecked():
+        with library_scope():
+            for reply in (commands.op_read_memory(served, path=SIGNAL),
+                          commands.op_list_inbound_links(served, target=old.path)):
+                assert reply.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED
+                assert "stored_links" not in reply
+            alone = _unit_read(served, unit["unit_ref"])
+            assert "stored_relationships_unchecked" in alone and "stored_relationships" not in alone
 
-    # The notice would tell a caller who may not see the successor that the page has a link.
+    named = memory_refs.paths_for_ids_read_only
+    successor = memory_refs.parse_memory_ref(current.ref)
+
+    def busy(root, ids, **how):
+        if successor in (ids := tuple(ids)):
+            raise cli_ops.OpError("STORE_BUSY", "the store is busy")
+        return named(root, ids, **how)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(memory_refs, "paths_for_ids_read_only", busy)
+        says_unchecked()
+
+    [card, *_] = source_capture.card_names(renamed)
+    outdated = (f"---\ntype: source\nsource_type: evidence\nevidence_file: {renamed}\n"
+                f"binary_sha256: {'0' * 64}\nbinary_size: 1\n---\n\n# Another text\n").encode()
+    keep(card, outdated)
+    (served / card).parent.mkdir(parents=True, exist_ok=True)
+    (served / card).write_bytes(outdated)  # The look for a card starts at its file.
+    says_unchecked()
+
+    twin = "Knowledge Base/Sources/Slipway copy.md"
+    with store_read.snapshot(served) as view:
+        body = view.page(renamed).body
+    keep(twin, body)
+    says_unchecked()
+
+    # The notice would tell a caller who may not see the successor, or its copy, that the page has a link.
     restrict_external(served, f'paths: ["{renamed}"]')
-    with request_scope(EXTERNAL):
-        for reply in (
-            commands.op_read_memory(served, path=SIGNAL), commands.op_list_inbound_links(served, target=old.path),
-        ):
-            assert not {"stored_links", "stored_links_unchecked"} & reply.keys()
-
-    # Without the notice, a withheld Source that cannot be classified hides the link from a caller who may see both
-    # ends. The read of the replaced Source is refused in the same case.
     scope = policy.governance_root(served) / "scopes" / "secret.yaml"
-    scope.write_text(scope.read_text().replace(renamed, unclassified))
-    with request_scope(EXTERNAL):
-        assert commands.op_read_memory(served, path=renamed)["path"] == renamed
-        with pytest.raises(ValueError, match="NOT_FOUND"):
-            commands.op_read_memory(served, path=unclassified)
-        assert not {"stored_links", "stored_links_unchecked"} & commands.op_read_memory(served, path=SIGNAL).keys()
-        with pytest.raises(ValueError, match="NOT_FOUND"):
-            commands.op_read_memory(served, path=old.path)
+    for withheld in (renamed, twin):
+        scope.write_text(scope.read_text().replace(renamed, withheld))
+        with request_scope(EXTERNAL):
+            assert not {"stored_links", "stored_links_unchecked"} & commands.op_read_memory(served, path=SIGNAL).keys()
+            with pytest.raises(ValueError, match="NOT_FOUND"):
+                commands.op_read_memory(served, path=old.path)
 
 
 def test_a_link_to_a_corrected_source_requires_both_versions(
