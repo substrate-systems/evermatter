@@ -8,6 +8,7 @@ that a later one replaced, a verdict, a date or a doubt that the engine lost wou
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import unicodedata
 from contextlib import closing
@@ -15,11 +16,12 @@ from contextlib import closing
 import pytest
 from fastmcp import Client
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     INSIGHTS,
     ODD,
     call,
+    correction_fixture,
     derived,
     engine_read,
     landed,
@@ -29,7 +31,7 @@ from test_read_page_parity import (  # noqa: F401
     vault_root,
 )
 
-from evermatter import read_engine_client
+from evermatter import extraction_parts, read_engine_client
 from evermatter import server as server_module
 from evermatter.collection_store import connection
 from evermatter.semantic_unit_read import PARENT_CONTEXT_MAX_CHARS
@@ -337,10 +339,9 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                       ("unit-3", "supersedes", "unit-0", None),
                       ("unit-0", "supports", "unit-1", None), ("unit-0", "supersedes", "unit-2", 1)))),
             )
-            assert (await refused("unit_links", page=HARBOUR))["body"]
-            assert (await refused("unit_links", page=HARBOUR, options={"include_raw": True}))["content"]
-            listed = {unit["text"]: unit for unit in (await refused("unit_links", page=HARBOUR, part="units"))["units"]}
-            await refused("unit_links", page=HARBOUR, part="text")
+            listed = {unit["text"]: unit for unit in (await same("a stored link", page=HARBOUR, part="units"))["units"]}
+            assert (await same("a stored link beside the text", page=HARBOUR, part="text"))["stored_links"]
+            await same("a stored link beside the whole file", page=HARBOUR, options={"include_raw": True})
             assert {text: len(unit["superseded_by"]) for text, unit in listed.items() if unit["superseded_by"]} == {
                 "The quay closes at six": 2}
             # Python shows the links that the store holds of one unit, also when nobody asks for them.
@@ -365,7 +366,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 ("INSERT INTO store_relationships VALUES (?, ?, ?, ?, NULL, NULL, 1, NULL)",
                  ("edge-twice", "twice-new", "supersedes", "twice-old-0")),
             )
-            listed = {unit["text"]: unit for unit in (await refused("unit_links", page=twice, part="units"))["units"]}
+            listed = {unit["text"]: unit for unit in (await same("a link that the text has too", page=twice, part="units"))["units"]}
             assert len(listed["Named as written"]["superseded_by"]) == 1
             assert len(listed["The later view."]["supersedes"]) == len(spelled("")) - 1
             # Neither target has an outgoing link. A limited reader leaves before the store window opens.
@@ -384,8 +385,8 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 ("INSERT INTO store_relationships VALUES ('to-page', 'unit-1', 'supports', NULL, ?, NULL, 1, NULL)", (PLAIN,)),
             )
             await limited()
-            assert (await refused("unit_links", page=RICH, part="units"))["units"]
-            assert (await refused("unit_links", page=PLAIN))["body"]
+            assert (await same("a link to a unit", page=RICH, part="units"))["stored_links"]
+            assert (await same("a link to a page", page=PLAIN))["stored_links"]
             await same("header only", page=PLAIN, options={"frontmatter_only": True})
             execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1 WHERE retired_revision IS NULL", ()))
             await same("retired incoming unit link", page=RICH, part="units")
@@ -393,7 +394,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             await same("retired outgoing links", page=HARBOUR, options={"include_raw": True})
             # An address that a unit has left: Python follows the unit, and no unit of the page may take the address.
             execute(vault_root, ("INSERT INTO store_unit_aliases VALUES (?, ?)", (f"exomem://memory/{identity(1)}#closes", "unit-1")))
-            listed = await refused("unit_links", page=HARBOUR, part="units")
+            listed = await same("an address that is taken", page=HARBOUR, part="units")
             assert "The quay closes at six" not in {unit["text"] for unit in listed["units"]}
             await refused("name_unresolved", page=HARBOUR, options={"unit_ref": f"{ref}#closes"})
 
@@ -440,9 +441,333 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                     "supersedes": before["ref"], "expected_hash": before["content_hash"], "reason": "the wrong quay"}},
             })
             await derived(vault_root, corrected["path"])
-            await refused("unit_links", page=corrected["path"], part="units")
+            await same("a source that corrects one", page=corrected["path"], part="units")
             await refused("replaced", page=path, part="units")
             await refused("replaced", page=path, options={"unit_ref": unit["unit_ref"]})
             await refused("args_unported_brief", page=path, part="brief")
+
+    asyncio.run(scenario())
+
+
+#: Two pages whose lines are linked, one without an identity, one in a folder that recall leaves out, and one whose name
+#: the engine does not read. The last holds a heading that opens a unit on the pages of one project only.
+PIER, BERTH, BARE, GONE = (f"{INSIGHTS}/{name}.md" for name in ("Pier log", "Berth list", "Bare berth", "Gone berth"))
+TRASHED = "Knowledge Base/_trash/Notes/Old berth.md"
+CYRILLIC, SCOPED = f"{INSIGHTS}/Причал.md", f"{INSIGHTS}/Slip list.md"
+#: The end of each dated unit, in each precision that decides on which day it is past.
+ENDS = {
+    "day-past": "until: 2020-01-31", "day-open": "until: 9999-12-31",
+    "month-open": "until: 9999-12-31\n- until_precision: month", "year-past": "until: 2020-06-30\n- until_precision: year",
+    "bound-past": "until: 2020-01-31\n- until_precision: on_or_before",
+    "no-such-precision": "until: 2020-01-31\n- until_precision: century", "no-such-day": "until: 2020-02-30\n- as_of: soon",
+    "from-only": "as_of: 2020-01-31\n- as_of_precision: month",
+}
+#: The original of a kept Markdown file and the page that describes it.
+RULES, RULES_PAGE = "Knowledge Base/Evidence/Harbour/rules.md", "Knowledge Base/Evidence/Harbour/rules-notes.md"
+STRAY, STRAY_PAGE = "Knowledge Base/Evidence/Harbour/stray.md", "Knowledge Base/Evidence/Harbour/stray-notes.md"
+LONG_SOURCE = "Knowledge Base/Sources/Documents/long survey.md"
+LINKED = {
+    PIER: header(51, "Pier log", "type: insight") + """# Pier log
+
+- [fact] The pier closes at six ^closes
+- [fact] The lamp is lit ^lamp
+- [fact] One name ^shared
+- [fact] The other unit with that name ^shared
+
+""" + "\n\n".join(f"## Claim\n\n- id: {name}\n- {rows}\n\nThe berth {name}." for name, rows in ENDS.items()) + "\n",
+    BERTH: header(52, "Berth list", "type: insight") + "- [fact] The neap berth ^neap\n- [fact] The spring berth ^spring\n",
+    BARE: "---\ntype: insight\ntitle: Bare berth\n---\n\n- [fact] No id ^bare\n",
+    GONE: header(53, "Gone berth", "type: insight") + "- [fact] It was here ^gone\n",
+    TRASHED: header(54, "Old berth", "type: insight") + "- [fact] It was deleted ^old\n",
+    CYRILLIC: header(55, "Berth", "type: insight") + "- [fact] A berth ^berth\n",
+    SCOPED: header(56, "Slip list", "type: insight") + "- [fact] A slip ^slip\n\n## Slipway\n\nWords.\n",
+    RULES: header(57, "Rules", "type: evidence") + "- [fact] Moor here ^moor\n",
+    RULES_PAGE: f"---\ntype: evidence\nevidence_file: {RULES}\n---\n\n- [fact] The rules of the harbour ^about\n",
+    STRAY: header(58, "Stray", "type: evidence") + "- [fact] Moor there ^there\n",
+    STRAY_PAGE: f"---\ntype: evidence\nevidence_file: {RULES}\n---\n\nThe page of another file.\n",
+    LONG_SOURCE: header(59, "Long survey", "type: source") + "- [fact] The first line ^first\n\n## Extracted text\n\n"
+    + "The tide at the quay.\nIt turns.\n\n" * (extraction_parts.WINDOW_CHARS // 30),
+}
+NUMBERS = {PIER: 51, BERTH: 52, GONE: 53, TRASHED: 54, CYRILLIC: 55, SCOPED: 56, RULES: 57, STRAY: 58, LONG_SOURCE: 59}
+
+
+class Links:
+    """Rows of links between units and pages, as the store keeps them."""
+
+    def __init__(self, root) -> None:
+        self.root = root
+
+    def reference(self, rel: str) -> str | None:
+        return f"exomem://memory/{identity(NUMBERS[rel])}" if rel in NUMBERS else None
+
+    def unit(self, rel: str, name: str, reference: str | None = None) -> str:
+        reference = reference or self.reference(rel)
+        key = f"{rel}#{name} {reference}"
+        execute(self.root, ("INSERT OR IGNORE INTO store_unit_ids VALUES (?, ?, ?, ?)", (key, rel, reference, name)))
+        return key
+
+    def add(self, name: str, source, kind: str, target, reference: str | None = None) -> None:
+        """A link from a named unit to a named unit, or to a page where `target` is a path."""
+        ends = (self.unit(*target), None, None) if isinstance(target, tuple) else (None, target, reference)
+        execute(self.root, ("INSERT INTO store_relationships VALUES (?, ?, ?, ?, ?, ?, 1, NULL)",
+                            (name, self.unit(*source), kind, *ends)))
+
+    def clear(self) -> None:
+        execute(self.root, ("DELETE FROM store_relationships", ()), ("DELETE FROM store_unit_ids", ()))
+
+
+@pytest.fixture
+def linked_pages(vault_root, engine):  # noqa: F811
+    """Runs a scenario against the pages of `LINKED`, with the checks that it needs."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+
+    def run(scenario) -> None:
+        async def whole():
+            async with Client(server_module.build_server(require_auth=False)) as client:
+                for rel, text in {**OVERLAYS, **LINKED}.items():
+                    await asyncio.to_thread(save, vault_root, rel, text)
+                for rel in LINKED:
+                    await (landed if rel == TRASHED else derived)(vault_root, rel)
+
+                async def both(args, **frame):
+                    return (await python_read(client, args, current=vault_root),
+                            await asyncio.to_thread(engine_read, engine_client, vault_root, args, **frame))
+
+                async def shown(page: str, *, only=None, **frame) -> dict:
+                    """What both readers show of the page's stored links, in each form of the read."""
+                    fields = []
+                    forms = ({}, {"part": "text"}, {"options": {"include_raw": True}}, {"part": "units"})
+                    for args in forms if only is None else only:
+                        oracle, served = await both({"page": page, **args}, **frame)
+                        same_reply(oracle, served, f"{page} {args}")
+                        found = {name: oracle[name] for name in ("stored_links", "stored_links_unchecked") if name in oracle}
+                        assert json.dumps(served.reply.get("stored_links")) == json.dumps(oracle.get("stored_links")), args
+                        if found:
+                            assert list(oracle)[list(oracle).index("frontmatter") - 1] in found, "the field stands before it"
+                        fields.append(found)
+                        # The door decides each page that the reply names.
+                        named = {item[end] for direction in ("outgoing", "incoming")
+                                 for item in found.get("stored_links", {}).get(direction, {}).get("items", ())
+                                 for end in ("source_path", "target_path")}
+                        assert named <= {record["path"] for record in served.records} | {page}, args
+                    assert all(found == fields[0] for found in fields), page
+                    return fields[0]
+
+                async def refused(reason: str, page: str, **frame) -> dict:
+                    oracle, served = await both({"page": page}, **frame)
+                    assert (served.status, served.reason, served.reply) == ("not_served", reason, None), page
+                    return oracle
+
+                await scenario(client, Links(vault_root), shown, refused)
+
+        asyncio.run(whole())
+
+    return run
+
+
+def names(found: dict, direction: str) -> list[str]:
+    return [item["id"] for item in found["stored_links"][direction]["items"]]
+
+
+def test_the_stored_links_of_a_page_read_as_python_shows_them(linked_pages, vault_root):  # noqa: F811
+    async def scenario(client, links, shown, refused):
+        assert await shown(PIER) == {}
+
+        # From a line to a line and to a page, and the same links seen from their other end.
+        links.add("to-unit", (PIER, "closes"), "supports", (BERTH, "neap"))
+        found = await shown(PIER)
+        assert found["stored_links"]["outcome"] == "One stored link starts on this page."
+        found = await shown(BERTH)
+        assert found["stored_links"]["outcome"] == "One stored link from another page ends here."
+        links.add("to-page", (PIER, "lamp"), "x.retires", BERTH, links.reference(BERTH))
+        links.add("to-bare-page", (BERTH, "spring"), "supports", BARE)
+        links.add("to-bare-unit", (PIER, "lamp"), "supports", (BARE, "bare"))
+        links.add("from-bare", (BARE, "bare"), "supports", (PIER, "lamp"))
+        # A link inside the page is counted once, where it starts.
+        links.add("inside", (PIER, "lamp"), "supports", (PIER, "closes"))
+        found = await shown(PIER)
+        assert (sorted(names(found, "outgoing")), names(found, "incoming")) == (
+            ["inside", "to-bare-unit", "to-page", "to-unit"], ["from-bare"])
+        assert found["stored_links"]["outcome"] == (
+            "4 stored links start on this page and one stored link from another page ends here.")
+        assert (await shown(BERTH))["stored_links"]["incoming"]["total"] == 2
+        assert names(await shown(BARE), "incoming") == ["to-bare-page", "to-bare-unit"]
+
+        # Links with an end that does not stand, and one of each that Python leaves out for another reason.
+        links.add("shared-name", (PIER, "shared"), "supports", BERTH)
+        links.add("no-such-name", (PIER, "nothing"), "supports", BERTH)
+        links.add("no-such-target", (PIER, "closes"), "supports", (BERTH, "nothing"))
+        links.add("no-such-kind", (PIER, "closes"), "x.unheard", BERTH)
+        links.add("no-such-page", (PIER, "closes"), "supports", f"{INSIGHTS}/Never saved.md")
+        links.add("another-page-now", (PIER, "closes"), "supports", BERTH, links.reference(GONE))
+        links.add("another-unit-now", (PIER, "closes"), "supports", (BERTH, "neap", links.reference(GONE)))
+        links.add("deleted", (PIER, "closes"), "supports", TRASHED)
+        links.add("from-deleted", (TRASHED, "old"), "supports", PIER)
+        links.add("from-another", (BERTH, "neap", links.reference(GONE)), "supports", PIER)
+        for page in (PIER, BERTH, BARE):
+            left = await shown(page)
+            assert not {"shared-name", "no-such-name", "no-such-target", "no-such-kind", "no-such-page", "another-page-now",
+                        "another-unit-now", "deleted", "from-deleted", "from-another"} & {
+                            *names(left, "outgoing"), *names(left, "incoming")}, page
+        assert await shown(PIER) == found
+        execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1", ()))
+        assert await shown(PIER) == {}
+
+        # More links than a reply names, from units with each kind of date.
+        links.clear()
+        for at, name in enumerate(ENDS):
+            links.add(f"dated-{at}", (PIER, name), "supports", BERTH)
+            links.add(f"other-{at}", (PIER, name), "derived_from" if at % 2 else "supersedes", (BERTH, "neap"))
+        assert (await shown(PIER))["stored_links"]["outgoing"]["total"] == 16
+        found = (await shown(BERTH))["stored_links"]["incoming"]
+        assert (found["total"], len(found["items"])) == (16, 10)
+        assert {item["source_anchor"] for item in found["items"]} == set(ENDS)
+        assert {item["source_anchor"] for item in found["items"] if item.get("history")} == {
+            "day-past", "year-past", "bound-past", "no-such-precision"}
+
+        # A window of a long text says what the whole page has.
+        links.clear()
+        links.add("from-long", (LONG_SOURCE, "first"), "supports", BERTH)
+        links.add("to-long", (PIER, "closes"), "supports", LONG_SOURCE)
+        found = await shown(LONG_SOURCE, only=({}, {"options": {"offset": 0}}, {"options": {"offset": 40}}, {"options": {"include_raw": True}}))
+        assert (names(found, "outgoing"), names(found, "incoming")) == (["from-long"], ["to-long"])
+        # A read of the header alone says nothing of them, and neither does one unit's.
+        assert await shown(LONG_SOURCE, only=({"options": {"frontmatter_only": True}},)) == {}
+
+    linked_pages(scenario)
+
+
+def test_a_stored_link_of_a_kept_file_shows_on_the_page_of_that_file(linked_pages):
+    async def scenario(client, links, shown, refused):
+        for rel in (RULES, STRAY):
+            links.add(f"to {rel}", (PIER, "closes"), "supports", (rel, "moor" if rel == RULES else "there"))
+            links.add(f"page {rel}", (PIER, "lamp"), "supports", rel)
+        links.add("to-description", (PIER, "lamp"), "supports", (RULES_PAGE, "about"))
+        found = (await shown(RULES_PAGE))["stored_links"]["incoming"]
+        assert sorted(item["target_path"] for item in found["items"]) == [RULES_PAGE, RULES, RULES]
+        assert (await shown(RULES))["stored_links"]["incoming"] == found
+        # The page beside this file names another one, so each stands alone.
+        assert (await shown(STRAY))["stored_links"]["incoming"]["total"] == 2
+        assert await shown(STRAY_PAGE) == {}
+
+    linked_pages(scenario)
+
+
+def test_a_stored_link_to_a_replaced_source_shows_the_one_that_speaks_now(linked_pages, vault_root):  # noqa: F811
+    async def scenario(client, links, shown, refused):
+        chain = await asyncio.to_thread(correction_fixture, vault_root, 1, length=3)
+        broken = [await asyncio.to_thread(correction_fixture, vault_root, serial, fault=fault)
+                  for serial, fault in enumerate(("moved", "unreadable", "predecessor"), 2)]
+        for path, _ in (*chain, *(page for pages in broken for page in pages)):
+            await derived(vault_root, path)
+        await shown(chain[-1][0], only=({},))
+        links.add("to-first", (PIER, "closes"), "supports", chain[0][0])
+        links.add("to-second", (PIER, "closes"), "supports", chain[1][0], chain[1][1].replace("evermatter:", "exomem:"))
+        links.add("to-last", (PIER, "closes"), "supports", chain[2][0])
+        found = await shown(PIER)
+        assert [(item["target_path"], item.get("linked_version")) for item in found["stored_links"]["outgoing"]["items"]] == [
+            (chain[2][0], chain[0][1]), (chain[2][0], None), (chain[2][0], chain[1][1])]
+        now = await shown(chain[2][0])
+        assert now["stored_links"]["incoming"] == found["stored_links"]["outgoing"]
+        # A read of the first one follows the correction, and shows the links of the page that it leads to.
+        assert await shown(chain[0][0], only=({}, {"part": "text"})) == now
+        # Python decides about corrections that do not form one plain line.
+        for pages in broken:
+            links.clear()
+            links.add("to-replaced", (PIER, "closes"), "supports", pages[0][0])
+            await refused("link_correction", PIER)
+
+    linked_pages(scenario)
+
+
+def test_a_stored_link_that_the_engine_cannot_check_is_named_so(linked_pages, vault_root, monkeypatch):  # noqa: F811
+    async def scenario(client, links, shown, refused):
+        links.add("to-berth", (PIER, "closes"), "supports", (BERTH, "neap"))
+        links.add("from-bare", (BARE, "bare"), "supports", PIER)
+        hashed = "UPDATE graph_nodes SET metadata = json_set(metadata, '$.structural.parent_source_hash', ?) WHERE node_key = ?"
+        # The units of the page at the other end wait to be read again.
+        execute(vault_root, (hashed, ("before", f"file:{BERTH}")))
+        found = (await shown(PIER))["stored_links"]
+        assert found["outcome"] == "Stored links from this page could not be checked and one stored link from another page ends here."
+        assert found["outgoing"] == {"status": "unavailable"}
+        execute(vault_root, (hashed, ("before", f"file:{BARE}")))
+        assert list(await shown(PIER)) == ["stored_links_unchecked"]
+        execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1", ()))
+        assert await shown(PIER) == {}
+        execute(vault_root, ("UPDATE store_relationships SET retired_revision = NULL", ()))
+        # No time at all.
+        with monkeypatch.context() as hurried:
+            hurried.setattr(derivation, "READ_WAIT_SECONDS", 0)
+            assert list(await shown(PIER)) == ["stored_links_unchecked"]
+        with monkeypatch.context() as parked:
+            parked.setattr(derivation, "drain", lambda *_a, **_k: None)
+            await asyncio.to_thread(save, vault_root, PIER, LINKED[PIER].replace("lamp is lit", "lamp is out"))
+            await landed(vault_root, PIER)
+            await shown(PIER, only=({}, {"options": {"include_raw": True}}))
+
+    linked_pages(scenario)
+
+
+def test_a_stored_link_that_the_engine_does_not_read_is_left_to_python(linked_pages):
+    async def scenario(client, links, shown, refused):
+        def without(state: dict) -> dict:
+            return {**state, "read": {**state["read"], "stored_links": None}}
+
+        # The words of the vault cannot be read: only a page with a link needs them.
+        assert await shown(BERTH, only=({},), state=without) == {}
+        links.add("to-berth", (PIER, "closes"), "supports", BERTH)
+        assert await refused("link_vocabulary", BERTH, state=without)
+        assert await shown(BERTH, only=({},))
+        for reason, page in {"link_place": CYRILLIC, "link_page": SCOPED}.items():
+            links.clear()
+            links.add(reason, (PIER, "closes"), "supports", page)
+            assert names(await refused(reason, PIER), "outgoing") == [reason]
+
+    linked_pages(scenario)
+
+
+def test_a_limited_reader_learns_nothing_of_a_stored_link_that_it_may_not_see(vault_root, engine):  # noqa: F811
+    """The same memory without a withheld page and then with it and its links: each reply is the same, byte for byte."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    links, rules = Links(vault_root), vault_root / "Knowledge Base/_access.yaml"
+    sealed = "Knowledge Base/Notes/Archive/Sealed berth.md"
+    closed, lines = "excluded: [Notes/Archive]\n", [f"sealed-{at}" for at in range(12)]
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            async def written(rel: str, text: str) -> None:
+                await asyncio.to_thread(save, vault_root, rel, text)
+                await derived(vault_root, rel)
+
+            async def told() -> list[str]:
+                found = []
+                for page, end in ((PIER, "outgoing"), (BERTH, "incoming")):
+                    for form in ({}, {"options": {"include_raw": True}}, {"part": "units"}):
+                        args = {"page": page, **form}
+                        oracle = await python_read(client, args)
+                        assert names(oracle, end) == ["seen"], oracle["stored_links"]
+                        served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                        assert (served.status, served.reason) == ("not_served", "governance")
+                        found += [json.dumps(oracle), repr((served.reply, served.records, served.intents, served.revision))]
+                return found
+
+            for rel in (PIER, BERTH):
+                await written(rel, LINKED[rel])
+            links.add("seen", (PIER, "closes"), "supports", (BERTH, "neap"))
+            rules.write_text(closed, encoding="utf-8")
+            without = await told()
+            rules.unlink()
+            await written(sealed, "---\ntype: insight\n---\n\n" + "".join(f"- [fact] {line} ^{line}\n" for line in lines))
+            for at, line in enumerate(lines):
+                links.add(f"from-{line}", (sealed, line), "derived_from", (BERTH, "neap") if at % 2 else BERTH)
+                links.add(f"to-{line}", (PIER, "closes"), "derived_from", (sealed, line))
+            for page, end in ((PIER, "outgoing"), (BERTH, "incoming")):
+                assert (await python_read(client, {"page": page}))["stored_links"][end]["total"] == 13, "the links are there"
+            rules.write_text(closed, encoding="utf-8")
+            assert await told() == without
 
     asyncio.run(scenario())
