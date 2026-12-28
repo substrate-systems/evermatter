@@ -506,14 +506,16 @@ class PageLinks:
 
 
 def _counted_paths(root, snapshot, paths, *, follow_corrections):
+    """The pages whose links `paths` count, and each page that could be the Source that one of them replaced."""
     from . import (
         find_corpus,
+        memory_refs,
         note_types,
         originals,
         recall_policy,
-        source_closure,
         source_corrections,
         source_coverage,
+        vault,
     )
     from .governance import egress
     from .vault_store import read
@@ -548,6 +550,17 @@ def _counted_paths(root, snapshot, paths, *, follow_corrections):
             return find_corpus.CACHE.get(root / path, root)
         return None
 
+    alike = set()
+
+    def replaced_source(reference):
+        # A withheld page with the same id neither answers nor counts. Of two that the caller sees, either could be it.
+        memory_id = memory_refs.parse_memory_ref(vault.split_wikilink_target(reference)[0])
+        owners = [] if memory_id is None else memory_refs.owners_read_only(root, memory_id)
+        seen = [path for path in owners if keep is None or keep(path)]
+        if len(seen) > 1:
+            alike.update(seen)
+        return seen[0] if len(seen) == 1 else None
+
     for path, original in bindings.items():
         if original:
             if original.lower().endswith(".md"):
@@ -559,15 +572,11 @@ def _counted_paths(root, snapshot, paths, *, follow_corrections):
         if (follow_corrections and replaced and fields[path].get("supersedes")
                 and basis.selects(fields[path].get("type"), note_types.captured_source)
                 and (page := lookup(path)) is not None):
-            earlier = source_coverage._corrected_paths(root, page, lookup=lookup, resolver=None, visible=keep)
-            first = lookup(earlier[-1]) if earlier else page
-            if first is not None and source_closure.names_several(
-                root, first.frontmatter.get("supersedes"), visible=keep,
-            ):
-                # Each of those pages could be the Source that was replaced, so its links cannot be told.
-                raise _RelationshipReadUnavailable()
-            result.update(path for path in earlier if replaced.covers(path))
-    return result
+            result.update(
+                earlier for earlier in source_coverage._corrected_paths(page, lookup=lookup, find=replaced_source)
+                if replaced.covers(earlier)
+            )
+    return result, alike
 
 
 def page_links(
@@ -612,9 +621,9 @@ def page_links(
                 ).fetchone() is None:
                     return empty
                 with deciding():
-                    counted = (_counted_paths(root, snapshot, paths, follow_corrections=follow_corrections)
-                               if incoming else set(paths))
-                if not restricted and not relationships.touches(conn, counted):
+                    counted, alike = (_counted_paths(root, snapshot, paths, follow_corrections=follow_corrections)
+                                      if incoming else (set(paths), set()))
+                if not restricted and not relationships.touches(conn, counted | alike):
                     return empty
                 read.require_current_parser(conn, exact=True)
                 replaced = source_corrections.silence(root)
@@ -629,6 +638,8 @@ def page_links(
                 )
 
             def read_direction(is_outgoing):
+                if alike and not is_outgoing:
+                    return _PageDirection()
                 try:
                     return _page_direction(
                         root, conn, snapshot, view, paths, counted, replaced, restricted, check, deciding,

@@ -107,7 +107,7 @@ A restricted caller gets no such look, because its result would show in the repl
 - **The time that a reply takes.** A lookup reads the withheld rows at the page before it leaves them out, so a page with many of them takes longer to answer. Padding every lookup to one fixed time would slow each read of each page, and it would still fail for a page with more rows than that time allows.
 - **A page with withheld links beyond `PAUSED_SECONDS`.** The reply then says "unchecked" (D2), and without the withheld pages it would not. Without that limit, one read could hold a worker without end.
 - **A replaced Source whose successor is withheld.** Its links do not show, and in a vault without the successor they would (D11). The read of that Source is refused today, for the same reason.
-- **A withheld page that keeps the search for a renamed successor from finding one page.** It has the same id, or the search could not finish because of it. The search then proves nothing (D11), so a link that the caller may see does not show. The read of the replaced Source is refused today in the same case, so the missing link tells the caller nothing new.
+- **A withheld page that keeps the search for the successor from finding one page.** It has the same id, it is a card that does not match the successor, or the search could not finish because of it. The search then proves nothing (D11), so a link that the caller may see does not show. The read of the replaced Source is refused today in the same case, so the missing link tells the caller nothing new.
 - **A line with the name of one that was moved to a page now withheld.** The read cannot say which of the two lines a stored link means, and it must not name the other page. It says "unchecked".
 - **The limit of the look for waiting saves.** Withheld saves can fill the 256 that the look takes (D7), so an older visible one goes unnamed. Without a limit, the withheld saves would set the cost of each read.
 
@@ -183,7 +183,7 @@ The reasons that every engine read has stay as they are. The engine leaves each 
 Both ways between the versions are bounded:
 
 - **From the line to the page that answers.** `speaking_path` follows the corrections. It fails when the caller may not see a page on the way, and the link then does not show.
-- **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one. A name by id counts only the pages that the caller may see. When two of them have the id, the walk cannot tell which one was replaced, and the direction says that it could not be checked. A second page that is withheld changes nothing.
+- **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one. A name by id counts only the pages that the caller may see. When two of them have the id, the walk cannot tell which one was replaced. The look of D5 then takes both of them too, so a page that nothing links gets no notice. Otherwise only `incoming` says that it could not be checked. A second page that is withheld changes nothing.
 
 A caller who sees a replaced Source but not its successor therefore gets no link to it and no link from a line of it. A vault without the successor would show those links. D5 lists this exception. Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
 
@@ -260,6 +260,10 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | The earlier version is withheld | 2.5 |
 | | A read of the exact old version | 2.6 |
 | G: A link whose answering page cannot be found is not checked | The page that answers for a linked Source cannot be found | 2.23 |
+| | Another Source cannot be classified | 2.23 |
+| | Two pages have the id of a replaced Source | 2.28 |
+| | Two pages have the id of a replaced Source that nothing links | 2.28 |
+| | A withheld page has the id of a replaced Source | 2.28 |
 | G: A kept Markdown file and its page share their stored links | A line links a Markdown file | 2.6 |
 | | A line links the page of a Markdown file | 2.6 |
 | G: A withheld stored link leaves no trace | One of two linking pages is withheld | 2.5 |

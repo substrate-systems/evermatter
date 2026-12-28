@@ -2207,8 +2207,14 @@ def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_s
             correction={"supersedes": old.ref, "expected_hash": before["content_hash"], "reason": "The quay changed."},
         )
         assert commands.op_read_memory(served, path=current.path)["stored_links"]["incoming"]["total"] == 1
+        plain = add.add(served, source_schema, title="Buoy count", source_type="session", content="Four buoys.")
+        before = commands.op_read_memory(served, path=plain.path)
+        unlinked = add.add(
+            served, source_schema, title="Revised buoy count", source_type="session", content="Five buoys.",
+            correction={"supersedes": plain.ref, "expected_hash": before["content_hash"], "reason": "One was missed."},
+        )
 
-    copy = "Knowledge Base/Sources/Quay survey copy.md"
+    copy, plain_copy = "Knowledge Base/Sources/Quay survey copy.md", "Knowledge Base/Sources/Buoy count copy.md"
     restrict_external(served, f'paths: ["{copy}"]')
 
     def replies():
@@ -2221,6 +2227,7 @@ def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_s
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Keep a copy of the survey.", puts=(
             write.PagePut(copy, (served / old.path).read_bytes()),
+            write.PagePut(plain_copy, (served / plain.path).read_bytes()),
         ),
     ))
     derivation.drain(served, writer)
@@ -2228,6 +2235,8 @@ def test_a_second_page_with_the_id_of_a_replaced_source(served, writer, source_s
         for reply in (replies()[0], replies()[2]):
             assert reply.get("stored_links_unchecked") == unit_edges.PAGE_LINKS_UNCHECKED
             assert "stored_links" not in reply
+        quiet = commands.op_read_memory(served, path=unlinked.path)
+        assert not {"stored_links", "stored_links_unchecked"} & quiet.keys(), "nothing links the two pages"
     with request_scope(EXTERNAL):
         assert replies() == alone
 

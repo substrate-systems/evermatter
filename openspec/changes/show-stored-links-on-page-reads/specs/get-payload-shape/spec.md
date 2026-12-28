@@ -237,7 +237,7 @@ A link to a replaced Source belongs to the page that answers for that Source. Th
 
 - The search for the page that answers could not finish.
 - The search ended at more than one page with the same id, or at a page whose card does not match its original.
-- A Source names the one that it replaced by an id that more than one page holds. The links of the replaced Source then belong to no known page.
+- A Source names the one that it replaced by an id that more than one page holds. Each of those pages could be the replaced Source, so the links that end on the page that answers count as not checked. The links that start there are read as usual. When neither that page nor any of those pages has a stored link, a caller with full access gets no notice.
 
 A search that finds the page SHALL show the link, whatever other Source cannot be classified. A restricted caller SHALL get no notice in the first two cases, because the page that answers may be withheld from it. In the third case only the pages that the caller may see SHALL count.
 
@@ -257,6 +257,12 @@ A search that finds the page SHALL show the link, whatever other Source cannot b
 
 - **WHEN** a line links a Source that a correction replaced, and a second page that the caller may see has the id of the replaced Source
 - **THEN** a read of the successor and the inbound read of it each carry `stored_links_unchecked`
+- **AND** a link that starts at a line of the successor still shows, beside an `incoming` whose `status` is `unavailable`
+
+#### Scenario: Two pages have the id of a replaced Source that nothing links
+
+- **WHEN** a second page has the id of a replaced Source, and no stored link touches those two pages or the successor
+- **THEN** the read of the successor carries neither `stored_links` nor `stored_links_unchecked`
 
 #### Scenario: A withheld page has the id of a replaced Source
 
@@ -306,7 +312,7 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 
 The rule on withheld links SHALL have these exceptions and no other:
 
-- Outside an exact look, a link to or from a replaced Source does not show when its successor is withheld. The same holds when the successor was renamed and a withheld page keeps the search for it from finding one page.
+- Outside an exact look, a link to or from a replaced Source does not show when its successor is withheld. The same holds when a withheld page keeps the search for the successor from finding one page.
 - While the memory reads all its pages again with a new parser, each direction says `unchecked` to every caller, also when only withheld pages are left to read.
 - A direction says `unchecked` when the withheld links reach the limit of "The work on withheld pages does not show in a reply".
 - A direction says `unchecked` when a line has the name of one that was moved to a page now withheld. A page read gives such a line no address.
