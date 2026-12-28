@@ -128,6 +128,7 @@ from . import evidence_title as evidence_title_module
 from . import evolution as evolution_module
 from . import find as find_module
 from . import find_corpus as find_corpus_module
+from . import find_results as find_results_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
 from . import get_page as get_page_module
@@ -3784,6 +3785,11 @@ def op_find(
         hit_dicts = egress_module.project_hits(
             hits,
             compact=(detail == "compact"),
+            query_norm=(
+                query.strip().lower()
+                if projection_runtime is None and find_results_module.whole_links_for_caller(vault_root)
+                else None
+            ),
             withheld_paths=release.withheld_paths,
         )
         if widening is not None:
