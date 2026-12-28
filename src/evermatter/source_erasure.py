@@ -47,6 +47,21 @@ def admission_refusal(root: Path, policy: SourceErasurePolicy, system: str) -> s
     return None if system in policy.enabled_systems else "disabled"
 
 
+def still_needed(root: Path) -> str | None:
+    """Why this vault still needs source erasure, or None. It is the reason not to enter store mode, which has none."""
+    from . import source_custody
+
+    try:
+        policy = SourceErasurePolicy.from_env()
+    except OpError:
+        return "this host's source erasure policy cannot be read"
+    if policy.enabled_systems:
+        return "this host enables source erasure"
+    if source_custody.unfinished_retirement(root):
+        return "a source erasure is not finished, or its record cannot be read"
+    return None
+
+
 def inspect_policy(root: Path, *, system: str) -> dict:
     """Qualify current host policy without reading a captured record or loading a model."""
     source_capture.require_authority(root)

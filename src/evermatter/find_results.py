@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .find_types import ParsedPage, RankingInputs
-from .semantic_blocks import _HEADING_RE as ATX_HEADING
+from .markdown_regions import heading_line
 from .semantic_units import SemanticUnit
 
 EXCERPT_RADIUS = 100  # chars on each side of the match
@@ -190,7 +190,7 @@ def _chunk_carries_prose(chunk: str) -> bool:
     A heading line is an ATX heading by the parser's own rule, so a `#tag` or a `#1 priority` line is prose.
     """
     prose = " ".join(
-        line.strip() for line in chunk.splitlines() if line.strip() and ATX_HEADING.match(line) is None
+        line.strip() for line in chunk.splitlines() if line.strip() and heading_line(line) is None
     )
     return len(prose) >= MIN_CHUNK_EXCERPT_CHARS
 

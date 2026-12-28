@@ -331,9 +331,14 @@ def _cancel_connection(connection: http.client.HTTPConnection) -> None:
 
 
 def _bounded_retrieval_call(
-    operation: Callable[[], object], *, deadline: float, cancel: Callable[[], None] | None = None
+    operation: Callable[[], object], *, deadline: float, cancel: Callable[[], None] | None = None,
+    slots: threading.BoundedSemaphore | None = None, longest: float | None = None,
 ) -> object:
-    """Run a blocking HTTP operation within the remaining wall-clock budget."""
+    """Run a blocking HTTP operation within the remaining wall-clock budget.
+
+    A caller with other traffic brings its own `slots`, so that it never holds up the file and link fetches, and
+    `longest` when its peer may take more time than an origin.
+    """
     def timed_out() -> SafeFetchError:
         if cancel is not None:
             try:
@@ -344,8 +349,8 @@ def _bounded_retrieval_call(
 
     try:
         return request_budget.bounded_blocking_call(
-            operation, remaining=lambda: min(_TIMEOUT_SECONDS, deadline - _monotonic()),
-            slots=_RETRIEVAL_WORKERS,
+            operation, remaining=lambda: min(longest or _TIMEOUT_SECONDS, deadline - _monotonic()),
+            slots=slots or _RETRIEVAL_WORKERS,
         )
     except TimeoutError as error:
         raise timed_out() from error
@@ -384,11 +389,12 @@ def validate_redirect_url(current_url: str, location: str):
 
 
 def _bounded_resolve(
-    resolver: Callable[[], list[str]], *, deadline: float
+    resolver: Callable[[], list[str]], *, deadline: float, slots: threading.BoundedSemaphore | None = None
 ) -> list[str]:
     """Bound one blocking resolver call without retaining unbounded workers."""
+    workers = slots or _DNS_WORKERS
     timeout = remaining_retrieval_timeout(deadline)
-    if not _DNS_WORKERS.acquire(timeout=timeout):
+    if not workers.acquire(timeout=timeout):
         raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="timeout")
     result: Queue[tuple[bool, object]] = Queue(maxsize=1)
 
@@ -398,7 +404,7 @@ def _bounded_resolve(
         except Exception as error:  # noqa: BLE001 - normalized below
             result.put((False, error))
         finally:
-            _DNS_WORKERS.release()
+            workers.release()
 
     threading.Thread(target=_resolve, daemon=True).start()
     try:
@@ -416,6 +422,7 @@ def resolve_public_addresses(
     *,
     resolver: Callable[..., list[str]] | None = None,
     deadline: float | None = None,
+    slots: threading.BoundedSemaphore | None = None,
 ) -> tuple[str, ...]:
     """Return DNS answers only when every answer is globally routable."""
     def resolve() -> list[str]:
@@ -424,7 +431,7 @@ def resolve_public_addresses(
         return resolver(host, port)
 
     try:
-        answers = _bounded_resolve(resolve, deadline=deadline) if deadline is not None else resolve()
+        answers = _bounded_resolve(resolve, deadline=deadline, slots=slots) if deadline is not None else resolve()
     except OSError as error:
         raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="dns") from error
     public: list[str] = []

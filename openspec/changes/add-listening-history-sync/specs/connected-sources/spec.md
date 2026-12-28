@@ -135,6 +135,10 @@ An item that the importer skips as invalid SHALL be kept only by the first refre
 - **WHEN** the owner sends `refresh_source` for a connected source with `schedule: {every: "1h"}`
 - **THEN** the reply reports the refresh outcome and the schedule's next run
 
+#### Scenario: A source that is connected in Home on Cloud
+- **WHEN** a call with a schedule reaches a Cloud cell whose owner connected the source in Home
+- **THEN** the service saves the schedule as due now and answers `scheduled` before any fetch, with the row's own default and least cadence
+
 #### Scenario: A cadence below the least is refused
 - **WHEN** a caller sends `schedule: {every: "5m"}`
 - **THEN** the call is refused with `CONNECTED_SOURCE_SCHEDULE_INVALID`, the error names the least cadence, and nothing is saved
@@ -167,9 +171,9 @@ A scheduled run SHALL send the same `records.refresh_source` call that a person 
 - **WHEN** a person sends a refresh while a scheduled run of the same connection is fetching
 - **THEN** the person's call answers `retry_later`, and no item is kept twice
 
-### Requirement: Only the personal service runs schedules
+### Requirement: Only a served HTTP process runs schedules
 
-Only the personal service's HTTP process SHALL run schedules. A reply that turns a schedule on in a process that runs none, such as a stdio server, SHALL say so. Coverage SHALL mark a schedule `overdue`, with the time it fell due, when no process ran a due refresh.
+Only the HTTP process of a personal service or of a Cloud cell SHALL run schedules. A reply that turns a schedule on in a process that runs none, such as a stdio server, SHALL say so. Coverage SHALL mark a schedule `overdue`, with the time it fell due, when no process ran a due refresh.
 
 #### Scenario: A schedule turned on through a stdio server
 - **WHEN** the owner turns a schedule on through a server process that runs no schedule worker

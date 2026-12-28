@@ -91,6 +91,8 @@ MAX_OPEN_JOBS = 5
 LEASE_HEARTBEAT_SECONDS = 5.0
 #: A lease older than this counts the owner as gone: a few heartbeats' slack for a loaded machine.
 LEASE_STALE_SECONDS = 20.0
+#: How long a repeat save waits for a job that has closed its record to leave the index: a few statements of that job.
+_LEAVE_SECONDS = 5.0
 #: The most characters a `url` may have. On Cloud the gateway signs a grant only for a URL up to this long, so the cell
 #: refuses a longer one with its fix before it looks for a grant.
 MAX_URL_CHARS = 2048
@@ -523,10 +525,14 @@ class Acquirer:
 
     def _finish(self, record: dict[str, Any]) -> None:
         event, token = self._leave_index(record["id"])
-        if record.get("owner") in (None, token) or record["state"] != _OPEN:
-            # The job settled, or this process still owns it: no owner needs the lease any more. A job that
-            # another process adopted keeps the lease its new owner rewrites.
-            _drop_lease(self.vault_root, record["id"])
+        # Only a comments record opens again after it closed, so only its drop is compared under the mutex.
+        comments = record.get("kind") == COMMENTS
+        with _record_mutex(self.vault_root, record["id"]) if comments else contextlib.nullcontext():
+            latest = (_read(self.vault_root, record["id"]) if comments else None) or record
+            if latest.get("owner") in (None, token) or latest["state"] != _OPEN:
+                # The job settled, or this process still owns it: no owner needs the lease any more. A job that
+                # another process adopted, or that a repeat save opened again, keeps the lease of its new owner.
+                _drop_lease(self.vault_root, record["id"])
         if event is not None:
             event.set()
 
@@ -592,12 +598,19 @@ class Acquirer:
             running = job_id in self._open
         if running:
             # The job keeps its own phase.
-            _write_while_open(self.vault_root, job_id, link_comments.facts(fresh, _read(self.vault_root, job_id) or {}))
-            return
+            if _write_while_open(
+                self.vault_root, job_id, link_comments.facts(fresh, _read(self.vault_root, job_id) or {}),
+            ) is not None:
+                return
+            # The job has closed its record and leaves the index next. This save opens it again after that.
+            self.wait(job_id, _LEAVE_SECONDS)
+            if self.running(job_id):
+                return
         with _record_mutex(self.vault_root, job_id):
-            record = link_comments.reopened(read_record(self.vault_root, job_id), fresh)
-            if record["state"] == _OPEN and not _lease_stale(self.vault_root, job_id):
-                return  # another process of this service runs it
+            existing = read_record(self.vault_root, job_id)
+            if existing is not None and existing["state"] == _OPEN and not _lease_stale(self.vault_root, job_id):
+                return  # another process of this service runs it; beside a closed record, a lease says nothing
+            record = link_comments.reopened(existing, fresh)
             with self._lock:
                 if record["state"] == _OPEN and len(self._comments) >= link_comments.MAX_OPEN:
                     record.update(state=_CLOSED, result=link_comments.over_the_limit())
@@ -649,6 +662,13 @@ class Lane:
     def __init__(self, acquirer: Acquirer, name: str) -> None:
         self.acquirer = acquirer
         self.name = name
+
+
+def _unread_captions(read: media_text.TextRead) -> dict[str, str]:
+    """Why the captions of a read are missing: the site withheld the video, or it gave the video without any."""
+    from . import link_comments
+
+    return link_comments.WITHHELD if read.withheld else link_comments.NO_CAPTIONS
 
 
 _ACQUIRERS: dict[Path, Acquirer] = {}  # nosemgrep: ep-word-dict -- one acquirer per vault, keyed by the vault path.
@@ -746,9 +766,7 @@ def acquire(
     with _beside_the_filing("the wait for the comments of a saved video failed"):
         found = _after_open_comments(vault_root, address, principal, link_only, deadline=comments_deadline)
     if found is not None:
-        # The summary names the video as the first save did, not by the title that this call sent.
-        return _with_parts(
-            vault_root, address.canonical, _reply_for(None, found, title=found.get("title") or title))
+        return _with_parts(vault_root, address.canonical, _reply_for(None, found, title=title))
     job_id = uuid.uuid4().hex
     record: dict[str, Any] = {
         "version": RECORD_VERSION, "id": job_id, "state": _OPEN, "phase": "queued", "created_at": _now(),
@@ -807,6 +825,8 @@ def _after_open_comments(
     acquirer = acquirer_for(vault_root)
     if egress.caller_restricted(vault_root, principal=principal) or not acquirer.running(job_id):
         return None
+    if (_read(vault_root, job_id) or {}).get("state") != _OPEN:
+        return None  # the job has its result and only leaves the index, so this save asks for the comments again
     if link_only is not None:
         parts = link_comments.parts(vault_root, address.canonical, link_only["path"])
         if parts is None or parts["comments"]["state"] == link_comments.PRESENT:
@@ -822,8 +842,7 @@ def _after_open_comments(
     if source is None or not noted.get("reason"):
         return None
     return {"outcome": SAVED_LINK_ONLY, "reason": noted["reason"], "fix": noted.get("next_step") or _LINK_ONLY_FIX,
-            "source": {"ref": source["ref"], "path": source["path"]}, "earlier": True, "details": record.get("details"),
-            "title": (record.get("request") or {}).get("title")}
+            "source": {"ref": source["ref"], "path": source["path"]}, "earlier": True, "details": record.get("details")}
 
 
 def _ask_again(
@@ -1005,9 +1024,10 @@ def _sweep_records(vault_root: Path) -> None:
     for mutex in _store(vault_root).glob("*.write.lock"):
         if not _record_path(vault_root, mutex.name[: -len(".write.lock")]).exists():
             private_state.remove(mutex)
-    from . import link_comments
+    from . import link_comments, video_research
 
     link_comments.sweep(vault_root)  # the reduced comments that no open or retained record asks for any more
+    video_research.sweep(vault_root)  # the captions of a research call, at the start of the service too
 
 
 def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
@@ -1138,8 +1158,8 @@ def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
     if outcome == SAVED_TEXT_ONLY:
         return f"Saved the captions of {title} as a text document; the video file was not kept."
     if outcome == SAVED_LINK_ONLY and result.get("earlier"):
-        # This call filed nothing, and what the page holds depends on what the site gave the save that filed it.
-        return f"The earlier save of {title} is unchanged, and the item itself is still not stored: {_sentence(result.get('reason'))}"
+        # This call filed nothing: what the page holds, and its title, come from the save that filed it.
+        return f"This link was saved earlier, and the item itself is still not stored: {_sentence(result.get('reason'))}"
     if outcome == SAVED_LINK_ONLY and result.get("details_filed"):
         return f"Saved the link and the details of {title}, and the video file was not kept: {_sentence(result.get('reason'))}"
     if outcome == SAVED:
@@ -1616,7 +1636,6 @@ class _Job:
 
     def _media_text(self, principal: Any, row: link_providers.ProviderRow) -> dict[str, Any] | None:
         """Read the video's details and captions once, and file them (D4). The comments follow as a job of their own."""
-        from . import link_comments
 
         self.row = row
         with tempfile.TemporaryDirectory(dir=_staging(self.vault_root)) as scratch:
@@ -1631,7 +1650,7 @@ class _Job:
             # The job asks for the comments from here on: the read gave the video's details, whatever the filing says.
             self.comments_facts = {
                 "stated": read.details.comment_count, "protected": not read.details.public,
-                "captions": None if read.captions else link_comments.NO_CAPTIONS,
+                "captions": None if read.captions else _unread_captions(read),
                 "details": None if read.captions else media_text.reply_details(read.details)}
             if read.details.public and read.details.title:
                 # An agent that was given only a link has no title to send, so it invents one. The video's own name is
@@ -1639,7 +1658,7 @@ class _Job:
                 self._note(request={**self.request, "title": read.details.title})
                 self.request = self.record["request"]
             if read.captions is None:
-                return self._without_captions(principal, read.details)
+                return self._without_captions(principal, read)
             return self._with_captions(principal, row, read, Path(scratch))
 
     def _not_read(self, principal: Any, failure: media_text.ReadFailed) -> dict[str, Any] | None:
@@ -1680,15 +1699,14 @@ class _Job:
                 canonical=self.address.canonical, row=self.row, item_id=item.item_id, source=None, queued_write=None,
                 stated=None, captions={"state": link_comments.FAILED, "reason": done["reason"], "next_step": done["fix"]}))
 
-    def _without_captions(self, principal: Any, details: media_text.Details) -> dict[str, Any]:
+    def _without_captions(self, principal: Any, read: media_text.TextRead) -> dict[str, Any]:
         """File the details of a video whose captions could not be read; a later save reads the video again."""
-        from . import link_comments
-
+        details, unread = read.details, _unread_captions(read)
         # A citation record is not owner-only, so it holds nothing that the site does not show to everyone.
         content = media_text.details_document(
             self.address.canonical, details, dt.datetime.now(dt.UTC).date()) if details.public else None
         result = self._file_link_only(
-            principal, link_comments.NO_CAPTIONS["reason"], fix=link_comments.NO_CAPTIONS["next_step"], content=content)
+            principal, unread["reason"], fix=unread["next_step"], content=content)
         # A repeat that still finds none returns the Source that is already here, so the reply carries what the site gave.
         result["details"] = media_text.reply_details(details)
         for answer in (result, result.get("pending")):  # a queued save gives its answer once the write lands
