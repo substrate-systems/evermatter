@@ -26,7 +26,6 @@ old blocking boot, the rollback lever for deployments.
 
 from __future__ import annotations
 
-import gc
 import logging
 import os
 import threading
@@ -34,7 +33,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import foreground_priority, runtime_resources
+from . import foreground_priority, runtime_heap, runtime_resources
 
 log = logging.getLogger(__name__)
 
@@ -483,8 +482,7 @@ def _settle_heap() -> None:
     The collection stops every thread, so it first gives way to a request in flight.
     """
     foreground_priority.yield_to_foreground()
-    gc.collect()
-    gc.freeze()
+    runtime_heap.collect_and_freeze()
 
 
 def warm_store_reads(vault_root: Path) -> None:

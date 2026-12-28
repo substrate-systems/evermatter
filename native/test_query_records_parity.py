@@ -1128,6 +1128,21 @@ def test_every_filter_and_sort_picks_the_rows_that_python_picks(ask):
     ask(scenario)
 
 
+def test_a_register_whose_fields_ask_for_an_index_is_read_as_any_other(ask):
+    """`filterable` and `sortable` ask the store for an index. Neither changes what a row shows."""
+    marked = CHARTS.replace("indexes:\n  by_name:\n    keys: [{field: name}]\n", "").replace(
+        "    sheet: {type: integer}", "    sheet: {type: integer, sortable: true}").replace(
+        "    name: {type: string, required: true}", "    name: {type: string, required: true, filterable: true}")
+
+    async def scenario(client, asker):
+        await collection(client, "Knowledge Base/Records/Charts/_collection.md", marked, [
+            {"edition": "First", "name": "Quay", "sheet": 4}, {"edition": "Second", "name": "Mole", "sheet": 2}])
+        for args in ({}, {"sort_by": "sheet"}, {"filters": [{"column": "name", "value": "Quay"}]}):
+            await asker.compare({"collection": CHARTED, **args}, json.dumps(args))
+
+    ask(scenario)
+
+
 def test_a_walk_of_the_pages_reads_each_row_once_and_ends_where_pythons_ends(ask):
     """A page that a wrong size cuts elsewhere shows a row twice or skips it when the caller goes on."""
     async def scenario(client, asker):
