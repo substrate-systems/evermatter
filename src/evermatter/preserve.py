@@ -2038,6 +2038,18 @@ def _extraction_end(content: str, start: int, *, lowered: bool = False) -> tuple
     return len(content), _END_OF_FILE
 
 
+def preserved_notes(content: str) -> str:
+    """The notes that follow the extracted text of a page, without their title; empty when the page has none."""
+    heading = extracted_heading_at(content)
+    if heading == -1:
+        return ""
+    end, mark = _extraction_end(content, heading + len(_EXTRACTED_HEADING))
+    if mark not in (_END_NOTES_SENTINEL, _END_LEGACY_NOTES):
+        return ""
+    notes = content[end:].lstrip("\n").removeprefix(SIDECAR_PRESERVED_NOTES_SENTINEL).lstrip("\n")
+    return notes.removeprefix("## Preserved notes\n").strip()
+
+
 def low_confidence_block(words: str) -> str:
     """The section that holds `words`, from its sentinel to its last line."""
     return f"{SIDECAR_LOW_CONFIDENCE_SENTINEL}\n{LOW_CONFIDENCE_OCR_HEADING}\n\n{words}\n"

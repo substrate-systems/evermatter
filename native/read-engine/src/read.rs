@@ -348,6 +348,11 @@ impl Sources {
         if text.chars().count() <= self.window {
             return Ok(None);
         }
+        // The first window also shows the notes behind the text, which Python renders.
+        let notes = self.ends.first().is_some_and(|mark| rest[end..].starts_with(&format!("\n{mark}\n")));
+        if notes && offset.unwrap_or_default() == 0 {
+            return Err(Reason::PageUnported);
+        }
         // A window could end inside an origin comment, which the worker would then not know as one.
         if !shown::origins(body).is_empty() {
             return Err(Reason::PageUnported);
@@ -2667,7 +2672,7 @@ pub(crate) mod tests {
             ("\n\nabcde\n<!-- low -->\nwords\n<!-- notes -->\nmore", None),
             ("\n\n\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\n", Some("\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}")),
             // The last end counts, as a text can hold the mark itself.
-            ("\n\na\n<!-- notes -->\nb\n<!-- notes -->\nmore", Some("a\n<!-")),
+            ("\n\na\n<!-- artifact -->\nb\n<!-- artifact -->\nmore", Some("a\n<!-")),
             // A window ends at a break when it shows enough up to there.
             ("\n\nabc\ndef", Some("abc\n")),
             ("\n\na\nbcdef", Some("a\nbcd")),
@@ -2688,9 +2693,17 @@ pub(crate) mod tests {
         // Two lines with a time make a transcript, which an offset reads by another rule.
         assert_eq!(at("[0:01] a\n[1] b\n", 0), Err(Reason::PageUnported));
         assert_eq!(at("[0:01] a, [2]\n", 0), Ok(None));
-        for rest in ["\n\nabcdef\n## Preserved notes\nmore", "\n\nabcdef <!-- exomem-origin:v1 x -->"] {
+        for rest in [
+            "\n\nabcdef\n## Preserved notes\nmore",
+            "\n\nabcdef\n<!-- notes -->\nmore",
+            "\n\nabcdef <!-- exomem-origin:v1 x -->",
+        ] {
             assert_eq!(window(rest), Err(Reason::PageUnported), "{rest:?}");
         }
+        // Python shows the notes beside the first window only.
+        let noted = "\n## Extracted text\n\nabcdef\n<!-- notes -->\nmore";
+        assert_eq!(at(noted, 0), Err(Reason::PageUnported));
+        assert_eq!(at(noted, 2).unwrap().unwrap().0, "cdef");
     }
 
     #[test]

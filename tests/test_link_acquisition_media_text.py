@@ -642,6 +642,37 @@ def test_a_page_read_says_that_captions_of_any_length_are_present(saves, video, 
         assert page["parts"]["captions"]["state"] == "present"
 
 
+@pytest.mark.parametrize("lines", [100, 700])
+def test_a_saved_video_shows_its_description_and_the_links_in_it(saves, video, lines):
+    """The page kept the description, and neither the save's reply nor a read of long captions showed it."""
+    long = "\n".join(f"[{n // 60}:{n % 60:02}] sentence {n} about the height of the spring tides here" for n in range(lines))
+    answer = text_answer(description="The article: https://tides.example/article\nMore below.")
+    video.behave(answers={"text": {**answer, "captions": {**answer["captions"], "text": long}}, "comments": comments_answer(1)})
+
+    first = saves.save()
+
+    assert "https://tides.example/article" in first["details"]["description"]
+    [source] = saves.sources()
+    page = saves.read(source.relative_to(saves.vault).as_posix())
+    assert "> The article: https://tides.example/article\n> More below." in (page["notes"] if lines > 100 else page["body"])
+    assert ("notes" in page) == ("window" in page) == (lines > 100) and "notes_cut" not in page
+    while (offset := (page.get("window") or {}).get("next_offset")) is not None:
+        page = saves.call("read_page", {"page": source.relative_to(saves.vault).as_posix(), "options": {"offset": offset}})
+        assert "notes" not in page and "tides.example" not in page["body"]
+
+
+def test_long_notes_beside_a_window_end_at_a_whole_line_and_say_so():
+    from evermatter import commands
+
+    lines = "\n".join(f"line {n} https://tides.example/{n}" for n in range(1000))
+    page = f"## Extracted text\n\nwords\n\n{preserve.SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{lines}\n"
+
+    shown = commands._notes_beside_window(page)
+
+    assert lines.startswith(shown["notes"] + "\n") and len(shown["notes"]) > 7_900 and "include_raw" in shown["notes_cut"]
+    assert commands._notes_beside_window("## Extracted text\n\nwords\n") == {}
+
+
 def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, video, monkeypatch):
     real = link_comments._Job._read
     reading, release = threading.Event(), threading.Event()
