@@ -10878,22 +10878,6 @@ def borrow_page_titles(vault_root: Path, visible: Callable[[str], bool] | None =
     return await_query_resolver_build(root, COMPARED_TITLES_SECONDS)
 
 
-def start_title_build(vault_root: Path) -> None:
-    """Start the one background build that `await_query_resolver_build` and `await_store_title_resolver` wait for,
-    and return at once: for a caller that holds the write boundary, which every other writer waits for."""
-    from . import semantic_contract
-    from .collection_store import runtime
-
-    root = Path(vault_root)
-    if find_corpus.store_serves(root) and semantic_contract.corpus_context_cache_enabled():
-        resolved = root.resolve()
-        with _RECALL_REBUILD_LOCK:
-            running = resolved in _STORE_CORPUS_WARMS
-        if running or runtime.request_corpus_warm(resolved):
-            return
-    _schedule_query_resolver_rebuild(root, optional=False)
-
-
 def await_store_title_resolver(vault_root: Path, seconds: float):
     """Use the store service's existing corpus publisher for a cold title read."""
     from . import semantic_contract

@@ -294,7 +294,7 @@ def _held_identities(root: Path, serve_stale: bool) -> tuple[Iterable[str], Iter
     return [owner for _path, owner in pages if owner is not None], [path for path, _owner in pages]
 
 
-def _default_resolver(root: Path, *, wait_for_build: bool = True, await_build: bool = True):
+def _default_resolver(root: Path, *, wait_for_build: bool = True):
     """The resolver a title or id is looked up in, when the caller supplies none.
 
     In store mode the resident corpus is the resolver every commit already advanced, so it answers
@@ -307,7 +307,6 @@ def _default_resolver(root: Path, *, wait_for_build: bool = True, await_build: b
     so a build inside a request can outlast its budget and hold up every request that waits for the same
     build. Without a budget (the CLI, operations) the shared resolver answers, building when it must.
     A later hint after a stopped lookup only borrows a current resolver, if time remains.
-    With `await_build=False` a call under a budget starts that build and raises at once, for `title_index`.
     """
     budget = request_budget.current()
     if not wait_for_build:
@@ -346,10 +345,6 @@ def _default_resolver(root: Path, *, wait_for_build: bool = True, await_build: b
         if wait <= 0:
             route["deadline"] = 1
             raise PageLookupDeadline()
-        if not await_build:
-            find.start_title_build(root)
-            route["warming"] = 1
-            raise PageTitlesWarming()
         if stored and semantic_contract.corpus_context_cache_enabled():
             built = find.await_store_title_resolver(root, wait)
         else:
@@ -362,15 +357,10 @@ def _default_resolver(root: Path, *, wait_for_build: bool = True, await_build: b
         raise PageTitlesWarming()
 
 
-def title_index(root: Path, *, await_build: bool):
-    """The index that `resolve_page` reads titles in, for a caller that looks up several names in one call.
-
-    A caller that holds the write boundary passes `await_build=False`: every other writer waits for that hold, so
-    under a request budget an index that still loads starts its one background build and raises
-    `PageTitlesWarming` at once. A call without a budget (the command line) builds the index itself, as every write
-    there does.
-    """
-    return _default_resolver(root, await_build=await_build)
+def title_index(root: Path):
+    """The index that `resolve_page` reads titles in, for a caller that looks up several names in one call and
+    passes one answer to each lookup as `resolver_for`, so that an index that still loads is waited for once."""
+    return _default_resolver(root)
 
 
 def _leading_digits(head: str) -> str:

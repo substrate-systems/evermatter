@@ -53,13 +53,14 @@ The last refusal is what keeps `linked_to` true: it never names a page whose lin
 
 When a current page and an archived or replaced one share a title, the lookup gives the current page. An ambiguous title raises `AmbiguousTitle`, which already lists only candidates that the caller may see. A title that cannot be checked yet raises `PageTitlesWarming` or `PageLookupDeadline`. The function turns each into its own sentence. No unexpected error of the lookup may stop the save either. It counts as "could not be checked".
 
-**A lookup never waits while the save holds the write boundary.** Titles are read in an index that loads after a start. A lookup under a request budget waits a few seconds for that load (`_TITLES_BUILD_WAIT_SECONDS`), and every other save waits for the one that holds the write boundary. A wait per name inside the hold could therefore refuse a second caller's save. Three rules prevent it:
+**A call waits for the page titles at most once.** Titles are read in an index that loads after a start and after some writes. A lookup under a request budget waits a few seconds for that load (`_TITLES_BUILD_WAIT_SECONDS`), and every other save waits for the one that holds the write boundary. A wait per name inside the hold could therefore refuse a second caller's save. Two rules prevent it:
 
-- The function asks for the index once in a call (`page_names.title_index`, to be built). All titles of the call share the answer. When the index still loads, each of them gets the same sentence without another wait. Paths and ids need no index and still resolve.
-- While the calling thread holds the write boundary, the function does not wait at all. It starts the one background load (`find.start_title_build`, to be built) and answers that the title could not be checked.
-- A file save looks its names up before it takes the boundary, so it may wait once. Inside the boundary it checks again that each page still exists and that the caller may read it (`Resolution.rechecked`, to be built). That check reads the page's own state and no index.
+- The function asks for the index once in a call (`page_names.title_index`, to be built). All titles of the call share the answer. When the index still loads after that one wait, each title gets the same sentence without another wait. Paths and ids need no index and still resolve.
+- A file save looks its names up before it takes the boundary, so its one wait keeps nobody waiting. Inside the boundary it checks again that each page still exists and that the caller may read it (`Resolution.rechecked`, to be built). That check reads the page's own state and no index.
 
-A text save holds the boundary for its whole command, so it never waits: while the titles load, it links by path and id only, and each sentence says how to link the title later. The same holds for a file save when the server runs with the wide boundary. Moving the lookup of a text save before its boundary was rejected, because the dispatcher takes that boundary for every command of its kind, outside this change.
+A text save holds the boundary for its whole command, because the dispatcher takes it for every command of that kind. Its one wait therefore lies inside the hold, as does that of a file save when the server runs with the wide boundary. One wait is shorter than the time that a second save waits for the boundary before it is refused.
+
+Never waiting inside the hold was tried and rejected. The index is often not current for a moment after a write, and its load ends within the wait in a small vault. Without the wait, a text save right after a start or another write linked no title at all. Moving the lookup of a text save before its boundary would need a change to the dispatcher, outside this change.
 
 A call without a request budget, such as the command line, builds the index itself, as every write there does today. This stays.
 

@@ -11,7 +11,6 @@ from typing import Any
 from . import (
     duplicates,
     memory_refs,
-    mutation_lock,
     page_names,
     request_budget,
     reserved_paths,
@@ -134,17 +133,15 @@ def _title_index(root: Path) -> Callable[[], Any]:
     """One answer of the title index for all names of a call.
 
     A name by path or id never asks for it. The first title does, and an index that still loads gives every
-    later title of the call the same answer without another wait. While this thread holds the write boundary
-    the lookup does not wait at all (`page_names.title_index`).
+    later title of the call the same answer without another wait: a text save holds the write boundary
+    meanwhile, and every other save waits for that hold.
     """
     answer: list[Any] = []
 
     def titles() -> Any:
         if not answer:
             try:
-                answer.append(page_names.title_index(
-                    root, await_build=not mutation_lock.current_thread_holds_boundary(),
-                ))
+                answer.append(page_names.title_index(root))
             except (page_names.PageTitlesWarming, page_names.PageLookupDeadline) as error:
                 answer.append(error)
         if isinstance(answer[0], Exception):

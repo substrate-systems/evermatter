@@ -246,8 +246,6 @@ def test_titles_that_still_load_do_not_hold_up_a_second_save(vault, monkeypatch,
         monkeypatch.setattr(find, borrow, lambda *_args, **_kwargs: None)
     for wait in ("await_query_resolver_build", "await_store_title_resolver"):
         monkeypatch.setattr(find, wait, still_loading)
-    # No real build in the background: the index stays "still loading" for the whole test.
-    monkeypatch.setattr(find, "start_title_build", lambda _root: None, raising=False)
     replies: dict[str, object] = {}
 
     def first():
@@ -284,8 +282,8 @@ def test_titles_that_still_load_do_not_hold_up_a_second_save(vault, monkeypatch,
     assert len(saved["not_linked"]) == len(names), saved
     for name, sentence in zip(names, saved["not_linked"], strict=True):
         assert name in sentence and "while page titles load" in sentence
-    # At most one wait for the title index in a call, and none while the write boundary is held.
-    assert waited_in_the_hold in ([], [False])
+    # One wait for the title index in a call. A file save looks its names up before it takes the write boundary.
+    assert waited_in_the_hold == [lane != "file"]
 
 
 def test_mixed_names_have_distinct_answers(vault, monkeypatch):
