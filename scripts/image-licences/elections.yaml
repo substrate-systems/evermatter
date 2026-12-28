@@ -19,5 +19,5 @@ licenses:
     statement: text-unidecode 1.3 is offered under the Artistic License or the GPL; the Artistic License is elected.
   - id: GPL-3.0-or-later
     paths:
-      - "**/docutils-0.22.4.dist-info/METADATA"
-    statement: docutils 0.22.4 is public domain with BSD 2-Clause files, and its only GPL file is an Emacs script that no wheel installs; public domain and BSD 2-Clause are elected.
+      - "**/docutils-0.23.2.dist-info/METADATA"
+    statement: docutils 0.23.2 is public domain with BSD 2-Clause files, and its only GPL file is an Emacs script that no wheel installs; public domain and BSD 2-Clause are elected.

@@ -20,7 +20,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from . import semantic_kinds, semantic_labels
+from . import bounded_yaml, semantic_kinds, semantic_labels
 from .kbdir import managed_root
 from .semantic_labels import LabelDefinition, LabelRegistry
 from .vocabulary import registry as vocabulary_registry
@@ -996,7 +996,7 @@ def _parse_overlay_text(raw: str | None, digest: str) -> SemanticLanguageRegistr
     if raw is None:
         return core
     try:
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         return SemanticLanguageRegistry(
             SCHEMA_VERSION,
@@ -1126,6 +1126,7 @@ def save_registry(
     spec = instances.select(Path(vault_root), CATEGORY_SPEC, authoring=True)
     path = spec.overlay(Path(vault_root))
     inspected = vocabulary_registry.load(spec, Path(vault_root))
+    vocabulary_registry.require_readable(path.name, inspected.overlay_text)
     reserved = new_reserved_heading_findings(inspected.typed, registry)
     if reserved:
         raise ValueError(f"INVALID_SEMANTIC_LANGUAGE_REGISTRY: {reserved!r}")
@@ -2504,7 +2505,7 @@ class _CategoryAdapter:
         if text is None:
             return empty_proposal()
         try:
-            data = yaml.safe_load(text)
+            data = bounded_yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise vocabulary_registry.RegistryError(
                 "INVALID_REGISTRY_OVERLAY: semantic-language-registry.yaml does not parse; fix "

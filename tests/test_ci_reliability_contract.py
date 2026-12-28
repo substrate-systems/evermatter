@@ -1008,6 +1008,9 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
     sent_packs = re.findall(r'\bpack_text\("([^"]+)"\)', words)
     assert sent_packs, "the words of a recall come from a pack; the search above no longer finds it"
     needed |= {embedded_pack.with_name(name) for name in sent_packs}
+    # The frame of a page read and of a records query carries values of these, and the words that they give a refusal.
+    needed |= {ROOT / "src/evermatter" / f"{name}.py" for name in (
+        "collection_store/title_lookup", "kbdir", "record_formats", "row_name_index")}
 
     # The function that sends the frame, and each module of the package that it takes a part of the frame from.
     door = ast.parse((ROOT / "src/evermatter/read_door_serve.py").read_text(encoding="utf-8"))
@@ -1025,6 +1028,13 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
     prefixes = _load_change_scope().NATIVE_PATHS
     paths = {path.relative_to(ROOT.resolve()).as_posix() for path in needed}
     assert sorted(path for path in paths if not path.startswith(prefixes)) == [], "add these to NATIVE_PATHS"
+
+
+def test_a_change_to_either_reader_of_the_shared_link_cases_builds_the_engine() -> None:
+    """Catches a change to the worker's reader of links that no build of the engine's reader is compared with."""
+    prefixes = _load_change_scope().NATIVE_PATHS
+    for path in ("src/evermatter/preview_links.py", "tests/fixtures/preview_links.json"):
+        assert (ROOT / path).is_file() and path.startswith(prefixes), path
 
 
 def _imported_modules(path: Path) -> set[str]:
@@ -1048,7 +1058,7 @@ def test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine
     # the rule, but for the modules below: those find, name or parse a file and refuse nobody.
     deciders = [package / "access.py", package / "governance/membership.py", package / "governance/page_admission.py"]
     no_rule = {f"src/evermatter/{name}.py" for name in (
-        "context_refs", "extraction_parts", "kbdir", "note_types", "preserve", "scene_frames", "state_paths", "vault",
+        "context_refs", "extraction_parts", "note_types", "preserve", "scene_frames", "state_paths", "vault",
         "vault_store/read")}
     shared = set().union(*map(_imported_modules, deciders)) & set().union(
         *map(_imported_modules, (ROOT / "native").rglob("*.py")))

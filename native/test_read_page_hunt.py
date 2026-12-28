@@ -102,7 +102,7 @@ def test_generated_vaults_and_page_reads_agree(side):  # noqa: F811
         async with serving() as client:
             await side.begin(client)
             await generate(side, client, random.Random(seed), tally, time.monotonic() + seconds,
-                           request=reads.request, compared=reads.compared)
+                           asks=reads.request, compared=reads.compared)
 
     asyncio.run(run())
     print(f"seed {seed}: {tally.requests} reads of {tally.vaults} vaults, {dict(tally.outcomes)}")

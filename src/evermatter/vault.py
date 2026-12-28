@@ -42,6 +42,7 @@ from markdown_it import MarkdownIt
 from slugify import slugify as _slugify
 
 from . import (
+    bounded_yaml,
     call_ledger,
     call_spans,
     directory_listing,
@@ -9416,8 +9417,8 @@ class _DuplicateYamlKey(yaml.YAMLError):
     pass
 
 
-class FrontmatterWorkLimit(yaml.YAMLError):
-    """The YAML header exceeds a limit on the work required to read it."""
+# The YAML header exceeds a limit on the work required to read it.
+FrontmatterWorkLimit = bounded_yaml.YamlWorkLimit
 
 
 # One extension list sends up to 50 headers. Bound each header's input and expansion before constructing it.
@@ -9426,7 +9427,6 @@ _SKILL_FRONTMATTER_BYTES = 64 * 1024
 SKILL_HEADER_UNSAFE = "\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff"
 # JSON also escapes a quote, a backslash and each control character; six characters is the longest of those escapes.
 _SKILL_HEADER_ESCAPED = re.compile(f'["\\\\\x00-\x1f{SKILL_HEADER_UNSAFE}]')
-_SKILL_FRONTMATTER_DEPTH = 64
 # PyYAML builds a list of pairs before it resolves overrides. Bound the total pairs copied by merges in one load.
 _YAML_MERGE_PAIRS = 64 * 1024
 _YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
@@ -9503,11 +9503,11 @@ def _check_skill_yaml_tree(root: yaml.Node) -> None:
     active: set[yaml.Node] = set()
 
     @functools.cache
-    def weight(node: yaml.Node) -> tuple[int, int]:
-        if node in active or len(active) >= _SKILL_FRONTMATTER_DEPTH:
-            raise FrontmatterWorkLimit("skill frontmatter exceeds its nesting limit or contains a cyclic alias")
+    def weight(node: yaml.Node) -> int:
+        if node in active:
+            raise FrontmatterWorkLimit("skill frontmatter contains a cyclic alias")
         active.add(node)
-        size, depth = 8, 1
+        size = 8
         if isinstance(node, yaml.ScalarNode):
             # Charge each character about as the served header writes it, plus the structure of each occurrence. An
             # integer written in hex serves in decimal, slightly longer, so the budget is close, not exact.
@@ -9519,15 +9519,13 @@ def _check_skill_yaml_tree(root: yaml.Node) -> None:
         else:
             children = node.value
         for child in children:
-            child_size, child_depth = weight(child)
-            size += child_size
-            depth = max(depth, 1 + child_depth)
-            if size > _SKILL_FRONTMATTER_BYTES or depth > _SKILL_FRONTMATTER_DEPTH:
-                raise FrontmatterWorkLimit("skill frontmatter exceeds its size or nesting limit")
+            size += weight(child)
+            if size > _SKILL_FRONTMATTER_BYTES:
+                raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
         if size > _SKILL_FRONTMATTER_BYTES:
             raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
         active.remove(node)
-        return size, depth
+        return size
 
     weight(root)
 
@@ -9633,23 +9631,26 @@ class UnterminatedFrontmatter(FrontmatterError):
         self.header = header
 
 
-# PyYAML's safe constructors raise these errors for bad values such as `2026-02-30` or `!!bool maybe`.
+# What a strict `parse_frontmatter` raises (`FrontmatterError` is a ValueError), and what a reader can meet in the
+# fields that it returns.
 MALFORMED_FRONTMATTER_ERRORS = (ValueError, KeyError, AttributeError, OverflowError)
-# Catch the loader's index error for an empty tagged integer or recursion error for deeply nested construction here.
+# The same for a caller that also loads YAML itself. `bounded_yaml` raises `yaml.YAMLError` for each text that it cannot
+# read, with `YamlValueError` for a value that its type cannot hold, or a `RecursionError`.
 FRONTMATTER_PARSE_ERRORS = (yaml.YAMLError, *MALFORMED_FRONTMATTER_ERRORS, IndexError, RecursionError)
 
 
-def yaml_safe_load(text: str):
+def yaml_safe_load(text: str, *, own: bool = False):
     """`yaml.safe_load` via libyaml when available (hot-path frontmatter seam).
 
     SAFETY: `_BoundedMergeSafeLoader` extends CSafeLoader or SafeLoader, both the safe
     schema; `!!python/*` tags raise ConstructorError instead of constructing.
     Pinned by tests/test_yaml_loader_safety.py — do not widen the loader.
+    `own` is for a stored copy that Evermatter wrote from front matter that this function read.
     """
     # YAML spells an implicit merge as << and starts each explicit tag with !, so this test is exact, and pages
     # without either skip the merge check on this hot path.
     loader = _BoundedMergeSafeLoader if "<<" in text or "!" in text else _YAML_SAFE_LOADER
-    return _acyclic(yaml.load(text, Loader=loader), text)  # noqa: S506 — safe schema, see above
+    return _acyclic((bounded_yaml.load_own if own else bounded_yaml.load)(text, Loader=loader), text)
 
 
 def _acyclic(value: Any, text: str) -> Any:
@@ -9763,7 +9764,7 @@ def parse_frontmatter(
     Ordinary strict readers treat such a document as a
     plain note, so one stray note never blocks a vault-wide write.
 
-    `skill_header` selects the bounded skill reader in strict mode: it caps size and nesting and checks authored
+    `skill_header` selects the bounded skill reader in strict mode: it caps the size and checks authored
     keys before YAML merges apply. `reject_invalid_values` makes text that YAML cannot parse or construct, or that
     nests too deep, a FrontmatterError instead of an empty mapping, for admission readers. A root that is not a
     mapping still reads as empty, as in a lenient read.
@@ -9786,7 +9787,7 @@ def parse_frontmatter(
     try:
         if strict:
             loader = _UniqueAuthoredKeySafeLoader if skill_header and not custody else _UniqueKeySafeLoader
-            fm = _acyclic(yaml.load(fm_text, Loader=loader), fm_text)  # noqa: S506 - custom loader retains SafeLoader schema
+            fm = _acyclic(bounded_yaml.load(fm_text, Loader=loader), fm_text)
         else:
             fm = yaml_safe_load(fm_text)
     except FrontmatterWorkLimit as error:
@@ -9799,6 +9800,14 @@ def parse_frontmatter(
                 "DUPLICATE_FRONTMATTER_KEY",
                 f"frontmatter contains a duplicate key{_frontmatter_line(error.args[1])}",
             ) from error
+        fm = {}
+    except bounded_yaml.YamlValueError:
+        if strict or reject_invalid_values:
+            # The value can be a credential, so the reason names only the kind.
+            raise FrontmatterError(
+                "INVALID_FRONTMATTER",
+                "frontmatter holds a value its YAML type cannot hold, such as an impossible date",
+            ) from None
         fm = {}
     except yaml.YAMLError as error:
         if strict or reject_invalid_values:
@@ -9814,15 +9823,6 @@ def parse_frontmatter(
             raise
         if reject_invalid_values:
             raise FrontmatterError("INVALID_FRONTMATTER", "frontmatter nests deeper than the reader follows") from error
-        fm = {}
-    except FRONTMATTER_PARSE_ERRORS:
-        if strict or reject_invalid_values:
-            # A constructor error quotes the value it refused, which can be a credential, so the reason names only the
-            # kind, and the refusal drops the error as its cause so no traceback prints the value either.
-            raise FrontmatterError(
-                "INVALID_FRONTMATTER",
-                "frontmatter holds a value its YAML type cannot hold, such as an impossible date",
-            ) from None
         fm = {}
     fm = fm or {}
     if not isinstance(fm, dict):
@@ -9878,8 +9878,7 @@ def _format_yaml_line(key: str, value: Any) -> str:
             return f"{key}: []"
         # Inline form for short string lists; matches add.py's tags rendering.
         if all(not isinstance(item, (dict, list)) for item in value):
-            items = ", ".join(_yaml_scalar(item) for item in value)
-            return f"{key}: [{items}]"
+            return f"{key}: {yaml_flow_list(value)}"
         block = yaml.safe_dump({key: value}, default_flow_style=False, sort_keys=False)
         return block.rstrip("\n")
     if isinstance(value, dict):
@@ -9897,11 +9896,43 @@ def scalar_loader(text: str) -> type:
     return yaml.SafeLoader if "\t" in text else _YAML_SAFE_LOADER
 
 
+#: The characters that a header value holds only as an escape: YAML 1.1 and 1.2 refuse them raw, fold them as a line
+#: break, or drop them as a byte-order mark. The YAML specification fixes the set. Half a surrogate pair has no escape
+#: that YAML reads back, so it stays, and the page is refused when its text is encoded.
+_YAML_ESCAPED = re.compile(f"(?![\ud800-\udfff])[{SKILL_HEADER_UNSAFE}\ufeff]")
+_NOT_PRINTABLE_ASCII = re.compile("[^\x00-\x7e\ud800-\udfff]")
+
+
+def _yaml_escape(match: re.Match[str]) -> str:
+    code = ord(match.group())
+    # JSON writes a character past U+FFFF as two halves, which YAML refuses.
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
+
+
+def yaml_json(value: Any, *, ascii_only: bool = False, **options: Any) -> str:
+    """`json.dumps` of a value for a YAML header, with each character escaped that YAML does not read back raw."""
+    written = json.dumps(value, ensure_ascii=False, **options)
+    return (_NOT_PRINTABLE_ASCII if ascii_only else _YAML_ESCAPED).sub(_yaml_escape, written)
+
+
+def yaml_text(value: str) -> str:
+    """A text as a block value: plain when the plain form reads back, else as `yaml_scalar` writes it."""
+    if _YAML_ESCAPED.search(value) is None:
+        try:
+            if bounded_yaml.load(value, Loader=scalar_loader(value)) == value:
+                return value
+        except (yaml.YAMLError, UnicodeError):
+            pass
+    return yaml_scalar(value)
+
+
 def yaml_scalar(value: Any) -> str:
     """Render a scalar, quoting if it contains YAML-special chars."""
     s = str(value)
+    if _YAML_ESCAPED.search(s) is not None:
+        return yaml_json(s)
     try:
-        parsed = yaml.load(s, Loader=scalar_loader(s))  # noqa: S506 - safe schema only
+        parsed = bounded_yaml.load(s, Loader=scalar_loader(s))
     except (yaml.YAMLError, UnicodeError):
         parsed = None
     needs_quote = (
@@ -9924,8 +9955,9 @@ def yaml_flow_list(values: Iterable[Any]) -> str:
 
     An unquoted item such as `2026-10-24` or `true` reads back as a date or a
     boolean, and readers that expect a list of strings then reject the page.
+    A question mark can start a key inside brackets, though not outside them.
     """
-    return "[" + ", ".join(yaml_scalar(value) for value in values) + "]"
+    return "[" + ", ".join(yaml_json(str(value)) if "?" in str(value) else yaml_scalar(value) for value in values) + "]"
 
 
 def is_markdown_name(name: str) -> bool:
@@ -13802,14 +13834,14 @@ def append_frontmatter_list_item(text: str, key: str, value: str) -> str:
 
     block = match.group(1)
     try:
-        root = yaml.compose(block)
+        root = bounded_yaml.compose(block)
     except yaml.YAMLError:
         return text
     if not isinstance(root, yaml.MappingNode):
         return text
     node = next((val for name, val in root.value if name.value == key), None)
     newline = document_newline(block)
-    quoted = json.dumps(value, ensure_ascii=False)
+    quoted = yaml_json(value)
     if isinstance(node, yaml.SequenceNode) and node.flow_style:
         if node.value:
             at, insertion = node.value[-1].end_mark.index, f", {quoted}"
@@ -13862,7 +13894,7 @@ def set_frontmatter_entries(text: str, keys: Collection[str], values: Mapping[st
     block = match.group(1)
     try:
         before, _body, _raw = parse_frontmatter(text, strict=True)
-        root = yaml.compose(block)
+        root = bounded_yaml.compose(block)
     except (FrontmatterError, yaml.YAMLError):
         return None
     if root is not None and (not isinstance(root, yaml.MappingNode) or root.flow_style):
