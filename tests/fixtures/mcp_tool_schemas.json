@@ -425,7 +425,7 @@
     }
   },
   "download_files": {
-    "description": "Get the original files of pages back out of memory. The reply gives a link for each, for the person or the skill's download step.",
+    "description": "Get the original files of pages back out of memory. The reply gives a link for each, for the person. When present, `fetch` holds an address and a short-lived ticket for one file, for the skill's fetch command.",
     "inputSchema": {
       "properties": {
         "pages": {
