@@ -20,6 +20,13 @@
         }
       }
     },
+    "providerSwitch": {
+      "type": "object", "additionalProperties": false, "required": ["cellIds", "allCells"],
+      "properties": {
+        "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+        "allCells": {"type": "boolean"}
+      }
+    },
     "servingVaultSetting": {
       "type": "object",
       "additionalProperties": false,
@@ -618,6 +625,10 @@
             "slotsPerCell": {"type": "integer", "minimum": 1, "maximum": 64},
             "scratchMiB": {"type": "integer", "minimum": 256, "maximum": 65536}
           }
+        },
+        "providers": {
+          "type": "object", "additionalProperties": false,
+          "properties": {"soundiiz": {"$ref": "#/$defs/providerSwitch"}}
         },
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
