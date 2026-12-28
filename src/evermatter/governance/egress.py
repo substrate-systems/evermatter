@@ -5214,6 +5214,43 @@ def _frozen_release_identity(identity: tuple | None) -> str | None:
     )
 
 
+def rules_limit_caller(vault_root: Path) -> bool:
+    """Whether the policy may withhold a page from the request's caller: a rule names it, or the policy does not compile.
+
+    An owner whom a rule names passes `caller_restricted`, which asks about the connection and marked originals only.
+    """
+    who = effective_principal()
+    policy, _release_gate_active = gate_state(Path(vault_root), principal=who)
+    return policy.blocked or any(rule.audience == who.audience_id for rule in policy.rules)
+
+
+def counted_pages(vault_root: Path, pages: Callable[[], Iterable[str]]) -> frozenset[str] | None:
+    """The pages of `pages` whose text a count may cover for the request's caller, or None when it may cover them all.
+
+    For a count or a list of names that no later check of a hit corrects, where the reader has no released set. The
+    policy answers first: while it compiles, no rule of it withholds a page from an unrestricted owner whom no rule
+    names. The store's own answer is no proof, because it releases every page to the owner under any policy. Another
+    caller, or an owner whom a rule names, gets a decision for each page; the loop stops early only where the read
+    has a checkpoint of its own (`request_budget.checking`). A page withheld for its own state, such as a bridge note without an approved release, is not seen here.
+    """
+    root = Path(vault_root)
+    who = effective_principal()
+    gone = lifecycle.tombstoned_paths(root)
+    if (not caller_restricted(root, principal=who) and not rules_limit_caller(root)
+            and (not gone or not any(lifecycle.is_tombstoned_in(gone, path) for path in pages()))):
+        return None
+    wanted = tuple(pages())
+    keep = page_release_filter(root, principal=who, pages=wanted)
+    if keep is None:
+        return None
+    counted = set()
+    for path in wanted:
+        request_budget.checkpoint()
+        if keep(path):
+            counted.add(path)
+    return frozenset(counted)
+
+
 def page_release_filter(
     vault_root: Path,
     *,
