@@ -62,6 +62,7 @@ from . import (
     serving_vault,
     state_paths,
     write_intake_access,
+    writer_lease,
 )
 from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
@@ -108,7 +109,10 @@ UNCERTAIN_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public erro
 })
 #: A read-only refusal comes before any work, so it is certain and never fails a row: the row waits for a
 #: process without the mode. The guard serves a replay, so this covers only a refusal from below the guard.
-RETRY_REFUSALS = ACCEPTED_REFUSALS | UNCERTAIN_REFUSALS | serving_vault.READ_ONLY_CODES
+#: A lease that was lost or could not be confirmed clears without a change to the save, so the row waits for it too.
+RETRY_REFUSALS = (
+    ACCEPTED_REFUSALS | UNCERTAIN_REFUSALS | serving_vault.READ_ONLY_CODES | writer_lease.TRANSIENT_WRITER_CODES
+)
 #: An applied save whose reply names rows or files it did not apply: the save fails, with its arguments.
 INCOMPLETE_SAVE = "SAVE_INCOMPLETE"
 #: The login behind a save no longer vouches for it: the save fails, with its arguments.

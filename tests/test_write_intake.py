@@ -9935,6 +9935,9 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
     pytest.param(True, "BATCH_ROLLBACK_INCOMPLETE", False, False, id="incomplete rollback"),
     pytest.param(True, "COLLECTION_STORE_BUSY", False, False, id="retryable after marker"),
     pytest.param(True, "COLLECTION_STORE_BUSY", True, False, id="still busy at the head deadline"),
+    pytest.param(True, "WRITER_FENCED", False, False, id="lease lost during the first attempt"),
+    pytest.param(True, "WRITER_COORDINATOR_UNAVAILABLE", False, False, id="lease service silent during the first attempt"),
+    pytest.param(True, "WRITER_FENCED", True, False, id="lease lost again at the head deadline"),
     pytest.param(True, "LIFECYCLE_TRANSITION_STALE", False, True, id="open receipt past expiry"),
 ])
 def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
@@ -9953,7 +9956,7 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
     before = page.read_bytes()
     partial_path = "Knowledge Base/Notes/partial-rollback.md"
     partial_effect = leaf_error == "BATCH_ROLLBACK_INCOMPLETE"
-    retryable = leaf_error == "COLLECTION_STORE_BUSY"
+    retryable = leaf_error == "COLLECTION_STORE_BUSY" or leaf_error in writer_lease.TRANSIENT_WRITER_CODES
     real_invoke = write_intake.invoke_in_background
     leaf_running, release, attempts = threading.Event(), threading.Event(), []
     first_refusal_stored = threading.Event()
@@ -9982,6 +9985,8 @@ def test_a_late_intake_replay_preserves_the_first_attempts_effect_proof(
                 writer_lease.validate_active_write_fence()
                 (vault / partial_path).write_text("part of the batch remained", encoding="utf-8")
                 raise BatchWriteError(leaf_error, BatchTargetSummary(1, (partial_path,), 0), False)
+            if leaf_error in writer_lease.TRANSIENT_WRITER_CODES:
+                raise OpError(leaf_error, "the lease could not be confirmed")  # As the lease manager raises it.
             if retryable:
                 raise OpError(leaf_error, "the store handoff is in progress",
                               details={"status": "retryable", "committed": False})

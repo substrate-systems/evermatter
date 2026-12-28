@@ -1961,7 +1961,7 @@ def _parse_page_state(
 ) -> SemanticPageState:
     """Build detached semantic state from one already-read Markdown string.
 
-    ``parsed_header`` is the strict parse of this ``source`` by `_strict_page_header`, so that a page
+    ``parsed_header`` is the parse of this ``source`` by `_page_header`, so that a page
     whose identity was just read does not parse its YAML again.
 
     ``owner_type_basis`` is the owner-local note-type basis that the caller shares across the pages
@@ -4289,10 +4289,6 @@ def _reconcile_markdown_delta(
                 if body is not None else (None, False)
             )
             identity_member = source is not None
-            if source is not None:
-                # The cold build's refusal, so that whether a page is accepted never depends on
-                # the cache. A parse that it accepts reads the identity that the state below holds.
-                _strict_page_identity(rel_path, source)
             # Only a page that a build over the disk indexes but the identity walk prunes (the cold
             # build's `eligible` less its states); a page outside the vault corpus, such as a trashed
             # one, is in no resolver.
@@ -4864,7 +4860,7 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
     def consume(rel: str, source: str, *, identity: bool, member: bool) -> None:
         header = None
         if identity:
-            stable_id, header = _strict_page_header(rel, source)
+            stable_id, header = _page_header(source)
             identities[rel] = StableIdentityEntry(rel, stable_id)
         if member:
             states[rel] = _parse_page_state(
@@ -6794,37 +6790,17 @@ def _unreadable_identity_page(
 _ParsedHeader = tuple[dict[str, Any], str, str | None]
 
 
-def _strict_page_identity(rel: str, source: str) -> str | None:
-    """The identity of `_strict_page_header`, for a reader that needs no more of the page."""
-    return _strict_page_header(rel, source)[0]
+def _page_header(source: str) -> tuple[str | None, _ParsedHeader]:
+    """The stable identity that the identity census reads from a page's text, and the parse that it read it from.
 
-
-def _strict_page_header(rel: str, source: str) -> tuple[str | None, _ParsedHeader | None]:
-    """The stable identity that the identity census reads from a page's text, by its strict parse, and that parse.
-
-    A header that the strict parse accepts has no repeated key, so the lenient parse gives the same values. The
-    parse is None for a header that the strict parse refuses.
-
-    Frontmatter that the strict parse refuses holds no identity when the lenient parse, which every
-    read uses, finds no identity key either: reads resolve no reference to such a page, so it cannot
-    take part in uniqueness, and one broken page never blocks writes to the others. The audit names
-    it (`frontmatter_compliance`). A refused page whose lenient parse still finds an identity key,
-    such as a duplicated key that the lenient parse resolves to its last value, refuses the census:
-    leaving it out would let a second page take its identity unseen.
+    One broken page never blocks writes to the others. The parse is the lenient one that every read uses,
+    so a page with a repeated key keeps its identity from a second page exactly as references resolve it.
+    The audit names such a page (`frontmatter_compliance`), and a write to it says which line to fix.
     """
     # Newlines as `_parse_page_state` and the reference scan read them:
     # on raw bytes a CR-only page shows no frontmatter, so no identity.
     logical_source = source.replace("\r\n", "\n").replace("\r", "\n")
-    try:
-        header = vault.parse_frontmatter(logical_source, strict=True)
-    except vault.FrontmatterError as error:
-        lenient, _, _ = vault.parse_frontmatter(logical_source)
-        if not read_identity(lenient).present:
-            return None, None
-        raise activation_manifest.ActivationManifestError(
-            error.code,
-            f"could not safely inspect stable identity at {rel}: {error.reason}",
-        ) from error
+    header = vault.parse_frontmatter(logical_source)
     return read_identity(header[0]).id, header
 
 
@@ -6835,16 +6811,16 @@ def _casefolded_name(item: os.DirEntry) -> str:
 def _build_identity_census(
     root: Path,
     *,
-    consume: Callable[[str, str, _ParsedHeader | None], None] | None = None,
+    consume: Callable[[str, str, _ParsedHeader], None] | None = None,
 ) -> tuple[StableIdentityCensus, Mapping[str, str]]:
-    """Validate canonical KB pages and immediately consume each page's raw text and strictly parsed header."""
+    """Validate canonical KB pages and immediately consume each page's raw text and parsed header."""
     request_budget.checkpoint()
     kb = vault.kb_root(root)
     entries: list[StableIdentityEntry] = []
     owned = _store_census_owns(root)
 
     def admit(rel: str, source: str) -> None:
-        stable_id, header = _strict_page_header(rel, source)
+        stable_id, header = _page_header(source)
         entries.append(StableIdentityEntry(rel, stable_id))
         if consume is not None:
             consume(rel, source, header)

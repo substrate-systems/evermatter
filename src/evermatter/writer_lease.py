@@ -6102,7 +6102,7 @@ class IdempotencyStore:
         from . import source_result_custody
         from .cli_ops import public_refusal
         from .write_intake import (
-            ACCEPTED_REFUSALS,
+            RETRY_REFUSALS,
             UNCERTAIN_REFUSALS,
             note_proved_retry_refusal,
             refusal_receipt_binding,
@@ -6123,7 +6123,7 @@ class IdempotencyStore:
         if _moved_planned_write(error):
             refusal = mutation_lock.planned_write_moved_busy().as_public_dict()
         retryable = refusal.get("status") == "retryable" or refusal.get("retry_after_ms") is not None
-        compatible = refusal["code"] in ACCEPTED_REFUSALS
+        compatible = refusal["code"] in RETRY_REFUSALS
         if retryable and not compatible and refusal.get("committed") is not False:
             return False
         binding = refusal_receipt_binding()
@@ -7048,6 +7048,14 @@ class _RenewalStop(threading.Event):
 #: The cause of a publication step that its ``cancelled`` ended: an orderly publication, a stop or a lost lease.
 _PUBLICATION_CANCELLED = "the publication step was cancelled"
 
+#: The label of the reserved-identity gate, which stands beside one lock for each domain.
+IDENTITY_GATE_LABEL = "gate"
+
+
+def reserved_identity_lock_identity(label: str, vault_identity: str) -> str:
+    """The mutation-lock identity of the reserved-identity gate or of one domain, for one canonical vault identity."""
+    return f"reserved-identity-v1:{label}:{vault_identity}"
+
 
 class _LapsedRenewalFailed(Exception):
     """A read's own renewal reached no granted answer; its cause says why (`LeaseManager.renew_lapsed_grant`)."""
@@ -7685,13 +7693,13 @@ class LeaseManager:
         manager_deadline = time.monotonic() + self._mutation_timeout_seconds
         deadline = manager_deadline if deadline is None else min(deadline, manager_deadline)
         gate = self._mutation_coordinator_for(
-            f"reserved-identity-v1:gate:{vault_identity}", kind=COORDINATOR_IDENTITY_GATE
+            reserved_identity_lock_identity(IDENTITY_GATE_LABEL, vault_identity), kind=COORDINATOR_IDENTITY_GATE
         )
         domain_locks = [
             (
                 domain,
                 self._mutation_coordinator_for(
-                    f"reserved-identity-v1:{domain}:{vault_identity}",
+                    reserved_identity_lock_identity(domain, vault_identity),
                     kind=COORDINATOR_IDENTITY_DOMAIN,
                     name=domain,
                 ),
