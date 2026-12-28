@@ -11714,7 +11714,8 @@ class _ArtifactReferenceGate:
         The title index can be cold. The link then counts as unanswered, as a link that no page answers does.
         """
         titles = self._title_index()
-        return titles is not None and self._seen(vault.wikilink_candidate_paths(page, self.vault_root, titles))
+        return titles is not None and self._seen(
+            vault.wikilink_candidate_paths(page, self.vault_root, titles, suffixed_titles=False))
 
     def _title_index(self) -> vault.WikilinkResolver | None:
         from .. import find, page_names

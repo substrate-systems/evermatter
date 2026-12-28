@@ -3313,7 +3313,7 @@ def _name_mention_rows(
     for target in frontmatter_targets.union(regions.wikilinks):
         linked.update(
             _file_key(path)
-            for path in vault_module.wikilink_candidate_paths(target, vault_root, resolver)
+            for path in vault_module.wikilink_candidate_paths(target, vault_root, resolver, suffixed_titles=True)
         )
     linked.update(
         _file_key(posixpath.normpath(posixpath.join(posixpath.dirname(rel), link.target)))

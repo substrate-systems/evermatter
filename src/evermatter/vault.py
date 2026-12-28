@@ -12686,12 +12686,18 @@ def _stage_candidates(
     )
 
 
-def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkResolver) -> frozenset[str]:
+def wikilink_candidate_paths(
+    target: str, vault_root: Path, resolver: WikilinkResolver, *, suffixed_titles: bool,
+) -> frozenset[str]:
     """Every page that the wikilink `target` names for some reader.
 
     A reader's resolution (`normalize_wikilink` with its `visible` filter) names one of these pages
     or none: the matches of every resolution step, with no page hidden, and each live page that left
     the link's path or file name. A link counts as linking each of them, whoever reads it.
+
+    `suffixed_titles` adds the last step, which reads a target in `.md` as a page's title. A check of what a caller
+    may see leaves it out: such a text spells a path, and a page that has the path as its title says nothing of the
+    page at that path.
     """
     cleaned = wikilink_page_key(split_wikilink_target(target)[0])
     if not cleaned:
@@ -12701,7 +12707,7 @@ def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkRe
         candidate.path for axis, key in wikilink_lookup_stages(target)
         for candidate in _stage_candidates(resolver, contains, axis, key, visible=None)
     }
-    if (typed := split_wikilink_target(target)[0]).endswith(".md"):
+    if suffixed_titles and (typed := split_wikilink_target(target)[0]).endswith(".md"):
         found.update(
             candidate.path
             for candidate in _stage_candidates(resolver, contains, "title", title_key(typed), visible=None)
