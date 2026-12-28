@@ -13,6 +13,7 @@ An assistant can write such a link today, but only with a second call that chang
 - Check the names of an upload before the file is sent, and once more when it arrives.
 - Keep the links when the file's page is drawn again, moved or corrected, and when a named page moves.
 - Show a link only as far as the caller may see both pages.
+- Ask for the meaning of every uploaded picture. Until now the answer to an upload asked for it only when the picture was kept as a Source. It now asks for a picture kept as Evidence too, whether the call names pages or not.
 
 A file that is stored already gains no link, and files from before this change are not touched.
 
@@ -33,6 +34,6 @@ None.
 - **Code, writing:** both save tools, the page writers for Sources and Evidence, and the upload ticket with its arrival.
 - **Code, reading:** the shortened outcome of a waiting save.
 - **Store:** no new table, no store version, and nothing is derived again.
-- **Replies:** a save without `belongs_to` answers as before. A page read does not change.
+- **Replies:** a save without `belongs_to` answers as before, with one exception: the answer to a picture that is uploaded as Evidence now holds the step that asks for its meaning. A page read does not change.
 - **Tool texts:** both save tools grow, so the shared size limit of the tool texts rises once.
 - **Not in this change:** `upload_files`, links of earlier files, and relations in the graph.

@@ -427,6 +427,40 @@ def test_withheld_links_read_as_missing_and_a_withheld_file_reads_as_absent(vaul
     )
 
 
+def test_the_inbound_read_of_a_hidden_page_answers_as_for_a_missing_page(vault, tmp_path):
+    hidden = note(vault, "rhea", FIRST, exomem_id=MEMORY_ID, tags=["secret"])
+    note(vault, "ivo", SECOND)
+    restrict_external(vault, 'tags: ["secret"]')
+    with library_scope():
+        commands.op_preserve_evidence(vault, scope="quay", category="raw", filename="day.txt", content="Two boats",
+                                      belongs_to=[FIRST, SECOND])
+
+    def inbound(root, name):
+        try:
+            return commands.op_list_inbound_links(root, name)
+        except Exception as error:  # noqa: BLE001 - a refusal is an answer that the two vaults must share
+            return [type(error).__name__, str(error)]
+
+    def read(root):
+        with library_scope():
+            for scope, directory in (("vault", root), ("kb", pages.kb_root(root))):
+                freshness.seed(root, scope, (
+                    (str(path), freshness.stat_signature(path)) for path in pages.walk_vault_md(directory)
+                ))
+            assert pages.prime_inbound_index(root, eager=True)
+        with request_scope(EXTERNAL):
+            return [inbound(root, name) for name in (hidden, hidden[:-3], FIRST, MEMORY_ID)]
+
+    restricted = read(vault)
+    absent = tmp_path / "without-the-hidden-page"
+    shutil.copytree(vault, absent)
+    (absent / hidden).unlink()
+    initialize_vault_state_offline(absent, source="isolated inbound comparison")
+    assert json.dumps(read(absent), default=str, sort_keys=True, indent=2) == json.dumps(
+        restricted, default=str, sort_keys=True, indent=2,
+    )
+
+
 @pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
 @pytest.mark.usefixtures("duplicate_index")
 def test_adoption_keeps_links_and_replay_names_what_it_skipped(vault, monkeypatch, tool, stage_files):

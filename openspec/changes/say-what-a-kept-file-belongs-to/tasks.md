@@ -24,6 +24,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [ ] 1.18 Test "A link that would not read back" by title and by path, for a file name with a quotation mark and one that ends in a blank. Assert the reply, the file's page and the inbound read of both pages.
 - [ ] 1.19 In `tests/test_one_step_upload.py`, test "Another page stands at the path of a page without a stored id" for each tool: delete two named pages without ids between issue and arrival, make one again with another title and one with the same title.
 - [ ] 1.20 Test "The same file with a name that has no page" for each tool, for a file and for text, and "The stored link is a path inside the managed folder" with a stored link that is such a path and one that is a bare title.
+- [ ] 1.21 In `tests/test_one_step_upload.py`, test "A picture without named pages" for each tool. In `tests/test_belongs_to.py`, compare the inbound read of a hidden page, by path, title and id, with that of a vault without the page (design D9, third row).
 
 ## 2. Code
 
@@ -43,12 +44,12 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 
 ## 4. The deciding run
 
-No prompt asks the assistant to save or to link. Every mark is read from the vault, never from the text of a chat. Each chat starts with an empty history and an invented vault. The chats use the rig's default model in Claude Code and need no metered spend.
+No prompt asks the assistant to save or to link. Every mark is read from the vault, never from the text of a chat. Each chat starts with an empty history and an invented vault. The chats use the rig's default model in Claude Code and need no metered spend. The case file and the runs are kept in the rig's run root (`EVERMATTER_OUTCOME_ROOT`), under `private-cases/belongs-to` and `runs`, and not in this repository. The case file builds its three files from invented text.
 
 A chat counts when it kept the file. A chat without a kept file is reported on its own and drawn once more. A case with fewer than two counted chats in a mode is undecided, and the change does not go on.
 
-- [x] 4.1 Show with one call through the connector that a file handle of the rig stores its file.
-- [x] 4.2 Step 1, after the first slice of the design's order and before anything else is built: the connector alone, three chats per case, 9 in all. The cases are a picture of a known person, a PDF for a known job, and a Markdown file about two people and a job. Go on when at most one counted chat of each case lacks a link to an expected page, and at least seven files are linked to every expected page. Otherwise change the tool texts and run step 1 again.
+- [x] 4.1 Show with one call through the connector that a file handle of the rig stores its file. Run `belongs-075344`.
+- [x] 4.2 Step 1, after the first slice of the design's order and before anything else is built: the connector alone, three chats per case, 9 in all. The cases are a picture of a known person, a PDF for a known job, and a Markdown file about two people and a job. Go on when at most one counted chat of each case lacks a link to an expected page, and at least seven files are linked to every expected page. Otherwise change the tool texts and run step 1 again. Runs `belongs-075344`, `belongs-075835` and `belongs-081635`, on the first slice.
 - [ ] 4.3 Step 2, on the finished version, three chats per case and mode, 21 in all. Run the three cases with the plugin. Run the two controls with the plugin and with the connector alone. The first control is a file that fits nothing known. The second is a file about a stranger who shares a first name with a known person, beside two pages with one title.
 - [ ] 4.4 Judge the run. In each case, over both modes, at most one counted file lacks a link to an expected page. In each control and mode at least two files were kept, and no kept file of any case or control holds a wrong link. Report the share of files that were kept on its own.
 

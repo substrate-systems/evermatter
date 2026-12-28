@@ -2133,6 +2133,19 @@ def test_a_page_made_again_at_the_same_path_before_arrival_is_not_linked(upload_
     assert "Harbour Master" not in str([answer, status])
 
 
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+def test_an_uploaded_picture_without_named_pages_asks_for_its_meaning(upload_env, tmp_path, monkeypatch, tool):  # noqa: F811
+    args = ({"title": "Chart", "source_kind": "session"} if tool == "save_source"
+            else {"scope": "Test", "category": "Images"})
+    reply = _over_mcp(upload_env, monkeypatch, tmp_path, tool, {**args, "upload": {"path": "/data/chart.png"}})
+
+    sent = _send(upload_env, _ticket(reply), b"\x89PNG\r\n\x1a\nChart", name="chart.png")
+
+    assert sent.status_code == 201, sent.text
+    assert [step["step"] for step in sent.json()["next"]] == ["meaning"]
+    assert "linked_to" not in sent.json()
+
+
 @pytest.mark.usefixtures("duplicate_index")
 def test_repeated_upload_with_links_reports_unchanged_details(upload_env, source_schema):  # noqa: F811
     from test_belongs_to import FIRST, note

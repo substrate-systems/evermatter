@@ -109,6 +109,8 @@ A value that links nothing at issue leaves the ticket. The caller has read its s
 
 **The picture's next step keeps its words.** The answer to an uploaded picture asks for what the picture means, on the pages of the people and work, with a link to the picture. That link says where the line on those pages comes from. `belongs_to` does not say what the picture means, so it does not replace the step.
 
+**Every uploaded picture gets that step.** Before this change the answer read the picture's page from the key `page`, which only a Source receipt holds. An Evidence receipt names its page in `sidecar_path`, so a picture kept as Evidence got no step. `_saved_answer` now reads either key. This changes the answer to an Evidence picture also when the call has no `belongs_to`, and the proposal names it as the one exception to "answers as before".
+
 ### D6. Repeats, corrections, adoption and archives
 
 - **Repeat.** `_fields_not_applied` and `evidence_reuse.fields_left_out` compare the pages, not the words of the call. They list `belongs_to` only for a page that the stored file does not link. Two repeats return before that comparison today: text with a `source_identity` that is stored already (`add`), and an adopted Evidence file (`_replayed_evidence`), which compares the file name and the sensitivity alone. Both gain the comparison. `kept` leaves out each page that the caller may not read in full. When the only difference is a hidden link, the reply is silent. A stored link is read as the path it holds, in the vault or inside the managed folder, and never as a title: a visible page with that title must not stand in for it. When `kept` can name no page, it says "no page that this reply can name" and not "none". Those words are true for an empty field, for a hidden page and for a link that names no page by its path, and they are the same in all three cases.
@@ -225,6 +227,7 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and 
 | | The named page is gone or hidden before the file arrives | 1.9 |
 | | Another page takes the title before the file arrives | 1.9 |
 | | A picture's meaning is still asked for | 1.9 |
+| | A picture without named pages | 1.21 |
 | | The status of an upload is read later | 1.9 |
 | | A large file is sent in parts | 1.9 |
 | | A page without a stored id moves | 1.9 |
