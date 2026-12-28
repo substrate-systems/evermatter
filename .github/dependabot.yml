@@ -1,0 +1,38 @@
+# One pull request a week for the locks that Dependabot can write here. scripts/refresh_python_locks.py does the Python
+# ones: Dependabot brings its own uv, which this repository refuses, and drops the version marks that a release needs.
+version: 2
+multi-ecosystem-groups:
+  weekly-locks:
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+updates:
+  - package-ecosystem: cargo
+    directory: /native/read-engine
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-locks
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: gomod
+    directories: [/infra/cloud-export-worker, /infra/seccomp/cellctl]
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-locks
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: npm
+    directory: /tests/browser
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-locks
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
