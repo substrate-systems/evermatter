@@ -8740,7 +8740,7 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
         if groups := envelope.get("dimension_groups"):
             envelope["dimension_groups"] = [dimension_display_module.recounted(group, released) for group in groups]
     partial = _search_notice(envelope)
-    if partial:
+    if partial in (_SEARCH_NOTICE_WARMING, _SEARCH_NOTICE_BUDGET, _SEARCH_NOTICE_DEGRADED, _SEARCH_NOTICE_RECENT):
         read_door_module.left_to_record(read_door_module.CUT_SEARCH)
     # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
     notice = " ".join(sentence for sentence in (partial, envelope.pop("notice", None)) if sentence) or None
@@ -8958,6 +8958,7 @@ def op_activate_context(
         repository = repository or found_repository
 
     requested_chars = working_set_module.clamp_budget(max_chars)
+    find_module.await_compared_titles(vault_root)
     started = time.perf_counter()
     bounded = None
     # The maintained collector also feeds host-local observations. Payloads remain opt-in.
@@ -9024,7 +9025,10 @@ def op_activate_context(
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
                                 request_budget_module.RequestBudget(
-                                    seconds=request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
+                                    # Nobody waits for a recall that only compares the two readers, so it gets the time of
+                                    # a whole request: one that was cut could judge nothing.
+                                    seconds=request_budget_module.budget_seconds() if read_door_module.asked_again()
+                                    else request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
                                 )
                             )
                             # An MCP recall is watched from its middleware (`late_recall.ended_or_left`).
@@ -9033,6 +9037,7 @@ def op_activate_context(
                             )
                         elif (
                             request_budget_module.current() is not None
+                            and not read_door_module.asked_again()
                             # The anchors rollback keeps its abstention for an exhausted budget; only maps serves what it found.
                             and working_set_runtime_module.activation_packet_mode() == "maps"
                             and (activation_seconds := request_budget_module.activation_budget_seconds()) is not None
@@ -9153,6 +9158,13 @@ def op_activate_context(
                                              and _abstention_reason(packet) != activation_result_module.WITHHELD)
                             deliveries = egress_module.profile_fit_deliveries(vault_root)
                             if carry_notices:
+                                if read_door_module.marking():
+                                    from . import read_engine_recall_day
+
+                                    # Nobody but the comparison asks for this mark, so it never fails a recall.
+                                    with suppress(Exception):
+                                        if read_engine_recall_day._upkeep(vault_root, {"session": session})["due"]:
+                                            read_door_module.left_to_record("upkeep_due")
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
                             with activation_span("activation.sensed_model"):
@@ -9184,7 +9196,9 @@ def op_activate_context(
                                 _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
-                        if carry_notices:
+                        # A second read for the read door's comparison always answers for it, or says that it cannot.
+                        if carry_notices or (str(turn or "").strip() and read_door_module.asked_again()
+                                             and _abstention_reason(packet) != activation_result_module.WITHHELD):
                             with activation_span(vocabulary_delta_module.STAGE):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
@@ -9339,6 +9353,7 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     def offer(released: dict[str, Any]) -> None:
         episode_due = episode_nudge_module.before_activation(vault_root)
         if episode_due is not None:
+            read_door_module.left_to_record("episode_due")
             released["episode_due"] = episode_due
 
     def count(released: dict[str, Any]) -> None:
@@ -9349,6 +9364,8 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
             episode_nudge_module.undelivered(vault_root)
 
     def attach(released: dict[str, Any]) -> None:
+        if read_door_module.marking() and episode_nudge_module.before_activation(vault_root) is not None:
+            read_door_module.left_to_record("episode_due")
         episode_due = episode_nudge_module.on_activation(vault_root)
         if episode_due is not None:
             released["episode_due"] = episode_due
