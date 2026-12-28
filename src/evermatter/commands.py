@@ -2894,13 +2894,16 @@ _PRE_ADMISSION_SIGNALS = (
 _Tool = TypeVar("_Tool", bound=Callable[..., Any])
 
 
-def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, parser_only: bool = False) -> dict | None:
+def _store_registry_lag(
+    vault_root: Path, restricted: bool | None = None, *, parser_only: bool = False,
+) -> dict | None:
     """The registry notice (``notice`` and ``lag``) that a store-mode reader's result carries, or None.
 
     A store-mode vault serves its search, graph and link rows while a registry pass re-derives them,
     and every reader says so in the same words. The revisions count the vault's writes, which a
-    restricted caller is not shown. ``restricted`` is the reader's own decision when it has one;
-    otherwise the caller is decided here, and only when there is a notice to trim.
+    restricted caller is not shown. It is told that recent saves wait only when a page that it may
+    see is among them, because the count covers the whole vault. ``restricted`` is the reader's own decision
+    when it has one; otherwise the caller is decided here, and only when there is a notice to trim.
     """
     from .vault_store import read as store_read
 
@@ -2912,6 +2915,10 @@ def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, par
         return None
     if restricted is None:
         restricted = egress_module.caller_restricted(vault_root)
+    if restricted and not parser_only:
+        found = store_read.request_registry_notice(vault_root, restricted=True)
+        if found is None:
+            return None
     return store_read.notice_for_caller(found, restricted=restricted)
 
 
@@ -4417,6 +4424,13 @@ def op_suggest_links(
         if page is None:
             raise ValueError(f"UNREADABLE: could not parse {gp.path}")
         existing_links = set(find_module._outbound_wikilink_paths(page, vault_root))
+        from . import unit_edges
+
+        stored = unit_edges.page_links(
+            vault_root, (page.rel_path,), incoming=False, linked_pages=True,
+        ).outgoing
+        if stored is not None:
+            existing_links.update(stored.linked_pages)
         suggestions = corpus_aware_module.suggest_related(
             vault_root,
             title=page.title,
@@ -7560,6 +7574,7 @@ def op_delete(
                 recursive=recursive,
                 force_orphan=force_orphan,
                 allow_curated=allow_curated,
+                include_stored_links=True,
             )
         else:
             result = delete_file_module.delete_file(
@@ -7570,6 +7585,7 @@ def op_delete(
                 force_superseded=force_superseded,
                 allow_curated=allow_curated,
                 expected_dead_inbound=expected_dead_inbound,
+                include_stored_links=True,
             )
     except (
         delete_file_module.DeleteFileError,
@@ -7699,7 +7715,7 @@ def op_list_inbound_links(
     continuation: _OptionalRelationText = None,
     limit: _RelationCandidateLimit = 20,
 ) -> dict:
-    """Tier 2: find files whose wikilinks resolve to `target`. Read-only.
+    """Tier 2: find written and stored links to a page or file. Read-only.
 
     Useful before `move_file` (preview what update_wikilinks will touch)
     or `delete_file` (preview what would break). Matches three forms,
@@ -7710,17 +7726,24 @@ def op_list_inbound_links(
 
     Args:
         target: Vault-relative path or bare basename. `.md` optional.
-        continuation: Continue the target's derived mentions at the returned cursor.
-        limit: Maximum derived mentions to return in one page.
+        continuation: Continue stored links or derived mentions at the returned cursor.
+        limit: Maximum items per page of stored links or derived mentions.
 
     Returns: {target, inbound: [{path, line_number, context, raw_target}],
-             count, derived_mentions?}. `count` measures wikilinks. An Entity
-             can also have a page of derived mentions with their own origin.
-             Continuation returns only the next page of derived mentions.
+             count, derived_mentions?}. `count` measures wikilinks. In store
+             mode, `stored_links` lists links from lines separately, with an
+             exact visible total. `stored_links_unchecked` says when that
+             total could not be checked. An Entity can have derived mentions.
+             A continuation returns only the next page of its own items.
              A caller that some page is withheld from gets no `target`.
     Errors: INVALID_TARGET; INVALID_PATH.
     """
     relation_vocabulary_module.validate_candidate_limit(limit)
+    from . import unit_edges
+    from .vault_store import mode as store_mode
+
+    stored_mode = store_mode.store_mode_for_reads(vault_root)
+    stored_after = unit_edges.stored_cursor(continuation) if stored_mode else None
     target = _resolve_memory_identifier(vault_root, target)
     # The caller's view (`None` for the owner): a bare link counts when the
     # target's basename is unique among the pages the caller may see. A page in an
@@ -7769,6 +7792,9 @@ def op_list_inbound_links(
     else:
         pages = []
     pages = [page for page in pages if not access_module.refuse_if_excluded(vault_root, page)]
+    # One choice among the pages that the caller may see serves the count, the listed links and the stored links.
+    # A name that only withheld pages have stays withheld.
+    pages = [page for page in pages if visible is None or visible(page)] or pages
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -7794,7 +7820,7 @@ def op_list_inbound_links(
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
-    if len(admitted) == 1 and admitted[0].startswith(entity_prefix):
+    if stored_after is None and len(admitted) == 1 and admitted[0].startswith(entity_prefix):
         with governed_reads(vault_root) as released_only:
             payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
                 vault_root,
@@ -7816,7 +7842,94 @@ def op_list_inbound_links(
     registry_lag = _store_registry_lag(vault_root, restricted)
     if registry_lag is not None:
         payload.update(registry_lag)
+    if stored_mode and (continuation is None or stored_after is not None):
+        stored = _stored_inbound_links(
+            vault_root, match_target, visible=visible, limit=limit, after=stored_after,
+            written=payload.get("count"),
+        )
+        if stored_after is not None:
+            return stored
+        return {**stored, **payload}
     return payload
+
+
+class _StoredInboundUnchecked(Exception):
+    """An admitted original's companion could not be read."""
+
+
+def _stored_inbound_links(vault_root, target, *, visible, limit, after, written):
+    from . import unit_edges
+    from .vault_store import read as store_read
+
+    with store_read.request_snapshot(vault_root):
+        try:
+            page = _stored_inbound_target(vault_root, target, visible)
+        except _StoredInboundUnchecked:
+            return {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
+        if page is None or not _link_target_released(vault_root, page):
+            return {}
+        try:
+            page = source_corrections.speaking_path(vault_root, page)
+        except source_corrections.SourceCorrectionUnavailable as error:
+            # As in `unit_edges._admit_corrections`: a restricted caller is not told.
+            unknown = isinstance(error, source_corrections.SourceCorrectionUnchecked)
+            if unknown and not egress_module.caller_restricted(vault_root):
+                return {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
+            return {}
+        return unit_edges.page_links(
+            vault_root, (page,), outgoing=False, limit=limit, after=after,
+        ).fields(written=written, cursor=True)
+
+
+def _stored_inbound_target(vault_root: Path, target: str, visible: Callable[[str], bool] | None) -> str | None:
+    from . import originals, reserved_paths
+    from .vault_store import targets as store_targets
+
+    spellings = (target, managed_join(target)) if "/" in target and managed_split(target) is None else (target,)
+
+    def pages_named(spelling: str) -> list[str]:
+        return [
+            page for page in _link_target_pages(vault_root, spelling)
+            if not access_module.refuse_if_excluded(vault_root, page) and (visible is None or visible(page))
+        ]
+
+    for spelling in spellings:
+        suffix = Path(spelling).suffix.lower()
+        original_first = "/" in spelling and suffix != ".md"
+        if not original_first and (pages := pages_named(spelling)):
+            return pages[0] if len(pages) == 1 else None
+        if not originals.caller_may_see(vault_root, spelling):
+            # A path denied as an original can independently name an admitted note with .md
+            # appended. Never use a companion of that denied original as this fallback.
+            if original_first and len(pages := pages_named(spelling)) == 1:
+                try:
+                    associated = originals.bound_companion(vault_root, spelling, visible=pages.__contains__)
+                except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+                    return None
+                if associated is None:
+                    return pages[0]
+            continue
+        try:
+            companion = originals.bound_companion(vault_root, spelling, visible=visible)
+            if companion is not None:
+                page, _, data = companion
+                if (
+                    access_module.refuse_if_excluded(vault_root, page)
+                    or (not store_targets.holds(vault_root, spelling)
+                        and originals.original_state(vault_root, spelling, companions={page: data}).state == "missing")
+                ):
+                    return None
+                return page
+        except (OSError, ValueError, originals.RetirementUnconfirmed, reserved_paths.ReservedPathLeafError):
+            if store_targets.holds(vault_root, spelling):
+                raise _StoredInboundUnchecked from None
+            return None
+        if original_first:
+            if store_targets.holds(vault_root, spelling):
+                return spelling
+            if pages := pages_named(spelling):
+                return pages[0] if len(pages) == 1 else None
+    return None
 
 
 def _link_target_pages(vault_root: Path, target: object) -> list[str]:
@@ -9096,8 +9209,9 @@ def op_activate_context(
                         # and the lanes serve.
                         with activation_span("activation.registry_notice"):
                             registry_lag = store_read_module.request_registry_notice(vault_root)
-                        if registry_lag is not None:
-                            packet.update(_store_registry_lag(vault_root) or {})
+                            told = None if registry_lag is None else _store_registry_lag(vault_root)
+                        if told is not None:
+                            packet.update(told)
                             if isinstance(packet.get("generation"), dict):
                                 packet["generation"]["store_registry"] = registry_lag["lag"]["registry"]
                     _carry_thread_through_abstention(packet, continuity)
@@ -10527,6 +10641,9 @@ def read_memory_stored(
     """Read a page, exact unit, evermatter://map view, or topic brief.
 
     Missing/stale units report status; never substituted.
+    A full page read in store mode shows visible links saved on lines in
+    `stored_links`, before its frontmatter. `stored_links_unchecked` says
+    when the store could not check those links.
     Sensing: epistemic_status includes readings/provenance; incomplete counts are partial.
     Procedures: approval, when present, is approved, stale (owner) or unapproved; absent reads unapproved.
 
@@ -10725,6 +10842,7 @@ def read_memory_stored(
 # The read leaf an agent calls. Its own text is `read_memory_stored`'s, so the command's published
 # fields and help are unchanged; an internal reader that never shows the page calls
 # `read_memory_stored` and pays nothing for the title view.
+@_reads_one_store_snapshot
 @wraps(read_memory_stored)
 def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     from .write_intake import NAMESPACE
@@ -10755,6 +10873,28 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         result = _with_picture_pointers(
             vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")), purpose=options.get("purpose"),
         )
+        if (
+            isinstance(result.get("body"), str) and "frontmatter" in result
+            and isinstance(result.get("path"), str)
+            and not (options.get("frontmatter_only") or options.get("unit_ref") or options.get("brief"))
+            and result.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL
+        ):
+            from . import unit_edges
+
+            try:
+                stored = unit_edges.page_links(
+                    vault_root, (result["path"],), follow_corrections=options.get("follow_corrections", True),
+                ).fields()
+            except Exception:  # noqa: BLE001 - links never break a page read; the read says that they are not checked
+                log.debug("page links: page read links unavailable", exc_info=True)
+                stored = {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
+            if stored:
+                with_links = {}
+                for key, value in result.items():
+                    if key == "frontmatter":
+                        with_links.update(stored)
+                    with_links[key] = value
+                result = with_links
     frontmatter = result.get("frontmatter")
     if (
         isinstance(frontmatter, Mapping)
@@ -12750,7 +12890,7 @@ def _download_outcome(handoffs: list[dict]) -> str:
         found = h.get("artifact") or {}
         name = found.get("file_name") or h["page"]
         if h.get("link"):
-            # The link carries no command: the skill's own text writes the one that fetches it.
+            # The person may read this line: it holds no command, and no value of `fetch`.
             line = (f"Open this link while signed in to Evermatter to download {name} ({found.get('size')} bytes): "
                     f"{h['link']} {_CLOUD_LINK_STEPS}")
             if _passes_egress(line):
@@ -12949,12 +13089,14 @@ def op_transfer_artifact(
             except (ValueError, OpError) as error:
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
-        from . import artifact_recovery
+        from . import artifact_recovery, cloud_origin
         from . import upload_handoff as _upload_handoff
 
         for handoff in handoffs:
             if "deliveries" in handoff:
                 artifact_recovery.set_remaining_lifetimes(handoff["deliveries"])
+            if "fetch" in handoff:
+                cloud_origin.set_fetch_lifetime(handoff)
         return {
             "outcome": _download_outcome(handoffs),
             "if_transfer_fails": _upload_handoff.TRANSFER_FAILURE,
@@ -12983,9 +13125,9 @@ def op_transfer_artifact(
 
         from . import artifact_recovery, cloud_origin, command_surface
 
-        # The signed-in route's link grants nothing without the person's own session. The reply names no
-        # command: the skill's own text writes the one that fetches the link under that sign-in, and no bearer
-        # link or native resource ever leaves the cell.
+        # The signed-in route's link grants nothing without the person's own session. `fetch` holds a ticket for
+        # this one file beside an address that opens nothing alone. No address with a ticket in it and no native
+        # resource leaves the cell, and the reply names no command: the skill's own block fetches the file.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
         reply = {
             "handoff_status": "handoff_prepared",
@@ -13005,6 +13147,11 @@ def op_transfer_artifact(
         else:
             reply["outcome"] = (f"The original {found['path']} is kept. It has no download link here. "
                                 f"{_CLOUD_WITHOUT_LINK}")
+        fetch = cloud_origin.fetch_values(found["path"])
+        # A value that the output scrubber blanks opens nothing, so the reply offers none.
+        if fetch is not None and all(_passes_egress(value) for value in fetch.values()):
+            reply["fetch"] = fetch
+            cloud_origin.set_fetch_lifetime(reply)
         return reply
     if hold:
         if operation != "upload" or artifact is not None or expected_sha256 is None:

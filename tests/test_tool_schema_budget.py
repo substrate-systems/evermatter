@@ -223,12 +223,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 2026-12-26: without it, the only way to say that wrote a third note. Its description also carries what the schema no
 # longer says, that title and content are needed without it. The merged wire is 43,544 bytes. Round the total and the
 # supersede_note ceiling up to the next 10 bytes.
+# `download_files` names `fetch`, its ticket and the skill's fetch command (fetch-cloud-originals-with-a-ticket):
+# a client without the skill has no other text on it. Round its ceiling up to the next 10 bytes.
 # `search_public_transcripts` finds what public videos say about a question and reads it without saving (2026-12-25,
 # research-a-question-across-videos). It is one tool with seven short fields, under 970 B in all: an operation of the read door
 # would mark that door as reaching outside, so a client could ask the person before every read of memory.
 # With both, the merged wire is 44,461 bytes. Round the total up to the next 10 bytes.
 # With the search result level as well, the merged wire of 2026-12-28 is 45,091 bytes, and the total is set to it.
-TOTAL_BUDGET = 45_091
+# With the text of `download_files` as well it is 45,171 bytes.
+TOTAL_BUDGET = 45_171
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -240,7 +243,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "cancel_uploads": 600,
     "create_note": 2630,
     "decide_review_item": 1200,
-    "download_files": 550,
+    "download_files": 650,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
     "edit_note": 3760,
