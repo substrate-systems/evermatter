@@ -74,8 +74,8 @@ SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up va
 
 @contextmanager
 def store_mode_service(root, engine, layout: str = "nested") -> Iterator[Service]:
-    """A service over a new store-mode vault, not started. The engine reads the pages of a nested layout only, so
-    far. A new vault of a user has the root layout, and the suite's conftest makes every unnamed one nested."""
+    """A service over a new store-mode vault, not started. A new vault of a user has the root layout, and the suite's
+    conftest makes every unnamed one nested."""
     with loopback_coordinator(root, LEASE_CREDENTIAL) as url, pytest.MonkeyPatch.context() as patch:
         settings = {**_lease_environment(root, url), "EVERMATTER_WRITER_LEASE_TOKEN": LEASE_CREDENTIAL,
                     "EVERMATTER_STATE_ROOT": str(root / "state"), OPERATOR: OPERATOR_SECRET}
@@ -993,7 +993,7 @@ ONLY_A_DOORS = {
 
 def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path, built_engine):  # noqa: F811
     """Catches a switch that is off and still costs something: a process, a copy of a request, or a file that only a
-    door reads. The vault is a new one as shipped too, and the shadow then says that the engine reads none of its pages."""
+    door reads. The vault is a new one as shipped too, and the engine reads its pages."""
     def files(service: Service) -> set[str]:
         return {file.name for folder in (service.root, service.runtime_dir) for file in folder.rglob("*")}
 
@@ -1018,6 +1018,6 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
         service.until(lambda: page_of(service, page) and files(service) >= ONLY_A_DOORS, 120)
         # The manager starts an engine again that a busy machine kept from its answers.
         service.until(lambda: all(name in programs(service) for name in (read_door_supervisor.MODULE, "evermatter-read")), 60)
-        pages = handed_back(service, "vault_layout", lambda: page_of(service, page))
+        pages = compared(service, "read_memory", lambda: page_of(service, page), "same")
         assert service.door()["door"]["listing"] not in (None, "warmed"), "the door hands records with such text back"
-        assert pages["answered"]["count"] == 0, pages
+        assert pages["answered"]["count"] > 0 and "vault_layout" not in pages["handed_back"], pages
