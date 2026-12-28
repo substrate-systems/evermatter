@@ -13,8 +13,10 @@ this build. A is the canary. The cells keep the P3 storage domain, so each hold 
   The fourth attempt moves it on the image it runs.
 - A moves inside its own update.
 - C is named while it waits for the update: it moves inside that update, with one stop and no failed attempt. Later it
-  goes back to files with everything it saved in the store, and moves once more on the image it runs. At the end it is
-  backed up as it was in the middle of a save. It and a restore of that backup must start with everything.
+  goes back to files with everything it saved in the store, and moves once more on the image it runs. Then it is
+  backed up as it was in the middle of a save. It and a restore of that backup must start with everything. Last, it
+  goes back to files and moves again while the controller is away, and loses its pod after the readiness deadline. The
+  controller may restore it or keep the move, and the cell must agree with itself either way.
 
 Every cell also holds what a used cell holds. Two pages have front matter that does not parse, one of them in the trash.
 Each move and the way back must keep their bytes. The first move of A and of C and the fourth attempt of B also find a
@@ -35,18 +37,23 @@ import datetime as dt
 import json
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from cellctl.decide import ReconcileConfig
 from cellctl.manifests import (
+    HOLD_ANNOTATION,
     PREVIOUS_IMAGE_ANNOTATION,
     STORE_MIGRATION_ANNOTATION,
     STORE_RESTORE_POINT_ANNOTATION,
+    TARGET_APPLIED_ANNOTATION,
     UPGRADE_TARGET_ANNOTATION,
     namespace_name,
 )
+from cellctl.state import RESTORE_FAILED, RESTORE_STORE_INCOMPLETE, UPGRADE_FORWARD_ONLY
 
+from .mcp_client import refusal_text
 from .platform import CLOUD_NAMESPACE
 from .release_rollout import (
     annotations_of,
@@ -57,11 +64,12 @@ from .release_rollout import (
     set_windows,
     wait_until,
 )
-from .report import PASSED, StepFailure, StepRecord
+from .report import PASSED, StepFailure, StepRecord, innermost
 from .scenarios import (
     RELEASE_V2,
     Tenant,
     TenantClient,
+    _is_ready_pod,
     _running_ready,
     activate_subscription,
     first_session,
@@ -87,6 +95,16 @@ MOVE_TIMEOUT = 1500
 RECORD_TIMEOUT = 780
 # Every proof runs on one UTC day, because cellctl computes a cell's window again when the day changes.
 MINUTES_NEEDED_IN_DAY = 190
+# The time that cellctl's Deployment gets to roll out, as when the harness names cells.
+CELLCTL_ROLLOUT_SECONDS = 180
+# A restore may last the controller's `restore_bound`. After that it records RESTORE_FAILED and keeps the cell stopped.
+SERVES_AGAIN_SECONDS = ReconcileConfig.restore_bound.total_seconds() + CELLCTL_ROLLOUT_SECONDS
+# How long after the readiness deadline step 26 deletes the pod, so that the controller's first look is past it.
+PAST_THE_DEADLINE_SECONDS = 15
+# With these codes the controller keeps a cell stopped until a person acts.
+GAVE_UP = (RESTORE_FAILED, RESTORE_STORE_INCOMPLETE, UPGRADE_FORWARD_ONLY)
+# The two ways in which the controller can settle a move whose pod was lost while it was away.
+RESTORED, KEPT = "restored", "kept"
 
 ROWS, PLAN = "Store move rows", "Store move plan"
 # The collection that a restart interrupts, and how long its create runs before the pod is told to end.
@@ -409,6 +427,82 @@ def left_behind(state: dict[str, Any]) -> dict[str, Any]:
     if wrong:
         raise StepFailure(f"the stopped cell does not hold the prepared state: {', '.join(wrong)}")
     return seen
+
+
+def key_applied(statefulset: dict[str, Any]) -> dt.datetime | None:
+    """When the controller applied the target of a move into the store, or None while it has not.
+
+    The controller renders the key into the cell's Secret in the pass that records the restore point, and the cell has
+    no replica then. Its next apply sets one replica and stamps this time, so from here on a pod can start and cell-init
+    can read the key. The readiness deadline runs from the same time. The way back carries the same annotations with
+    another action, and a hold that only started has no replica."""
+
+    annotations = statefulset["metadata"].get("annotations") or {}
+    applied = annotations.get(TARGET_APPLIED_ANNOTATION)
+    if (not applied or annotations.get(HOLD_ANNOTATION) != "upgrade"
+            or (annotations.get(STORE_MIGRATION_ANNOTATION) or "").split(":")[0] != "migrate"
+            or STORE_RESTORE_POINT_ANNOTATION not in annotations or statefulset["spec"].get("replicas") != 1):
+        return None
+    return utc(applied)
+
+
+def utc(written: str) -> dt.datetime:
+    """A time that the controller or the database wrote, which is in UTC also when it names no zone."""
+
+    at = dt.datetime.fromisoformat(written.replace("Z", "+00:00"))
+    return at if at.tzinfo else at.replace(tzinfo=dt.UTC)
+
+
+def ready_deadline(deployment: dict[str, Any]) -> dt.timedelta:
+    """The readiness deadline that this cellctl runs with, from the environment that the chart renders."""
+
+    for container in deployment["spec"]["template"]["spec"]["containers"]:
+        for entry in container.get("env") or []:
+            if entry["name"] == "CELLCTL_UPGRADE_READY_DEADLINE_MINUTES" and entry.get("value"):
+                return dt.timedelta(minutes=int(entry["value"]))
+    raise StepFailure("cellctl's Deployment names no readiness deadline")
+
+
+def lone_hold_outcome(label: str, *, restores: int, mode: str | None, row: str | None, made: dict[str, int],
+                      found: dict[str, int]) -> str:
+    """How the controller settled a move whose pod was lost while it was away, when the cell agrees with itself.
+
+    `made` counts what the cell acknowledged between the move and the loss of its pod, and `found` what it holds of
+    that now. Restored: one restore ran, the cell keeps files, its row says that the move failed, and none of it is
+    there. Kept: no restore ran, the cell is in the store, its row says moved, and all of it is there."""
+
+    seen = (restores, mode, row)
+    if seen == (1, "file", "failed") and not any(found.values()):
+        return RESTORED
+    if seen == (0, "store", "moved") and found == made:
+        return KEPT
+    raise StepFailure(f"cell {label} does not agree with itself: {restores} restore(s), mode {mode}, its row says {row}, "
+                      f"and it holds {found} of the {made} saved while the controller was away")
+
+
+def unasked_holds(new: dict[str, dict[str, int]], label: str, outcome: str) -> dict[str, dict[str, int]]:
+    """The new holds that step 26 did not ask for. It asks one cell for the way back and for the move, and takes that
+    cell's restore when that is how the move ended."""
+
+    asked = {"upgrade": 2, "restore": int(outcome == RESTORED)}
+    return {cell: counts for cell, counts in new.items()
+            if counts != (asked if cell == label else {"upgrade": 0, "restore": 0})}
+
+
+@dataclass
+class Apart:
+    """What a cell acknowledged of a save that is kept out of the registries, because it may not last. One item
+    marker is one row and one plan item."""
+
+    pages: dict[str, str] = field(default_factory=dict)
+    items: list[str] = field(default_factory=list)
+    refusals: list[str] = field(default_factory=list)
+    # The last answer of a cell that acknowledged nothing, when that answer is no refusal. Then nobody knows whether
+    # the cell took a save.
+    unclear: str | None = None
+
+    def counts(self) -> dict[str, int]:
+        return {"pages": len(self.pages), "rows": len(self.items), "plan_items": len(self.items)}
 
 
 @dataclass
@@ -762,6 +856,119 @@ class StoreMove:
         if rollout.get("paused"):
             raise StepFailure(f"the rollout is paused: {rollout.get('error_code')}")
 
+    async def save_apart(self, tenant: Tenant, stage: str, *, pause: float = 5.0) -> Apart:
+        """One save that `read_all` will not ask for, with the answer of every try that the cell did not take. A pod
+        that has just turned Ready can be out of reach for some seconds, so the save is tried again for a while.
+
+        A cell that takes none is a result when the gateway or the cell refused the last try. Any other last answer
+        does not say that the cell was closed, and is kept as `unclear`."""
+
+        label, apart = tenant.label, Apart()
+        pages, items = set(self.pages[label]), len(self.items[label])
+        deadline, tries = time.monotonic() + SETTLE_SECONDS, 0
+        while True:
+            tries += 1
+            try:
+                await self.save(tenant, f"{stage} try {tries}")
+                return apart
+            except Exception as error:  # noqa: BLE001 - a refused save is a result here, and its answer is kept
+                cause = innermost(error)
+                refused = refusal_text(cause) or (str(cause) if isinstance(cause, StepFailure) else None)
+                apart.refusals.append((refused or f"{type(cause).__name__}: {cause}")[:160])
+            finally:
+                # A try that failed halfway can have had its page acknowledged.
+                for title in [title for title in self.pages[label] if title not in pages]:
+                    apart.pages[title] = self.pages[label].pop(title)
+                apart.items += self.items[label][items:]
+                del self.items[label][items:]
+            if time.monotonic() > deadline:
+                if refused is None and not any(apart.counts().values()):
+                    apart.unclear = apart.refusals[-1]
+                return apart
+            await asyncio.sleep(pause)
+
+    async def read_apart(self, tenant: Tenant, apart: Apart) -> dict[str, int]:
+        """How many of these pages, rows and plan items the cell holds. One that is missing gets the time that
+        `read_all` gives a late one, so that none counts as gone too early."""
+
+        wanted, deadline = apart.counts(), time.monotonic() + SETTLE_SECONDS
+        found = dict.fromkeys(wanted, 0)
+        if not any(wanted.values()):
+            return found
+        async with self.session(tenant) as session:
+            while True:
+                found["pages"] = 0
+                for title, marker in apart.pages.items():
+                    reply = await session.call("read_page", {"page": title})
+                    found["pages"] += int(not (reply.is_error or reply.error_code) and marker in json.dumps(reply.structured))
+                    await asyncio.sleep(PAGE_PACE_SECONDS)
+                for kind, tool, collection, column in (("rows", "query_records", ROWS, "marker"),
+                                                       ("plan_items", "query_plan_items", PLAN, "title")):
+                    held = {row.get(column) for row in await self.every_row(tenant, session, tool, collection)}
+                    found[kind] = len(held.intersection(apart.items))
+                if found == wanted or time.monotonic() > deadline:
+                    return found
+                await asyncio.sleep(3)
+
+    async def store_move_record(self, tenant: Tenant) -> dict[str, Any]:
+        """What the cell's row says about its move."""
+
+        custody = (await self.ctx.cell(tenant.cell_id)).get("custody_observation") or "{}"
+        custody = json.loads(custody) if isinstance(custody, str) else custody
+        return custody.get("store_move") or {}
+
+    @contextlib.asynccontextmanager
+    async def cellctl_away(self, record: StepRecord, deployment: dict[str, Any]) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        """Stop the controller now. Afterwards it is back at its replica count, also when the body fails.
+
+        The body gets the call that starts the controller again. That call does not wait, so the body can time what
+        follows it."""
+
+        ctx, replicas = self.ctx, deployment["spec"]["replicas"]
+        selector = ",".join(f"{key}={value}" for key, value in deployment["spec"]["selector"]["matchLabels"].items())
+
+        async def start() -> None:
+            await asyncio.to_thread(ctx.kubectl, "scale", "deployment/cellctl", "--namespace", CLOUD_NAMESPACE,
+                                    f"--replicas={replicas}")
+
+        async def gone() -> bool:
+            pods = await asyncio.to_thread(ctx.kube_json, "get", "pods", "--namespace", CLOUD_NAMESPACE, "--selector", selector)
+            if not pods["items"]:
+                return True
+            # cellctl is its container's first process and handles no end signal, so a pod that the scale-down ends
+            # would reconcile for its whole grace period. A pod that was made in the same moment goes this way too.
+            await asyncio.to_thread(ctx.kubectl, "delete", "pods", "--namespace", CLOUD_NAMESPACE, "--selector", selector,
+                                    "--grace-period=1", "--wait=false", "--ignore-not-found", check=False)
+            return False
+
+        failure: Exception | None = None
+        try:
+            await asyncio.to_thread(ctx.kubectl, "scale", "deployment/cellctl", "--namespace", CLOUD_NAMESPACE, "--replicas=0")
+            await wait_until("cellctl's pod to be gone", 60, gone, interval=0.5)
+            yield start
+        except Exception as error:
+            failure = error
+            raise
+        finally:
+            await self.cellctl_back(record, replicas, failure)
+
+    async def cellctl_back(self, record: StepRecord, replicas: int, failure: Exception | None = None) -> None:
+        """The controller's Deployment at its replica count with every pod Ready. Otherwise a failure, which also
+        names the one that was already on its way."""
+
+        ctx = self.ctx
+        await asyncio.to_thread(ctx.kubectl, "scale", "deployment/cellctl", "--namespace", CLOUD_NAMESPACE,
+                                f"--replicas={replicas}", check=False)
+        await asyncio.to_thread(ctx.kubectl, "rollout", "status", "deployment/cellctl", "--namespace", CLOUD_NAMESPACE,
+                                f"--timeout={CELLCTL_ROLLOUT_SECONDS}s", check=False)
+        deployment = await asyncio.to_thread(ctx.kube_json, "get", "deployment", "cellctl", "--namespace", CLOUD_NAMESPACE)
+        seen = {"wanted": replicas, "replicas": deployment["spec"].get("replicas"),
+                "ready": (deployment.get("status") or {}).get("readyReplicas") or 0}
+        record.evidence["cellctl_at_the_end"] = seen
+        if (seen["replicas"], seen["ready"]) != (replicas, replicas):
+            earlier = f"; the step had already failed: {innermost(failure)}" if failure is not None else ""
+            raise StepFailure(f"cellctl is not back at {replicas} replica(s): {seen}{earlier}")
+
     # --- the proofs ---------------------------------------------------------------------------
 
     # 13
@@ -1075,6 +1282,145 @@ class StoreMove:
         if missing:
             raise StepFailure(f"cell {tenant.label} lacks {len(missing)} of {len(markers)} row(s) that it had accepted before the copy")
 
+    # 26
+    async def a_moved_cell_that_loses_its_pod_without_cellctl_stays_whole(self, record: StepRecord) -> None:
+        """The controller ends a move's hold in the pass that sees the cell's pod Ready. A cell that was Ready, took a
+        save and lost its pod before that pass is, to the controller, a cell that never started: past the readiness
+        deadline it goes back to the restore point, and the save goes with it. A healthy controller looks every few
+        seconds. Here it is away from the moment the cell may start until the deadline has passed.
+
+        The controller may restore the cell or keep the move. Both pass when the cell's mode, its row and what it
+        holds agree, and the record says which one it was and what the cell lost."""
+
+        ctx, c = self.ctx, self.ctx.c
+        namespace = namespace_name(c.cell_id)
+        upgrades = {tenant.label: len(self.watch.of(tenant)) for tenant in ctx.tenants}
+        restores = {tenant.label: len(self.watch.of(tenant, "restore")) for tenant in ctx.tenants}
+        await self.rollout_runs()
+
+        # Back to files first, by the way that step 22 proved for this cell, so that there is a move to make. With a
+        # window open, the way back could start before the request that `open_window` sends, which a stopped cell refuses.
+        await self.close_windows()
+        await self.name_cells(back=(c,))
+        await self.open_window(c, record)
+        await self.one_hold(record, c, upgrades[c.label], image=ctx.images.cell_v2, keeps_image=True, action="rollback")
+        await self.expect(record, c, mode="file", outcome="CELL_STORE_ROLLED_BACK", stage="before a move without cellctl")
+        await self.close_windows()
+        record.evidence["way_back"] = {"hold": record.evidence.pop("C_holds")[0], "seconds": record.evidence.pop("C_hold_seconds")}
+
+        await self.name_cells(named=(c,))
+        deployment = await asyncio.to_thread(ctx.kube_json, "get", "deployment", "cellctl", "--namespace", CLOUD_NAMESPACE)
+        deadline = ready_deadline(deployment)
+        if not deployment["spec"].get("replicas"):
+            raise StepFailure("cellctl has no replica before the step stops it")
+        await self.open_window(c, record)
+
+        async def begun() -> bool:
+            return len(self.watch.of(c)) > upgrades[c.label] + 1
+
+        async def applied() -> dt.datetime | None:
+            return key_applied(await asyncio.to_thread(ctx.kube_json, "get", "statefulset", "cell", "--namespace", namespace))
+
+        await wait_until("cell C's move to start", HOLD_TIMEOUT, begun)
+        applied_at = await wait_until("the controller to apply the key and the target of cell C's move", MOVE_TIMEOUT,
+                                      applied, interval=0.5)
+        async with self.cellctl_away(record, deployment) as start_cellctl:
+            record.evidence["target_applied_at"] = applied_at.isoformat()
+            record.evidence["readiness_deadline_minutes"] = deadline.total_seconds() / 60
+
+            async def ready() -> bool:
+                return await asyncio.to_thread(ctx.pod_ready, c.cell_id)
+
+            in_time = (applied_at + deadline - dt.datetime.now(dt.UTC)).total_seconds()
+            await wait_until("cell C's pod to be Ready before the readiness deadline", max(in_time, 0), ready, interval=1.0)
+            row = await ctx.cell(c.cell_id)
+            if row.get("hold_kind") != "upgrade" or (await annotations_of(ctx, c.cell_id)).get(HOLD_ANNOTATION) != "upgrade":
+                raise StepFailure("the controller ended cell C's hold before it was stopped, so the step has no hold to test")
+            state = await self.vault_store(c)
+            record.evidence["while_cellctl_was_away"] = {"hold": "upgrade", "mode": state.get("mode"), "last_outcome": state.get("last_outcome")}
+            if (state.get("mode"), state.get("last_outcome")) != ("store", "CELL_STORE_MIGRATED"):
+                raise StepFailure(f"cell C's pod is Ready and the cell did not move: {record.evidence['while_cellctl_was_away']}")
+
+            # The gateway may refuse a cell whose row is still in its hold. Then no save can fall into this window.
+            between = await self.save_apart(c, "without cellctl")
+            made = between.counts()
+            record.evidence["saves_in_between"] = {"made": made, "refused_tries": len(between.refusals),
+                                                   "answers_of_refused_tries": sorted(set(between.refusals))[:5]}
+
+            wait = (applied_at + deadline - dt.datetime.now(dt.UTC)).total_seconds() + PAST_THE_DEADLINE_SECONDS
+            if wait > 0:
+                await asyncio.sleep(wait)
+            pod = await asyncio.to_thread(ctx.runtime_pod, c.cell_id)
+            if not _is_ready_pod(pod):
+                raise StepFailure("cell C's pod did not stay Ready until the readiness deadline had passed")
+            # The controller leaves a pod that is ending out of its count, so it can start while this one ends.
+            deleted_at, deleted = dt.datetime.now(dt.UTC), time.monotonic()
+            await asyncio.to_thread(ctx.kubectl, "delete", "pod", pod["metadata"]["name"], "--namespace", namespace,
+                                    "--grace-period=1", "--wait=false")
+            await start_cellctl()
+            record.evidence["pod_deleted"] = {"at": deleted_at.isoformat(),
+                                              "seconds_after_the_deadline": round((deleted_at - applied_at - deadline).total_seconds(), 1),
+                                              "seconds_until_cellctl_was_started": round(time.monotonic() - deleted, 1)}
+
+            async def serves() -> bool:
+                row = await ctx.cell(c.cell_id)
+                if row.get("last_error_code") in GAVE_UP:
+                    raise StepFailure(f"the controller keeps cell C stopped: {row['last_error_code']}")
+                return _running_ready(ctx.images.cell_v2)(row)
+
+            await wait_until("cell C to serve again after its pod was deleted", SERVES_AGAIN_SECONDS, serves)
+            record.evidence["seconds_from_the_deletion_to_serving"] = round(time.monotonic() - deleted, 1)
+
+            async def recorded() -> str | None:
+                said = await self.store_move_record(c)
+                record.evidence["store_move"] = {key: said.get(key) for key in ("action", "state")}
+                return said.get("state") if (said.get("action"), said.get("state")) in (("migrate", "moved"), ("migrate", "failed")) else None
+
+            says = await wait_until("cell C's row to say how the move ended", RECORD_TIMEOUT, recorded, interval=10)
+            move, restored = self.watch.of(c)[upgrades[c.label] + 1], self.watch.of(c, "restore")[restores[c.label]:]
+            record.evidence["hold"] = move.summary()
+            record.evidence["restore_holds"] = [
+                {**hold.summary(), "seconds_after_the_deletion": round((utc(hold.started_at) - deleted_at).total_seconds(), 1)}
+                for hold in restored]
+            rollout = await ctx.rollout()
+            record.evidence["rollout"] = {"paused": bool(rollout.get("paused")), "error_code": rollout.get("error_code"),
+                                          "held_cell": "C" if str(rollout.get("held_cell_id")) == c.cell_id else None}
+            state = await self.vault_store(c)
+            record.evidence["C_vault_store"] = {"mode": state.get("mode"), "last_outcome": state.get("last_outcome"),
+                                                "asks_for_a_reference": bool(state.get("retry_after"))}
+
+            # What the cell acknowledged before the hold is in the restore point, so it must be there either way.
+            await self.read_all(c)
+            found = await self.read_apart(c, between)
+            record.evidence["saves_in_between"].update(found=found, lost=sum(made.values()) - sum(found.values()))
+            outcome = lone_hold_outcome("C", restores=len(restored), mode=state.get("mode"), row=says, made=made, found=found)
+            record.evidence["outcome"] = outcome
+            await self.broken_headers_whole(record, c, "file" if outcome == RESTORED else "store")
+            if outcome == KEPT:
+                self.pages["C"].update(between.pages)
+                self.items["C"] += between.items
+
+            # The cell is still named. Only an idle cell with an open window can show an attempt that nobody asked for,
+            # and the reads above were its last requests.
+            wait = seconds_until_quiet_hour(dt.datetime.now(dt.UTC), 5)
+            if wait:
+                await asyncio.sleep(wait)
+            await set_windows(ctx, [c], dt.datetime.now(dt.UTC).hour)
+            await asyncio.sleep(NO_SECOND_ATTEMPT_SECONDS)
+            new = {tenant.label: {"upgrade": len(self.watch.of(tenant)) - upgrades[tenant.label],
+                                  "restore": len(self.watch.of(tenant, "restore")) - restores[tenant.label]} for tenant in ctx.tenants}
+            record.evidence["holds_in_this_step"] = new
+            unasked = unasked_holds(new, "C", outcome)
+            if unasked:
+                raise StepFailure(f"the controller started holds that the step did not ask for: {unasked}")
+            await self.close_windows()
+            await self.save(c, "after a move without cellctl")
+            record.evidence["C_pages_read"] = await self.read_all(c)
+            # Said last, so that the record holds everything else: without a save or a refusal, the loss is not known.
+            if between.unclear:
+                raise StepFailure(f"cell C acknowledged no save while the controller was away, and its last answer is no "
+                                  f"refusal: {between.unclear}")
+
 
 # (number, the proof, the proofs it needs). A step record takes its name from the method.
 PROOFS: list[tuple[int, Callable[[StoreMove, StepRecord], Awaitable[None]], tuple[int, ...]]] = [
@@ -1091,6 +1437,9 @@ PROOFS: list[tuple[int, Callable[[StoreMove, StepRecord], Awaitable[None]], tupl
     (23, StoreMove.the_same_cell_moves_again, (22,)),
     (24, StoreMove.the_rows_say_moved_and_nothing_else_ran, (20, 23)),
     (25, StoreMove.a_backup_from_the_middle_of_a_save_starts_twice, (23,)),
+    # Last, and only after both: a restore pauses the rollout, which step 24 and every later move need running, and the
+    # step adds holds to the counts that step 24 judges. It starts from the serving cell that step 25 leaves.
+    (26, StoreMove.a_moved_cell_that_loses_its_pod_without_cellctl_stays_whole, (24, 25)),
 ]
 
 

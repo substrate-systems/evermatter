@@ -11,9 +11,16 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import yaml
-from cellctl.manifests import STORE_MIGRATION_ANNOTATION, UPGRADE_TARGET_ANNOTATION
+from cellctl.manifests import (
+    HOLD_ANNOTATION,
+    STORE_MIGRATION_ANNOTATION,
+    STORE_RESTORE_POINT_ANNOTATION,
+    TARGET_APPLIED_ANNOTATION,
+    UPGRADE_TARGET_ANNOTATION,
+)
 
 from cloud_rehearsal import build, images, store_move
 from cloud_rehearsal.__main__ import _parser, main
@@ -269,3 +276,244 @@ def test_every_row_of_a_collection_is_read_when_one_answer_does_not_hold_them(mo
     assert [row["marker"] for row in rows] == ["a", "b"]
     assert asked == [("query_records", {"collection": "Rows", "limit": 100}),
                      ("query_records", {"collection": "Rows", "limit": 100, "more": "next"})]
+
+
+# --- step 26: a moved cell loses its pod while the controller is away -------------------------
+
+
+def test_the_step_without_cellctl_runs_last_and_the_earlier_proofs_keep_their_order() -> None:
+    assert [(number, needs) for number, _proof, needs in store_move.PROOFS[:-1]] == [
+        (13, ()), (14, (13,)), (15, (14,)), (16, (15,)), (17, (15,)), (18, (17,)), (19, (18,)), (20, (19,)), (21, (16,)),
+        (22, (21,)), (23, (22,)), (24, (20, 23)), (25, (23,))]
+    # A restore pauses the rollout and adds holds: the step may only run once step 24 has counted them, and it starts
+    # from the serving cell that step 25 leaves.
+    assert store_move.PROOFS[-1] == (
+        26, store_move.StoreMove.a_moved_cell_that_loses_its_pod_without_cellctl_stays_whole, (24, 25))
+
+
+def moving(replicas: int = 1, **annotations: str | None) -> dict:
+    """The StatefulSet of a cell in a move, once the controller applied the target. A None removes an annotation."""
+
+    held = {HOLD_ANNOTATION: "upgrade", STORE_MIGRATION_ANNOTATION: "migrate", STORE_RESTORE_POINT_ANNOTATION: "0f" * 32,
+            TARGET_APPLIED_ANNOTATION: "2030-01-01T00:05:00+00:00"}
+    names = {"hold": HOLD_ANNOTATION, "action": STORE_MIGRATION_ANNOTATION, "restore_point": STORE_RESTORE_POINT_ANNOTATION,
+             "applied": TARGET_APPLIED_ANNOTATION}
+    held.update({names[name]: value for name, value in annotations.items()})
+    return {"metadata": {"annotations": {name: value for name, value in held.items() if value is not None}},
+            "spec": {"replicas": replicas}}
+
+
+def test_the_key_is_applied_when_the_move_has_its_restore_point_and_its_replica() -> None:
+    at = dt.datetime(2030, 1, 1, 0, 5, tzinfo=dt.UTC)
+    assert store_move.key_applied(moving()) == at
+    # An attempt that the operator permitted carries its reference after the action.
+    assert store_move.key_applied(moving(action="migrate:f0")) == at
+    assert store_move.key_applied(moving(applied="2030-01-01T00:05:00")) == at
+
+
+@pytest.mark.parametrize("statefulset", [
+    # The restore point is recorded, so the Secret has the key, and no pod can read it yet.
+    moving(0, applied=None),
+    # A stamp without a replica, the way back, a hold without a restore point, a restore, and an update without a move.
+    moving(0),
+    moving(action="rollback"),
+    moving(restore_point=None),
+    moving(hold="restore"),
+    moving(action=None),
+    {"metadata": {}, "spec": {"replicas": 1}},
+])
+def test_the_key_is_not_applied_before_the_cell_can_read_it(statefulset) -> None:
+    assert store_move.key_applied(statefulset) is None
+
+
+def cellctl(replicas: int, ready: int | None = None) -> dict:
+    return {"spec": {"replicas": replicas, "selector": {"matchLabels": {"app": "cellctl", "part": "controller"}},
+                     "template": {"spec": {"containers": [{"env": [
+                         {"name": "CELLCTL_STORE_MIGRATION_CELL_IDS", "value": "[]"},
+                         {"name": "CELLCTL_UPGRADE_READY_DEADLINE_MINUTES", "value": "10"}]}]}}},
+            "status": {"readyReplicas": replicas if ready is None else ready}}
+
+
+def test_the_deadline_is_the_one_that_cellctl_runs_with() -> None:
+    assert store_move.ready_deadline(cellctl(1)) == dt.timedelta(minutes=10)
+    unnamed = cellctl(1)
+    del unnamed["spec"]["template"]["spec"]["containers"][0]["env"][1]
+    with pytest.raises(StepFailure, match="no readiness deadline"):
+        store_move.ready_deadline(unnamed)
+
+
+MADE = {"pages": 1, "rows": 1, "plan_items": 1}
+NOTHING = dict.fromkeys(MADE, 0)
+
+
+def test_a_restored_cell_and_a_kept_move_both_agree_with_themselves() -> None:
+    judge = store_move.lone_hold_outcome
+    assert judge("C", restores=1, mode="file", row="failed", made=MADE, found=NOTHING) == store_move.RESTORED
+    assert judge("C", restores=0, mode="store", row="moved", made=MADE, found=MADE) == store_move.KEPT
+    # A cell that took no save while the controller was away lost none: its mode and its row still name the outcome.
+    assert judge("C", restores=1, mode="file", row="failed", made=NOTHING, found=NOTHING) == store_move.RESTORED
+    assert judge("C", restores=0, mode="store", row="moved", made=NOTHING, found=NOTHING) == store_move.KEPT
+
+
+@pytest.mark.parametrize("seen", [
+    # A restored cell that holds a save from after its restore point, and a kept move that lacks one.
+    {"restores": 1, "mode": "file", "row": "failed", "found": {**NOTHING, "rows": 1}},
+    {"restores": 0, "mode": "store", "row": "moved", "found": {**MADE, "pages": 0}},
+    # A restore that left the cell in the store, and files that no restore put back.
+    {"restores": 1, "mode": "store", "row": "moved", "found": MADE},
+    {"restores": 1, "mode": "store", "row": "failed", "found": NOTHING},
+    {"restores": 0, "mode": "file", "row": "failed", "found": NOTHING},
+    # A row that says the other thing, a second restore, and a cell that reports no mode.
+    {"restores": 1, "mode": "file", "row": "moved", "found": NOTHING},
+    {"restores": 0, "mode": "store", "row": "failed", "found": MADE},
+    {"restores": 2, "mode": "file", "row": "failed", "found": NOTHING},
+    {"restores": 0, "mode": None, "row": "moved", "found": MADE},
+])
+def test_a_cell_whose_mode_row_and_content_disagree_fails(seen) -> None:
+    with pytest.raises(StepFailure, match="does not agree with itself"):
+        store_move.lone_hold_outcome("C", made=MADE, **seen)
+
+
+def test_the_step_asks_one_cell_for_two_holds_and_takes_its_restore_only_when_it_was_restored() -> None:
+    quiet = {"upgrade": 0, "restore": 0}
+    new = {"A": quiet, "B": quiet, "C": {"upgrade": 2, "restore": 1}}
+    assert store_move.unasked_holds(new, "C", store_move.RESTORED) == {}
+    assert store_move.unasked_holds({**new, "C": {"upgrade": 2, "restore": 0}}, "C", store_move.KEPT) == {}
+    assert store_move.unasked_holds(new, "C", store_move.KEPT) == {"C": {"upgrade": 2, "restore": 1}}
+    assert store_move.unasked_holds({**new, "C": {"upgrade": 3, "restore": 1}}, "C", store_move.RESTORED) == {
+        "C": {"upgrade": 3, "restore": 1}}
+    assert store_move.unasked_holds({**new, "B": {"upgrade": 1, "restore": 0}}, "C", store_move.RESTORED) == {
+        "B": {"upgrade": 1, "restore": 0}}
+    assert list(store_move.unasked_holds({**new, "A": {"upgrade": 0, "restore": 1}}, "C", store_move.RESTORED)) == ["A"]
+
+
+def saving(monkeypatch, answers: list[Exception | None]) -> tuple[store_move.StoreMove, list[str]]:
+    """A cell that has acknowledged one page and one item, and whose next saves end as `answers` say. Each save has
+    its page acknowledged before it is refused."""
+
+    moves, stages = subject(), []
+    moves.pages["C"], moves.items["C"] = {"Before": "m0"}, ["before"]
+
+    async def save(tenant, stage, count=1) -> None:
+        stages.append(stage)
+        moves.pages[tenant.label][f"Page {stage}"] = f"m{len(stages)}"
+        if answers[len(stages) - 1] is not None:
+            raise answers[len(stages) - 1]
+        moves.items[tenant.label].append(f"item {stage}")
+
+    monkeypatch.setattr(moves, "save", save)
+    return moves, stages
+
+
+def test_a_save_made_apart_stays_out_of_what_every_later_read_asks_for(monkeypatch) -> None:
+    moves, stages = saving(monkeypatch, [StepFailure("cell C refused add_record: COLLECTION_STORE_BUSY"), None])
+    apart = asyncio.run(moves.save_apart(SimpleNamespace(label="C"), "without cellctl", pause=0))
+    assert stages == ["without cellctl try 1", "without cellctl try 2"]
+    assert (moves.pages["C"], moves.items["C"]) == ({"Before": "m0"}, ["before"])
+    assert apart.pages == {"Page without cellctl try 1": "m1", "Page without cellctl try 2": "m2"}
+    assert apart.items == ["item without cellctl try 2"]
+    assert apart.counts() == {"pages": 2, "rows": 1, "plan_items": 1}
+    assert apart.refusals == ["cell C refused add_record: COLLECTION_STORE_BUSY"]
+
+
+def test_a_cell_that_the_gateway_keeps_closed_gives_its_answer_and_no_failure(monkeypatch) -> None:
+    request = httpx.Request("POST", "https://gateway.invalid/mcp")
+    refused = httpx.HTTPStatusError("refused", request=request, response=httpx.Response(
+        503, json={"error": {"code": "CELL_NOT_READY"}}, request=request))
+    # The MCP client raises through a task group. The time for other tries is over after the first one.
+    moves, stages = saving(monkeypatch, [ExceptionGroup("task group", [refused])])
+    monkeypatch.setattr(store_move, "SETTLE_SECONDS", -1)
+    apart = asyncio.run(moves.save_apart(SimpleNamespace(label="C"), "without cellctl", pause=0))
+    assert len(stages) == 1 and apart.refusals == ["HTTP 503 CELL_NOT_READY"]
+    assert apart.items == [] and moves.pages["C"] == {"Before": "m0"}
+    assert apart.unclear is None
+
+
+def test_a_cell_that_takes_nothing_and_refuses_nothing_leaves_the_loss_unknown(monkeypatch) -> None:
+    moves, stages = subject(), []
+    answers = [StepFailure("cell C refused a save (without cellctl try 1): CELL_NOT_READY"), ConnectionResetError("reset")]
+
+    async def save(tenant, stage, count=1) -> None:
+        stages.append(stage)
+        raise ExceptionGroup("task group", [answers[len(stages) - 1]])
+
+    monkeypatch.setattr(moves, "save", save)
+    # The time for other tries ends during the pause after the first one.
+    monkeypatch.setattr(store_move, "SETTLE_SECONDS", 0.5)
+    apart = asyncio.run(moves.save_apart(SimpleNamespace(label="C"), "without cellctl", pause=0.6))
+    # The answer that counts is the last one: an earlier refusal does not say that the cell stayed closed.
+    assert len(stages) == 2 and apart.unclear == "ConnectionResetError: reset"
+    assert not any(apart.counts().values())
+
+
+class Cluster:
+    """Stands in for kubectl on cellctl's Deployment. A pod that a scale-down ends stays until it is deleted, as
+    cellctl's pod does for its grace period."""
+
+    def __init__(self, replicas: int, *, comes_back: bool = True) -> None:
+        self.replicas = self.pods = replicas
+        self.comes_back = comes_back
+        self.ran: list[tuple[str, ...]] = []
+
+    def kubectl(self, *args: str, check: bool = True, input_text: str | None = None) -> SimpleNamespace:
+        self.ran.append(args)
+        if args[0] == "scale":
+            self.replicas = int(args[-1].removeprefix("--replicas="))
+            self.pods = max(self.pods, self.replicas if self.comes_back else 0)
+        if args[:2] == ("delete", "pods"):
+            assert args[args.index("--selector") + 1] == "app=cellctl,part=controller"
+            self.pods = self.replicas if self.comes_back else 0
+        return SimpleNamespace(returncode=0, stdout="")
+
+    def kube_json(self, *args: str) -> dict:
+        if args[1] == "pods":
+            return {"items": [{"metadata": {"name": f"cellctl-{index}"}} for index in range(self.pods)]}
+        return cellctl(self.replicas, min(self.pods, self.replicas))
+
+
+def away(cluster: Cluster, record: StepRecord, body) -> None:
+    moves = store_move.StoreMove(cluster, store_move.HoldWatch(cluster))
+
+    async def step() -> None:
+        async with moves.cellctl_away(record, cellctl(cluster.replicas)) as start:
+            # The body runs only once no pod of the controller is left.
+            assert (cluster.replicas, cluster.pods) == (0, 0)
+            await body(start)
+
+    asyncio.run(step())
+
+
+def test_cellctl_is_started_by_the_body_and_checked_at_the_end() -> None:
+    cluster, record = Cluster(2), StepRecord(26, "away")
+
+    async def body(start) -> None:
+        await start()
+        assert (cluster.replicas, cluster.ran[-1][0]) == (2, "scale")  # started, and nothing waited for
+
+    away(cluster, record, body)
+    assert record.evidence["cellctl_at_the_end"] == {"wanted": 2, "replicas": 2, "ready": 2}
+
+
+def test_cellctl_comes_back_when_the_step_fails_while_it_is_away() -> None:
+    cluster, record = Cluster(2), StepRecord(26, "away")
+
+    async def body(_start) -> None:
+        raise StepFailure("the cell did not move")
+
+    with pytest.raises(StepFailure, match="^the cell did not move$"):
+        away(cluster, record, body)
+    assert [args[-1] for args in cluster.ran if args[0] == "scale"] == ["--replicas=0", "--replicas=2"]
+    assert record.evidence["cellctl_at_the_end"] == {"wanted": 2, "replicas": 2, "ready": 2}
+
+
+def test_a_step_that_leaves_cellctl_stopped_fails_and_names_what_failed_before() -> None:
+    async def passes(start) -> None:
+        await start()
+
+    async def fails(_start) -> None:
+        raise StepFailure("the cell did not move")
+
+    with pytest.raises(StepFailure, match="cellctl is not back at 1 replica.*'ready': 0"):
+        away(Cluster(1, comes_back=False), StepRecord(26, "away"), passes)
+    with pytest.raises(StepFailure, match="cellctl is not back at 1 replica.*had already failed: the cell did not move"):
+        away(Cluster(1, comes_back=False), StepRecord(26, "away"), fails)
