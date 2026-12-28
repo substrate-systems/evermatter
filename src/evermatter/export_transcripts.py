@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple
 
 import ijson
 
+from . import link_values
 from .media_types import media_type_for
 
 if TYPE_CHECKING:
@@ -201,15 +202,6 @@ def stamp(moment: dt.datetime) -> str:
     return moment.replace(microsecond=0, tzinfo=None).isoformat() + "Z"
 
 
-def _from_epoch(value: object) -> dt.datetime | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    try:
-        return dt.datetime.fromtimestamp(value, dt.UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
 def _from_iso(value: object) -> dt.datetime | None:
     """The moment in UTC, or None when it is not a time or has no UTC time (an offset can push a date past the last year)."""
     if not isinstance(value, str):
@@ -223,7 +215,7 @@ def _from_iso(value: object) -> dt.datetime | None:
 
 def _moment(value: object) -> dt.datetime | None:
     """A time as ChatGPT writes it: epoch seconds, or an ISO 8601 string in the sharded exports; anything else has no time."""
-    return _from_iso(value) if isinstance(value, str) else _from_epoch(value)
+    return _from_iso(value) if isinstance(value, str) else link_values.moment(value)
 
 
 def _shown_time(moment: dt.datetime | None) -> str:

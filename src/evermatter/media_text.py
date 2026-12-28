@@ -29,6 +29,8 @@ COMMENTS_TIMEOUT_SECONDS = 600
 #: The comments of one thread that a read keeps, most relevant first, and a reply count the file states.
 MAX_REPLIES_PER_THREAD = 5
 _ANSWER_FILE = "answer.json"
+#: A listing holds short fields of at most `link_resolver_child.MAX_LISTED` entries.
+_MAX_LISTING_BYTES = 1024**2
 _POLL_SECONDS = 0.2
 # The system and proxy settings an HTTPS request to the site needs. Nothing else of the service's environment reaches
 # the child: no key, vault path or setting of the service. A proxy address may hold its own login, which the request needs.
@@ -88,6 +90,8 @@ class Captions:
 class TextRead:
     details: Details
     captions: Captions | None = None
+    #: The site refused to give the video in this read. The details are still what it stated.
+    withheld: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,11 +123,14 @@ def child_environment(scratch: Path) -> dict[str, str]:
     return environment
 
 
-def read_text(row: link_providers.ProviderRow, address: str, *, scratch: Path, stop: threading.Event) -> TextRead:
+def read_text(
+    row: link_providers.ProviderRow, address: str, *, scratch: Path, stop: threading.Event, timeout: float | None = None,
+) -> TextRead:
     """The video's details and chosen captions. Raises ReadFailed."""
-    answer = _ask(row, address, "text", scratch, stop, TEXT_TIMEOUT_SECONDS, {})
+    answer = _ask(row, address, "text", scratch, stop, TEXT_TIMEOUT_SECONDS if timeout is None else timeout, {})
     captions = answer.get("captions")
-    return TextRead(_details(answer.get("details")), None if captions is None else _captions(captions))
+    return TextRead(
+        _details(answer.get("details")), None if captions is None else _captions(captions), withheld=answer.get("withheld") is True)
 
 
 def read_comments(
@@ -147,11 +154,34 @@ def _ask(
     item = link_providers.canonical_address(row, address)
     if item is None or item.address != address:
         raise ReadFailed("malformed", "the resolver requires the item's checked canonical address")
+    request = {"step": step, "address": item.address, "item_id": item.item_id, "extractor": row.resolver, "hosts": list(row.hosts),
+               "max_bytes": row.max_bytes, **limits}
+    return _run(request, scratch, stop, timeout)
+
+
+def read_listing(
+    row: link_providers.ProviderRow, kind: str, *, limit: int, scratch: Path, stop: threading.Event, timeout: float,
+    query: str | None = None, channel: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """One listing of the row's site: what the page states about itself, and its entries, unchecked. Raises ReadFailed."""
+    if not installed():
+        raise ReadFailed("not_installed", "yt-dlp is not installed in the service's environment")
+    assert row.search is not None
+    page = row.search.page(kind)
+    answer = _run(
+        {"step": "search", "kind": kind, "address": page.address, "extractor": page.extractor, "hosts": list(row.hosts),
+         "limit": min(limit, row.search.page_bound), "query": query, "channel": channel, "max_bytes": _MAX_LISTING_BYTES},
+        scratch, stop, timeout)
+    stated, entries = answer.get("page"), answer.get("entries")
+    if not isinstance(stated, dict) or not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+        raise ReadFailed("malformed", "the listing is not in the agreed shape")
+    return stated, entries
+
+
+def _run(request: dict[str, Any], scratch: Path, stop: threading.Event, timeout: float) -> dict[str, Any]:
     scratch.mkdir(parents=True, exist_ok=True)
     answer_path = scratch / _ANSWER_FILE
     answer_path.unlink(missing_ok=True)
-    request = {"step": step, "address": item.address, "item_id": item.item_id, "extractor": row.resolver, "hosts": list(row.hosts),
-               "max_bytes": row.max_bytes, **limits}
     process = subprocess.Popen(  # noqa: S603 - argv is this package's own module; nothing of the link reaches it
         [*child_command(), str(answer_path)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, cwd=scratch, env=child_environment(scratch), **_own_group(),
@@ -161,7 +191,7 @@ def _ask(
         _wait(process, stop, time.monotonic() + timeout)
     finally:
         _kill(process)
-    return _answer(answer_path, row.max_bytes)
+    return _answer(answer_path, request["max_bytes"])
 
 
 def _own_group() -> dict[str, Any]:
