@@ -26,7 +26,11 @@ registry: connected-sources
 # `duplicate_window_seconds` with `duplicate_fields`: two rows that name one recording (`recording` when both carry
 # one, else the `text` fields compared case-blind), from two different `client` values, at most that many seconds
 # apart, are one play reported twice; the row with the larger natural key gets `counted` false and its partner's key
-# in `of`.
+# in `of`. It names `ownership` when it is on in a column other than `personal`: how the person proves there that the
+# account is theirs. The one value is `home_connection`: a live connection that the signed-in person made in Home.
+# Such a row also names `cloud_cadence_seconds`: `default` and `least`, how often a schedule runs there, because all
+# cells share the provider's pace. It may name `account_case`, whose one value is `ignored`: the provider gives names
+# that differ only in letter case to one account. Without it, account names compare exactly.
 #
 # A destination row adds: `request` (`title`, `items`, `destination` and `description`: the names of the request
 # fields), `item_keys` (the keys a list item may carry; `title` is required), `max_items`, and `answer` (`link`,
@@ -42,13 +46,16 @@ entries:
     attributes:
       role: source
       credential: none
+      ownership: home_connection
       url: 'https://api.listenbrainz.org/1/user/{account}/listens'
-      deployments: {personal: 'on', hosted: 'off', business: 'off'}
-      reason: A Cloud vault cannot reach ListenBrainz yet.
+      cloud_cadence_seconds: {default: 21600, least: 3600}
+      deployments: {personal: 'on', hosted: 'on', business: 'off'}
+      reason: This service does not refresh from ListenBrainz for this vault.
       interval_ms: 1000
       max_bytes: 8388608
       wait_header: X-RateLimit-Reset-In
       account: ListenBrainz username
+      account_case: ignored
       cursor: {param: min_ts, item: listened_at, field: listened_at, unit: seconds}
       page: {param: count, size: 1000, items: 'payload.listens[]', oldest: payload.oldest_listen_ts}
       count: {url: 'https://api.listenbrainz.org/1/user/{account}/listen-count', value: payload.count}
