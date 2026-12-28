@@ -297,6 +297,74 @@ def test_file_page_identity_refuses_paths_outside_the_vault(vault, tmp_path):  #
     )
 
 
+def test_the_listing_of_repeated_names_decides_its_stored_pages_in_one_read(vault, monkeypatch):  # noqa: F811
+    """Fails when the listing asks for a release decision for each page, so that a large vault runs out of time."""
+    from test_vault_store_readers import EXTERNAL, restrict_external
+
+    from evermatter import entity_evidence
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
+    from evermatter.writer_lease import invoke_command
+
+    bodies = ("{} is an organization.", "organization: {}.", "Membership: {}.")
+    generated = {
+        f"Knowledge Base/Notes/{slug}-{number}.md": (
+            f"---\ntype: insight\ntitle: {slug} {number}\nstatus: active\ntags: [{tag}]\n"
+            f"sources:\n  - Report {slug} {number}\n---\n# {slug} {number}\n\n{body.format(name)}\n"
+        )
+        for slug, name, tag in (("cobalt", "Cobalt Works", "open"), ("violet", "Violet Circle", "secret"))
+        for number, body in enumerate(bodies)
+    }
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, generated)
+    build_indexes(vault)
+    command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "review_memory")
+
+    def listed(principal=None):
+        def ask():
+            return invoke_command(command, vault, mode="attention", categories=["entity_recurrence"], limit=20)
+
+        if principal is None:
+            answer = ask()
+        else:
+            with request_scope(principal):
+                answer = ask()
+        return json.dumps(answer["items"], sort_keys=True, default=str).casefold()
+
+    expected = {"owner": listed(), "external": listed(EXTERNAL)}
+    assert "cobalt works" in expected["owner"] and "violet circle" in expected["owner"]
+    assert "cobalt works" in expected["external"] and "violet circle" not in expected["external"]
+    assert migrate_apply(vault) == 0
+
+    walking, decided = [], []
+    walk = entity_evidence._walk
+
+    def watched_walk(*args):
+        walking.append(True)
+        try:
+            return walk(*args)
+        finally:
+            walking.clear()
+
+    def watched(name):
+        decide = getattr(egress, name)
+
+        def ask(root, path, *args, **kwargs):
+            if walking and path in generated:
+                decided.append((name, path))
+            return decide(root, path, *args, **kwargs)
+
+        monkeypatch.setattr(egress, name, ask)
+
+    monkeypatch.setattr(entity_evidence, "_walk", watched_walk)
+    watched("_decide_path")
+    watched("_container_parents_permit")
+    actual = {"owner": listed(), "external": listed(EXTERNAL)}
+    assert "cobalt works" in actual["external"] and "violet circle" not in actual["external"]
+    assert actual == expected
+    assert decided == []
+
+
 def test_tag_preview_batches_canonical_metadata_and_bodies(vault, record_property):  # noqa: F811
     """Tag maintenance must not issue one metadata or body query per candidate page."""
     from test_vault_store_readers import EXTERNAL, restrict_external
