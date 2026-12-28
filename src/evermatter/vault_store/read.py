@@ -1235,15 +1235,21 @@ def notice_for_caller(notice: dict, *, restricted: bool) -> dict:
     return {key: value for key, value in notice.items() if key != "lag"} if restricted else notice
 
 
-#: How many waiting pages one release decision takes when a restricted caller's notice is decided.
+#: How many of the newest waiting saves are looked at when a restricted caller's notice is decided.
 _WAITING_PAGES = 256
+#: How many of them one release decision takes. The request's time is read before each.
+_DECIDED_TOGETHER = 16
 
 
 def _a_visible_page_waits(root: Path) -> bool:
     """Whether the rows of a stored page that this request's caller may see still wait to be derived.
 
     Only the pages that the caller may see are asked for, so a waiting page that is withheld from it
-    changes nothing in its reply. A page that is gone has no label left to judge, so it never counts.
+    never causes the notice. A page that is gone has no label left to judge, so it never counts.
+
+    A page that waits has no derived rows, so each one is decided alone. The look therefore ends after the
+    newest `_WAITING_PAGES` saves, or when the request's time is up. Nothing says that it ended early, in the
+    reply or on the budget: the caller would learn that withheld saves wait.
 
     Several parts of one reply can ask this. The snapshot fixes the queue and the pages, so an answer
     stays for the rest of the request while the caller and its rules are the same.
@@ -1256,10 +1262,14 @@ def _a_visible_page_waits(root: Path) -> bool:
         key = ("a_visible_page_waits", rules)
         if rules is not None and key in view.memo:
             return view.memo[key]
-        after, found = "", False
-        while not found and (paths := derivation.waiting_pages(view.connection, after=after, limit=_WAITING_PAGES)):
-            found = bool(egress.release_among(root, paths, level=egress.RELEASE_FLOOR))
-            after = paths[-1]
+        paths = derivation.waiting_pages(view.connection, limit=_WAITING_PAGES)
+        budget, found = request_budget.current(), False
+        for start in range(0, len(paths), _DECIDED_TOGETHER):
+            if found or (budget is not None and budget.remaining() <= 0):
+                break
+            found = bool(egress.release_among(
+                root, paths[start:start + _DECIDED_TOGETHER], level=egress.RELEASE_FLOOR,
+            ))
         if rules is not None:
             view.memo[key] = found
     return found
