@@ -4,9 +4,9 @@
 use serde_json::Value;
 
 use crate::protocol::Reason;
-use crate::store::Control;
 
-use super::{query, Asked, Selected};
+use super::links::{self, Links};
+use super::{query, Asked};
 
 pub(super) fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
     let refused = Reason::SearchRestArgsUnported;
@@ -30,24 +30,13 @@ pub(super) fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reaso
     if asked.query.trim_matches(query::space).is_empty() { Err(refused) } else { Ok(asked) }
 }
 
-pub(super) fn check_links(control: &Control, selected: &[Selected]) -> Result<(), Reason> {
-    for held in selected {
-        control.stop_reason().map_or(Ok(()), Err)?;
-        // REST leaves stored links as written. Proving all their targets can need a vault walk.
-        let has_link = |text: &str| text.contains("[[") || text.contains("](");
-        if !held.page.links.is_empty()
-            || !held.page.superseded_by.is_empty()
-            || has_link(&held.shown.excerpt)
-            || held
-                .shown
-                .passage
-                .as_ref()
-                .is_some_and(|passage| has_link(&passage.text))
-        {
-            return Err(Reason::SearchRestLinksUnported);
-        }
+/// Names the page of each link in a text that the hit shows, so that the door decides its release beside the hit's: REST
+/// shows a stored link as it is written. A part of a link, and a link by address, name a page that no record would.
+pub(super) fn name_links(links: &mut Links, text: &str) -> Result<(), Reason> {
+    if text.contains("](") || !links::whole(text) {
+        return Err(Reason::SearchRestLinksUnported);
     }
-    Ok(())
+    links.render(text, true).map(drop)
 }
 
 #[cfg(test)]

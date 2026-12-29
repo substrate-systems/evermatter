@@ -22,8 +22,19 @@ from typing import Any
 from . import read_door, read_door_search, read_engine_client
 
 COMMAND = read_door.RECALL
-#: The arguments that no recall of the engine's follows yet.
-_WHOLE = ("anchor", "pending_write_refs", "include_timings")  # nosemgrep: ep-word-set -- this tool's own argument names
+#: The arguments that no recall of the engine's follows yet. A declared purpose, an empty one too, can decide a sharing
+#: rule, and the engine holds no rule of purpose.
+_WHOLE = ("pending_write_refs", "purpose")  # nosemgrep: ep-word-set -- this tool's own argument names
+
+
+def _drops_timings(arguments: dict[str, Any]) -> bool:
+    """Whether the reply leaves out the table of times that this caller asked for, and the size of the packet that counts
+    it. Only the compact reply over MCP does (`recall_summary.project`): REST and the full detail show both."""
+    from . import capabilities
+
+    surface = capabilities.current_active_surface()
+    return (surface is not None and surface.surface == "mcp"
+            and arguments.get("response_detail") in (None, "compact"))
 
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:
@@ -37,12 +48,26 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
         return read_door.LEVEL_ALONE
     if read_engine_settings.leaves_recall():
         return "surface"
-    # An empty anchor is one that Python reads too.
+    # An empty one is one that Python reads too.
     if any(arguments.get(name) not in (None, False) for name in _WHOLE):
+        return "args_unported"
+    # The maps packet reads nothing of an `anchor`, so the engine follows any text. Python's surface refuses another value.
+    if not isinstance(arguments.get("anchor"), str | None):
+        return "args_unported"
+    # The times are of Python's own stages, so no engine has them. Where the reply drops them, the recall is the same
+    # without the argument (`for_engine`).
+    timed = arguments.get("include_timings")
+    if timed not in (None, False) and not (timed is True and _drops_timings(arguments)):
         return "args_unported"
     if not turn and (arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
         return "args_unported"
     return None if read_door_state.current(DOOR.link) else "recall_state_behind"
+
+
+def for_engine(args: dict[str, Any]) -> dict[str, Any]:
+    """``args`` as the engine takes them, once `known_refusal` let the recall through: a request for times then changes
+    nothing that the caller gets. A null stays: Python takes none, and the engine refuses it."""
+    return {name: value for name, value in args.items() if name != "include_timings" or value is not True}
 
 
 def frame_state(root: Path, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
