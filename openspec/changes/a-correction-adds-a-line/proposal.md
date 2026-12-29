@@ -10,7 +10,7 @@ The replacement of one claim overwrites nothing. It adds a line, links it to the
 
 - `add_observation` takes `replaces`: the line that the new one corrects, by its id, its anchor or its exact text. It stays an additive tool with no destructive mark.
 - The exact text finds each line: one that is itself a correction, one of a single word, one in a script that writes no spaces, and one with the context that recall shows after it. A text that fits two lines, or is only a part of a block of several lines or sentences, is refused. A part of one list item still names that whole item, as before.
-- The reply quotes the line that was replaced, so that a wrong one is seen.
+- The reply quotes the line that was replaced, shortened when it is long, so that a wrong one is seen.
 - `edit_note` no longer lists `supersede_observation`. It still accepts the action from a caller that learned it earlier.
 - The texts, the skill and the reply that lists earlier choices send a correction to `add_observation`.
 
