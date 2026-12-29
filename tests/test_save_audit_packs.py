@@ -88,13 +88,14 @@ def collection(harbour: Harbour, text: str) -> str:  # noqa: F811
     return page
 
 
-def added_word(root: Path) -> Path:
-    """The file of the vault's own relations, with one more."""
+def added_word(harbour: Harbour) -> Path:  # noqa: F811
+    """The file of the vault's own relations, with one more. The store has the page of a registry, and Python reads it there."""
+    root = harbour.root
     entry = {"parent": "supports", "description": "Is kept beside another tool", "attributes": {"origins": ["semantic_relation"]}}
     after = registry.apply_delta(relation_registry.SPEC, registry.load(relation_registry.SPEC, root), {"upsert": {WORD: entry}})[0]
     file = relation_registry.SPEC.overlay(root)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(relation_registry.SPEC.adapter.render(after), encoding="utf-8")
+    harbour.write({file.relative_to(root).as_posix(): relation_registry.SPEC.adapter.render(after)})
+    assert file.is_file()
     return file
 
 
@@ -151,7 +152,7 @@ def test_a_right_export_has_no_difference(harbour):  # noqa: F811
     of a word of the vault, with parts that lead to each other and with what its caller accepted."""
     plane, saw = page_of("plane"), page_of("saw")
     shelf = collection(harbour, f"The [[{plane}]] lies on it.")
-    added_word(harbour.root)
+    added_word(harbour)
     by_reference = memory_refs.memory_ref(identity(902))
     harbour.write({
         **skill("plane", f"Look on the [[{shelf}#Tools|shelf]], and then at the [[{by_reference}]].", front=f"exomem_id: {identity(901)}\n"),
@@ -287,7 +288,7 @@ def test_the_names_that_a_pack_holds_are_told(harbour, monkeypatch):  # noqa: F8
 
 def test_what_changed_since_an_export_is_left_open(harbour, monkeypatch):  # noqa: F811
     """Catches an audit that blames an export for what a later save changed: its zip, a page of it, a word, or whom a name means."""
-    word, tools = added_word(harbour.root), of_tools(harbour)
+    word, tools = added_word(harbour), of_tools(harbour)
     harbour.write({**person(OWNER, 920, front="self: true\n"), **skill("lend", f"Lend it to {OTHER}.")})
     exported(harbour, "gone", tools)
     exported(harbour, "replaced", tools)
