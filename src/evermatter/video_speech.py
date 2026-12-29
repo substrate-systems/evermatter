@@ -1,0 +1,128 @@
+"""The words spoken in a window of a video, for a windowed video read (`keep-every-slide-change`, D2).
+
+The stored transcript only tells where the window starts in it. Everything that is returned comes from the page
+reader, so its release, its withheld spans and its record of the release hold here without a second rule.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from . import (
+    capabilities,
+    extract,
+    extraction_parts,
+    originals,
+    preserve,
+    semantic_segments,
+    transcript_passages,
+)
+from .governance import egress
+from .vault import markdown_lf, parse_frontmatter, read_guarded_text
+
+#: The most text of one read.
+MOST_CHARS = 2_000
+#: The longest line before the window that comes with its text. A longer one comes as the call that reads it.
+EARLIER_CHARS = 500
+#: A sound that starts this much after the file puts the words visibly out of step with the pictures.
+_CLOCK_GAP_SECONDS = 0.5
+
+
+def in_window(vault_root: Path, video: str, start: float | None, end: float | None, *,
+              sound_starts: float = 0.0) -> dict[str, Any]:
+    """`spoken` with the transcript's lines, or nothing when no line comes, for a reader with full release of the page.
+
+    Nothing means only that this read has no line to give, never that nobody speaks. A transcript counts from the
+    first sound, so `sound_starts` seconds into the file its times get a note.
+    """
+    page = originals.sidecar_key(video)
+    start = start or 0.0
+    if egress.release_level_for(vault_root, page, record=False) != egress.LEVEL_FULL:
+        return {}
+    try:
+        stored = markdown_lf(read_guarded_text(vault_root, Path(vault_root) / page)[0])
+        at, own = _places(vault_root, page, stored, start)
+        if at is None:
+            return {}
+        text, whole = _released(vault_root, page, at, own, end)
+    except (OSError, ValueError):
+        return {}  # A page that cannot be read, or that its reader withholds, reads as one without words.
+    lines = [line for line in semantic_segments.parse_timed_lines(text) if line.text]
+    first = next((index for index, line in enumerate(lines) if line.ts >= start), len(lines))
+    spoken: list[dict[str, Any]] = []
+    left = MOST_CHARS
+    for line in lines[max(0, first - 1):]:
+        if line.text == extract.NO_SPEECH_DETECTED or (line.ts < start and spoken) or (
+                end is not None and line.ts >= end):
+            continue
+        shown = {"timestamp_sec": line.ts, **({"speaker": line.speaker} if line.speaker else {})}
+        if line.ts < start:
+            # Only the start of a line is stored, so an earlier one may have ended before the window.
+            shown["before_window"] = True
+        if line.ts < start and len(line.text) > EARLIER_CHARS:
+            shown["read_with"] = capabilities.active_call_text(
+                "read_memory", {"path": page, **({"offset": at} if at else {})})
+        elif left > 0:
+            shown["text"] = line.text[:left]
+            left -= len(line.text)
+        else:
+            whole = False
+            break
+        spoken.append(shown)
+    if not spoken:
+        return {}
+    return {
+        "spoken": spoken,
+        **({"spoken_truncated": True} if left < 0 or not whole else {}),
+        **({"spoken_note": f"The sound starts {sound_starts:g} s into the file, and these times count from the sound: "
+                           "each line is heard that much later than its time says."}
+           if sound_starts >= _CLOCK_GAP_SECONDS else {}),
+    }
+
+
+def _places(vault_root: Path, page: str, stored: str, start: float) -> tuple[int | None, int | None]:
+    """Where to read from, and where the first line at or after `start` begins, in the text that the page reader
+    counts. The read starts at the line before that one. None where there is no such place."""
+    frontmatter, body, _ = parse_frontmatter(stored)
+    if extraction_parts.count_of(frontmatter) == 1:
+        text = preserve.extracted_text(body)
+        if len(text) <= extraction_parts.WINDOW_CHARS:  # The page reader opens this page only as a whole.
+            return (0 if transcript_passages.timed_lines(text) else None), None
+    before, earlier = 0, None
+    for text in extraction_parts.iter_texts(vault_root, Path(vault_root) / page, stored):
+        for low, _high, timestamp in transcript_passages.timed_lines(text):
+            if timestamp >= start:
+                return before + low if earlier is None else earlier, before + low
+            earlier = before + low
+        before += len(text)
+    return earlier, None
+
+
+def _released(vault_root: Path, page: str, at: int, own: int | None, end: float | None) -> tuple[str, bool]:
+    """The text from `at` as the page reader releases it, up to a line at `end` or past what one read shows from
+    `own` on, and whether no part of it is missing. Of a line longer than one read it holds the start only."""
+    from .commands import read_memory_stored
+
+    text, offset = "", at
+    own_starts = 0 if own is None else own - at
+    while True:
+        try:
+            read = read_memory_stored(vault_root, page, offset=offset, follow_corrections=False)
+        except ValueError as refused:
+            if text and str(refused).startswith("PART_MISSING"):
+                return text, False
+            raise
+        window = read.get("window")
+        body = read.get("body") or ""
+        text += body if window else preserve.extracted_text(body)
+        offset = window["next_offset"] if window else None
+        if offset is None:
+            return text, True
+        if own is not None and offset < own:
+            text += "\n"
+            offset, own_starts = own, len(text)
+        # Withheld text can empty a part, so the length decides only over what is left.
+        elif len(text) - own_starts > 2 * MOST_CHARS or (
+                end is not None and any(time >= end for _low, _high, time in transcript_passages.timed_lines(text))):
+            return text, True

@@ -2,7 +2,7 @@
 
 ### Requirement: A Windowed Video Read Returns The Spoken Lines
 
-Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed transcript lines of the video's page that fall in the window, up to 2,000 characters, and SHALL mark a cut. It SHALL return lines only when the reader's release of that page is full, without the spans that release withholds. To such a reader it SHALL state why no line is returned: an untimed transcript, unfinished processing, or no transcript. It SHALL write nothing to the vault.
+Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed transcript lines of the video's page that start in the window, and the last line that starts before it, marked as earlier. It SHALL return at most 2,000 characters and mark a cut. It SHALL return lines only when the reader's release of that page is full, without the spans that release withholds. An answer without lines SHALL NOT say why. The read SHALL write nothing to the vault.
 
 #### Scenario: An agent sees the slide and reads what was said
 
@@ -10,20 +10,20 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 - **AND** the page's transcript holds lines at 12:20 and 12:40
 - **THEN** the answer holds the window's frames and both lines, each with its time
 
+#### Scenario: A slide is held for the whole window
+
+- **WHEN** no frame of the video starts inside the window and the transcript holds lines there
+- **THEN** the answer holds those lines and no frame, and names the read that shows the picture on screen
+
 #### Scenario: A reader below full release gets frames only
 
 - **WHEN** a reader may view a video's frames but the release of the video's page is below full
-- **THEN** the answer holds the frames, no spoken line and no state, whether or not the page holds a transcript
+- **THEN** the answer holds the frames and no spoken line, whether or not the page holds a transcript
 
-#### Scenario: A transcript without times names its state
+#### Scenario: No line is not reported as silence
 
-- **WHEN** a reader with full release reads a window of a video whose transcript has no timed lines
-- **THEN** the answer holds the frames and states that the transcript is untimed
-
-#### Scenario: Unfinished processing is not reported as silence
-
-- **WHEN** a reader with full release reads a window of a video whose processing is still pending
-- **THEN** the answer holds the frames and states that processing is pending, not that the video has no transcript
+- **WHEN** a reader reads a window of a video whose transcript is pending, untimed or without a line there
+- **THEN** the answer holds the frames and no spoken line, and does not say that nobody speaks
 
 #### Scenario: A long window is cut
 
@@ -39,6 +39,20 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 
 - **WHEN** a Cloud cell serves a windowed video read
 - **THEN** the answer holds frames and no spoken lines
+
+### Requirement: Spoken Lines Name Their Limits
+
+An earlier line above 500 characters SHALL come without its text and with the page read that opens the transcript at that line. When the sound of the file starts half a second or more after the file, the answer SHALL state the gap between the lines' times and the frames' times.
+
+#### Scenario: One long turn covers the window
+
+- **WHEN** a transcript gives one time for a speaker turn of several minutes and the window lies inside that turn
+- **THEN** the answer names the turn's start and the read that opens its text, and quotes none of it
+
+#### Scenario: The sound starts after the picture
+
+- **WHEN** the sound of a video starts 4 seconds after its first picture
+- **THEN** the answer states that each line is heard 4 seconds later than its time says
 
 ### Requirement: A Video Hit Opens At Its Moment
 

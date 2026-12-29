@@ -64,7 +64,7 @@ Out of scope:
 
 - **Code:**
   - `read_next_action.py`: the window and the `say` text;
-  - the `read_media` video read in `commands.py`: the spoken lines and their states;
+  - the `read_media` video read in `commands.py`: the spoken lines;
   - `mode.py`: a float setting reader;
   - `embeddings.py`: settings reads, the budget and bounded decode batches;
   - `scene_frames.py` and the media worker: bounded commit batches, the time comparison and the trash step;
