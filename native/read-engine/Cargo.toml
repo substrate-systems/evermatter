@@ -19,7 +19,7 @@ libc = "=0.2.192"
 # encode with the same kernels and the engine ships none.
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-17"] }
 # The search markers are the worker's own patterns, sent by the frame; this matcher runs in linear time.
-regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-gencat", "unicode-perl"] }
+regex = { version = "=1.13.2", default-features = false, features = ["std", "perf", "unicode-case", "unicode-gencat", "unicode-perl"] }
 # A separate process may link its own SQLite: the worker never loads this binary.
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache", "functions", "hooks"] }
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -31,8 +31,8 @@ sha2 = "=0.11.3"
 # `fold::AGES` covers.
 unicode-normalization = "=0.1.26"
 # The encoder's tokeniser normalises text by grapheme.
-unicode-segmentation = "=1.13.3"
-unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+unicode-segmentation = "=1.14.0"
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }
 
 [dev-dependencies]
 rusqlite = { version = "=0.44.0", default-features = false, features = ["trace"] }
