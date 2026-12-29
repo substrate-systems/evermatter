@@ -2048,6 +2048,24 @@ def _extraction_end(content: str, start: int, *, lowered: bool = False) -> tuple
     return len(content), _END_OF_FILE
 
 
+def preserved_notes(content: str) -> str:
+    """The notes that follow the extracted text of a page, without their title; empty when the page has none."""
+    heading = extracted_heading_at(content)
+    if heading == -1:
+        return ""
+    end, mark = _extraction_end(content, heading + len(_EXTRACTED_HEADING))
+    if mark not in (_END_NOTES_SENTINEL, _END_LEGACY_NOTES):
+        return ""
+    notes = content[end:].lstrip("\n").removeprefix(SIDECAR_PRESERVED_NOTES_SENTINEL).lstrip("\n")
+    return notes.removeprefix("## Preserved notes\n").strip()
+
+
+def cut_between_words(text: str, most: int) -> str:
+    """The start of a text that is longer than `most` characters. A cut inside an address would show another address."""
+    kept = text[:most] if text[most].isspace() else text[: max(text.rfind(" ", 0, most), text.rfind("\n", 0, most), 0)]
+    return kept.strip() or text[:most]
+
+
 def low_confidence_block(words: str) -> str:
     """The section that holds `words`, from its sentinel to its last line."""
     return f"{SIDECAR_LOW_CONFIDENCE_SENTINEL}\n{LOW_CONFIDENCE_OCR_HEADING}\n\n{words}\n"

@@ -425,6 +425,73 @@ def test_a_slow_deferred_queue_delays_upkeep_without_starving_it(
     assert (held["ticks"], held["waiting_reason"]) == (1, "index_backlog")
 
 
+def test_the_worker_gives_only_a_reseed_the_larger_tick(tmp_path: Path, monkeypatch, recorder) -> None:
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    monkeypatch.setattr(foreground_activity, "idle_seconds", lambda _vault: 3600.0)
+    vault = _vault(tmp_path, 40)
+    skew = [0.0]
+    clock = dreamer.Clock(monotonic=lambda: time.monotonic() + skew[0])
+    budgets: list[dreamer.Budget | None] = []
+    real = dreamer.run_once
+
+    def run_once(*args, budget=None, **kwargs):
+        budgets.append(budget)
+        # A loaded machine ends no tick early here: the page limit alone does.
+        return real(*args, budget=dreamer.Budget(cpu=600.0, wall=600.0), **kwargs)
+
+    monkeypatch.setattr(dreamer, "run_once", run_once)
+    dreamer._loop_once(vault, clock)  # the worker first sees the vault
+    for _ in range(3):
+        skew[0] += dreamer_policy.MAX_DEFER_SECONDS + 1.0
+        dreamer._loop_once(vault, clock)
+    assert len(recorder.pages) == 40
+    larger = dreamer.Budget(cpu=dreamer_policy.RESEED_TICK_CPU_SECONDS, wall=dreamer_policy.RESEED_TICK_WALL_SECONDS)
+    # The first tick finds the reseed, the second finishes it, and the third finds nothing.
+    assert budgets == [None, larger, None]
+
+
+def test_the_larger_budget_ends_with_the_last_untried_page_and_leaves_the_ordinary_one_whole(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Fails when one page that can never run keeps the larger budget, or when upkeep pauses for an hour after a reseed."""
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
+    vault = _vault(tmp_path, 3)
+
+    def on_page(_ctx, rel: str) -> None:
+        if rel.endswith("page-00.md"):
+            raise dreamer_families.Deferred("derivation_pending", page_alone=True)
+
+    monkeypatch.setattr(dreamer_families, "REGISTRY", [dreamer_families.Family(
+        name="recorder", kinds=(), on_page=on_page, on_delete=on_page, revalidate=lambda *_args: None,
+    )])
+    dreamer.run_once(vault, budget=dreamer.Budget(pages=1, cpu=600.0, wall=600.0))
+    assert dreamer.gather_signals(vault).reseeding is True
+    # A backlog from an older release may not have the flag of a reseed.
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+    with store.write(conn):
+        store.set_meta(conn, "reseeding", None)
+    conn.close()
+    dreamer.run_once(vault, budget=dreamer.Budget(pages=0, cpu=600.0, wall=600.0))
+    assert dreamer._STATE.reseed_ledger.used(time.monotonic()) > 0, "such a tick is charged to its own ledger"
+    dreamer._STATE.reseed_ledger.add(time.monotonic(), dreamer_policy.HOURLY_CPU_SECONDS + 1.0)
+    signals = dreamer.gather_signals(vault)
+    assert signals.reseeding is True and signals.hour_cpu_used > dreamer_policy.HOURLY_CPU_SECONDS
+
+    assert len(dreamer.run_once(vault, budget=dreamer.Budget(cpu=600.0, wall=600.0)).processed) == 2
+    signals = dreamer.gather_signals(vault)
+    assert signals.reseeding is False, "only the page that cannot run is left"
+    assert signals.hour_cpu_used < dreamer_policy.HOURLY_CPU_SECONDS
+
+
+def test_a_worker_that_may_not_run_keeps_no_copy_of_the_names(tmp_path: Path, monkeypatch, recorder) -> None:
+    monkeypatch.setenv("EVERMATTER_DREAMER", "paused")
+    vault = _vault(tmp_path, 1)
+    dreamer._RESOLVER["kept"] = (vault, frozenset(), object())
+    dreamer._loop_once(vault, dreamer.Clock())
+    assert dreamer._RESOLVER == {}
+
+
 def test_the_bound_counts_from_the_last_completed_tick(
     tmp_path: Path, monkeypatch, recorder
 ) -> None:

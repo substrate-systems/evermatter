@@ -216,6 +216,11 @@ def is_reconcile_class(tool: str | None, arguments: Mapping[str, object] | None)
     return False
 
 
+#: What all pauses of one budget may take together (`RequestBudget.paused`). Far above the cost of deciding a full page
+#: of links, and low enough that no single read holds a worker for long.
+PAUSED_SECONDS = 60.0
+
+
 class RequestBudget:
     """What is left of one MCP call's wall clock, and what it already cost.
 
@@ -227,8 +232,8 @@ class RequestBudget:
     reason, and it is why `note_skipped` mutates rather than rebinding.
     """
 
-    __slots__ = ("seconds", "deadline", "request", "commit_started", "_left", "_releasing", "_skipped", "_truncated",
-                 "_lock")
+    __slots__ = ("seconds", "deadline", "request", "commit_started", "_paused", "_left", "_releasing", "_skipped",
+                 "_truncated", "_lock")
 
     def __init__(self, *, seconds: float, entry: float | None = None) -> None:
         self.seconds = float(seconds)
@@ -239,6 +244,7 @@ class RequestBudget:
         self.request: RequestBudget = self
         #: Whether a write in this call has taken the vault mutation boundary (`commit_may_start`).
         self.commit_started = False
+        self._paused = 0.0
         self._left = False
         self._releasing = False
         self._skipped: list[str] = []
@@ -248,6 +254,22 @@ class RequestBudget:
     def remaining(self) -> float:
         """Seconds left, clamped at zero: a passed deadline is not negative time."""
         return max(0.0, self.deadline - time.monotonic())
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Leave what runs here out of this budget, for work whose cost must not show in what the budget cuts.
+
+        The budget has the same time left afterwards. All its pauses share `PAUSED_SECONDS`; work past that meets the
+        same end as an exhausted budget. A caller of the whole request keeps its own deadline.
+        """
+        left, began = self.remaining(), time.monotonic()
+        self.deadline = began + max(0.0, PAUSED_SECONDS - self._paused)
+        try:
+            yield
+        finally:
+            ended = time.monotonic()
+            self._paused += ended - began
+            self.deadline = ended + left
 
     def can_afford(self, reserve: float) -> bool:
         """Whether a stage costing at most `reserve` seconds still fits."""

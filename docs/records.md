@@ -83,7 +83,10 @@ would have made, for the agent to make after you confirm.
 fields together identify that row, the link names the field of the new row that holds each one:
 `"references": {"batch": {"collection": "Batches", "key": {"fruit": "fruit", "batch": "batch"}}}`.
 A title alone is refused for such a parent, with a proposed `key` to check. `options.references`,
-for a field that `new_fields` adds, takes both forms.
+for a field that `new_fields` adds, takes both forms. To get the form before the first call, read
+the parent with `records.describe` and its title: the reply's `link` is the value to use, with a
+place to fill in for each key field when there are several. The reply has no `link` when no link
+can match the parent's rows.
 
 A collection is rarely complete at its first row. When a later fact has no field, such as a
 claim from an outside source, the agent adds the field in the same call that writes the row:
@@ -94,9 +97,10 @@ from its value (a whole number and a decimal are both a number), leaves the earl
 without a value for it, and reports `added_fields` in the reply. In a collection store the
 fields and the row commit together, so a refused save adds no field. A collection kept in files
 adds the fields first, so a save that only the write of its row refuses can leave them. Under
-`advisory` or `off`, or when an automatic collection would pass 12 fields, the call is refused
-with a proposal and the confirmed `revise` that makes the change: under `advisory` the agent
-proposes it first, and under `off` it makes it only if you asked. Renaming, retyping or removing a field is never
+`advisory` or `off`, or when an automatic collection would pass 24 fields, not counting those
+that link to another collection, the call is refused with a proposal and the confirmed `revise`
+that makes the change: under `advisory` the agent proposes it first, and under `off` it makes it
+only if you asked. Renaming, retyping or removing a field is never
 automatic.
 
 An automatic creation, whether through `new_collection` or `records.create` with
@@ -104,7 +108,7 @@ An automatic creation, whether through `new_collection` or `records.create` with
 bound and creates nothing, unless all of these hold: capture is `silent`; the collection is a
 Records collection with a declared natural key and a short field list, where the properties of
 an object field count too; it declares only the keys of a minimal manifest, so no saved views,
-references, rollups, templates or governance; and the vault has created fewer than three collections
+rollups, templates or governance; and the vault has created fewer than ten collections
 automatically in the last 24 hours. A vault with a collection store and a vault of plain
 files both qualify. The limits live in `evermatter.automatic_collection`. Every other creation,
 every Planning collection and every schema change other than adding fields, merge or deletion still needs your
@@ -121,7 +125,7 @@ Read `rows` in a standard `query_records` reply. To include an export, pass a su
 
 | Action | Use it for |
 | --- | --- |
-| `inspect` | Report a collection's contract, direct-edit drift, schema issues, template availability, or bounded audit gaps. It never repairs canonical data. |
+| `inspect` | Report a collection's contract, its natural key and fields, the `link` value that another collection uses to refer to its rows, direct-edit drift, schema issues, template availability, or bounded audit gaps. It never repairs canonical data. |
 | `create` | Create a reviewed collection manifest and optional empty source scaffold. It never silently adopts a tracker. An agent starting a minimal collection on its own passes `automatic`, or lets `add_record` create it with `new_collection`; see [Agent-initiated collections](#agent-initiated-collections). |
 | `query` | Read a bounded current view, filters, aggregation, saved view, continuation, or optional bounded agent history. Derived JSON, Markdown, and CSV output is not persisted. |
 | `append` | Safely add a new item with a concise reason and current container guard. |
@@ -133,7 +137,8 @@ Read `rows` in a standard `query_records` reply. To include an export, pass a su
 | `bulk_upsert` | Import a bounded batch of observations from preserved source references. |
 | `import` | Manage a resumable collection import. |
 | `discard` | Discard a held candidate with a reason. |
-| `describe` / `validate` | Read the contract or validate a proposed collection without committing it. |
+| `describe` | Read the contract that every manifest follows. With a `collection`, it gives the same reply as `inspect`. |
+| `validate` | Validate a proposed collection without committing it. |
 
 ### Read a collection within the reply budget
 

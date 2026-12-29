@@ -22,7 +22,7 @@ Page, row or file names inside arbitrary prose are outside this inventory.
 | `process_media` | Status, process, retry, reprocess, attach speech/readings, rename speakers | |
 | `compile_source`, `review_memory` | Compile, provenance, evolution, compilation, plan progress, vocabulary question against a page | |
 | `connect_memory` | Suggest links/relations, context and graph context (page and unit), inbound links (path and target), accept relation (path and ref) | |
-| `record_memory` / `query_records`, `add_record`, `edit_record` | Inspect, query, find title, validate, create, append, update, history, retract, discard, revise, rebaseline, save view, bulk upsert, import status with a collection | History, update and retract by the row's versioned ID. Import preview, import start and bulk upsert with a preserved source selector. |
+| `record_memory` / `query_records`, `add_record`, `edit_record` | Describe, inspect, query, find title, validate, create, append, update, history, retract, discard, revise, rebaseline, save view, bulk upsert, import status with a collection | History, update and retract by the row's versioned ID. Import preview, import start and bulk upsert with a preserved source selector. |
 | `plan_memory` / `query_plan_items`, `add_plan_item`, `edit_plan_item` | Inspect, query, validate, create, add, update, history, triage, revise, rebaseline | Update and triage by the item's versioned ID |
 | `adopt_vault` | Scan, save manifest, copy as sources, compile selected | |
 | `adoption_studio` | Start, status, select by include/exclude, apply only paths, work-item sources | Select overrides |

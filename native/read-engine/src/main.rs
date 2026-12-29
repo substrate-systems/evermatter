@@ -27,6 +27,7 @@ mod page;
 mod protocol;
 mod prove;
 mod read;
+mod read_parts;
 mod recall;
 mod records;
 mod resident;
@@ -38,6 +39,7 @@ mod silence;
 mod skill;
 mod skill_files;
 mod store;
+mod stored_links;
 mod units;
 mod yaml;
 
