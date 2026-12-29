@@ -3542,10 +3542,11 @@ def _relation_list_pages(conn: sqlite3.Connection, nodes: str, open_ids: str) ->
         "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
         f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
         f"AND ids.exomem_id = n.exomem_id{open_ids}) END, n.page_type, n.tags_json, n.metadata, n.node_key "
-        f"FROM {nodes} n WHERE n.kind = 'file' AND n.node_key > ? AND n.node_key < ? ORDER BY n.node_key LIMIT ?"
+        f"FROM {nodes} n WHERE +n.kind = 'file' AND n.node_key > ? AND n.node_key < ? ORDER BY n.node_key LIMIT ?"
     )
     found: list[tuple[Any, ...]] = []
-    # The keys of all file nodes stand together, so no block reads the rows of units.
+    # The keys of all file nodes stand together, so no block reads the rows of units. The plus sign keeps SQLite
+    # off the index on the kind, through which each block would visit and sort every page of the vault.
     after, end, size = "file:", "file;", _RELATION_PAGES_PER_STEP
     while True:
         try:
@@ -12448,6 +12449,8 @@ class EpistemicGraphIndex:
                 "filtered": {"authored_edge": 0, "placeholder_target": 0, "decided": 0},
                 "coverage": {"eligible_pages": 0, "relation_scan_complete": False},
             }
+        #: Why the read ended early, for the caller: "out_of_time" or "rules_moved".
+        cut_short: str | None = None
         try:
             if budget is not None:
                 conn.set_progress_handler(
@@ -12554,6 +12557,7 @@ class EpistemicGraphIndex:
                         if len(source_rows) > 8 * source_cap:
                             source_rows = heapq.nsmallest(source_cap + 1, source_rows)
                 if rules_moved():
+                    cut_short = "rules_moved"
                     raise ValueError("ACCESS_RULES_MOVED")
             source_rows = heapq.nsmallest(source_cap + 1, source_rows)
             # Kept also when the read stopped early, so that the next one starts from these pages.
@@ -12561,6 +12565,7 @@ class EpistemicGraphIndex:
                 relation_list_measures.keep(self.vault_root, dependency, new_measures, menu_rows.keys())
             if not_reached:
                 if not source_rows:
+                    cut_short = "out_of_time"
                     raise ValueError("RELATION_SCAN_NOT_STARTED")
                 coverage["pages_not_reached"] = not_reached
             eligible_total = coverage["eligible_pages"]
@@ -12808,12 +12813,12 @@ class EpistemicGraphIndex:
                 ).items()
             }
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
-            out_of_time = budget is not None and not budget.can_afford(reply_reserve)
-            if out_of_time:
+            if budget is not None and not budget.can_afford(reply_reserve):
+                cut_short = "out_of_time"
                 budget.note_truncated(_RELATION_LIST_STAGE)
             return {
                 "status": "warming",
-                **({"out_of_time": True} if out_of_time else {}),
+                **({"cut_short": cut_short} if cut_short else {}),
                 "groups": [],
                 "shown": 0,
                 "pages_shown": 0,

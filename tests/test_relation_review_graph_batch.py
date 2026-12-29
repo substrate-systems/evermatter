@@ -1281,6 +1281,9 @@ def test_the_list_reads_its_pages_in_blocks_and_answers_the_same(
             error = sqlite3.DataError("string or blob too big")
             error.sqlite_errorcode = sqlite3.SQLITE_TOOBIG
             raise error
+        # A block that sorts reads every page of the vault first, so a list of many blocks costs their square.
+        plan = [step[3] for step in conn.execute(f"EXPLAIN QUERY PLAN {sql}", parameters)]
+        assert not [step for step in plan if "TEMP B-TREE" in step], plan
         found = rows(conn, sql, parameters, width, **options)
         blocks.append(len(found))
         return found
@@ -1330,7 +1333,7 @@ def test_access_rules_that_change_during_the_list_end_it_without_an_answer(
 
     monkeypatch.setattr(activation, "measure_document", close_one)
     ended = index.relation_review_batch(limit_pages=50, limit_per_page=50)
-    assert ended["status"] == "warming" and not ended["groups"]
+    assert (ended["status"], ended["cut_short"]) == ("warming", "rules_moved") and not ended["groups"]
     _warm_identity_authority(root, monkeypatch)
     after = index.relation_review_batch(limit_pages=50, limit_per_page=50)
     assert after["status"] == "available" and after["coverage"]["eligible_pages"] == 2

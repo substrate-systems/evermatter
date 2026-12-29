@@ -1357,6 +1357,10 @@ def open_reviews(
 
 #: Why a list has no answer, or only a part of one, although nothing is being rebuilt.
 _OUT_OF_TIME = "The time of this call ended before the list of relation suggestions was complete."
+_CUT_SHORT = {
+    "out_of_time": (_OUT_OF_TIME, "Ask for it again: a repeated read is usually faster."),
+    "rules_moved": ("The access rules changed while the list of relation suggestions was read.", "Ask for it again."),
+}
 
 
 def _graph_was_built(vault_root: Path) -> bool:
@@ -1404,14 +1408,14 @@ def build_queue(
                 status = "unavailable"
             elif status not in {"warming", "pending", "unavailable"}:
                 status = "warming"
-        out_of_time = bool(batch.pop("out_of_time", False)) and status == "warming"
-        if out_of_time:
-            review_lookup.note_unread(review_lookup.Unread(_OUT_OF_TIME))
+        cut_short = batch.pop("cut_short", None)
+        why, advice = _CUT_SHORT[cut_short] if cut_short and status == "warming" else ("", "")
+        if why:
+            review_lookup.note_unread(review_lookup.Unread(why))
         elif epistemic_graph_module.graph_enabled() and _graph_was_built(vault_root):
             review_lookup.note_unread(review_lookup.Unread("The list of relation suggestions is being rebuilt."))
         return {
-            **({"user_summary": f"{_OUT_OF_TIME} Ask for it again: a repeated read is usually faster."}
-               if out_of_time else {}),
+            **({"user_summary": f"{why} {advice}"} if why else {}),
             **batch,
             "status": status,
             "mode": "relation-queue",
@@ -1420,7 +1424,7 @@ def build_queue(
             "shown": 0,
             "pages_shown": 0,
             "retryable": True,
-            "retry_after": "now" if out_of_time else "graph-current",
+            "retry_after": "now" if why else "graph-current",
             "next_action": "retry-relation-queue",
         }
 

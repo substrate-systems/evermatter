@@ -219,6 +219,48 @@ def test_queue_returns_typed_warming_without_any_legacy_fallback(
     assert result["next_action"] == "retry-relation-queue"
 
 
+@pytest.mark.parametrize(
+    ("cut_short", "reason"),
+    [("out_of_time", "time of this call ended"), ("rules_moved", "access rules changed"), (None, "being rebuilt")],
+)
+def test_a_list_that_was_cut_short_says_why(
+    cut_short: str | None, reason: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter import review_lookup
+
+    seen = []
+    batch = {"status": "warming", "groups": [], **({"cut_short": cut_short} if cut_short else {})}
+    monkeypatch.setattr(review_lookup, "note_unread", lambda reason: seen.append(reason.why))
+    monkeypatch.setattr(relation_queue, "_graph_was_built", lambda *_args: True)
+    monkeypatch.setattr(
+        epistemic_graph.EpistemicGraphIndex, "relation_review_batch", lambda *_args, **_kwargs: dict(batch)
+    )
+    result = relation_queue.build_queue(tmp_path)
+
+    assert result["status"] == "warming" and "cut_short" not in result
+    assert result["retry_after"] == ("now" if cut_short else "graph-current")
+    assert len(seen) == 1 and reason in seen[0]
+    assert (seen[0] in result.get("user_summary", "")) == bool(cut_short)
+
+
+def test_a_list_whose_time_ends_before_its_first_page_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan stops while there is still time for the reply, so the time left does not tell that it ran out."""
+    from evermatter import request_budget
+
+    root = tmp_path / "vault"
+    _write(root, f"{KB}/target.md", "A target.")
+    _write(root, f"{KB}/source.md", f"See [[{KB}/target]].")
+    _build_current(root)
+    with request_budget.bound_to(60.0):
+        monkeypatch.setattr(request_budget.RequestBudget, "can_afford", lambda _self, seconds: seconds < 20)
+        result = relation_queue.build_queue(root)
+
+    assert (result["status"], result["retry_after"]) == ("warming", "now")
+    assert "time of this call ended" in result["user_summary"]
+
+
 def test_a_list_that_runs_out_of_time_says_so_and_not_that_it_is_rebuilt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -237,7 +279,7 @@ def test_a_list_that_runs_out_of_time_says_so_and_not_that_it_is_rebuilt(
             result = relation_queue.build_queue(root)
 
     assert (result["status"], result["retryable"], result["retry_after"]) == ("warming", True, "now")
-    assert "time of this call ended" in result["user_summary"] and "out_of_time" not in result
+    assert "time of this call ended" in result["user_summary"] and "cut_short" not in result
     assert len(seen) == 1 and "rebuilt" not in seen[0]
 
 
