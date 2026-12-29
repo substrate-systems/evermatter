@@ -401,11 +401,18 @@ def test_an_index_hit_is_checked_against_the_current_value(library):
     import sqlite3
     from contextlib import closing
 
+    from test_record_words import path
+    from test_records_digest import lead
+
     with closing(sqlite3.connect(row_name_index.sidecar_path(library))) as index:
         with index:
             index.execute("UPDATE names SET row_id=(SELECT row_id FROM names WHERE spelling='Sailing') "
                           "WHERE spelling='Quillmere'")
     assert not entries(recall(library, "have we watched Quillmere?"))
+    # The name is gone, and the list that the turn also reached weakly still stands with its call.
+    weak = lead(title="Shelf", manifest=path("Shelf"), ref=None, match="partial", evidence=("rare_term",))
+    entry, = entries(recall(library, "have we watched Quillmere?", weak))
+    assert (entry["reached_by"], entry["state"]) == ("partial", "header")
 
 
 def test_name_matches_take_the_remaining_places_after_a_named_collection(store, monkeypatch):  # noqa: F811

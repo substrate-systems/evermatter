@@ -135,7 +135,7 @@ class Reach:
     via: str | None = None
     #: For a linked collection, whether ``via`` is an Entity page the turn resolved, which makes the link strong.
     entity: bool = False
-    #: For a collection that words reached, the weak reach it stands for.
+    #: For a collection that words or a name reached, the weak reach it stands for.
     instead: Reach | None = None
     #: The first name of the turn that the lookup of names found in it, for the call when its rows could not be read.
     name: str = ""
@@ -676,7 +676,11 @@ def _by_name(reached: list[Reach], names: row_name_recall.Names) -> list[Reach]:
         same = next((job for job in rest if _same(job, new)), None)
         if same:
             rest.remove(same)
-        explicit.append(replace(same, ref=new.ref, name=new.name) if same and same.named else new)
+        if same and same.named:
+            explicit.append(replace(same, ref=new.ref, name=new.name))
+            continue
+        # The weak reach that the name stands for comes back when the row no longer holds the name.
+        explicit.append(replace(new, instead=same.instead if same and same.strong else same))
     return explicit + rest
 
 
@@ -810,7 +814,7 @@ def _items(root: Path, reached: Sequence[Reach], reads: runtime.SharedSnapshot |
         reads_of = _read_all(root, reading, reads, settings, served, window, found, held, titles)
     items = [_Item(reach, reads_of[reach], reads_of[reach].state) for reach in reading if reads_of.get(reach) is not None]
     items += [_Item(reach, None, "omitted") for reach in beyond]
-    # No row of these could be served after all, so the weak route stands as it would without the words.
+    # No row of these could be served after all, so the weak route stands as it would without the words or the name.
     weak = [reach.instead for reach in reading if reach.instead is not None and reads_of.get(reach) is None]
     items += [_Item(reach, None, records_rows.HEADER) for reach in (*weak, *reached) if not reach.strong]
     return items
