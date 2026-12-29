@@ -55,6 +55,7 @@ from . import (
     note_types,
     project_membership,
     recall_policy,
+    relation_list_measures,
     relation_registry,
     request_budget,
     reserved_paths,
@@ -12299,6 +12300,60 @@ class EpistemicGraphIndex:
             status="available", sources=frozenset(source for source, _raw in rows)
         )
 
+    @staticmethod
+    def _relation_list_measure(
+        view: GraphView, row: Sequence[Any], status_basis: lifecycle_statuses.Basis,
+    ) -> tuple[relation_list_measures.PageMeasure | None, bool]:
+        """One page's measurement for the suggested-links list, and whether a later read may use it again.
+
+        The measurement is None for a page that is not live.
+        """
+        from . import activation
+        from .vocabulary import instances
+
+        path = str(row[0])
+        view.hold(path, row[8])
+        parent = view.parent(path)
+        if parent is None:
+            # Missing structural coverage is incomplete, never zero.
+            raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
+        status = parent.frontmatter.get("status")
+        lasting = (
+            parent.instance_id == instances.PUBLIC_INSTANCE
+            and parent.structure.complete
+            and lifecycle_statuses.canonical_class(status) is not None
+        )
+        if not status_basis.classify(status, path=path, frontmatter=dict(parent.frontmatter)).live:
+            return None, lasting
+        if not parent.structure.complete:
+            # Its selected relations are unknown here: count, never measure.
+            return relation_list_measures.PageMeasure(
+                None, (("eligible_pages", 1), ("definitions_unavailable_pages", 1))
+            ), False
+        measurement = activation.measure_document(
+            parent.structure, parent.relations, language=parent.language,
+            project=project_membership.single_project(parent.frontmatter), page_type=row[6],
+            body_wikilinks=int(parent.metadata["body_wikilinks"]),
+            frontmatter_counts=dict(parent.metadata["frontmatter_link_counts"]),
+        )
+        connected = measurement["connected"]
+        typed = measurement["typed_relations"]
+        assertions = measurement["assertion_blocks"]
+        provenance = measurement["provenance_relations"]
+        unregistered = len(measurement["unregistered"])
+        priority = (0 if unregistered else 1 if assertions and not provenance else
+                    2 if connected and not typed else 3 if not connected else 4)
+        return relation_list_measures.PageMeasure(priority, tuple((name, int(count)) for name, count in (
+            ("eligible_pages", 1),
+            ("connected_pages", bool(connected)),
+            ("typed_relation_pages", typed > 0),
+            ("generic_only_pages", bool(connected) and typed == 0),
+            ("disconnected_pages", not connected),
+            ("provenance_candidate_pages", assertions > 0),
+            ("provenance_linked_pages", assertions > 0 and provenance > 0),
+            ("unregistered_relation_observations", unregistered),
+        ) if count)), lasting
+
     def relation_review_batch(
         self,
         *,
@@ -12417,6 +12472,14 @@ class EpistemicGraphIndex:
                 )
             ]
             not_reached = 0
+            try:
+                # Only pages of the public instance are kept, so no private vocabulary matters here.
+                dependency = view.interpretations.public_dependency()
+            except (ValueError, OSError):
+                # The definitions cannot be read. The scan counts their pages as unavailable, and nothing is kept.
+                dependency = None
+            kept_measures = {} if dependency is None else relation_list_measures.kept(self.vault_root, dependency)
+            new_measures: dict[str, relation_list_measures.Kept] = {}
             for position, row in enumerate(rows):
                 if budget is not None and not budget.can_afford(candidates_reserve):
                     not_reached = len(rows) - position
@@ -12426,45 +12489,26 @@ class EpistemicGraphIndex:
                         budget.note_truncated(_RELATION_LIST_STAGE)
                     break
                 path = str(row[0])
-                view.hold(path, row[8])
-                parent = view.parent(path)
-                if parent is None:
-                    # Missing structural coverage is incomplete, never zero.
-                    raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
-                classification = status_basis.classify(
-                    parent.frontmatter.get("status"),
-                    path=path,
-                    frontmatter=dict(parent.frontmatter),
-                )
-                if not classification.live:
+                source = relation_list_measures.source_key(row[8] or "", row[6])
+                held = kept_measures.get(path)
+                if held is not None and held.source == source and view.allowed(path):
+                    measure = held.measure
+                else:
+                    measure, lasting = self._relation_list_measure(view, row, status_basis)
+                    if lasting:
+                        new_measures[path] = relation_list_measures.Kept(source, measure)
+                if measure is None:
                     continue
-                coverage["eligible_pages"] += 1
-                if not parent.structure.complete:
-                    # Its selected relations are unknown here: count, never measure.
-                    coverage["definitions_unavailable_pages"] += 1
-                    continue
-                measurement = activation.measure_document(
-                    parent.structure, parent.relations, language=parent.language,
-                    project=project_membership.single_project(parent.frontmatter), page_type=row[6],
-                    body_wikilinks=int(parent.metadata["body_wikilinks"]),
-                    frontmatter_counts=dict(parent.metadata["frontmatter_link_counts"]),
-                )
-                connected = measurement["connected"]
-                typed = measurement["typed_relations"]
-                assertions = measurement["assertion_blocks"]
-                provenance = measurement["provenance_relations"]
-                unregistered = len(measurement["unregistered"])
-                coverage["connected_pages"] += bool(connected)
-                coverage["typed_relation_pages"] += typed > 0
-                coverage["generic_only_pages"] += bool(connected) and typed == 0
-                coverage["disconnected_pages"] += not connected
-                coverage["provenance_candidate_pages"] += assertions > 0
-                coverage["provenance_linked_pages"] += assertions > 0 and provenance > 0
-                coverage["unregistered_relation_observations"] += unregistered
-                priority = (0 if unregistered else 1 if assertions and not provenance else
-                            2 if connected and not typed else 3 if not connected else 4)
-                source_rows.append((priority, path, row[:6]))
-                source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+                for counter, count in measure.counts:
+                    coverage[counter] += count
+                if measure.priority is not None:
+                    source_rows.append((measure.priority, path, row[:6]))
+                    if len(source_rows) > 8 * source_cap:
+                        source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+            source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+            # Kept also when the read stopped early, so that the next one starts from these pages.
+            if dependency is not None and (new_measures or len(kept_measures) > len(menu_rows)):
+                relation_list_measures.keep(self.vault_root, dependency, new_measures, menu_rows.keys())
             if not_reached:
                 if not source_rows:
                     raise ValueError("RELATION_SCAN_NOT_STARTED")
@@ -12472,6 +12516,9 @@ class EpistemicGraphIndex:
             eligible_total = coverage["eligible_pages"]
             selected_rows = [item[2] for item in source_rows[:source_cap]]
             selected = [str(row[0]) for row in selected_rows]
+            for path in selected:
+                # A kept measurement did not read the page's summary, which its registry needs below.
+                view.hold(path, menu_rows[path][8])
             if not selected or page_cap == 0 or item_cap == 0:
                 return {
                     "status": "available",
