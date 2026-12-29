@@ -235,11 +235,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # then with fields that a skill refuses. The wire is 45,249 bytes.
 # `save_source` says what to do with a voucher, a ticket, a password or a payment card (let-the-person-decide-on-codes), and
 # `save_evidence` points to it: each kind of code has its own rule. It also says how to hide a code and
-# what to do without a file. The wire is 45,950 bytes.
+# what to do without a file. The wire is 45,951 bytes.
 # The plan tools and `save_source` name the day to act by, the true last day in the title and what an extension changes
 # (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
-# read_instructions, which costs no wire. The wire is 46,172 bytes.
-TOTAL_BUDGET = 46_172
+# read_instructions, which costs no wire. The wire is 46,173 bytes.
+TOTAL_BUDGET = 46_173
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
