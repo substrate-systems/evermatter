@@ -9139,17 +9139,19 @@ def op_activate_context(
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
+                        # Names first, on a reader and a time of their own: a slow block takes none of it.
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.row_names"):
+                            row_names = records_digest.lookup_names(
+                                vault_root, packet, str(turn or ""), bounded.focus or "", purpose=purpose,
+                            )
+                        if row_names is not None and row_names.groups:
+                            # A collection that a name reached can end without room for its rows, too.
+                            next_action_held = read_next_action.hold(packet, next_action_held)
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root, purpose) as store_reads:
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
-                                row_names = records_digest.lookup_names(
-                                    vault_root, packet, store_reads, str(turn or ""), bounded.focus or "",
-                                )
-                                if row_names is not None and row_names.groups:
-                                    # A collection that a name reached can end without room for its rows, too.
-                                    next_action_held = read_next_action.hold(packet, next_action_held)
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )

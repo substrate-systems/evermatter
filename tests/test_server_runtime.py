@@ -2048,6 +2048,25 @@ def test_stopping_background_workers_joins_the_vocabulary_watcher(
     ]
 
 
+def test_the_index_of_names_starts_before_the_long_warm_ups(tmp_path, monkeypatch):
+    """Defect: it started last, behind every warm-up, and until then no recall found a row by its name."""
+    activation = server_runtime.LocalRuntimeActivation(tmp_path)
+    started = []
+
+    def start(label, _starter):
+        started.append(label)
+        if label == "request-path warm":
+            activation._shutdown.set()
+
+    monkeypatch.setattr(activation, "_start_component", start)
+    monkeypatch.setattr(activation, "_wait_for_recall_seed", lambda: None)
+    monkeypatch.setattr(activation, "_wait_for_required_admission", lambda: started.append("admitted"))
+    monkeypatch.setattr(activation, "_downgrade_recall_runtime", lambda: None)
+    monkeypatch.setattr(activation, "_stop_background_workers", lambda: None)
+    activation._activate()
+    assert started.index("admitted") < started.index("Records row names") < started.index("request-path warm")
+
+
 def test_shutdown_during_watcher_recovery_does_not_launch_matrix_warm(tmp_path, monkeypatch):
     """Returning from cancelled recovery must end the activation chain."""
     activation = server_runtime.LocalRuntimeActivation(tmp_path)
