@@ -18,7 +18,7 @@ import functools
 import inspect
 import json
 import typing
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import get_close_matches
 from pathlib import Path
@@ -181,6 +181,16 @@ _CONTEXT = Context(_params)
 REFRESH_THE_LIST = "This app holds an old list of tools: refresh the Evermatter connection in it, or start a new chat."
 
 
+@dataclass(frozen=True)
+class ListHelp:
+    """What `read_instructions` says about the tools of a list whose texts are its own, by tool name."""
+
+    guides: Mapping[str, str]
+    contracts: Mapping[str, Callable[[], dict[str, Any]]]
+    #: The description and the field texts of each tool that keeps its command's own arguments.
+    passthrough: Mapping[str, tuple[str, Mapping[str, str | None]]]
+
+
 class PublicSurface:
     """Every public tool that the converted commands and one typed table can serve.
 
@@ -190,11 +200,12 @@ class PublicSurface:
 
     def __init__(
         self, operations: Mapping[str, operation_entries.CommandOperations], tools: Mapping[str, WireTool] = TOOLS,
-        left_out: Mapping[str, Sequence[str]] | None = None,
+        left_out: Mapping[str, Sequence[str]] | None = None, own_help: ListHelp | None = None,
     ) -> None:
         self.tools: Mapping[str, WireTool] = tools
         #: Operation name -> where a person can do it, for a list without doors. None for a list with doors.
         self.left_out = None if left_out is None else {name: place for place, names in left_out.items() for name in names}
+        self.own_help = own_help
         self._schemas: dict[str, str] = {}
         self._renderings: dict[str, tuple[Rendering, ...]] = {
             command: ops.renderings_with_entries() for command, ops in operations.items()
@@ -319,8 +330,10 @@ class PublicSurface:
                 if command is None:
                     raise OpError("INVALID_OPERATION", f"{name} is not available on this server.")
                 selected = (command, leaf)
-                leaf = self._checked(name, command, leaf, strict=strict)
-                return command, {**leaf, **carried}
+                # The operation's rules ask for the fields that `completed` adds later, so blanks hold their places here.
+                later = _added_later(tool, command_name, leaf)
+                leaf = self._checked(name, command, {**dict.fromkeys(later, ""), **leaf}, strict=strict)
+                return command, {**{key: value for key, value in leaf.items() if key not in later}, **carried}
             except OpError as error:
                 if selected is not None and tool.effect == "write":
                     _carry_save(error, *selected, carried)
@@ -351,6 +364,29 @@ class PublicSurface:
                 error.writes = op.effect == "write"
             else:
                 error.wire_arguments = wire
+            raise
+
+    def completes(self, name: str) -> bool:
+        """Whether the server writes some of the leaf fields of this tool's calls itself."""
+        return name in self.tools and self.tools[name].complete is not None
+
+    def completed(
+        self, name: str, arguments: Mapping[str, Any], command: Any, leaf: dict[str, Any], vault_root: Path,
+    ) -> dict[str, Any]:
+        """The leaf call of `resolve` with the fields that the server writes itself, where the tool has any.
+
+        It reads the memory, so the caller runs it inside the request's authorization, for the first run of a call and
+        again for a kept one: the memory may have changed in between.
+        """
+        if not self.completes(name):
+            return leaf
+        tool = self.tools[name]
+        wire = tool.model.model_validate(dict(arguments)).model_dump(exclude_none=True)
+        try:
+            return tool.complete(vault_root, wire, leaf)
+        except Exception as error:
+            if tool.effect == "write":
+                _carry_save(error, command, leaf, {})
             raise
 
     def tool_for(self, operation: str, door: str | None = None) -> str | None:
@@ -647,6 +683,14 @@ def _selected_call(
     return None if command is None else (command, selected[1])
 
 
+def _added_later(tool: WireTool, command: str, leaf: Mapping[str, Any]) -> frozenset[str]:
+    """The leaf fields of a translated call that the tool's `complete` step adds."""
+    if tool.complete is None:
+        return frozenset()
+    return next((route.derived for route in tool.routes
+                 if route.command == command and all(leaf.get(key) == value for key, value in route.when.items())), frozenset())
+
+
 def _carry_save(error: Exception, command: Any, leaf: dict[str, Any], carried: Mapping[str, Any]) -> None:
     """Carry a refused covered save's grouped command, so its refusal is authorized and then kept.
 
@@ -917,6 +961,9 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
 
     surface = public_surface()
     listed = surface.listed_names(commands)
+    own = surface.own_help
+    if topic is None and surface.left_out is not None:
+        return {"topics": list(listed)}
     if topic is None:
         return {"topics": list(listed), "doors": {
             door: sorted({op.name.split(".")[0] for op in surface.door_operations(door, commands, listed=True)})
@@ -924,19 +971,21 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         }}
     if topic in surface.tools and topic in listed:
         tool = surface.tools[topic]
-        arguments = tool_schema(tool)["properties"]
+        arguments = surface.schema(topic)["properties"]
         if topic in ("add_plan_item", "edit_plan_item"):
             _plan_argument_help(topic, arguments, vault_root)
-        guide = dismissal_help() if topic == SETTLE_CALL else _GUIDES.get(topic)
+        guide = dismissal_help() if topic == SETTLE_CALL else (_GUIDES if own is None else own.guides).get(topic)
+        contract = None if own is None else own.contracts.get(topic)
         return {"tool": topic, "arguments": arguments,
                 **({"example": dict(tool.example)} if tool.example else {}),
-                **({"guide": guide} if guide else {})}
+                **({"guide": guide} if guide else {}), **({"contract": contract()} if contract else {})}
     passthrough = next((command for command in commands
                         if PASSTHROUGH_COMMANDS.get(command.name) == topic and topic in listed), None)
     if passthrough is not None:
         # A passthrough tool keeps its grouped command's own arguments, so its table is the command's.
+        texts = {param.name: param.help for param in passthrough.params} if own is None else own.passthrough[topic][1]
         return {"tool": topic,
-                "arguments": {param.name: {**({"description": param.help} if param.help else {}),
+                "arguments": {param.name: {**({"description": text} if (text := texts.get(param.name)) else {}),
                                            **({"enum": list(param.choices)} if param.choices else {})}
                               for param in passthrough.params},
                 "required": [param.name for param in passthrough.params if param.required]}
@@ -957,6 +1006,11 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         # and its teaching once.
         return {"operation": topic, "tools": [_door_help(surface, op, commands, teach=False) for op in served],
                 **_teaching(topic)}
+    if surface.left_out is not None and (tool_name := surface.tool_for(topic)) is not None:
+        # A skill or a saved note can name an operation of the other list: explain the tool that does it here.
+        return help_for(tool_name, commands, vault_root=vault_root)
+    if surface.left_out is not None and topic in surface.left_out:
+        return {"operation": topic, "note": surface.without_a_tool(topic)}
     names = sorted({*listed, *(op.name for door in DOORS.values()
                                for op in surface.door_operations(door, commands, listed=True))})
     raise OpError("INVALID_OPERATION", f"{topic!r} is not a tool or an operation of this server.",
@@ -1191,7 +1245,7 @@ def _surface(tool_list: str) -> PublicSurface:
         raise ValueError(f"unknown tool list: {tool_list!r}")
     from . import openai_tools
 
-    return PublicSurface(carried, openai_tools.TOOLS, openai_tools.LEFT_OUT)
+    return PublicSurface(carried, openai_tools.TOOLS, openai_tools.LEFT_OUT, openai_tools.HELP)
 
 
 def typed_tool(name: str | None) -> WireTool | None:

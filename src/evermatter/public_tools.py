@@ -17,6 +17,7 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from difflib import get_close_matches
+from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import (
@@ -124,6 +125,10 @@ class WireTool:
     captures: bool = False
     #: The descriptions of this tool's fields that differ from its model's, by path (`files[].tracks`); None takes one away.
     texts: Mapping[str, str | None] = field(default_factory=dict)
+    #: Adds the leaf fields that the server writes itself (`Route.derived`), from what the memory holds. It gets the vault
+    #: root, the call as this tool spells it and the leaf call, and runs under the caller's authorization, just before
+    #: the operation. None for a tool whose own fields are the whole call.
+    complete: Callable[[Path, Mapping[str, Any], dict[str, Any]], dict[str, Any]] | None = None
     #: Reads a call that `translate` refuses, for a tool whose routes do not say which command a call selects. It takes
     #: any value and loses none; None for a call that selects no command.
     reads: Callable[[Mapping[str, Any]], Reading | None] | None = None

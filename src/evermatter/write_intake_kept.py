@@ -1034,6 +1034,12 @@ def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator
         _WIRE_CALL.reset(reset)
 
 
+def spelled_call() -> tuple[str, dict[str, Any]] | None:
+    """The typed tool that spelled this request's call, with the arguments that its caller sent, or None."""
+    wire = _WIRE_CALL.get()
+    return None if wire is None else (wire[0], wire[2])
+
+
 @contextmanager
 def wire_call_with(command: Any, values: Mapping[str, Any]) -> Iterator[None]:
     """Carry new `values` of the grouped command's arguments in this request's typed call, if one spelled it."""

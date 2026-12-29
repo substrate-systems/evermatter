@@ -1823,37 +1823,12 @@
                 "type": "string"
               },
               "query": {
-                "additionalProperties": false,
-                "properties": {
-                  "version": {
-                    "const": 1,
-                    "type": "integer"
-                  },
-                  "sql": {
-                    "type": "string"
-                  },
-                  "describe": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "relation": {
-                        "type": "string"
-                      },
-                      "after": {
-                        "type": "string"
-                      }
-                    },
-                    "type": "object",
-                    "description": "Lists what a SELECT can read."
-                  }
-                },
-                "required": [
-                  "version"
-                ],
-                "type": "object"
+                "type": "object",
+                "description": "For totals and groups: {version: 1} with where, group_by, aggregates. read_instructions with topic query_records shows all."
               }
             },
             "type": "object",
-            "description": "query runs one SELECT."
+            "description": "view is a saved overview."
           }
         },
         "type": "object"
@@ -3454,6 +3429,155 @@
         },
         "required": [
           "do"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "create_plan": {
+      "title": "Create plan",
+      "description": "Start a plan, when query_plan_items finds none that fits. Then use add_plan_item.",
+      "inputSchema": {
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "change_collection": {
+      "title": "Change collection",
+      "description": "Change how a collection or a plan is set up: its columns, their allowed values, its title, its purpose or an overview to keep. For rows use edit_record. No column can be renamed.",
+      "inputSchema": {
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "records",
+              "plan"
+            ],
+            "type": "string",
+            "description": "records when left out."
+          },
+          "add_columns": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "enum": [
+                    "string",
+                    "number",
+                    "integer",
+                    "boolean",
+                    "date",
+                    "datetime",
+                    "link"
+                  ],
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "allowed": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "description": "Its only values."
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "retire_columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "Refused while a row holds a value in it."
+          },
+          "allowed_values": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "column": {
+                  "type": "string"
+                },
+                "values": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "column",
+                "values"
+              ],
+              "type": "object"
+            },
+            "type": "array",
+            "description": "The whole list for a column."
+          },
+          "title": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "overview": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "As options.view takes it.",
+                "type": "string"
+              },
+              "query": {
+                "description": "As options.query of query_records. For a plan its filters, columns, sort_by, descending.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "name",
+              "query"
+            ],
+            "type": "object",
+            "description": "A question to save for next time."
+          }
+        },
+        "required": [
+          "collection",
+          "why"
         ],
         "type": "object"
       },

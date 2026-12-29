@@ -27,6 +27,7 @@ from . import (
 from .envelope import RANGES
 from .openai_added_tools import NEVER as _NEVER
 from .openai_added_tools import NOT_KEPT as _NOT_KEPT
+from .public_surface import ListHelp
 from .public_tools import TOOLS as TYPED_TOOLS
 from .public_tools import FileHandle, Wire, WireTool
 from .source_corrections import SourceCorrection
@@ -124,17 +125,6 @@ _Timeline = create_model("_Timeline", __base__=Wire, **{
     "from": (str | None, None), "to": (str | None, None), "changes": (bool | None, None)})
 
 
-class _Relation(Wire):
-    relation: str | None = None
-    after: str | None = None
-
-
-class _Statement(Wire):
-    version: Literal[1]
-    sql: str | None = None
-    describe: _Relation | None = None
-
-
 class _RecordOptions(Wire):
     detail: Literal["full"] | None = None
     aggregate: str | None = None
@@ -142,7 +132,7 @@ class _RecordOptions(Wire):
     date_to: str | None = None
     view: str | None = None
     output_format: Literal["json", "markdown", "csv"] | None = None
-    query: _Statement | None = None
+    query: dict[str, Any] | None = None
 
 
 class _DeliveryProof(Wire):
@@ -381,8 +371,9 @@ _TYPED: tuple[WireTool, ...] = (
         "arguments. Look here before you say what the person owns or bought.",
         {"title": "The full stored title; with collection, limit or more only.", "filters[].column": None,
          "columns": None, "more": "From the last reply; repeat the query.",
-         "timeline": "One field's values over time.", "options": "query runs one SELECT.",
-         "options.query.describe": "Lists what a SELECT can read."},
+         "timeline": "One field's values over time.", "options": "view is a saved overview.",
+         "options.query": "For totals and groups: {version: 1} with where, group_by, aggregates. read_instructions with "
+                          "topic query_records shows all."},
         timeline=_Timeline, options=_RecordOptions,
     ),
     _shorter(
@@ -490,6 +481,35 @@ PASSTHROUGH_TEXTS: dict[str, tuple[str, dict[str, str | None]]] = {  # nosemgrep
 
 TOOLS: dict[str, WireTool] = {tool.name: tool for tool in (*_TYPED, *openai_added_tools.TOOLS)}  # nosemgrep: ep-word-dict -- the closed set of tool names that this list holds.
 
+# --- What `read_instructions` adds -------------------------------------------------------------
+
+_FILES_GUIDE = (
+    "Keep a file as its original bytes. A file that this app holds as an attachment goes in files of save_source (an "
+    "original) or save_evidence (proof). One file on your disk goes in upload={path}, its absolute path, of the same two "
+    "tools. Then send it with the skill's upload block: give the block the reply's send.url and send.ticket and the "
+    "file's path. The file is saved when it arrives, and the block prints the server's answer: repeat its outcome to the "
+    "person. For several files call upload_files with the filename, size_bytes and expected_sha256 of each and the lane "
+    "source or evidence. Send each in the same way, then call save_source or save_evidence with the returned file "
+    "handles in files. A folder goes through the skill's import steps. If your client blocks the shell, answer only: "
+    "'I couldn't save the file because this client blocked the upload.' If the outcome is unknown, read check_progress "
+    "of upload before you answer. The ticket is a secret: never show it to the person. "
+    f"Never send {_NEVER}, or a picture that shows one."
+)
+
+
+def _query_grammar() -> dict[str, Any]:
+    from .query_engine import route
+
+    chapter = route.chapter("collections")
+    return {name: chapter[name] for name in ("query", "result", "unavailable", "example")}
+
+
+HELP = ListHelp(
+    guides={"upload_files": _FILES_GUIDE},
+    contracts={"query_records": _query_grammar},
+    passthrough=PASSTHROUGH_TEXTS,
+)
+
 # --- What this list leaves out ----------------------------------------------------------------
 
 _ANOTHER_APP = "The person can do it from another app that is connected to this memory, such as Claude."
@@ -546,6 +566,7 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
     "Get the original with download_files.": ("media.video", "media.image", "media.preview", "media.audio"),
     "Only a memory on the person's own computer does it.": (
         "procedures.approve", "procedures.revoke", "procedures.quarantine", "videos.find",
+        "records.save_view",  # It takes SQL, which Cloud keeps off. change_collection keeps an overview without it.
     ),
     # `operation_entries` gives this operation no field for the id that the store asks for, so it refuses every caller.
     "No app can do it yet. A sharing rule does the same: propose_sharing_change, then change_sharing.": (
@@ -553,8 +574,6 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
     ),
     "UNPLACED": (
         "records.import",
-        "plans.create",
-        "records.revise", "plans.revise", "records.save_view",
         "imports.cancel",
         "review.redeem_save",
         "governance.propose",

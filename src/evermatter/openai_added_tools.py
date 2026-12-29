@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from pydantic import Field
 
+from . import collection_changes, vault
+from .kbdir import managed_join
 from .public_tools import Context, Filters, Refusal, Route, Translated, Wire, WireTool
 
 #: What no tool of OpenAI's list keeps. OpenAI's rules forbid it to a published plugin, also when the person asks.
@@ -291,6 +293,10 @@ class _Way:
     #: Shapes the leaf call when a field is not simply renamed, and spells such a call back for a reply that names it.
     shape: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     reverse: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None = None
+    #: What a refusal calls this choice, where the choice field does not name it.
+    called: str = ""
+    #: Leaf fields that the server writes itself, for a tool with a `complete` step.
+    derived: frozenset[str] = frozenset()
 
 
 def _ways_translate(field: str, ways: Mapping[str, _Way], pick: Callable[[Mapping[str, Any]], str]):
@@ -323,6 +329,7 @@ def _grouped(
     first = next(iter(ways))
     routes = tuple(
         Route(way.command, when=dict(way.constants), add={field: choice} if field else {}, reverse=way.reverse,
+              derived=way.derived,
               inverse={leaf: wire for wire, leaf in way.fields.items() if leaf != wire})
         for choice, way in ways.items())
     return WireTool(
@@ -606,4 +613,104 @@ _WRITES: tuple[WireTool, ...] = (
 )
 
 
-TOOLS: tuple[WireTool, ...] = (*_ONE_OPERATION, *_READS, *_WRITES)
+# --- Collections, imports, rules and kept saves -----------------------------------------------
+
+
+class CreatePlan(Wire):
+    title: str
+    purpose: str | None = None
+
+
+def _new_plan(leaf: dict[str, Any]) -> dict[str, Any]:
+    """The place of a new plan, from its title. `collection_changes.first_plan` writes its manifest."""
+    folder = vault.sanitize_title_filename(leaf["title"])
+    if not folder:
+        raise Refusal("INVALID_ARGUMENT", "title has to be words that can name a folder.")
+    return {"action": "create", "manifest_path": managed_join(f"Planning/{folder}/_collection.md"),
+            "why": f"start the plan {leaf['title']}"}
+
+
+def _write_plan(vault_root: Path, wire: Mapping[str, Any], leaf: dict[str, Any]) -> dict[str, Any]:
+    return {**leaf, **collection_changes.first_plan(vault_root, wire["title"], wire.get("purpose"))}
+
+
+def _spell_plan(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """A create names its plan by the folder of its manifest."""
+    folder = PurePosixPath(str(arguments.get("manifest_path") or "")).parent.name
+    return {"title": folder} if folder else {}
+
+
+class NewColumn(Wire):
+    name: str
+    type: Literal["string", "number", "integer", "boolean", "date", "datetime", "link"] | None = None
+    required: bool | None = None
+    allowed: list[str] | None = _option("Its only values.")
+
+
+class AllowedValues(Wire):
+    column: str
+    values: list[str]
+
+
+class Overview(Wire):
+    name: str = _text("As options.view takes it.")
+    query: dict[str, Any] = _text("As options.query of query_records. For a plan its filters, columns, sort_by, descending.")
+
+
+class ChangeCollection(Wire):
+    collection: str
+    kind: Literal["records", "plan"] | None = _option("records when left out.")
+    add_columns: list[NewColumn] | None = None
+    retire_columns: list[str] | None = _option("Refused while a row holds a value in it.")
+    allowed_values: list[AllowedValues] | None = _option("The whole list for a column.")
+    title: str | None = None
+    purpose: str | None = None
+    why: str
+    overview: Overview | None = _option("A question to save for next time.")
+
+
+_SHAPE = ("add_columns", "retire_columns", "allowed_values", "title", "purpose", "overview")
+
+
+def _revision(leaf: dict[str, Any]) -> dict[str, Any]:
+    if not any(leaf.get(name) for name in _SHAPE):
+        raise Refusal("INVALID_ARGUMENT", f"Give what to change: {', '.join(_SHAPE)}.")
+    return {name: value for name, value in leaf.items() if name not in _SHAPE}
+
+
+def _write_revision(vault_root: Path, wire: Mapping[str, Any], leaf: dict[str, Any]) -> dict[str, Any]:
+    command = "plan_memory" if wire.get("kind") == "plan" else "record_memory"
+    return {**leaf, **collection_changes.revision(vault_root, command, wire["collection"], wire)}
+
+
+def _spell_revision(kind: str):
+    def reverse(arguments: Mapping[str, Any]) -> dict[str, Any]:
+        """A revision whose manifest a caller wrote has no typed form, so the call names the collection and the reason."""
+        return {**{name: arguments[name] for name in ("collection", "why") if arguments.get(name)}, "kind": kind}
+
+    return reverse
+
+
+_MANIFEST = frozenset({"manifest_text", "expected_manifest_hash", "expected_container_hash"})
+_REVISED = {name: name for name in ("collection", "why", *_SHAPE)}
+
+_SHAPES: tuple[WireTool, ...] = (
+    _grouped("create_plan", "Create plan",
+             "Start a plan, when query_plan_items finds none that fits. Then use add_plan_item.",
+             CreatePlan, "write", "", {
+                 "A plan": _Way("plan_memory", ("create",), {"action": "create"}, {"title": "title", "purpose": "purpose"},
+                                shape=_new_plan, reverse=_spell_plan, derived=frozenset({"manifest_text"})),
+             }, complete=_write_plan),
+    _grouped("change_collection", "Change collection",
+             "Change how a collection or a plan is set up: its columns, their allowed values, its title, its purpose or an "
+             "overview to keep. For rows use edit_record. No column can be renamed.",
+             ChangeCollection, "write", "kind", {
+                 "records": _Way("record_memory", ("revise",), {"action": "revise"}, _REVISED, ("why",), shape=_revision,
+                                 reverse=_spell_revision("records"), derived=_MANIFEST),
+                 "plan": _Way("plan_memory", ("revise",), {"action": "revise"}, _REVISED, ("why",), shape=_revision,
+                              reverse=_spell_revision("plan"), derived=_MANIFEST),
+             }, complete=_write_revision, destructive=True),
+)
+
+
+TOOLS: tuple[WireTool, ...] = (*_ONE_OPERATION, *_READS, *_WRITES, *_SHAPES)

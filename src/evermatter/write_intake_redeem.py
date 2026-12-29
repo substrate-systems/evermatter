@@ -675,9 +675,9 @@ def _merged_call(
         )
     if row.form == "wire" and isinstance(row.tool, str):
         # The typed tool's own wire model and translation, which name every failing field.
-        command, leaf = public_surface(row.tool_list).resolve(
-            row.tool, merged, surface_commands, strict=True, passthrough=frozenset()
-        )
+        surface = public_surface(row.tool_list)
+        command, leaf = surface.resolve(row.tool, merged, surface_commands, strict=True, passthrough=frozenset())
+        leaf = surface.completed(row.tool, merged, command, leaf, vault_root)
     else:
         command = resolve_command(row.command, surface_commands)
         if command is None:

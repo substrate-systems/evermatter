@@ -315,6 +315,27 @@ class RenderedRefusalMiddleware(Middleware):
         refusal.command = command
         return refusal
 
+    async def _completed(self, message):
+        """The call with the fields that the server writes itself, read under the caller's principal."""
+        from . import commands, write_intake_kept
+        from .command_surface import resolve_command
+        from .public_surface import public_surface
+
+        spelled = write_intake_kept.spelled_call()
+        surface = public_surface(capabilities.current_tool_list())
+        if self.vault_root is None or spelled is None or not surface.completes(spelled[0]):
+            return message
+        command = resolve_command(message.name, commands.product_commands_for("mcp"))
+
+        def complete():
+            with (
+                capabilities.active_surface(self.surface_descriptor)
+                if self.surface_descriptor is not None else nullcontext()
+            ):
+                return surface.completed(*spelled, command, dict(message.arguments or {}), self.vault_root)
+
+        return message.model_copy(update={"arguments": await to_thread.run_sync(complete)})
+
     async def on_call_tool(self, context, call_next):
         from . import cli_ops, write_intake_kept
         from .command_surface import (
@@ -327,11 +348,17 @@ class RenderedRefusalMiddleware(Middleware):
         )
 
         error = pending_rendering_refusal()
-        if error is None:
-            return await call_next(context)
-        error = await to_thread.run_sync(self._before_its_arguments, error)
-        request_id = mcp_request_id()
         writes = pending_rendering_refusal_writes()
+        if error is not None:
+            error = await to_thread.run_sync(self._before_its_arguments, error)
+        else:
+            try:
+                message = await self._completed(context.message)
+            except Exception as refused:  # noqa: BLE001 - one without a public refusal is raised again below
+                error, writes = refused, True
+            else:
+                return await call_next(context if message is context.message else context.copy(message=message))
+        request_id = mcp_request_id()
         if writes and isinstance(error, cli_ops.OpError):
             # The grouped write refusal comes from inside the lease, which adds these ids;
             # this refusal comes before any lease, so it holds no receipt.
