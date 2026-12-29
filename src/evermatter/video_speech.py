@@ -29,7 +29,7 @@ EARLIER_CHARS = 500
 #: whether there is a transcript.
 ABOUT = ("`spoken` holds the lines that the transcript of the video has for this window, in the transcript's own times, "
          "which can differ from the times of the pictures. Without `spoken`, this read found no line; people may still speak "
-         "there. The video's page holds its text and says whether it has been read.")
+         "there. If the video has a page that you can open, that page shows the state of its transcript.")
 
 
 def in_window(vault_root: Path, video: str, start: float | None, end: float | None) -> dict[str, Any]:

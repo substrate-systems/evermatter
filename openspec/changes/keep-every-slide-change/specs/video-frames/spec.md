@@ -41,7 +41,7 @@ Outside a Cloud cell, every answer to a windowed read SHALL state, in one text t
 
 #### Scenario: No line is not reported as silence
 
-- **WHEN** a reader reads a window of a video whose transcript is pending, untimed or without a line there
+- **WHEN** a window holds frames and the video's transcript is absent, pending, untimed or without a line there
 - **THEN** the answer holds the frames and no spoken line, and states that people may still speak there
 
 #### Scenario: One long turn covers the window
