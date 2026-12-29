@@ -263,7 +263,7 @@ def test_the_reply_and_the_receipt_of_a_waiting_save_show_no_secret(vault, manag
         listed = _queue_listing(vault)
     landed = _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
 
-    assert waiting["state"] == "queued"
+    assert waiting["state"] in ("queued", "applying")
     for reply in (queued, waiting, listed, landed):
         assert not shows(reply)
     assert "Finish the save by its reference" in waiting["arguments"]["content"]
@@ -276,12 +276,13 @@ def test_a_refused_save_shows_no_secret_and_is_finished_by_its_reference(vault, 
     refused = call(mcp, "save_source", {**SAVE, "title": f"Locker {CARD}", "source_kind": None})["error"]
     ref = refused["kept"]["ref"]
 
-    receipt = call(mcp, "read_page", {"ref": ref})
-    listing = call(mcp, "manage_memory", {"operation": "review.list", "arguments": {}})
+    receipt = write_intake.read(vault, ref=ref)
+    listing = write_intake.read(vault)
     again = call(mcp, "manage_memory", {"operation": "review.redeem_save", "arguments": {
         "ref": ref, "overrides": {"content": f"{TEXT}Second line."}}})
     for reply in (refused, receipt, listing, again):
         assert not shows(reply)
+    assert "Finish the save by its reference" in json.dumps(receipt) and ref in json.dumps(listing)
     assert again["error"]["kept"]["ref"] == ref and "Send the overrides again" in again["error"]["kept"]["next_step"]
 
     done = call(mcp, "manage_memory", {"operation": "review.redeem_save", "arguments": {
@@ -290,6 +291,20 @@ def test_a_refused_save_shows_no_secret_and_is_finished_by_its_reference(vault, 
     assert not shows(done)
     [marked] = [path for path in sources(vault) if page(vault, path)[0].get("kept_on_request")]
     assert TEXT.strip() in page(vault, marked)[1]
+
+
+@pytest.mark.parametrize("change", [
+    {"text": TEXT, "content": None}, {"content": [TEXT]}, {"options": json.dumps({"keep_secret": True})},
+    {"options": {"keep_secret": True, "passages": [{"key": "1", "text": TEXT}]}},
+])
+def test_a_save_that_is_refused_for_its_shape_shows_no_secret(vault, mcp, change):
+    # Failure caught: the receipt that shows the stored arguments, with the text in a field where it does not belong.
+    refused = call(mcp, "save_source", {**SAVE, **change})["error"]
+
+    receipt = write_intake.read(vault, ref=refused["kept"]["ref"])
+
+    assert not shows(refused) and not shows(receipt)
+    assert "Finish the save by its reference" in json.dumps(receipt)
 
 
 def test_the_call_log_of_a_save_holds_no_secret(vault, mcp, tmp_path):

@@ -13,6 +13,8 @@ ChatGPT neither keeps nor reads such a text, because OpenAI's rules for apps do 
 
 from __future__ import annotations
 
+import contextlib
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -96,28 +98,42 @@ def cut_field(value: Any, field: str, warnings: list[str]) -> Any:
     return redaction.text
 
 
+def _sent(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The arguments of a call as the intake holds it, with the public tool's `options` beside the others."""
+    options = arguments.get("options")
+    if isinstance(options, str):  # a client that sent the object as its JSON text, which the call is refused for
+        with contextlib.suppress(ValueError):
+            options = json.loads(options)
+    return {**(options if isinstance(options, Mapping) else {}), **arguments}
+
+
 def may_keep_text(arguments: Mapping[str, Any]) -> bool:
     """Whether a call's own arguments, in either form that the intake holds, may ask to keep its text whole.
 
     A correction that leaves the option out is one only when its page is marked, which the arguments do not say.
     """
-    options = arguments.get("options")
-    sent = {**(options if isinstance(options, Mapping) else {}), **arguments}
+    sent = _sent(arguments)
     option = sent.get("keep_secret")
-    return option is True or option is None and sent.get("correction") is not None
+    return option not in (None, False) or option is None and sent.get("correction") is not None
 
 
 def shown_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """The arguments that the receipt of a waiting or a failed save shows: no text that may be a kept secret."""
-    if not may_keep_text(arguments) or not isinstance(arguments.get("content"), str):
+    """The arguments that the receipt of a waiting or a failed save shows: no text that may be a kept secret.
+
+    With the option, the call may have been refused because the text stood in a field where it does not belong, so
+    the receipt shows the title alone. A correction without it shows the rest of its arguments.
+    """
+    if not may_keep_text(arguments):
         return dict(arguments)
-    options = arguments.get("options")
+    if _sent(arguments).get("keep_secret") is None:
+        texts = {name: _TEXT_WITH_THE_SAVE for name in ("content", "passages") if arguments.get(name)}
+        options = arguments.get("options")
+        return {**arguments, **texts, **({"options": shown_arguments(options)} if isinstance(options, Mapping) else {})}
+    title = arguments.get("title")
     return {
-        **arguments,
+        **({"title": receipt_title(arguments, title)} if isinstance(title, str) else {}),
         "content": _TEXT_WITH_THE_SAVE,
-        **{name: capture_redaction.redact(value).text for name in ("title", "slug", "suggested_title", "why", "why_captured")
-           if isinstance(value := arguments.get(name), str)},
-        **({"options": shown_arguments(options)} if isinstance(options, Mapping) else {}),
+        "options": {"keep_secret": True},
     }
 
 
