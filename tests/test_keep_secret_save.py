@@ -8,8 +8,10 @@ number is the public test number and every other value is invented.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -220,13 +222,19 @@ def sources(vault: Path) -> set[str]:
     return {path.relative_to(vault).as_posix() for path in (vault / "Knowledge Base/Sources").rglob("*.md")}
 
 
+def intake_rows(vault: Path) -> list[Any]:
+    """Every row of the write queue, also one that is kept to be finished later."""
+    with contextlib.closing(sqlite3.connect(write_intake.store_path(vault))) as queue:
+        return queue.execute("SELECT id, state FROM intake ORDER BY seq").fetchall()
+
+
 @pytest.mark.parametrize("app", ["ChatGPT", "openai-mcp"])
-def test_chatgpt_is_refused_with_the_reason_and_nothing_waits(vault, mcp, app, monkeypatch):
+def test_chatgpt_is_refused_with_the_reason_and_nothing_waits(vault, mcp, app):
     kept = call(mcp, "save_source", SAVE)
     marked = next(path for path in sources(vault) if page(vault, path)[0].get("kept_on_request"))
-    before = sources(vault)
-    # Failure caught: a busy save that is queued first and refused, or kept, by a replay that no longer knows the app.
-    monkeypatch.setattr(write_intake, "admit", _never_admitted, raising=False)
+    call(mcp, "save_source", {**SAVE, "source_kind": None})  # A refusal that does keep its input, so the check below can fail.
+    before = sources(vault), intake_rows(vault)
+    assert before[1]
 
     for arguments in (
         SAVE,
@@ -239,11 +247,8 @@ def test_chatgpt_is_refused_with_the_reason_and_nothing_waits(vault, mcp, app, m
         assert not shows(refused)
         assert write_intake.REF_PREFIX not in text
 
-    assert kept and sources(vault) == before
-
-
-def _never_admitted(*_args, **_kwargs):
-    raise AssertionError("a refused save reached the queue")
+    # Failure caught: a save that is queued or kept, and stored by a replay that no longer knows the app.
+    assert kept and (sources(vault), intake_rows(vault)) == before
 
 
 def test_chatgpt_still_saves_an_ordinary_source(vault, mcp):
