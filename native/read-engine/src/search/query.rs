@@ -54,6 +54,9 @@ pub struct Query {
     pub vault: bool,
     /// What the caller asks of the pages besides the words.
     pub filters: Filters,
+    /// Whether a preview leaves half a link out at its cuts (`find_results.whole_links_for_caller`). Only
+    /// `search::admit` sets it, for the owner that it admitted; without it every preview is the plain cut.
+    pub whole_links: bool,
     /// How many hits the reply may hold.
     pub shown: usize,
     /// How many hits the search looks for, which sets how deep each lane is read.
@@ -97,7 +100,7 @@ impl Query {
         }
         let most = |hits: i64| usize::try_from(hits).map_or(1, |hits| hits.min(MOST_HITS));
         let (shown, pool) = (most(asked), most(asked.saturating_add(spare.min(asked))));
-        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool })
+        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), whole_links: false, shown, pool })
     }
 
     pub fn words(&self) -> impl Iterator<Item = &str> {

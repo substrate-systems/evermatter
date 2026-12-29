@@ -121,6 +121,8 @@ _INSPECTION_KEYS = frozenset(
         "coverage",
         "references",
         "inbound",
+        "natural_key",
+        "fields",
     }
 )
 _INSPECTION_VIEW_QUERY_KEYS = frozenset(
@@ -238,6 +240,24 @@ def _inspection_json(value: Any, *, depth: int = 0, nodes: list[int] | None = No
 
 def _inspection_field_name(value: Any) -> str | None:
     return _inspection_string(value, maximum=128)
+
+
+def _inspection_fields(value: Any) -> dict[str, dict[str, Any]] | None:
+    """Rebuild the fields that `inspection_schema` reports: each one's type, unit and required flag."""
+    if not isinstance(value, Mapping) or len(value) > collections._MAX_SCHEMA_FIELDS:
+        return None
+    normalized: dict[str, dict[str, Any]] = {}
+    for name, spec in value.items():
+        if (
+            _inspection_field_name(name) is None
+            or not isinstance(spec, Mapping)
+            or not {"type"} <= set(spec) <= {"type", "unit", "required"}
+            or any(_inspection_string(spec[part], maximum=512) is None for part in set(spec) - {"required"})
+            or spec.get("required", True) is not True
+        ):
+            return None
+        normalized[name] = dict(spec)
+    return normalized
 
 
 def _inspection_observed_values(value: Any) -> dict[str, dict[str, Any]] | None:
@@ -750,6 +770,15 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
     snapshot = payload.get("snapshot")
     if snapshot is not None and _inspection_hash(snapshot) is None:
         return None
+    natural_key, fields = payload.get("natural_key"), payload.get("fields")
+    normalized_fields = None if fields is None else _inspection_fields(fields)
+    if fields is not None and normalized_fields is None:
+        return None
+    if natural_key is not None and (
+        type(natural_key) is not list
+        or any(type(name) is not str or name not in (normalized_fields or {}) for name in natural_key)
+    ):
+        return None
     observed_values = payload.get("observed_values")
     normalized_observed = (
         None if observed_values is None else _inspection_observed_values(observed_values)
@@ -904,6 +933,8 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
         "kind": kind,
         "report_only": True,
         "contract": normalized_contract,
+        **({"natural_key": list(natural_key)} if natural_key is not None else {}),
+        **({"fields": normalized_fields} if normalized_fields is not None else {}),
         "legacy": normalized_legacy,
         "snapshot": snapshot,
         "source_versions": normalized_versions,
@@ -1065,6 +1096,8 @@ egress.register_projector(
         "coverage",
         "references",
         "inbound",
+        "natural_key",
+        "fields",
     ),
     validator=_validate_record_inspection,
 )
@@ -2795,6 +2828,7 @@ def inspect_collection(
                         is not None
                     ],
                 },
+                **inspection_schema(manifest),
                 "legacy": None,
                 "snapshot": inspection.snapshot,
                 "source_versions": [
@@ -3658,6 +3692,23 @@ def _inspection_contract(manifest: collections.CollectionManifest) -> dict[str, 
         ),
         # The reference as the author wrote it: manifest text the caller already reads, resolved only on delivery.
         **({"capture": {"method": manifest.capture_method}} if manifest.capture_method is not None else {}),
+    }
+
+
+def inspection_schema(manifest: collections.CollectionManifest, *, key_withheld: bool = False) -> dict[str, Any]:
+    """The natural key and the fields of a Records collection, for its inspection.
+
+    ``manifest`` is the one that the caller reads, so a withheld field is absent. A key that is partly withheld is left
+    out whole, because the rest of it would read as the full key.
+    """
+    if manifest.semantic_profile != "records":
+        return {}
+    schema = manifest.schema
+    return {
+        **({"natural_key": list(schema.natural_key)} if schema.natural_key and not key_withheld else {}),
+        "fields": {name: {"type": spec.type, **({"unit": spec.unit} if spec.unit is not None else {}),
+                          **({"required": True} if spec.required else {})}
+                   for name, spec in schema.fields.items()},
     }
 
 

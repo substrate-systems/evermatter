@@ -305,10 +305,15 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         raise Pass("names_unlisted")
                     attempt.release_paths = frozenset(proof.paths)
                     paths = list(proof.paths)
-                withheld = (_withheld(attempt, root, paths, whole=records) if asks is None
+                historical = {intent["path"] for intent in answer.intents if intent["kind"] == "correction_check"}
+                citations = answer.reply.get("cited_by")
+                warming = isinstance(citations, dict) and citations.get("state") == "warming"
+                # A correction requires full release of each hop. A warming citation names the state of a collection
+                # whose fields the worker would consider only at full release.
+                withheld = (_withheld(attempt, root, paths, whole=records or bool(historical) or warming) if asks is None
                             else asks.withheld(root, answer, arguments))
                 replaced = [] if records or asks or withheld else _replaced(
-                    attempt, root, answer.reply, paths, held.corrections[1])
+                    attempt, root, answer.reply, [path for path in paths if path not in historical], held.corrections[1])
                 if withheld or replaced:
                     # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
                     # its search drops (`op_find`).
@@ -377,7 +382,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 raise Pass("receipt") from None
             attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
             call_ledger.note_released_items(egress.released_item_count(collector, result))
-    intents = answer.intents
+    intents = [intent for intent in answer.intents if intent["kind"] != "correction_check"]
     if recall:
         if attempt.shadow or attempt.sampled:
             attempt.cut_short = recall_summary.cut_short(answer.reply)
@@ -603,7 +608,7 @@ def _defaults(name: str) -> dict[str, Any]:
 
 def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads a page by."""
-    from . import capabilities, public_surface, read_engine_unit_state
+    from . import capabilities, public_surface, read_door_page_parts, read_engine_unit_state
 
     try:
         tool, public = public_surface.public_surface().spell(command.name, given)
@@ -612,9 +617,13 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
     if tool != _tool(command.name):
         raise Pass("args_unported")
     surface = capabilities.current_active_surface()
-    return public, {"read": read_engine_client.read_frame_state(
-        root, surface_kind="mcp" if surface is None else surface.surface,
-        units=read_engine_unit_state.wanted(public))}
+    return public, {
+        "read": read_engine_client.read_frame_state(
+            root, surface_kind="mcp" if surface is None else surface.surface,
+            units=read_engine_unit_state.wanted(public),
+        ),
+        **read_door_page_parts.frame(root, public),
+    }
 
 
 def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:

@@ -30,8 +30,8 @@ from typing import Any
 
 import yaml
 
-from . import epistemic_graph as epistemic_graph_module
 from . import (
+    bounded_yaml,
     markdown_regions,
     relation_queue,
     relation_registry,
@@ -39,6 +39,7 @@ from . import (
     sensing,
     sensing_llm,
 )
+from . import epistemic_graph as epistemic_graph_module
 from . import vault as vault_module
 from .markdown_relations import (
     bullet_marker_length,
@@ -78,8 +79,8 @@ def _structural_frontmatter(metadata: str | None) -> dict[str, Any]:
             epistemic_graph_module.STRUCTURAL_METADATA
         ) or {}
         raw = structural.get("frontmatter_yaml")
-        loaded = yaml.safe_load(str(raw)) if raw else {}
-    except (ValueError, TypeError):
+        loaded = bounded_yaml.load_own(str(raw), yaml.SafeLoader) if raw else {}
+    except (ValueError, TypeError, yaml.YAMLError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
 

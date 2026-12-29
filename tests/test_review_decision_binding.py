@@ -46,6 +46,7 @@ from evermatter import (
     due_state_queue,
     episode_workflow,
     mutation_journal,
+    relation_list_measures,
     relation_queue,
     request_budget,
     request_side,
@@ -623,6 +624,9 @@ def _slow_measuring(monkeypatch, seconds: float) -> None:
         return real(*args, **kwargs)
 
     monkeypatch.setattr(activation, "measure_document", slow)
+    # Each read measures every page, as the first read of a list does.
+    relation_list_measures.clear()
+    monkeypatch.setattr(relation_list_measures, "keep", lambda *_args: None)
 
 
 def test_a_list_that_its_budget_cuts_says_that_it_is_partial(corpus, served, monkeypatch) -> None:

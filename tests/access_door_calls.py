@@ -355,7 +355,7 @@ _BASE_CALLS: tuple[Call, ...] = (
     _file("reclassify", "old_path", ("source",), source_kind="paper", reason="r"),
     _file("revert-reclassification", needs=("moved",), reason="r"),
     _file("classify", sensitivity=[], reason="r"),
-    *(_collection("record_memory", action) for action in ("inspect", "query")),
+    *(_collection("record_memory", action) for action in ("describe", "inspect", "query")),
     _collection("record_memory", "validate", lambda door: {"manifest_text": _manifest(door, "records")}),
     _collection("record_memory", "history", lambda door: {"item_key": _item(door, "records")["item_key"]}),
     _collection("record_memory", "update", lambda door: {**_item(door, "records"), "changes": {"note": "New words."}}),

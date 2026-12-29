@@ -287,3 +287,111 @@ def test_a_page_held_for_ever_leaves_the_others_their_turn(tmp_path: Path) -> No
         tried += work.paths
     assert sorted(tried) == sorted(tried[:4] * 2) and len(set(tried)) == 4
     conn.close()
+
+
+def test_a_page_changed_during_a_reseed_is_processed_next(tmp_path: Path) -> None:
+    """Fails when a changed page waits until the whole vault has been read once."""
+    vault = _vault(tmp_path, 8)
+    pages = [f"Knowledge Base/Notes/Insights/page-{index:02d}.md" for index in range(10)]
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+
+    def tick(limit: int = 1) -> list[str]:
+        with store.write(conn):
+            work = dreamer_delta.next_paths(store, conn, vault, limit=limit)
+        for rel in work.paths:
+            with store.write(conn):
+                dreamer_delta.mark_processed(store, conn, vault, rel)
+                dreamer_delta.advance_if_drained(store, conn)
+        return work.paths
+
+    assert tick(2) == pages[:2]
+    # One page that was read already, one that still waits in the backlog, and a new one.
+    freshness.on_files_changed(vault, changed=[_write(vault, rel, "edited") for rel in (pages[0], pages[6], pages[9])])
+    assert [tick() for _ in range(3)] == [[pages[0]], [pages[6]], [pages[9]]]
+    assert dreamer_delta.checkpoint(store, conn) is None, "the backlog is not covered yet"
+    assert tick(20) == [pages[2], pages[3], pages[4], pages[5], pages[7]], "the backlog goes on where it stopped"
+    covered = dreamer_delta.checkpoint(store, conn)
+    assert covered is not None and covered.generation == freshness.generation(vault, "vault")
+    conn.close()
+
+
+def test_a_restart_during_a_reseed_finds_the_changed_page_first(tmp_path: Path) -> None:
+    """A new process knows no log of the changes: the diff must not take the backlog for changed pages."""
+    vault = _vault(tmp_path, 6)
+    pages = [f"Knowledge Base/Notes/Insights/page-{index:02d}.md" for index in range(6)]
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+    with store.write(conn):
+        work = dreamer_delta.next_paths(store, conn, vault, limit=5)
+        for rel in work.paths[:2] + work.paths[4:]:
+            dreamer_delta.mark_processed(store, conn, vault, rel)
+    # Both while the service was down.
+    _write(vault, pages[4], "edited")
+    made = _write(vault, "Knowledge Base/Notes/Insights/page-99.md").relative_to(vault).as_posix()
+    freshness.clear()
+    _seed(vault)
+    with store.write(conn):
+        work = dreamer_delta.next_paths(store, conn, vault, limit=10)
+    assert work.paths == [pages[4], made, pages[2], pages[3], pages[5]]
+    assert work.reseeding
+    conn.close()
+
+
+def test_changed_pages_and_the_backlog_share_the_turns(tmp_path: Path) -> None:
+    store = dreamer_store.DreamerStore(tmp_path)
+    conn = store.connect()
+    with store.write(conn):
+        store.pending_add(conn, [f"old-{index}" for index in range(9)])
+        store.pending_add(conn, ["new-0", "new-1", "new-2", "old-8"], changed=True)
+        store.pending_hold(conn, "new-0")
+        store.pending_hold(conn, "new-1")
+        store.pending_hold(conn, "new-1")
+        store.pending_remove(conn, "old-0")
+        # A plain request for a page that is queued as changed leaves its place.
+        store.pending_add(conn, ["new-2"])
+    assert store.pending_next(conn, 4) == ["new-2", "old-8", "new-0", "old-1"]
+    assert store.pending_next(conn, 20)[:6] == ["new-2", "old-8", "new-0", "old-1", "new-1", "old-2"]
+    with store.write(conn):
+        store.pending_add(conn, ["new-1"], changed=True)
+    assert store.pending_next(conn, 1) == ["new-1"], "a new change is a new turn"
+    conn.close()
+
+
+def test_the_backlog_gets_its_turn_when_each_tick_has_time_for_one_page(tmp_path: Path) -> None:
+    """Fails when pages that keep changing hold up a first read for ever, because no tick is long enough."""
+    store = dreamer_store.DreamerStore(tmp_path)
+    conn = store.connect()
+    with store.write(conn):
+        store.pending_add(conn, ["old-0", "old-1"])
+    taken = []
+    for turn in range(8):
+        with store.write(conn):
+            store.pending_add(conn, [f"new-{turn}"], changed=True)
+            (page,) = store.pending_next(conn, 1)
+            store.pending_remove(conn, page)
+        taken.append(page[:3])
+    assert taken == ["new", "new", "new", "old"] * 2
+    conn.close()
+
+
+def test_the_first_pages_of_a_vault_that_was_empty_are_a_backlog(tmp_path: Path) -> None:
+    """Fails when a large import into a new vault is queued as so many changed pages, all ahead of a later one."""
+    vault = tmp_path / "vault"
+    _write(vault, "Knowledge Base/log.md")
+    _seed(vault)
+    store = dreamer_store.DreamerStore(vault)
+    conn = store.connect()
+    with store.write(conn):
+        assert dreamer_delta.next_paths(store, conn, vault, limit=5).paths == []
+    pages = [
+        _write(vault, f"Knowledge Base/Notes/Insights/page-{index:02d}.md").relative_to(vault).as_posix()
+        for index in range(3)
+    ]
+    freshness.clear()
+    _seed(vault)
+    with store.write(conn):
+        work = dreamer_delta.next_paths(store, conn, vault, limit=5)
+    assert work.paths == pages and work.reseeding
+    assert not any(store.pending_is_changed(conn, rel) for rel in pages)
+    conn.close()
