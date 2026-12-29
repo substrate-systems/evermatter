@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 
 from . import cases
 from .cases import ANOTHER, READ, SAVED, Case, Edit, Replies, Row, Step
+from .cases_pack_export import UNCHECKED
 
 #: How many saves lie between two comparisons.
 WINDOW = 10
@@ -50,12 +51,15 @@ _DECK: dict[str, int] = {
     "appended_text": 1,
     "row": 2, "corrected_row": 1, "row_again": 1, "retracted_row": 1,
     "plan": 1, "replan": 1,
-    "registry_entry": 1,
+    "registry_entry": 1, "pack_export": 1, "entity": 1,
     "source": 2, "evidence": 1, "removal_or_move": 1,
     "refusal": 2,
 }
 #: The command that a kind counts for where its call goes through the write door. Every other kind counts for the tool it calls.
-_AT_THE_DOOR = {"retracted_row": "change_records", "appended_text": "manage_memory_file", "registry_entry": "schema_memory"}
+_AT_THE_DOOR = {
+    "retracted_row": "change_records", "appended_text": "manage_memory_file", "registry_entry": "schema_memory",
+    "pack_export": "manage_packs", "entity": "connect_memory",
+}
 #: What the second writer does inside a save, and between two.
 _INSIDE = ("same_page", "other_page", "linked_page", "same_name", "rename", "removal", "row")
 _BETWEEN = ("same_page", "other_page", "new_page", "rename", "removal", "row")
@@ -309,6 +313,8 @@ class _Writer:
         self._corrected: _Row | None = None
         #: The step that saved the registry last, and the entry that it has from this history.
         self._registry: tuple[int, str] | None = None
+        #: The name of the pack that was exported last.
+        self._pack: str | None = None
 
     # -- the course of a history
 
@@ -835,6 +841,24 @@ class _Writer:
         step = self._call("manage_memory", READ, operation="schema.save", detail="full", arguments={
             "subject": "document-forms", "why": "An invented form.", "proposal": proposal, "expected_hash": after})
         self._registry = step, key
+        return True
+
+    def _pack_export(self) -> bool:
+        """A pack of the newest form of document. Every other one takes the place of the zip before it."""
+        if self._registry is None:
+            return False
+        turn, key = self._turn("pack_export", ("new", "again")), self._registry[1]
+        self._pack = key if turn == "new" or self._pack is None else self._pack
+        # The reply names neither a row nor a page here either.
+        self._call("manage_memory", READ, operation="pack.export", arguments={
+            "pack": self._pack, "accept": [*UNCHECKED], "selection": {
+                "version": f"1.0.{self.vault.number()}", "title": key.replace("-", " ").capitalize(),
+                "description": f"{self.vault.sentence()}.", "vocabulary": {"document-forms": [key]}}})
+        return True
+
+    def _entity(self) -> bool:
+        self._call("manage_memory", SAVED, self._inside(), operation="connections.create_entity", arguments={
+            "entity_type": "concept", "name": self.vault.title(), "summary": f"{self.vault.sentence()}."})
         return True
 
     # -- sources and evidence
