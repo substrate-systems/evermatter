@@ -8,13 +8,13 @@ OpenAI's [plugin guidelines](https://developers.openai.com/apps-sdk/app-submissi
 
 ## What Changes
 
-- On Evermatter Cloud, a login that comes from ChatGPT or Codex gets a list of its own, on the same address as before. It holds today's typed tools and eight more, and not the two doors. The server refuses a call to a door from such a login.
-- The server tells these logins apart by the OAuth client id that the gateway signs. Every other app and every personal server keep today's list, also when a request carries no proof.
+- On Evermatter Cloud, a login that comes from ChatGPT or Codex gets a list of its own, on the address that the plugin has now. It holds today's typed tools and eight more, and not the two doors. The server refuses a call to a door from such a login.
+- The server tells these logins apart by the OAuth client id that the gateway signs. Every other app and every personal server keep today's list, also when a request carries no proof. So does the retired address, which an older public listing uses.
 - `read_instructions` explains only the tools that the caller's list holds.
 - The tool texts of the short list follow OpenAI's rules on restricted data: no payment card, credential or government identity number, no picture that shows one, and health records only when the person asks.
 - The listing and the notes to the reviewer say openly how the list is chosen.
-- The package for OpenAI's directory names no door. Its skills are rewritten at one point in the build, and the build stops when a door or an unlisted operation is left.
-- `cancel_uploads` is marked destructive for every client, because it discards bytes that are waiting.
+- The package for OpenAI's directory and the Codex package with hooks name no door. Their texts are rewritten at one point in the build, and the build stops when a door or an unlisted operation is left.
+- `cancel_uploads` is marked destructive for every client, because it discards bytes that are waiting. `memory_settings` is marked destructive too, because it replaces a setting.
 
 ## Not in this change
 
@@ -27,4 +27,5 @@ OpenAI's [plugin guidelines](https://developers.openai.com/apps-sdk/app-submissi
 
 - The public tool table, the list and call paths of the server, the OpenAI branch of the package build, and every text that names a door.
 - People who connected ChatGPT or Codex to Cloud by hand get the short list too.
+- Home tells a person to paste import instructions into ChatGPT. That sentence has to name another app before the release.
 - No change to the gateway, the web sign-in, stored data, governance or the save path.

@@ -2,7 +2,7 @@
 
 ### Requirement: OpenAI's apps get a list without the doors on Cloud
 
-For a login whose signed OAuth client id is a document on `chatgpt.com`, Evermatter Cloud SHALL list the typed tools and one tool for each operation of the published table, and SHALL NOT list `inspect_memory` or `manage_memory`. It SHALL refuse a call to either. Every other client and every personal server SHALL keep the full list.
+For a login at the current address whose signed OAuth client id is a document on `chatgpt.com`, Evermatter Cloud SHALL list the typed tools and one tool for each operation of the published table, and SHALL NOT list `inspect_memory` or `manage_memory`. It SHALL refuse a call to either. Every other client, the retired address and every personal server SHALL keep the full list.
 
 #### Scenario: ChatGPT lists its tools
 
@@ -12,12 +12,17 @@ For a login whose signed OAuth client id is a document on `chatgpt.com`, Evermat
 #### Scenario: ChatGPT calls a door
 
 - **WHEN** that client calls `manage_memory` from a list that it read before
-- **THEN** the call is refused, nothing runs, and the refusal says to refresh the connection and names no operation
+- **THEN** the call is refused and nothing runs. The refusal says to refresh the connection, and names the listed tool when the operation has one
 
 #### Scenario: Another app on the same address
 
 - **WHEN** an app with another client id lists the tools on the same address
 - **THEN** the list is the full one, byte for byte
+
+#### Scenario: The older public listing
+
+- **WHEN** ChatGPT signs in at the retired address
+- **THEN** the list is the full one, and its tools answer as before
 
 #### Scenario: A personal server
 
@@ -26,16 +31,16 @@ For a login whose signed OAuth client id is a document on `chatgpt.com`, Evermat
 
 ### Requirement: The list does not hang on one sign
 
-When a Cloud request has no client id on `chatgpt.com`, or no valid proof, the server SHALL give the short list if the gateway names the login's client `ChatGPT` or `chatgpt.com`. Otherwise it SHALL give the full list, so that a signing fault changes no other client. The server SHALL read that name only from the gateway, and never from the caller.
+When a Cloud request has no client id on `chatgpt.com`, or no valid proof, the server SHALL give the short list if the gateway names the login's client `ChatGPT`, `Codex` or `chatgpt.com`, unless a valid proof names the retired address. Otherwise it SHALL give the full list, so that a signing fault changes no other client. The server SHALL read that name only from the gateway, and never from the caller.
 
-#### Scenario: ChatGPT registered in the older way
+#### Scenario: ChatGPT or Codex registered in the older way
 
-- **WHEN** ChatGPT's login has a registered client id without a host
+- **WHEN** a login of ChatGPT or Codex has a registered client id without a host
 - **THEN** the gateway's name gives it the short list
 
-#### Scenario: The proof of a ChatGPT request cannot be verified
+#### Scenario: The proof of a request cannot be verified
 
-- **WHEN** a request of ChatGPT reaches the server without a valid proof
+- **WHEN** a request of ChatGPT or Codex reaches the server without a valid proof
 - **THEN** the gateway's name gives it the short list, and no door is listed
 
 #### Scenario: Signing fails for another app
@@ -70,6 +75,11 @@ Each tool of the short list SHALL publish an input schema that names every key i
 
 `finish_kept_save` SHALL take the reference of a kept save and nothing that changes its call.
 
+#### Scenario: The kept save is not on the list
+
+- **WHEN** a client with the short list sends the reference of a kept save whose operation it cannot call
+- **THEN** the save stays kept, nothing runs, and the refusal says that another app can finish it
+
 #### Scenario: A change is sent with the reference
 
 - **WHEN** a client sends other fields with the reference
@@ -102,3 +112,12 @@ The tool texts of the short list SHALL tell an agent to keep no payment card, pa
 
 - **WHEN** a person shows a laboratory result with a question about it and does not ask to keep it
 - **THEN** the agent answers and does not keep the file
+
+### Requirement: A tool that discards or replaces says so
+
+`cancel_uploads` and `memory_settings` SHALL be marked destructive in every list.
+
+#### Scenario: A client reads the marks
+
+- **WHEN** a client lists the tools
+- **THEN** both tools carry the destructive mark
