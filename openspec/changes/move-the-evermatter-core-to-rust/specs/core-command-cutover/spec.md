@@ -788,8 +788,14 @@ The judge SHALL verify that each recall ID names the receipt for its own reply. 
 
 #### Scenario: A receipt is missing or belongs to another recall
 
-- **WHEN** a returned ID does not bind to the receipt for that recall
-- **THEN** the judge reports a difference
+- **WHEN** a returned ID does not bind to the receipt for that recall, or a reply that had something to record names none
+- **THEN** the judge reports a difference, also when a commit came between the two reads
+
+#### Scenario: The receipt of a served recall is still on its way
+
+- **WHEN** the core's reply left, and Python has not written its receipt yet
+- **THEN** the judge waits for that row for a bounded time, and reports a difference when it does not come
+- **AND** it need not wait when the two replies already differ in a way that forbids a switch and nothing changed between the reads
 
 #### Scenario: Python could not write its own receipt
 
