@@ -2924,18 +2924,24 @@ def _page_kinds_remediation(
 
 
 def new_unit_kind_refusal(
-    vault_root: Path, rel_path: str, source: str, *, kind: str | None, category: str | list[str] | None,
+    vault_root: Path, rel_path: str, frontmatter: dict[Any, Any], *,
+    kind: str | None, category: str | list[str] | None,
 ) -> ObserveMemoryError | None:
-    """The refusal that an add to the page `rel_path`, whose text is `source`, gets for its `kind`, or None.
+    """The refusal that an add to the page `rel_path`, which has this `frontmatter`, gets for its `kind`, or None.
 
-    It reads the page and the registry that the page selects, and judges the kind as `observe_memory` does for a new
-    unit. A page whose definitions this caller cannot read is left to the commit.
+    It judges the kind as `observe_memory` does for a new unit, by the definitions that the page selects there
+    (`semantic_index.selected_parent_index_state`), and parses no unit of the page, so a long page costs no more than
+    a short one. A page or definitions that this caller cannot read are left to the commit.
     """
-    current = semantic_index.selected_parent_index_state(vault_root, rel_path, source=source, bind_references=False)
-    if current.definitions is None:
+    from .vocabulary import instances
+
+    if egress.page_visibility(vault_root, rel_path) is not egress.PageVisibility.VISIBLE:
         return None
-    language = _page_language(current)
-    frontmatter = vault.parse_frontmatter(source)[0]
+    try:
+        definitions = instances.page_definitions(vault_root, rel_path, dict(frontmatter), ("categories", "relations"))
+    except (ValueError, OSError):
+        return None
+    language = definitions.snapshots["categories"].typed
     projects, page_type = project_membership.page_projects(frontmatter), _page_type(frontmatter)
     try:
         if _omitted(category) or not _labels_the_line(

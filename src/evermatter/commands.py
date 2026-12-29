@@ -20670,7 +20670,7 @@ def _observed_page_refusal(
                     operation, validate_only=False, unit=leaf["unit"], unit_ref=leaf["unit_ref"])
             ):
                 unsupported = observe_memory_module.new_unit_kind_refusal(
-                    vault_root, rel_path, source, kind=leaf["kind"], category=leaf["category"])
+                    vault_root, rel_path, frontmatter, kind=leaf["kind"], category=leaf["category"])
                 refusal = None if unsupported is None else unsupported.leaf_error()
             if refusal is None:
                 semantic_writes_module.require_profile_preview(
