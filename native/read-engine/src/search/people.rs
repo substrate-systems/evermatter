@@ -332,6 +332,7 @@ pub(super) fn browse(
         meaning: None,
         pictures: None,
         found: &[],
+        unfiled: &[],
     };
     let ranks = Ranks {
         bm25: HashMap::new(),

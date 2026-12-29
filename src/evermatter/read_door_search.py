@@ -27,18 +27,20 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
 
     if read_engine_settings.leaves_search():
         return "surface"
-    unit_search = bool(arguments.get("categories") or arguments.get("kinds"))
+    unit_search = bool(arguments.get("categories") or arguments.get("kinds") or arguments.get("result_level") == "unit")
     if arguments.get("deep") and arguments.get("graph_enrich"):
         return "graph_enrich_unported"
-    if unit_search and arguments.get("deep"):
+    if (unit_search or arguments.get("list_categories")) and arguments.get("deep"):
         # The worker packs unit hits, while the door's pack takes page hits.
         return "unit_search_unported"
-    if unit_search and (arguments.get("query") or "").strip() and not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
-        # The engine ranks statements by their words alone. It names `vector_lane`, which it also gives after real work,
-        # and an end that no engine was asked for needs a name of its own (`read_door_ingress._UNASKED_REASONS`).
+    if (unit_search and arguments.get("detail") == "full" and (arguments.get("query") or "").strip()
+            and not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS")):
+        # Where vectors rank, the engine ranks statements and states no score. It names
+        # `vector_lane`, which it also gives after real work, and an end that no engine was asked for needs a name of its
+        # own (`read_door_ingress._UNASKED_REASONS`).
         return "unit_search_unported"
-    if not unit_search and arguments.get("projects") and (arguments.get("query") or "").strip():
-        # Python also says how many matches belong to no project (`commands._unfiled_matches_notice`).
+    if arguments.get("deep") and arguments.get("projects") and (arguments.get("query") or "").strip():
+        # The engine also says how many matches belong to no project, which the worker leaves out of a deep search.
         return "projects_unported"
     if not unit_search and read_engine_search_state.reranks(arguments.get("query") or "", arguments.get("rerank")):
         return "reranker"
@@ -73,7 +75,10 @@ def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
 
 def logged_paths(answer: read_engine_client.EngineReply) -> list[str] | None:
     """The page or dataset of each hit in the order the search logged it. The log's row names no page for a semantic unit,
-    so the hit itself does. None when the log and the hits do not belong together."""
+    so the hit itself does. None when the log and the hits do not belong together. A search that counts categories shows
+    no hit, and logs the one that it counted them by."""
+    if "hits" not in answer.reply:
+        return []
     logs = [intent for intent in answer.intents if isinstance(intent, dict) and intent.get("kind") == "query_log"]
     if len(logs) != 1 or not isinstance(top := logs[0].get("top_k"), list) or logs[0].get("n_results") != len(top):
         return None

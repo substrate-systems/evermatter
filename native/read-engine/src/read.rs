@@ -1928,9 +1928,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         _ => None,
     };
     if let (Part::Unit(asked), Some(units)) = (&admitted.part, &units) {
-        let (mut fields, found) = units.one(&reader, asked, &page.frontmatter)?;
+        let (mut fields, found, named) = units.one(&reader, asked, &page.frontmatter)?;
         fields.extend(evidence_version(&page).filter(|_| raw && found));
-        return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
+        return Ok(served(request, &page, memory_ref, fields, named, false, revision));
     }
     // A part of a page says nothing of what cites it (`commands._with_cited_by`).
     let cited = match &reference {
@@ -2417,9 +2417,10 @@ pub(crate) mod tests {
         assert_eq!(hashed("Old berth.md"), Err(Reason::NameUnresolved), "a row that an older release moved");
     }
 
-    /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.
+    /// Catches an engine that does not look for the links of a unit whose links Python shows, or of which Python says
+    /// that it cannot tell.
     #[test]
-    fn a_unit_with_a_stored_link_is_left_to_python() {
+    fn a_unit_that_may_have_a_stored_link_is_looked_up() {
         let conn = Connection::open_in_memory().unwrap();
         let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
         let reader = Reader { conn: &conn, control: &control, state: &state };

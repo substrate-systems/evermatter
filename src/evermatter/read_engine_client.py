@@ -250,6 +250,9 @@ class _Connection:
                 raise EngineFailure("engine_timeout") from error
             except OSError as error:
                 raise EngineFailure("engine_exit") from error
+            except UnicodeEncodeError as error:
+                # Half of a surrogate pair in a text: JSON can name it and UTF-8 cannot carry it. Nothing was sent.
+                raise EngineFailure("bad_frame") from error
             reply = _receive(self.sock, deadline)
             if reply.get("id") is None and reply.get("reason") == "bad_frame":
                 raise EngineFailure("bad_frame")
@@ -472,8 +475,8 @@ class ReadEngineClient:
         except EngineFailure as failure:
             if connection is None or failure.reason != "bad_frame":
                 return self._fail(connection, failure.reason)
-            # This one request is not JSON to the engine, such as one with a number past the largest float. The engine
-            # is well, so the other requests keep it.
+            # This one request is not JSON to the engine, such as one with a number past the largest float, or a text
+            # that UTF-8 does not carry. The engine is well, so the other requests keep it.
             connection.close()
             with self._lock:
                 self._counts[failure.reason] += 1

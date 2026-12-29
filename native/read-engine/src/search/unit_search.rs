@@ -1,112 +1,73 @@
-//! The positive unit shortcuts in `find._find_semantic_units`. Raw labels propose occurrences.
-//! The selected structure of the parent decides whether each occurrence is a unit and which axes it matches.
+//! A search by words that ranks units alone (`find._find_semantic_units`). With the category and kind shortcuts it ranks
+//! every unit of theirs (`unit_rank.rs`); for `result_level` "unit" without them the word index and the vectors propose
+//! the units.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use rusqlite::params;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::fold::{self, Unicode};
 use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::read::{self, Reader};
+use crate::resident::Resident;
 use crate::sha256::hex_digest;
 use crate::store::{Window, STORE_FILE};
 
-use super::{current, identity, paging, query, referents, units, words, Filters, Moves, Pages, State};
+use super::unit_hit::{Found, Units};
+use super::unit_rank::{self, Corpus, Pass, Standing, Vectors};
+use super::{current, listing, pagination, paging, query, referents, unfiled, units, words, Moves, Pages, Ranked, State};
 
 const UNPORTED: Reason = Reason::UnitSearchUnported;
+/// The most words by which the word index ranks units: nothing stops SQLite while it compares them with each other.
+const MOST_WORDS: usize = 32;
 
+/// What a reply says when a lane failed, and when it could compare some units by their words alone.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Vocabulary {
-    core: bool,
-    categories: HashMap<String, Option<String>>,
-    kinds: HashMap<String, Option<String>>,
-    compact: String,
-}
-
-impl Vocabulary {
-    fn category<'a>(&'a self, key: &'a str) -> &'a str {
-        self.categories.get(key).and_then(Option::as_deref).unwrap_or(key)
-    }
-
-    fn kind<'a>(&'a self, key: &'a str) -> &'a str {
-        self.kinds.get(key).and_then(Option::as_deref).unwrap_or(key)
-    }
+pub struct Notices {
+    /// `commands._SEARCH_NOTICE_DEGRADED`
+    failed: String,
+    /// `commands._SEARCH_NOTICE_WORDS_ONLY`
+    words_only: String,
 }
 
 pub struct Asked {
+    /// Neither a category nor a kind is asked for.
+    plain: bool,
     text: String,
     stems: Vec<String>,
-    categories: HashSet<String>,
-    kinds: HashSet<String>,
-    filters: Filters,
-    vault: bool,
+    /// The person or thing that the words ask for.
+    cue: Option<referents::Cue>,
+    /// The units that the search ranks: their categories and kinds, their scope and their pages' filters.
+    list: listing::Asked,
     full: bool,
     rerank: Option<bool>,
     limit: i64,
 }
 
-/// The ASCII part of `canonicalize_category`. Other spellings need Python's category grammar.
-fn category_key(written: &str) -> Result<String, Reason> {
-    let written = written.trim_matches(query::space);
-    if written.len() > 64
-        || !written.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !written
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
-    {
-        return Err(UNPORTED);
-    }
-    units::label(written).map_err(|_| UNPORTED)
-}
-
-fn axis(value: Option<&Value>, resolve: impl Fn(&str) -> String, category: bool) -> Result<HashSet<String>, Reason> {
-    let Some(value) = value.filter(|v| !v.is_null()) else {
-        return Ok(HashSet::new());
-    };
-    let values = value.as_array().filter(|v| v.len() <= 64).ok_or(UNPORTED)?;
-    values
-        .iter()
-        .map(|value| {
-            let written = value
-                .as_str()
-                .filter(|text| text.is_ascii() && text.len() <= 128)
-                .ok_or(UNPORTED)?;
-            let key = if category {
-                category_key(written)?
-            } else {
-                units::label(written).map_err(|_| UNPORTED)?
-            };
-            if key.is_empty() {
-                return Err(UNPORTED);
-            }
-            Ok(resolve(&key))
-        })
-        .collect()
-}
-
 pub fn arguments(args: &Value, state: &State) -> Result<Option<Asked>, Reason> {
     let options = args.get("options").and_then(Value::as_object);
     let at = |name| options.and_then(|options| options.get(name));
-    let inactive = |value: Option<&Value>| value.is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty));
-    if inactive(at("categories")) && inactive(at("kinds")) {
+    let named = |name| at(name).filter(|value| !value.is_null() && !value.as_array().is_some_and(Vec::is_empty));
+    let (categories, kinds) = (named("categories"), named("kinds"));
+    let plain = categories.is_none() && kinds.is_none();
+    if plain && at("result_level").and_then(Value::as_str) != Some("unit") {
         return Ok(None);
     }
-    let vocabulary = &state.unit_search;
-    if !vocabulary.core || state.release_gate.is_some() {
+    if !state.listing.valid() {
         return Err(UNPORTED);
     }
     let mut asked = Asked {
+        plain,
         text: String::new(),
         stems: Vec::new(),
-        filters: Filters::default(),
-        categories: axis(at("categories"), |key| vocabulary.category(key).to_owned(), true)?,
-        kinds: axis(at("kinds"), |key| vocabulary.kind(key).to_owned(), false)?,
-        vault: false,
+        cue: None,
+        list: state.listing.proposing(categories, kinds).map_err(|_| UNPORTED)?,
         full: false,
         rerank: None,
         limit: state.default_limit,
@@ -115,10 +76,10 @@ pub fn arguments(args: &Value, state: &State) -> Result<Option<Asked>, Reason> {
         match (name.as_str(), value) {
             ("query", Value::String(text)) => asked.text.clone_from(text),
             ("limit", _) if !value.is_null() => asked.limit = value.as_i64().ok_or(UNPORTED)?,
-            ("detail", Value::String(text)) if text == "full" => asked.full = true,
+            ("detail", Value::String(text)) if text == "full" && !plain => asked.full = true,
             ("detail", Value::String(text)) if text == "compact" => {}
             ("types" | "tags" | "projects", value) if !value.is_null() => {
-                asked.filters.set(name, value).map_err(|_| UNPORTED)?
+                asked.list.filters.set(name, value).map_err(|_| UNPORTED)?
             }
             (
                 "query" | "limit" | "detail" | "types" | "tags" | "projects" | "file_types" | "filters" | "deep"
@@ -126,6 +87,9 @@ pub fn arguments(args: &Value, state: &State) -> Result<Option<Asked>, Reason> {
                 Value::Null,
             ) => {}
             ("filters", Value::Object(filters)) if filters.is_empty() => {}
+            ("filters", value) => asked.list.filters.express(value).map_err(|_| UNPORTED)?,
+            // `Paging::page` reads it.
+            ("more", Value::String(_)) => {}
             ("deep", Value::Bool(false)) => {}
             ("options", _) => {}
             _ => return Err(UNPORTED),
@@ -134,9 +98,11 @@ pub fn arguments(args: &Value, state: &State) -> Result<Option<Asked>, Reason> {
     for (name, value) in options.into_iter().flatten() {
         match (name.as_str(), value) {
             ("categories" | "kinds" | "rerank", Value::Null) => {}
-            ("categories" | "kinds", Value::Array(_)) => {}
+            ("categories" | "kinds", Value::Array(names)) => asked.list.filters.beside(names.len()).map_err(|_| UNPORTED)?,
             ("rerank", Value::Bool(value)) => asked.rerank = Some(*value),
-            ("scope", Value::String(scope)) if scope == "vault" => asked.vault = true,
+            // A search that ranks by its words adds no category and says so.
+            ("widen_categories", Value::Bool(widens)) => asked.list.note = widens.then(|| state.listing.ties.ranked.clone()),
+            ("scope", Value::String(scope)) if scope == "vault" => asked.list.vault = true,
             ("scope", Value::String(scope)) if scope == "kb" => {}
             ("mode", Value::String(mode)) if mode == "hybrid" => {}
             ("result_level", Value::String(level)) if level == "auto" || level == "unit" => {}
@@ -148,26 +114,27 @@ pub fn arguments(args: &Value, state: &State) -> Result<Option<Asked>, Reason> {
     if asked.text.trim_matches(query::space).is_empty()
         || asked.limit < 1
         || asked.limit > 100
-        || !asked.text.is_ascii()
+        || !asked.text.is_ascii() && Unicode::named(&state.unicode).is_none()
         || asked.text.len() > 512
         || asked.text.contains('\0')
+        // The units of no project that such a search leaves out are counted for the shortcuts alone.
+        || plain && asked.list.filters.of_projects()
     {
         return Err(UNPORTED);
     }
-    if state.embeddings {
+    // The full form states the score by meaning, whose last digit can differ here.
+    if state.embeddings && asked.full {
         return Err(Reason::VectorLane);
     }
-    if referents::Cue::of(&asked.text, &state.referents)
-        .map_err(|_| UNPORTED)?
-        .is_some()
-    {
-        return Err(UNPORTED);
-    }
+    asked.cue = referents::Cue::of(&asked.text, &state.referents).map_err(|_| UNPORTED)?;
     asked.stems = words::units(&asked.text, true)
         .map_err(|_| UNPORTED)?
         .into_iter()
         .flat_map(|unit| unit.stems)
         .collect();
+    if plain && asked.stems.len() > MOST_WORDS {
+        return Err(UNPORTED);
+    }
     Ok(Some(asked))
 }
 
@@ -175,144 +142,7 @@ fn checkpoint(reader: &Reader) -> Result<(), Reason> {
     reader.control.stop_reason().map_or(Ok(()), Err)
 }
 
-/// Seed from one axis. Either axis can prove completeness when both are given.
-/// Separate indexed arms keep SQLite from materialising every secondary-category match before the cap.
-fn seeds(reader: &Reader, state: &State, asked: &Asked) -> Result<BTreeSet<i64>, Reason> {
-    let cap = asked.limit.max(8) * 8;
-    let kind_labels = |wanted: &HashSet<String>| -> BTreeSet<String> {
-        wanted
-            .iter()
-            .cloned()
-            .chain(
-                state
-                    .unit_search
-                    .kinds
-                    .keys()
-                    .filter(|key| wanted.contains(state.unit_search.kind(key)))
-                    .cloned(),
-            )
-            .collect()
-    };
-    let read = |rows: &mut BTreeSet<i64>, sql: &str, labels: &BTreeSet<String>| -> Result<(), Reason> {
-        let binds = serde_json::to_string(labels).map_err(|_| UNPORTED)?;
-        let mut statement = reader.conn.prepare_cached(sql).map_err(reader.fail(UNPORTED))?;
-        let mut found = statement
-            .query(params![binds, cap + 1])
-            .map_err(reader.fail(UNPORTED))?;
-        let mut scanned = 0;
-        while let Some(row) = found.next().map_err(reader.fail(UNPORTED))? {
-            checkpoint(reader)?;
-            scanned += 1;
-            rows.insert(row.get(0).map_err(reader.fail(UNPORTED))?);
-            if scanned > cap || rows.len() as i64 > cap {
-                return Err(UNPORTED);
-            }
-        }
-        Ok(())
-    };
-    let by_kind = "SELECT rowid FROM semantic_units INDEXED BY semantic_units_kind
-                   WHERE kind IN (SELECT value FROM json_each(?1)) LIMIT ?2";
-    let mut rows = BTreeSet::new();
-    if !asked.kinds.is_empty() {
-        match read(&mut rows, by_kind, &kind_labels(&asked.kinds)) {
-            Ok(()) => return Ok(rows),
-            Err(UNPORTED) if !asked.categories.is_empty() => rows.clear(),
-            Err(reason) => return Err(reason),
-        }
-    }
-    let labels = asked
-        .categories
-        .iter()
-        .cloned()
-        .chain(
-            state
-                .unit_search
-                .categories
-                .keys()
-                .filter(|key| asked.categories.contains(state.unit_search.category(key)))
-                .cloned(),
-        )
-        .collect();
-    read(
-        &mut rows,
-        "SELECT rowid FROM semantic_units INDEXED BY semantic_units_category
-         WHERE category IN (SELECT value FROM json_each(?1)) LIMIT ?2",
-        &labels,
-    )?;
-    read(
-        &mut rows,
-        "SELECT u.rowid FROM unit_categories c INDEXED BY unit_categories_key
-         CROSS JOIN semantic_units u ON u.parent_path = c.parent_path AND u.unit_ref = c.occurrence_key
-         WHERE c.category_key IN (SELECT value FROM json_each(?1)) LIMIT ?2",
-        &labels,
-    )?;
-    read(&mut rows, by_kind, &kind_labels(&asked.categories))?;
-    Ok(rows)
-}
-
-struct Parent {
-    page: Rc<super::Page>,
-    selected: units::Page,
-    stored: super::Stored,
-    summary: Value,
-    reference: String,
-    status: J,
-    superseded: bool,
-}
-
-impl Parent {
-    fn load(reader: &Reader, pages: &Pages, state: &State, path: &str) -> Result<Self, Reason> {
-        let page = pages.page(path)?;
-        if page.media_type.is_some() || !page.superseded_by.is_empty() || page.title.contains('[') {
-            return Err(UNPORTED);
-        }
-        let stored = pages.stored(path, &page)?;
-        if stored.attributed || stored.cut || stored.file.is_some() {
-            return Err(UNPORTED);
-        }
-        let text: String = reader
-            .conn
-            .prepare_cached("SELECT structure_json FROM pages WHERE path = ? AND length(structure_json) <= 262144")
-            .and_then(|mut s| s.query_row([path], |row| row.get(0)))
-            .map_err(reader.fail(UNPORTED))?;
-        let selected = units::of_text(&text, state.units(), reader.parser_version())?.ok_or(Reason::UnitsBehind)?;
-        let summary: Value = serde_json::from_str(&text).map_err(|_| UNPORTED)?;
-        let version = pages.version(path)?;
-        if selected.source.as_deref() != Some(version.as_str())
-            || summary["prose_carriers"]["format"] != 1
-            || summary["prose_carriers"]["body_length"].as_u64() != Some(stored.body.chars().count() as u64)
-            || !summary["prose_carriers"]["owned"].as_array().is_some_and(Vec::is_empty)
-            || !summary["prose_carriers"]["withheld"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-            // Python counts the lines of a unit in two ways. Where they differ, it gives no unit of the page and says so
-            // (`semantic_units.materialize_structural_unit`).
-            || stored.body.contains(|c: char| c != '\n' && query::breaks(c))
-        {
-            return Err(UNPORTED);
-        }
-        let reference = match identity(reader, path)? {
-            Some(id) => format!("{}{id}", reader.state.names.ref_prefix),
-            None => crate::units::vault_ref(path),
-        };
-        if selected.parent_ref.as_ref().is_some_and(|held| held != &reference) {
-            return Err(Reason::UnitsBehind);
-        }
-        let facts = pages.facts(path)?;
-        let status = facts.status.as_deref().map_or(J::Null, J::str);
-        let superseded = state.policy.superseded(&facts)?;
-        Ok(Self {
-            page,
-            selected,
-            stored,
-            summary,
-            reference,
-            status,
-            superseded,
-        })
-    }
-}
-
+/// Where a unit stands in its page's text, counted in code points.
 #[derive(Deserialize)]
 struct Occurrence {
     start_offset: usize,
@@ -322,194 +152,9 @@ struct Occurrence {
     source_hash: String,
 }
 
-struct Candidate {
-    parent: Rc<Parent>,
-    path: String,
-    reference: String,
-    kind: String,
-    categories: Vec<String>,
-    raw: String,
-    key: String,
-    content: String,
-    tags: J,
-    context: J,
-    anchor: J,
-    form: &'static str,
-    occurrence: Occurrence,
-    score: Option<(usize, f64)>,
-}
-
-struct Row {
-    path: String,
-    occurrence: String,
-    in_scope: bool,
-    raw: String,
-    key: String,
-    content: String,
-    tags: String,
-    context: Option<String>,
-    hash: String,
-    generation: String,
-}
-
-impl Row {
-    fn read(row: &rusqlite::Row<'_>, vault: bool) -> rusqlite::Result<Self> {
-        Ok(Self {
-            path: row.get(0)?,
-            occurrence: row.get(1)?,
-            in_scope: row.get(if vault { 3 } else { 2 })?,
-            raw: row.get(4)?,
-            key: row.get(5)?,
-            content: row.get(6)?,
-            tags: row.get(7)?,
-            context: row.get(8)?,
-            hash: row.get(9)?,
-            generation: row.get(10)?,
-        })
-    }
-}
-
-fn candidate(
-    reader: &Reader,
-    vocabulary: &Vocabulary,
-    asked: &Asked,
-    parent: Rc<Parent>,
-    row: Row,
-) -> Result<Option<Candidate>, Reason> {
-    let Row {
-        path,
-        occurrence,
-        raw,
-        key,
-        content,
-        tags,
-        context,
-        hash,
-        generation,
-        ..
-    } = row;
-    let Some(unit) = parent.selected.unit(&occurrence) else {
-        return Ok(None);
-    };
-    let kind = unit.kind.as_deref().unwrap_or(&vocabulary.compact);
-    if !asked.kinds.is_empty() && !asked.kinds.contains(kind) {
-        return Ok(None);
-    }
-    if parent.selected.source.as_deref() != Some(hash.as_str()) || parent.summary["parent_generation"] != generation {
-        return Err(Reason::UnitsBehind);
-    }
-    let rich = unit.form == units::Form::Rich;
-    let form = if rich { "rich" } else { "compact" };
-    let mut found = None;
-    for row in parent.summary["structure"][form].as_array().ok_or(UNPORTED)? {
-        checkpoint(reader)?;
-        if row["key"] == occurrence {
-            found = Some(row);
-            break;
-        }
-    }
-    let row = found.ok_or(UNPORTED)?;
-    let labels: Vec<&str> = match (rich, unit.rows.get("category")) {
-        (true, Some(Value::String(written))) => {
-            let mut labels = Vec::new();
-            let mut keys = HashSet::new();
-            for label in written.split(',').map(|label| label.trim_matches(query::space)) {
-                let key = category_key(label)?;
-                if labels.len() == 8 || !keys.insert(key) {
-                    return Err(UNPORTED);
-                }
-                labels.push(label);
-            }
-            if labels.first() != Some(&raw.as_str()) || category_key(&raw)? != key {
-                return Err(UNPORTED);
-            }
-            labels
-        }
-        (true, None) => vec![&raw],
-        (true, _) => return Err(UNPORTED),
-        (false, _) => unit.categories.iter().map(|(label, _)| label.as_str()).collect(),
-    };
-    let mut categories = Vec::new();
-    for label in labels {
-        let folded = units::label(label).map_err(|_| UNPORTED)?;
-        let category = if rich
-            && categories.is_empty()
-            && !unit.rows.contains_key("category")
-            && !vocabulary.categories.contains_key(&folded)
-        {
-            kind
-        } else {
-            vocabulary.category(&folded)
-        };
-        categories.push(category.to_owned());
-    }
-    if categories.is_empty()
-        || !asked.categories.is_empty() && !categories.iter().any(|key| asked.categories.contains(key))
-    {
-        return Ok(None);
-    }
-    // The terminal filter may need to resolve identities inside quoted text. Let the worker do that for these units.
-    if !unit.relations.is_empty()
-        || unit
-            .rows
-            .keys()
-            .any(|key| !matches!(key.as_str(), "id" | "category" | "tags" | "context"))
-        || !content.is_ascii()
-        || content.contains(['[', '<'])
-        || content.contains("://")
-        || context
-            .as_ref()
-            .is_some_and(|v| v.contains(['[', '<']) || v.contains("://"))
-    {
-        return Err(UNPORTED);
-    }
-    let occurrence = Occurrence::deserialize(row).map_err(|_| UNPORTED)?;
-    let fragment = if let Some(anchor) = &unit.anchor {
-        let mut count = 0;
-        for other in &parent.selected.units {
-            checkpoint(reader)?;
-            count += usize::from(other.anchor.as_ref() == Some(anchor));
-        }
-        if count != 1 {
-            return Err(UNPORTED);
-        }
-        crate::links::quoted(anchor)
-    } else {
-        crate::units::source_bound(&unit.fingerprint, &hash, parent.stored.revision)
-    };
-    let reference = format!("{}#{fragment}", parent.reference);
-    if unit.anchor.is_some() && !crate::units::shadowed(reader, &path, std::slice::from_ref(&reference))?.is_empty() {
-        return Err(UNPORTED);
-    }
-    Ok(Some(Candidate {
-        path,
-        reference,
-        kind: kind.to_owned(),
-        categories,
-        raw,
-        key,
-        content,
-        tags: J::from_compact(&tags).ok_or(UNPORTED)?,
-        context: context.map_or(J::Null, J::str),
-        anchor: unit.anchor.as_ref().map_or(J::Null, J::str),
-        parent,
-        form,
-        occurrence,
-        score: None,
-    }))
-}
-
-impl Candidate {
-    fn span(&self) -> Result<J, Reason> {
-        let Occurrence {
-            start_offset,
-            end_offset,
-            line,
-            end_line,
-            source_hash,
-        } = &self.occurrence;
-        let body = &self.parent.stored.body;
-        // Python offsets count code points. Convert both boundaries before checking the canonical slice.
+impl Occurrence {
+    /// `source_span` of a hit, proven by the text that it names.
+    fn span(&self, body: &str) -> Result<J, Reason> {
         let byte = |at| {
             body.char_indices()
                 .map(|(byte, _)| byte)
@@ -517,8 +162,8 @@ impl Candidate {
                 .nth(at)
                 .ok_or(UNPORTED)
         };
-        let (start, end) = (byte(*start_offset)?, byte(*end_offset)?);
-        if start >= end || hex_digest(&body.as_bytes()[start..end]) != *source_hash {
+        let (start, end) = (byte(self.start_offset)?, byte(self.end_offset)?);
+        if start >= end || hex_digest(&body.as_bytes()[start..end]) != self.source_hash {
             return Err(Reason::UnitsBehind);
         }
         let position = |at| {
@@ -528,7 +173,7 @@ impl Candidate {
             (line, column)
         };
         let ((first, column), (last, end_column)) = (position(start), position(end));
-        if first != *line || last != *end_line {
+        if (first, last) != (self.line, self.end_line) {
             return Err(Reason::UnitsBehind);
         }
         Ok(J::obj([
@@ -536,368 +181,394 @@ impl Candidate {
             ("start_column", J::Int(column as i64)),
             ("end_line", J::Int(last as i64)),
             ("end_column", J::Int(end_column as i64)),
-            ("start_offset", J::Int(*start_offset as i64)),
-            ("end_offset", J::Int(*end_offset as i64)),
+            ("start_offset", J::Int(self.start_offset as i64)),
+            ("end_offset", J::Int(self.end_offset as i64)),
         ]))
-    }
-
-    fn signals(&self) -> J {
-        J::obj(
-            self.score
-                .map(|(rank, score)| [("bm25_rank", J::Int(rank as i64)), ("bm25_score", J::Float(score))])
-                .into_iter()
-                .flatten(),
-        )
-    }
-
-    fn hit(&self, full: bool) -> Result<J, Reason> {
-        let span = self.span()?;
-        let excerpt = self
-            .content
-            .split(query::space)
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let excerpt = if excerpt.chars().count() > 320 {
-            let prefix: String = excerpt.chars().take(319).collect();
-            format!("{}…", prefix.trim_end_matches(query::space))
-        } else {
-            excerpt
-        };
-        let page = &self.parent.page;
-        let mut hit = vec![
-            ("result_type", J::str("semantic_unit")),
-            ("unit_ref", J::str(&self.reference)),
-        ];
-        if full {
-            hit.extend([
-                ("form", J::str(self.form)),
-                ("category_raw", J::str(&self.raw)),
-                ("category_key", J::str(&self.key)),
-            ]);
-        }
-        hit.push(("category", J::str(&self.categories[0])));
-        if self.categories.len() > 1 {
-            hit.push(("categories", J::Arr(self.categories.iter().map(J::str).collect())));
-        }
-        hit.push(("kind", J::str(&self.kind)));
-        if full {
-            hit.push(("content", J::str(&self.content)));
-        }
-        hit.push(("excerpt", J::str(excerpt)));
-        if full {
-            hit.extend([
-                ("tags", self.tags.clone()),
-                ("context", self.context.clone()),
-                ("relations", J::Arr(vec![])),
-            ]);
-        }
-        hit.push(("source_anchor", self.anchor.clone()));
-        if full {
-            hit.extend([
-                ("source_span", span),
-                ("source_hash", J::str(&self.occurrence.source_hash)),
-            ]);
-        }
-        hit.extend([
-            ("parent_path", J::str(&self.path)),
-            ("parent_title", J::str(&page.title)),
-            ("parent_type", page.page_type.as_deref().map_or(J::Null, J::str)),
-            ("parent_status", self.parent.status.clone()),
-            ("parent_updated", J::str(&page.updated)),
-        ]);
-        if full && self.score.is_some() {
-            hit.push(("signals", self.signals()));
-        }
-        Ok(J::obj(hit))
     }
 }
 
-/// The exact-filter word lane uses BM25Okapi over the eligible units, including those with no query token.
-fn rank(reader: &Reader, state: &State, asked: &Asked, mut rows: Vec<Candidate>) -> Result<Vec<Candidate>, Reason> {
-    let order = |a: &Candidate, b: &Candidate| {
-        a.path
-            .cmp(&b.path)
-            .then(a.occurrence.start_offset.cmp(&b.occurrence.start_offset))
-            .then(a.form.cmp(b.form))
-    };
-    // The metadata seed orders records newest-first, so equal-frequency terms enter the IDF sum in that order.
-    rows.sort_by(|a, b| {
-        b.parent
-            .page
-            .updated
-            .cmp(&a.parent.page.updated)
-            .then(b.path.cmp(&a.path))
-            .then(order(a, b))
-    });
-    let (mut lengths, mut frequencies, mut vocabulary) = (Vec::new(), HashMap::new(), Vec::new());
-    let mut corpus = Vec::new();
-    for row in &rows {
-        checkpoint(reader)?;
-        let tokens: Vec<_> = words::units(&row.content, false)
-            .map_err(|_| UNPORTED)?
-            .into_iter()
-            .flat_map(|unit| unit.stems)
-            .collect();
-        lengths.push(tokens.len());
-        let mut local = HashMap::new();
-        for token in tokens {
-            let count = local.entry(token.clone()).or_insert(0);
-            if *count == 0 {
-                let frequency = frequencies.entry(token.clone()).or_insert(0);
-                if *frequency == 0 {
-                    vocabulary.push(token);
-                }
-                *frequency += 1;
+/// The hit of `detail: full` (`SemanticUnitHit.as_dict`), from its compact form.
+fn detailed(reader: &Reader, pages: &Pages, hit: J, found: &Found, signals: &J) -> Result<J, Reason> {
+    let (unit, path) = (found.unit(), &found.key.parent_path);
+    let page = pages.page(path)?;
+    let stored = pages.stored(path, &page)?;
+    type Columns = (String, String, String, Option<String>, String);
+    let (raw, key, tags, context, structure): Columns = reader
+        .conn
+        .prepare_cached(
+            "SELECT u.category_raw, u.category_key, u.tags_json, u.context, p.structure_json FROM semantic_units u \
+             JOIN pages p ON p.path = u.parent_path WHERE u.parent_path = ? AND u.unit_ref = ?",
+        )
+        .and_then(|mut statement| {
+            statement.query_row([path, &unit.key], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })
+        })
+        .map_err(reader.fail(UNPORTED))?;
+    let summary: Value = serde_json::from_str(&structure).map_err(|_| UNPORTED)?;
+    let carriers = &summary["prose_carriers"];
+    let none = |name: &str| carriers[name].as_array().is_some_and(Vec::is_empty);
+    // The worker may put what a link names in the place of the link.
+    let links = |text: &str| text.contains(['[', '<']) || text.contains("://");
+    let plain = page.media_type.is_none()
+        && page.superseded_by.is_empty()
+        && !page.title.contains('[')
+        && !(stored.attributed || stored.cut || stored.file.is_some())
+        && carriers["format"] == 1
+        && carriers["body_length"].as_u64() == Some(stored.body.chars().count() as u64)
+        && none("owned")
+        && none("withheld")
+        && unit.relations.is_empty()
+        && unit.rows.keys().all(|row| matches!(row.as_str(), "id" | "category" | "tags" | "context"))
+        && found.content.is_ascii()
+        && !links(&found.content)
+        && !context.as_deref().is_some_and(links);
+    let form = if unit.form == units::Form::Rich { "rich" } else { "compact" };
+    let written = summary["structure"][form].as_array().and_then(|rows| rows.iter().find(|row| row["key"] == unit.key));
+    let (Some(written), J::Obj(compact), true) = (written, hit, plain) else { return Err(UNPORTED) };
+    let occurrence = Occurrence::deserialize(written).map_err(|_| UNPORTED)?;
+    let span = occurrence.span(&stored.body)?;
+    let mut full = Vec::new();
+    for (name, value) in compact {
+        let after = match name.as_str() {
+            "unit_ref" => vec![("form", J::str(form)), ("category_raw", J::str(&raw)), ("category_key", J::str(&key))],
+            "kind" => vec![("content", J::str(&found.content))],
+            "excerpt" => vec![
+                ("tags", J::from_compact(&tags).ok_or(UNPORTED)?),
+                ("context", context.as_ref().map_or(J::Null, J::str)),
+                ("relations", J::Arr(Vec::new())),
+            ],
+            "source_anchor" => {
+                vec![("source_span", span.clone()), ("source_hash", J::str(&occurrence.source_hash))]
             }
-            *count += 1;
+            _ => Vec::new(),
+        };
+        full.push((name, value));
+        full.extend(after.into_iter().map(|(name, value)| (name.to_owned(), value)));
+    }
+    full.push(("signals".to_owned(), signals.clone()));
+    Ok(J::Obj(full))
+}
+
+/// The units that rank best among all, each with its places and scores, in the order of the reply
+/// (`find._find_semantic_units` with neither a category nor a kind). The word index proposes some and the vectors others.
+/// Python takes its candidates for a ranking of `depth`, of which it keeps the first ones.
+fn best(
+    units: &Units, search: &State, asked: &Asked, scope: &str, vectors: Option<Vectors>, depth: usize, kept: usize,
+) -> Result<Vec<(Found, J)>, Reason> {
+    let window = (depth * 8).clamp(20, 200);
+    let terms = asked.stems.iter().map(|stem| format!("\"{stem}\"")).collect::<Vec<_>>().join(" OR ");
+    let (worded, more) =
+        if terms.is_empty() { (Vec::new(), false) } else { units.best(scope, terms, window, &asked.list.filters)? };
+    let (near, further) = match &vectors {
+        Some(vectors) => units.nearest(scope, vectors, window, &asked.list.filters)?,
+        None => (Vec::new(), false),
+    };
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let (mut found, mut standing): (Vec<Found>, Vec<Standing>) = (Vec::new(), Vec::new());
+    let scored = worded.into_iter().map(|(unit, score)| (unit, Some(score), None));
+    for (unit, words, vector) in scored.chain(near.into_iter().map(|(unit, score)| (unit, None, Some(score)))) {
+        if let Some(at) = places.get(&unit.reference) {
+            // Two pages under one id give their units one address each.
+            if found[*at].key.parent_path != unit.key.parent_path {
+                return Err(Reason::PageUnported);
+            }
+            standing[*at].vector = vector;
+            continue;
         }
-        corpus.push(local);
+        let facts = units.pages.facts(&unit.key.parent_path)?;
+        let superseded = search.policy.superseded(&facts)?;
+        let (at, path) = (found.len(), Rc::from(unit.key.parent_path.as_str()));
+        standing.push(Standing { rowid: at as i64, path, order: unit.key.source_order, superseded, words, vector });
+        places.insert(unit.reference.clone(), at);
+        found.push(unit);
     }
-    if vocabulary.is_empty() || asked.stems.is_empty() {
-        return Ok(Vec::new());
-    }
-    let size = rows.len() as f64;
-    let average = lengths.iter().sum::<usize>() as f64 / size;
-    let mut idf = HashMap::new();
-    let mut sum = 0.0;
-    for token in &vocabulary {
-        let count = frequencies[token] as f64;
-        let term = (size - count + 0.5).ln() - (count + 0.5).ln();
-        sum += term;
-        idf.insert(token, term);
-    }
-    let floor = 0.25 * (sum / vocabulary.len() as f64);
-    let mut scored = Vec::new();
-    for ((row, local), length) in rows.into_iter().zip(corpus).zip(lengths) {
-        checkpoint(reader)?;
-        let mut matched = false;
-        let mut score = 0.0;
-        for token in &asked.stems {
-            let Some(&count) = local.get(token) else {
-                continue;
-            };
-            matched = true;
-            let term = idf[token];
-            let weight = if term < 0.0 { floor } else { term };
-            let count = f64::from(count);
-            score += weight * (count * 2.5 / (count + 1.5 * (0.25 + 0.75 * length as f64 / average)));
-        }
-        if matched {
-            scored.push((row, score));
-        }
-    }
-    scored.sort_by(|(a, x), (b, y)| y.partial_cmp(x).unwrap_or(std::cmp::Ordering::Equal).then(order(a, b)));
-    // Numerical near-ties of different scores cannot prove Python's order.
-    if scored
-        .windows(2)
-        .any(|pair| pair[0].1 != pair[1].1 && (pair[0].1 - pair[1].1).abs() < 1e-12)
-    {
+    if (more || further) && found.len() < depth {
+        // Python says beside such hits that a unit may be missing (`_CANDIDATE_WINDOW_LANE`).
         return Err(UNPORTED);
     }
-    let mut preferred = Vec::new();
-    for (at, (mut row, score)) in scored.into_iter().enumerate() {
-        checkpoint(reader)?;
-        let rounded = format!("{score:.6}").parse().map_err(|_| UNPORTED)?;
-        row.score = Some((at + 1, rounded));
-        let penalty = state.ranking.superseded_penalty;
-        let tuned = if !row.parent.superseded {
-            score
-        } else if score >= 0.0 {
-            score * penalty
-        } else {
-            score / penalty
-        };
-        preferred.push((row, tuned));
+    // The index scored the units that it proposed. Where another one holds an asked word too, Python scores them again by
+    // the words of these units alone (`find._python_unit_scores`).
+    let stems = found.iter().map(|unit| units.stems(unit)).collect::<Result<Vec<_>, _>>()?;
+    let holds = |stems: &String| stems.split(' ').any(|stem| asked.stems.iter().any(|asked| asked == stem));
+    if stems.iter().zip(&standing).any(|(stems, unit)| holds(stems) != unit.words.is_some()) {
+        let mut corpus = Corpus::new(&asked.stems);
+        stems.iter().for_each(|stems| corpus.add(stems));
+        standing.iter_mut().for_each(|unit| unit.words = None);
+        corpus.scores(|at, score| standing[at].words = Some(score));
     }
-    preferred.sort_by(|(a, x), (b, y)| {
-        y.partial_cmp(x)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.parent.superseded.cmp(&b.parent.superseded))
-            .then(order(a, b))
+    let [by_vector, by_words] = weights(search, asked, vectors.is_some())?;
+    let ranked = unit_rank::best(&standing, [by_vector, by_words, 0.0], &search.ranking, kept)?;
+    let mut found: Vec<Option<Found>> = found.into_iter().map(Some).collect();
+    let taken = ranked.iter().map(|placed| {
+        let unit = found.get_mut(placed.rowid as usize).and_then(Option::take).ok_or(Reason::BadFrame)?;
+        unit.shows()?;
+        Ok((unit, placed.signals()?))
     });
-    Ok(preferred.into_iter().map(|(row, _)| row).collect())
+    taken.collect()
+}
+
+/// The weights of the lanes by meaning and by words, which count where both rank.
+fn weights(search: &State, asked: &Asked, vectors: bool) -> Result<[f64; 2], Reason> {
+    if !vectors {
+        return Ok([0.0; 2]);
+    }
+    let [by_vector, by_words, ..] = search.ranking.weights(&search.policy, &asked.text, false)?;
+    Ok([by_vector, by_words])
 }
 
 impl Asked {
     pub fn limit(&self) -> i64 {
         self.limit
     }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// Whether a search leaves something out, as Python says it beside the hits.
+#[derive(Clone, Copy, Default)]
+struct Gaps {
+    /// A lane of the search did not run.
+    failed: bool,
+    /// Some of the ranked units have no vector.
+    wordy: bool,
 }
 
 pub fn serve(
     request: &Request,
-    state: &read::State,
-    search: &State,
+    admitted: &Ranked,
     asked: &Asked,
     page: &paging::Page,
     window: &mut Window,
+    resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
+    let Ranked { read: state, search, vector, .. } = admitted;
     let control = window.control();
+    let sidecar = search.vectors.as_ref().map(|vectors| Path::new(&vectors.sidecar.file));
+    if let Some(sidecar) = sidecar {
+        if !window.granted(sidecar) {
+            return Err(Reason::VectorLane);
+        }
+        // The vectors' snapshot comes before the store's, so the store's log names every page that changed after it.
+        window.read(sidecar)?;
+    }
     read::recall_settled(window, state, &control)?;
     let revision = window.revision;
-    let conn = window.read(Path::new(STORE_FILE))?;
+    window.read(Path::new(STORE_FILE))?;
+    let window = &*window;
+    let conn = window.opened(Path::new(STORE_FILE))?;
     let reader = Reader {
         conn,
         control: &control,
         state,
     };
     current(&reader, search)?;
+    search.listing.settled(&reader)?;
     let pages = search.pages(&reader);
-    let behind: bool = conn
-        .query_row("SELECT EXISTS(SELECT 1 FROM store_derivation_queue)", [], |row| {
-            row.get(0)
-        })
-        .map_err(reader.fail(Reason::DerivationBehind))?;
-    if behind {
+    // A unit of such a page is missing, and Python says so beside the hits.
+    if !pages.behind()?.is_empty() {
         return Err(Reason::DerivationBehind);
     }
-    let mut parents = HashMap::<String, Rc<Parent>>::new();
-    let mut selected = Vec::new();
-    let mut references = HashSet::new();
-    let mut matched = false;
-    let probe = if asked.filters.of_projects() {
-        Some(query::needles(&asked.text.to_ascii_lowercase()))
-    } else {
-        None
+    let answer = Answer { request, search, pages: &pages, asked, page, revision };
+    let units = Units::new(&reader, &pages, &search.units, &search.listing, &asked.list)?;
+    let scope = if asked.list.vault { "in_vault" } else { "in_kb" };
+    let (depth, kept) = answer.depth();
+    let meaning = match (&search.vectors, sidecar) {
+        (Some(vectors), Some(name)) => {
+            let sidecar = window.opened(name)?;
+            let width = vectors.sidecar.width(sidecar)?;
+            // The encoder loads beside them.
+            let matrix = resident.units(sidecar, &request.store, name, width, &control)?;
+            let query = vector.as_deref().ok_or(Reason::Warming)?;
+            if width != query.len() {
+                return Err(Reason::VectorLane);
+            }
+            Some((matrix, query, vectors.sidecar.withheld(conn, sidecar, &control)?))
+        }
+        _ => None,
     };
-    let mut unfiled = BTreeSet::new();
-    let mut lookup = conn
-        .prepare_cached(
-            "SELECT parent_path, unit_ref, in_kb, in_vault, category_raw, category_key,
-                         content, tags_json, context, parent_source_hash, parent_generation
-                         FROM semantic_units WHERE rowid = ?",
-        )
-        .map_err(reader.fail(UNPORTED))?;
-    for rowid in seeds(&reader, search, asked)? {
-        checkpoint(&reader)?;
-        let row = lookup
-            .query_row([rowid], |r| Row::read(r, asked.vault))
-            .map_err(reader.fail(UNPORTED))?;
-        let path = &row.path;
-        if !row.in_scope || !pages.admissible(path)? {
-            continue;
-        }
-        let parent = match parents.get(path) {
-            Some(parent) => Rc::clone(parent),
-            None => {
-                let parent = Rc::new(Parent::load(&reader, &pages, search, path)?);
-                parents.insert(path.clone(), Rc::clone(&parent));
-                parent
-            }
-        };
-        if let Some(row) = candidate(&reader, &search.unit_search, asked, parent, row)? {
-            matched = true;
-            if let Some(needles) = &probe {
-                let content = row.content.to_ascii_lowercase();
-                if needles.iter().all(|needle| content.contains(needle))
-                    && asked.filters.parent(&reader, &row.path, true)?
-                {
-                    unfiled.insert((row.path.clone(), row.reference.clone(), row.parent.stored.revision));
-                }
-            }
-            if asked.filters.parent(&reader, &row.path, false)? {
-                if !references.insert(row.reference.clone()) {
-                    return Err(UNPORTED);
-                }
-                selected.push(row);
-            }
-        }
-    }
-    let ranked = rank(&reader, search, asked, selected)?;
-    let mut hits = Vec::new();
-    let mut records = Vec::new();
-    let mut top = Vec::new();
-    let mut digests = Vec::new();
-    for row in ranked.into_iter().take(asked.limit as usize) {
-        checkpoint(&reader)?;
-        let hit = row.hit(asked.full)?;
-        digests.push(paging::hit_digest(&paging::identity(Some(&row.reference), &row.path, false)));
-        top.push(J::obj([
-            ("path", J::Null),
-            ("type", J::Null),
-            ("signals", row.signals()),
-        ]));
-        records.push(Record {
-            path: row.path,
-            unit: row.reference,
-            revision: row.parent.stored.revision,
-            fragment: serde_json::to_string(&hit).map_err(|_| UNPORTED)?,
-            whole: false,
+    let parser = reader.parser_version();
+    let mut vectors = meaning
+        .as_ref()
+        .map(|(matrix, query, withheld)| Vectors::new(matrix, query, withheld, parser))
+        .transpose()?;
+    if asked.plain {
+        let ranked = best(&units, search, asked, scope, vectors, depth, kept)?;
+        let ranking: Vec<(&str, &str)> =
+            ranked.iter().map(|(unit, _)| (unit.reference.as_str(), unit.key.parent_path.as_str())).collect();
+        return answer.reply(&reader, &ranking, Gaps::default(), 0, |at| {
+            let (unit, signals) = &ranked[at];
+            let (hit, record) = units.hit(unit)?;
+            Ok((hit, record, signals.clone()))
         });
-        hits.push(hit);
     }
-    let count = hits.len();
-    let cut = page.cut(&digests, false, usize::try_from(search.paging.depth).unwrap_or(0));
-    let summary = match (&cut, count) {
-        (Some(cut), _) => cut.summary(),
-        (_, 0) => "Found no matches.".to_owned(),
-        (_, 1) => "Found 1 match.".to_owned(),
-        _ => format!("Found {count} matches."),
-    };
-    let mut reply = vec![("user_summary".to_owned(), J::str(summary)), ("hits".to_owned(), J::Arr(hits))];
-    reply.extend(cut.iter().flat_map(|cut| cut.fields(&page.request)));
-    let mut notice = String::new();
-    if matched {
-        notice.push_str("One search method failed, so these results may miss related pages.");
-    }
-    let unfiled_count = unfiled.len().min(asked.limit as usize);
-    if unfiled_count > 0 {
-        if !notice.is_empty() {
-            notice.push(' ');
+    // A later page says nothing of what no page of the search will show.
+    let probe = asked.list.filters.of_projects() && page.cursor.is_none();
+    // The store folds the case of ASCII alone, and Python takes no unit that the store leaves out (`Vocabulary::asked`).
+    let probe = probe.then(|| fold::lower(&asked.text).ok_or(UNPORTED)).transpose()?.map(|lower| query::needles(&lower));
+    let (mut corpus, mut standing, mut unfiled) = (Corpus::new(&asked.stems), Vec::new(), Vec::new());
+    let (mut matched, mut near) = (false, false);
+    units.members(scope, &asked.list.filters, Pass::Ranks(probe.as_deref()), |unit| {
+        matched = true;
+        if unit.unfiled {
+            unfiled.push((unit.rowid, unit.path.clone()));
         }
-        let matches = if unfiled_count == 1 {
-            "match belongs"
-        } else {
-            "matches belong"
-        };
-        notice.push_str(&format!(
-            "At least {unfiled_count} more {matches} to no project; search without the project filter to see them."
-        ));
-        for (path, unit, revision) in unfiled {
-            checkpoint(&reader)?;
-            records.push(Record {
-                path,
-                unit,
-                revision,
-                fragment: String::new(),
-                whole: false,
-            });
+        let mut score = None;
+        if let Some(vectors) = &mut vectors {
+            // The other units tell only whether the lane found anything.
+            if unit.stems.is_some() || !near {
+                score = vectors.score(&unit)?;
+                near |= score.is_some();
+            }
+        }
+        if let Some(stems) = unit.stems {
+            corpus.add(stems);
+            let (rowid, path, order) = (unit.rowid, unit.path.clone(), unit.order);
+            standing.push(Standing { rowid, path, order, superseded: false, words: None, vector: score });
+        }
+        Ok(())
+    })?;
+    corpus.scores(|at, score| standing[at].words = Some(score));
+    let superseded = |path: &str| pages.facts(path).and_then(|facts| search.policy.superseded(&facts));
+    for page in standing.chunk_by_mut(|one, next| one.path == next.path) {
+        if page.iter().any(|unit| unit.words.is_some() || unit.vector.is_some()) {
+            let superseded = superseded(&page[0].path)?;
+            page.iter_mut().for_each(|unit| unit.superseded = superseded);
         }
     }
-    if !notice.is_empty() {
-        reply.push(("notice".to_owned(), J::str(notice)));
+    let gaps = Gaps { failed: matched && !near, wordy: near && standing.iter().any(|unit| unit.vector.is_none()) };
+    // Python counts these as the hits of a search for the literal words, of which it reads one page.
+    let mut last = Vec::new();
+    for (rowid, path) in &unfiled {
+        last.push((superseded(path)?, *rowid));
     }
-    let step = match cut.as_ref().and_then(paging::Cut::next) {
-        Some(next) => search.paging.step(next, count)?,
-        None if count == 0 => Some(Moves::step(&search.moves.miss)?),
-        None => None,
-    };
-    if let Some(step) = step {
-        reply.push(("next_action".to_owned(), step));
-    }
-    let logged = J::obj([
-        ("kind", J::str("query_log")),
-        ("query", J::str(&asked.text)),
-        ("mode", J::str("hybrid")),
-        ("scope", J::str(if asked.vault { "vault" } else { "kb" })),
-        ("filters", asked.filters.logged()),
-        ("limit", J::Int(asked.limit)),
-        ("rerank", asked.rerank.map_or(J::Null, J::Bool)),
-        ("prefer_compiled", J::Bool(true)),
-        ("prefer_used", J::Bool(false)),
-        ("graph", J::Bool(true)),
-        ("n_results", J::Int(count as i64)),
-        ("top_k", J::Arr(top)),
-    ]);
-    Ok(Reply {
-        id: Some(request.id.clone()),
-        status: Status::Served,
-        reason: None,
-        reply: J::Obj(reply),
-        records,
-        intents: vec![logged],
-        revision,
-        timings: Timings::default(),
+    last.sort_by_key(|(superseded, _)| *superseded);
+    let counted: Vec<i64> = last.into_iter().map(|(_, rowid)| rowid).take(asked.limit as usize).collect();
+    let unfiled = units.at(&counted)?.len();
+    let [by_vector, by_words] = weights(search, asked, vectors.is_some())?;
+    let ranked = unit_rank::best(&standing, [by_vector, by_words, by_vector], &search.ranking, kept)?;
+    let found = units.at(&ranked.iter().map(|unit| unit.rowid).collect::<Vec<_>>())?;
+    let ranking: Vec<(&str, &str)> =
+        found.iter().map(|unit| (unit.reference.as_str(), unit.key.parent_path.as_str())).collect();
+    answer.reply(&reader, &ranking, gaps, unfiled, |at| {
+        let (signals, (hit, mut record)) = (ranked[at].signals()?, units.hit(&found[at])?);
+        if !asked.full {
+            return Ok((hit, record, signals));
+        }
+        if !ranked[at].sure {
+            return Err(UNPORTED);
+        }
+        let hit = detailed(&reader, &pages, hit, &found[at], &signals)?;
+        record.fragment = serde_json::to_string(&hit).map_err(|_| UNPORTED)?;
+        Ok((hit, record, signals))
     })
+}
+
+struct Answer<'a> {
+    request: &'a Request,
+    search: &'a State,
+    pages: &'a Pages<'a>,
+    asked: &'a Asked,
+    page: &'a paging::Page,
+    revision: Option<i64>,
+}
+
+impl Answer<'_> {
+    /// How deep Python ranks, and how many of these units it keeps. While the release gate acts, Python looks for more hits
+    /// than it keeps. A continued page is cut from all of the deepest ranking (`RankedPage.find_limit`).
+    fn depth(&self) -> (usize, usize) {
+        let continued = self.page.cursor.is_some();
+        let limit = if continued { self.search.paging.depth } else { self.asked.limit };
+        let most = |hits: i64| usize::try_from(hits).unwrap_or(0).min(query::MOST_HITS);
+        let ranked = most(pagination::retrieval_limit(limit, self.search.release_gate.unwrap_or(0)));
+        (ranked, if continued { ranked } else { most(limit) })
+    }
+
+    /// The page of a `ranking`, given as the address and the page of each unit. With `gaps` the end of the ranking proves
+    /// nothing. `unfiled` is how many matches a project left out.
+    fn reply(
+        &self,
+        reader: &Reader,
+        ranking: &[(&str, &str)],
+        gaps: Gaps,
+        unfiled: usize,
+        shown: impl Fn(usize) -> Result<(J, Record, J), Reason>,
+    ) -> Result<Reply, Reason> {
+        let Answer { request, search, pages, asked, page, revision } = *self;
+        let digests: Vec<String> =
+            ranking.iter().map(|(unit, path)| paging::hit_digest(&paging::identity(Some(unit), path, false))).collect();
+        let depth = usize::try_from(search.paging.depth).unwrap_or(0);
+        let open = gaps.failed || gaps.wordy || digests.len() >= depth;
+        // Python offers no further page beside a first one that says so of its words.
+        let cut = if gaps.wordy && page.cursor.is_none() { None } else { page.cut(&digests, open, depth) };
+        let places = cut.as_ref().map_or_else(|| (0..ranking.len()).collect(), |cut| cut.shown.clone());
+        let (mut hits, mut records, mut top) = (Vec::new(), Vec::new(), Vec::new());
+        for at in places {
+            checkpoint(reader)?;
+            let (hit, record, signals) = shown(at)?;
+            top.push(J::obj([("path", J::Null), ("type", J::Null), ("signals", signals)]));
+            records.push(record);
+            hits.push(hit);
+        }
+        let count = hits.len();
+        let summary = match (&cut, count) {
+            (Some(cut), _) => cut.summary(),
+            (_, 0) => "Found no matches.".to_owned(),
+            (_, 1) => "Found 1 match.".to_owned(),
+            _ => format!("Found {count} matches."),
+        };
+        let summary = asked.list.note.iter().fold(summary, |summary, note| format!("{summary} {note}"));
+        let mut reply = vec![("user_summary".to_owned(), J::str(summary)), ("hits".to_owned(), J::Arr(hits))];
+        reply.extend(cut.iter().flat_map(|cut| cut.fields(&page.request)));
+        // A unit has no page of its own that could speak for an entity, so the names alone do (`_hit_facts`).
+        let gated = search.release_gate.is_some();
+        let named = asked.cue.as_ref().map(|cue| referents::resolve(reader, pages, &search.referents, cue, &[], &[], gated));
+        if let Some((block, entities)) = named.transpose()?.flatten() {
+            reply.push(("referents".to_owned(), block));
+            for entity in entities {
+                records.push(entity.record(pages)?);
+            }
+        }
+        let left = (unfiled > 0).then(|| unfiled::notice(unfiled));
+        let Notices { failed, words_only } = &search.unit_notices;
+        let said = [gaps.failed.then_some(failed), gaps.wordy.then_some(words_only), left.as_ref()];
+        let notice = said.into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(" ");
+        if !notice.is_empty() {
+            reply.push(("notice".to_owned(), J::str(notice)));
+        }
+        let step = match cut.as_ref().and_then(paging::Cut::next) {
+            Some(next) => search.paging.step(next, count)?,
+            None if count == 0 && !cut.as_ref().is_some_and(paging::Cut::continued) => Some(Moves::step(&search.moves.miss)?),
+            None => None,
+        };
+        if let Some(step) = step {
+            reply.push(("next_action".to_owned(), step));
+        }
+        let logged = J::obj([
+            ("kind", J::str("query_log")),
+            ("query", J::str(&asked.text)),
+            ("mode", J::str("hybrid")),
+            ("scope", J::str(if asked.list.vault { "vault" } else { "kb" })),
+            ("filters", asked.list.filters.logged()),
+            ("limit", J::Int(asked.limit)),
+            ("rerank", asked.rerank.map_or(J::Null, J::Bool)),
+            ("prefer_compiled", J::Bool(true)),
+            ("prefer_used", J::Bool(false)),
+            ("graph", J::Bool(true)),
+            ("n_results", J::Int(count as i64)),
+            ("top_k", J::Arr(top)),
+        ]);
+        Ok(Reply {
+            id: Some(request.id.clone()),
+            status: Status::Served,
+            reason: None,
+            reply: J::Obj(reply),
+            records,
+            intents: vec![logged],
+            revision,
+            timings: Timings::default(),
+        })
+    }
 }
