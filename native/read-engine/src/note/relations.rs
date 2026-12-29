@@ -265,7 +265,7 @@ pub fn added(
         ..RelationChange::default()
     };
     let (mut read, mut found, mut wanted, mut targets) =
-        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), Vec::new());
+        (BTreeMap::new(), BTreeMap::<_, UnitId>::new(), BTreeMap::new(), Vec::new());
     for link in links {
         let Link { label, path, unit } = link;
         let label = active(label, others.inputs, others.rules).ok_or_else(|| back(ArgsUnported))?;
