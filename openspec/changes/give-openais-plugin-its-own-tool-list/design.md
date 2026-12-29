@@ -34,7 +34,7 @@ A tool covers one subject. Where a person's request is one action with a few fix
 | `show_history` | `review.evolution`, `records.history`, `plans.history` | "How did my view of this change?", "What did this row say before?" | yes | no |
 | `describe_collection` | `records.inspect`, `plans.inspect` | "What do I track about coffee?", "How is this plan set up?" | yes | no |
 | `query_data_file` | `dataset.query` | "What was the average in that CSV file?" | yes | no |
-| `show_sharing` | `governance.list`, `governance.explain`, `governance.simulate` | "Who can see what?", "Why can that app not see this page?" | yes | no |
+| `show_sharing` | `governance.list`, `governance.explain`, `governance.simulate` | "Who can see what?", "Why can that app not see this page?", "Which of these pages can it see?" | yes | no |
 | `read_review_item` | `review.item_context` | "What is this item about?", before `decide_review_item` | yes | no |
 | `create_entity` | `connections.create_entity` | "Remember my new dentist" | no | no |
 | `create_plan` | `plans.create` | the first commitment of a person who has no plan yet | no | no |
@@ -44,7 +44,7 @@ A tool covers one subject. Where a person's request is one action with a few fix
 | `set_page_sensitivity` | `files.classify` | "Treat this page as private" | no | yes |
 | `change_collection` | `records.revise`, `plans.revise`, `records.save_view` | "Add a column for the price", "Keep this overview for next time" | no | yes |
 | `add_records` | `records.bulk_upsert` | "Add these twelve rows" | no | yes |
-| `import_table` | the trial and the start of `records.import` | "Put this spreadsheet in my expenses" | no | yes |
+| `import_table` | the trial and the start of `records.import` | "Put this CSV file in my expenses" | no | yes |
 | `cancel_import` | `imports.cancel`, the cancellation of `records.import` | "Stop that import" | no | yes |
 | `remove_record` | `records.retract`, `records.discard` | "That purchase was a mistake, take it out" | no | yes |
 | `transcribe_recording` | `media.process`, `media.retry`, `media.reprocess` | "Transcribe this", "Try again", "It is in the wrong language" | no | yes |
@@ -61,7 +61,7 @@ The two access tools stay apart because their risks differ: one opens pages to a
 
 A write tool whose operation has a trial run takes `preview`. The fields that a trial run hands to the write are published.
 
-`create_plan` takes a title and an optional purpose, and the server writes the default planning manifest. `change_collection` takes the changes as typed fields: a column to add, a column to retire, a title, a purpose, the allowed values of a column, a saved overview. The store refuses to retire a column while a row still holds a value in it, and the text says so. There is no rename of a column, because that would rewrite the rows. The server writes the manifest from the one that it holds. The general operations take a free manifest text, which no listed tool teaches. `import_table` and `propose_sharing_change` publish the keys of their request and of a rule document. A new collection of records needs no tool, because `add_record` makes one.
+`create_plan` takes a title and an optional purpose, and the server writes the default planning manifest. `change_collection` takes the changes as typed fields: a column to add, a column to retire, a title, a purpose, the allowed values of a column, a saved overview. The store refuses to retire a column while a row still holds a value in it, and the text says so. There is no rename of a column, because that would rewrite the rows. The server writes the manifest from the one that it holds. The general operations take a free manifest text, which no listed tool teaches. No tool offers what its operation cannot do: `allow_app_access` says that the access has no end date, `import_table` names the kinds of file it reads, and `delete_page` refuses a page that others link to until the person accepts it. `import_table` and `propose_sharing_change` publish the keys of their request and of a rule document. A new collection of records needs no tool, because `add_record` makes one.
 
 Fields of an operation that would be a job of their own are not published: the page type that `files.move` can set, and the release of a protected original by a standing grant. None of the tools reaches outside the person's memory. A tool is marked destructive when a call can replace or remove what is there, rewrites other pages, or can open a page to somebody.
 
@@ -69,20 +69,21 @@ Fields of an operation that would be a job of their own are not published: the p
 
 Codex gives a plugin of this format 64,000 bytes for all its tools and 8,000 for one. It cuts a description at 1,000 bytes. It counts the instructions of the server once for each tool. Release 0.180.0 hides a tool that does not fit, without an error. A later version lets a search find it. Codex sorts the tools by name before it counts, so the order of our list protects nothing: `search_memory` would go before `cancel_import`.
 
-A draft of all added tools, with their texts and fields, was counted this way next to today's fixtures:
+A draft of all added tools, with the fields that their operations take, was counted this way next to today's fixtures. The numbers imitate the count of Codex and are estimates.
 
 | Part | Bytes |
 |---|---|
 | 54 tools with no content, with server instructions of about 100 bytes | 15,300 |
-| the 29 added tools | 12,200 |
+| the 29 added tools | 12,700 |
 | today's 25 tools, each description cut at 1,000 bytes | 36,200 |
-| together | 63,700 |
+| what this change adds to today's tools: the named keys of the free fields, the rules on restricted data, and what `recall_context` takes over | 2,800 |
+| together | 67,000 |
 
-So the list fits the limit of Codex, and it leaves no room for later. It stays within 60,000 bytes. Today's 25 tools lose about 5,000 bytes on the short list, which is a fifth to a quarter of their descriptions and field texts and none of their fields. That includes room for the rules on restricted data. The full list keeps its texts.
+So the list does not fit until texts are cut. The target is 62,000 bytes, which leaves 2,000 for an error of the count. Today's 25 tools then lose about 5,000 of the 22,300 bytes of their descriptions and field texts on the short list, between a fifth and a quarter. They lose no field. The full list keeps its texts. A shorter text can make an app choose or save less well, so the played requests of task 4.2 compare the short texts with today's before the plugin is submitted. If the short texts lose, tools that share a subject are joined instead.
 
-- The short list has server instructions of its own, of 120 bytes at most: what the memory is, that `recall_context` comes first, and that what lasts is saved. The rest of today's instructions goes into the description of `recall_context`. The skills of the package hold it in full.
+- The short list has server instructions of its own, of 120 bytes at most: what the memory is, that `recall_context` comes first, and that what lasts is saved. The description of `recall_context` takes the rule to ask once for each new subject, as far as its 1,000 bytes reach. The rest of today's instructions stands in the skills of the package, which hold them in full.
 - No description is longer than 1,000 bytes. The rules on restricted data stand in the first half of a description.
-- A test holds the three limits on the list before anything is cut. It stops a release, and so does the check in a real Codex. Where the list does not fit, texts get shorter first, and then tools that share a subject are joined. No tool is dropped without a line in the proposal.
+- A test holds the three limits on the list before anything is cut. It stops a release, and so does the check in a real Codex. No tool is dropped without a line in the proposal.
 
 ## Restricted data
 
@@ -115,7 +116,7 @@ The undo is one release that removes the rule. A server that is rolled back to a
 
 ## Risk
 
-- **People who connected ChatGPT or Codex to Cloud by hand lose the doors.** They keep every typed tool and gain the tools of the table. Codex with our hooks also loses the check that an episode's candidates were all decided. A Codex package that is pinned to an older release, and hooks that a person installed by hand, still ask for a door. The refusal answers them. What is left out is rare in a conversation: page types of their own, packs, moving a single line, folding copies of a file, a connected service and the upkeep of the store. Another app does it, and the refusal says so. A personal server is not affected.
+- **People who connected ChatGPT or Codex to Cloud by hand lose the doors.** They keep every typed tool and gain the tools of the table. Codex with our hooks also loses the check that an episode's candidates were all decided. A Codex package that is pinned to an older release, and hooks that a person installed by hand, still ask for a door. The refusal answers them. What is left out is rare in a conversation: page types of their own, packs, moving a single line, folding copies of a file, a connected service, the view of a kept file in the conversation and the upkeep of the store. Another app does it, and the refusal says so. A personal server is not affected.
 - **`edit_note` holds several actions in one tool.** Each action is published, with typed fields, and all of them change one page. A strict reviewer can still ask for a tool for each. The answer then is to split it on the short list alone, which the second surface allows.
 - **A reviewer can refuse a grouped tool.** The choices are fixed, published and of one subject, but rule 6.2b asks for a tool for each operation. The answer is ready: the grouped tool is split, on the short list alone.
 - **More tools make an app choose wrong more often.** Each description says what the tool is for and names its neighbour when two are close. Before the plugin is submitted, a model gets each request of the table with this list and with one tool for each operation, and the wrong choices are counted. A pair that is mixed up gets a better text or becomes one tool.
