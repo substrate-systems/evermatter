@@ -83,7 +83,7 @@ Each tool of the short list SHALL publish an input schema that names every key i
 
 ### Requirement: A grouped tool has one subject and one risk
 
-A tool of the short list that covers more than one operation SHALL hold the choice in a field with published values, in words of the request and not as an operation name. It SHALL NOT mix a read with a write, and SHALL carry the destructive mark when one of its choices can replace or remove something.
+A tool of the short list that covers more than one operation SHALL hold the choice in a field with published values, in words of the request and not as an operation name. It SHALL NOT mix a read with a write, except the trial run of that same write, and SHALL carry the destructive mark when one of its choices can replace or remove something.
 
 #### Scenario: A choice that is not published
 
@@ -92,7 +92,7 @@ A tool of the short list that covers more than one operation SHALL hold the choi
 
 ### Requirement: The whole list reaches the model
 
-The short list SHALL stay within the size that Codex gives a plugin's tools, counted as Codex counts it, the server's instructions included. A check SHALL fail when it grows past that size.
+The short list SHALL stay within the size that Codex gives a plugin's tools, counted as Codex counts it, the server's instructions included, and no description SHALL be longer than Codex shows. A check SHALL fail when it grows past that size.
 
 #### Scenario: A tool text grows
 

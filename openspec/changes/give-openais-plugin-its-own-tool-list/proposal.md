@@ -8,7 +8,7 @@ OpenAI's [plugin guidelines](https://developers.openai.com/apps-sdk/app-submissi
 
 ## What Changes
 
-- On Evermatter Cloud, a login that comes from ChatGPT or Codex gets a list of its own, on the address that the plugin has now. It holds today's typed tools and 28 more, so that every request that a person makes in a conversation has a tool, and not the two doors. The server refuses a call to a door from such a login.
+- On Evermatter Cloud, a login that comes from ChatGPT or Codex gets a list of its own, on the address that the plugin has now. It holds today's typed tools and 29 more, so that the requests that a person makes in a conversation have a tool, and not the two doors. Some of the added tools cover one subject with a fixed, published choice, such as to pause or resume a sharing rule. That keeps the list short enough for an app to choose from and for Codex to show. A reviewer who reads 6.2b strictly could refuse such a tool, and its choices then become tools of their own. The server refuses a call to a door from such a login.
 - The server tells these logins apart by the OAuth client id that the gateway signs. Every other app and every personal server keep today's list, also when a request carries no proof. So does the retired address, which an older public listing uses.
 - `read_instructions` explains only the tools that the caller's list holds.
 - The tool texts of the short list follow OpenAI's rules on restricted data: no payment card, credential or government identity number, no picture that shows one, and health records only when the person asks.
@@ -20,7 +20,7 @@ OpenAI's [plugin guidelines](https://developers.openai.com/apps-sdk/app-submissi
 
 - No operation is removed from another client.
 - `edit_note`, `decide_review_item` and `transfer_memory` stay as they are. Each has one subject, a published set of actions and typed fields.
-- What a person cannot do from ChatGPT or Codex on Cloud at first: define a page type or a relation of their own, install a pack, move one line from a note to another, fold two copies of a kept file into one, decide file by file what an import takes in, and fetch from or send to a connected service. Another client does it. The last one waits for a change of the gateway, which signs those calls by the name of the door. These get tools in a later update: OpenAI reads a changed list from the server each day and publishes it after automated checks.
+- What a person cannot do from ChatGPT or Codex on Cloud at first: define a page type or a relation of their own, install a pack, move one line from a note to another, fold two copies of a kept file into one, decide file by file what an import takes in, fetch from or send to a connected service, and see a kept picture, video or document in the conversation. Another client does it. The connected service waits for a change of the gateway, which signs those calls by the name of the door. The view of a file waits until every server of Cloud can show one. These get tools in a later update: OpenAI reads a changed list from the server each day and publishes it after automated checks.
 - Names for faces. Cloud switches them on for each server, and the list has to be the same on all.
 - Upkeep of the store: audits, bulk repair, changes of identity, export of a store and the steps that belong to a program. They stay with the other clients.
 

@@ -9,7 +9,7 @@ ChatGPT and Codex sign in with a client id that is the address of a document on 
 1. **The signed client decides, on the address that exists.** A request whose signed client id is a document on `chatgpt.com` gets the short list. OpenAI's submission page describes a staged change of a published plugin's address. Another developer's [record](https://github.com/mrscraper-com/mrscraper-chatgpt-plugin/pull/5) quotes the dashboard refusing one. Keeping the address avoids that question, and it needs no change of the gateway, the web sign-in or the DNS.
 2. **A second sign can only shorten the list.** A ChatGPT that registered in the older way has a client id without a host, and a proof can fail to verify, for example after a clock drift. Codex can register in that way as well. For these, the server reads the client name that the gateway sets from the login's registration. That is `ChatGPT` or `Codex`, or the host `chatgpt.com` for a login without a name. Each gives the short list. An app can write that name itself, so it opens nothing: it only takes the doors away. A request with neither sign gets today's list, so a signing fault costs no other client its tools.
 3. **Every ChatGPT and Codex login at the current address gets it, also a connection made by hand.** OpenAI documents a client id for each callback, and does not say whether that id belongs to one plugin or stays the same from review to publication. A wrong guess would show a reviewer the doors. Codex is included because the plugin of OpenAI's directory installs there too, and Codex then signs in under its own id. The people who lose something are named under "Risk".
-4. **The choice is no secret.** The listing, the notes to the reviewer and the public documentation say that OpenAI's apps get a list in which every operation is a tool of its own, that other apps get two general tools as well, and how the server tells them apart. They also say that the older public listing keeps the two general tools at its own address until it is withdrawn. At the address of this plugin, a reviewer and every user in these apps get the same list, because they sign in through OpenAI's client. OpenAI does not document which client its scan uses, so step 1 of the delivery checks it.
+4. **The choice is no secret.** The listing, the notes to the reviewer and the public documentation say that OpenAI's apps get a list of single-purpose tools and no general one, that some of these tools hold one subject with a fixed, published choice, that other apps get two general tools as well, and how the server tells them apart. They also say that the older public listing keeps the two general tools at its own address until it is withdrawn. At the address of this plugin, a reviewer and every user in these apps get the same list, because they sign in through OpenAI's client. OpenAI does not document which client its scan uses, so step 1 of the delivery checks it.
 5. **The server refuses a door for these logins, and does not only hide it.** OpenAI's rule is about what a model can call. An app can still hold the old list. When the refused operation has a tool of its own on the short list, the refusal names that tool. Otherwise it says where a person can do it. In both cases it says to refresh the connection.
 6. **The retired address keeps the full list.** An older public listing uses the address that Evermatter Cloud had before its rename. Its tools were served there with the doors. OpenAI holds back new tools of a published plugin until it has approved them, so the short list there would take tools from people and give none. The signed login names its address, so the server knows. A request without a valid proof does not name it, so during a signing fault these logins lose the doors as well. The exception ends when the older listing is withdrawn, which follows the approval of the new one.
 7. **The added tools are rows of the existing table type.** A second instance of the public surface holds them and claims their operations. Listing, spelling, help and annotations then work as for the other tools, and no code branches on a tool's name.
@@ -45,7 +45,7 @@ A tool covers one subject. Where a person's request is one action with a few fix
 | `change_collection` | `records.revise`, `plans.revise`, `records.save_view` | "Add a column for the price", "Keep this overview for next time" | no | yes |
 | `add_records` | `records.bulk_upsert` | "Add these twelve rows" | no | yes |
 | `import_table` | the trial and the start of `records.import` | "Put this spreadsheet in my expenses" | no | yes |
-| `cancel_import` | the cancellation of `records.import` | "Stop that import" | no | yes |
+| `cancel_import` | `imports.cancel`, the cancellation of `records.import` | "Stop that import" | no | yes |
 | `remove_record` | `records.retract`, `records.discard` | "That purchase was a mistake, take it out" | no | yes |
 | `transcribe_recording` | `media.process`, `media.retry`, `media.reprocess` | "Transcribe this", "Try again", "It is in the wrong language" | no | yes |
 | `name_speakers` | `media.rename_speakers` | "Speaker 1 is Anna" | no | yes |
@@ -53,9 +53,11 @@ A tool covers one subject. Where a person's request is one action with a few fix
 | `finish_kept_save` | `review.redeem_save` | a save that was kept while the store was busy | no | yes |
 | `propose_sharing_change` | `governance.propose` | "Keep my health pages from that app" | no | no |
 | `change_sharing` | `governance.commit`, `governance.undo`, `governance.suspend`, `governance.resume` | "Yes, do it", "Undo that rule", "Pause it" | no | yes |
-| `change_app_access` | `governance.grant_standing`, `governance.revoke_standing` | "This app may always read my recipes", "Not any more" | no | yes |
+| `allow_app_access` | `governance.grant_standing` | "This app may always read my recipes" | no | yes |
+| `end_app_access` | `governance.revoke_standing` | "Not any more" | no | yes |
+| `save_skill_file` | `files.create` for a file of a skill | "Add this checklist to my recipe skill" | no | yes |
 
-`view_file` joins them on a server that shows files in the conversation, for the `image`, `video` and `preview` operations of `media`. It reads only. Every server has the same setting before the plugin is submitted, so that a reviewer and a user get one list.
+The two access tools stay apart because their risks differ: one opens pages to an app and the other closes them, and an app can store a person's approval for each tool.
 
 A write tool whose operation has a trial run takes `preview`. The fields that a trial run hands to the write are published.
 
@@ -65,11 +67,22 @@ Fields of an operation that would be a job of their own are not published: the p
 
 ## The size of the list
 
-Codex gives a plugin of this format 64,000 bytes for all its tools and 8,000 for one, in the release that was current when this was written. It takes the tools in order and hides the rest from the model. It counts the instructions of the server once for each tool. A hidden tool shows no error, and the server still lists it.
+Codex gives a plugin of this format 64,000 bytes for all its tools and 8,000 for one. It cuts a description at 1,000 bytes. It counts the instructions of the server once for each tool. Release 0.180.0 hides a tool that does not fit, without an error. A later version lets a search find it. Codex sorts the tools by name before it counts, so the order of our list protects nothing: `search_memory` would go before `cancel_import`.
 
-- The short list has server instructions of its own, of 250 bytes at most. What the full instructions say beyond that goes into the text of the tool that it is about, first of all `recall_context`.
-- The whole list, counted as Codex counts it, stays within 60,000 bytes, and a test holds that. Where it does not fit, texts get shorter first, and then tools that share a subject are joined. No tool is dropped without a line in the proposal.
-- The order puts the tools of recall and capture first, so that a stricter client cuts the rarest ones.
+A draft of all added tools, with their texts and fields, was counted this way next to today's fixtures:
+
+| Part | Bytes |
+|---|---|
+| 54 tools with no content, with server instructions of about 100 bytes | 15,300 |
+| the 29 added tools | 12,200 |
+| today's 25 tools, each description cut at 1,000 bytes | 36,200 |
+| together | 63,700 |
+
+So the list fits the limit of Codex, and it leaves no room for later. It stays within 60,000 bytes. Today's 25 tools lose about 5,000 bytes on the short list, which is a fifth to a quarter of their descriptions and field texts and none of their fields. That includes room for the rules on restricted data. The full list keeps its texts.
+
+- The short list has server instructions of its own, of 120 bytes at most: what the memory is, that `recall_context` comes first, and that what lasts is saved. The rest of today's instructions goes into the description of `recall_context`. The skills of the package hold it in full.
+- No description is longer than 1,000 bytes. The rules on restricted data stand in the first half of a description.
+- A test holds the three limits on the list before anything is cut. It stops a release, and so does the check in a real Codex. Where the list does not fit, texts get shorter first, and then tools that share a subject are joined. No tool is dropped without a line in the proposal.
 
 ## Restricted data
 

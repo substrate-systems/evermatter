@@ -1,10 +1,10 @@
 ## 1. Server
 
-- [ ] 1.1 The short surface holds the tools of the design's table, and a check at start proves one home for each operation that it carries.
+- [ ] 1.1 The short surface holds the tools of the design's table, and a check at start proves one home for each operation that it carries. Where an operation has modes, such as the trial, start, state and cancellation of an import, each mode has one home.
 - [ ] 1.2 The signed client id, or the name that the gateway gives, selects the surface for listing, calls, input schemas, help and replies. A request with neither, the retired address and every personal server keep the full one.
 - [ ] 1.3 The short list names every key of its bags, and refuses the others. `change_collection`, `import_table` and `propose_sharing_change` take typed fields in place of a free text or object.
 - [ ] 1.4 No text on the short list names a door: listing, prompts, resources, help, replies and refusals. One check stands where a reply leaves the server. A refused door call names the listed tool for its operation when there is one.
-- [ ] 1.5 The list is a committed fixture that stays within 60,000 bytes as Codex counts a plugin's tools, with server instructions of its own, and with a fingerprint of its own that the identity answer names.
+- [ ] 1.5 The list is a committed fixture that stays within 60,000 bytes as Codex counts a plugin's tools, with no description over 1,000 bytes, with server instructions of its own, and with a fingerprint of its own that the identity answer names.
 - [ ] 1.6 The tool texts of the short list carry the rules on restricted data, payment cards and credentials included, without an exception for a request.
 - [ ] 1.7 `cancel_uploads` and `memory_settings` are marked destructive in every list.
 
