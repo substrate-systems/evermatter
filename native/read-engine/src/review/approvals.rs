@@ -370,8 +370,8 @@ impl Ledger {
         let unavailable = Ledger { unavailable: true, ..Ledger::default() };
         let items = match folder {
             Folder::Unavailable => return Ok(unavailable),
-            Folder::Items(items) if !items.is_empty() && *key == Key::Failed => return Ok(unavailable),
-            Folder::Items(items) => items,
+            Folder::Items(items, _) if !items.is_empty() && *key == Key::Failed => return Ok(unavailable),
+            Folder::Items(items, _) => items,
         };
         let mut ledger = Ledger::default();
         for (name, data) in items {
@@ -521,13 +521,16 @@ fn is_same(a: &[u8], b: &[u8]) -> bool {
 #[derive(PartialEq, Eq)]
 enum Folder {
     Unavailable,
-    /// Each name with its bytes. None for one that is no plain file, is too long or does not open.
-    Items(Vec<(String, Option<Vec<u8>>)>),
+    /// Each name with its bytes, None for one that is no plain file, is too long or does not open. And when the folder changed
+    /// last (`held::Folder::changed`).
+    Items(Vec<(String, Option<Vec<u8>>)>, (i64, i64)),
 }
 
 /// Everything outside the store that the list reads, from one pass.
 #[derive(PartialEq, Eq)]
 struct Files {
+    /// When a ref came to the ledger or left it last.
+    changed: (i64, i64),
     /// The id of every ref with a folder, in order.
     refs: Vec<String>,
     /// The folders of the refs that are shown.
@@ -545,22 +548,25 @@ impl Files {
         let vault = held::Folder::anchor(&rules.ledger.anchor).map_err(|_| Reason::Approval)?;
         let ledger = match vault.below(&rules.ledger.folders) {
             Ok(ledger) => ledger,
-            Err(held::Failure::Missing) => return Ok(Files { refs: Vec::new(), folders: Vec::new(), key: Key::Unread }),
+            Err(held::Failure::Missing) => {
+                return Ok(Files { changed: (0, 0), refs: Vec::new(), folders: Vec::new(), key: Key::Unread })
+            }
             Err(_) => return Err(Reason::Approval),
         };
+        let changed = ledger.changed().map_err(|_| Reason::Approval)?;
         let children = ledger.children().map_err(|_| Reason::Approval)?;
         let folders = children.into_iter().filter(|child| child.kind == held::Kind::Folder);
         let mut refs: Vec<String> =
             folders.filter_map(|child| child.name.into_string().ok()).filter(|name| canonical_uuid(name)).collect();
         refs.sort_unstable();
-        let mut files = Files { refs, folders: Vec::new(), key: Key::Unread };
+        let mut files = Files { changed, refs, folders: Vec::new(), key: Key::Unread };
         for id in files.shown(cap).to_vec() {
             if Instant::now() >= deadline {
                 return Err(Reason::Deadline);
             }
             files.folders.push(entries(&ledger, &id, rules)?);
         }
-        if files.folders.iter().any(|folder| matches!(folder, Folder::Items(items) if !items.is_empty())) {
+        if files.folders.iter().any(|folder| matches!(folder, Folder::Items(items, _) if !items.is_empty())) {
             files.key = key(rules);
         }
         Ok(files)
@@ -574,6 +580,7 @@ fn entries(ledger: &held::Folder, id: &str, rules: &Rules) -> Result<Folder, Rea
         Err(held::Failure::Missing) => return Err(Reason::Approval),
         Err(_) => return Ok(Folder::Unavailable),
     };
+    let changed = folder.changed().map_err(|_| Reason::Approval)?;
     let children = match folder.children() {
         Ok(children) => children,
         Err(held::Failure::Missing) => return Err(Reason::Approval),
@@ -591,7 +598,7 @@ fn entries(ledger: &held::Folder, id: &str, rules: &Rules) -> Result<Folder, Rea
         items.push((name, data));
     }
     items.sort_unstable();
-    Ok(Folder::Items(items))
+    Ok(Folder::Items(items, changed))
 }
 
 /// `_read_key`: a file of exactly 32 bytes with one name, on a way without links.
@@ -786,6 +793,14 @@ mod held {
                 at = open_below(&at, &c_text(name)?, FOLDER)?;
             }
             Ok(Folder(at))
+        }
+
+        /// When a name in the folder came, went or changed last, read before the names. Something that comes, goes and comes
+        /// back leaves the same names and bytes, and only this time says that two passes had two states. On a kernel that
+        /// steps its file times by some milliseconds, one that does it within one step stays unseen.
+        pub fn changed(&self) -> Result<(i64, i64), Failure> {
+            let found = File::from(self.0.try_clone()?).metadata()?;
+            Ok((found.ctime(), found.ctime_nsec()))
         }
 
         /// `HeldFilesystem.children`, with the things that it leaves out as `Kind::Other`.
