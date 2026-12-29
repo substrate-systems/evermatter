@@ -536,7 +536,7 @@ def _agenda_in(block: Any, form: int) -> dict[str, Any] | None:
     if form == _MARKED:
         short = {key: value for key, value in block.items() if key not in dated}
     else:
-        short = {**(_agenda_counts(block) or {}), "raise_rule": block["raise_rule"]}
+        short = {**_agenda_counts(block), "raise_rule": block["raise_rule"]}
     short.pop("cut", None)
     if cut := {**(block.get("cut") or {}), **({"rows": int((block.get("cut") or {}).get("rows") or 0) + gone} if gone else {})}:
         short["cut"] = cut

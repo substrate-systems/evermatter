@@ -36,6 +36,8 @@ from evermatter import (
     disk_report,
     lexstore,
     prominence,
+    recall_fit,
+    recall_summary,
     working_set_currency,
     working_set_index,
     working_set_runtime,
@@ -306,7 +308,17 @@ def test_a_reply_that_cuts_the_agenda_keeps_what_the_agent_must_raise(agenda_rec
         assert (agenda.AGREED_UNDATED in block) is follow_ups
         assert reply["task_context"]["candidates"]
 
+    # Here an own skill would fit in the place of the agenda's rows, and must not take it.
+    block = agenda_recall(KILN, 4300)["agenda"]
+    assert [row for part in agenda.PARTS for row in block.get(part, ()) if row.get("raise")] == marked
     assert "raise_rule" not in agenda_recall(KILN, 2500)["agenda"]
+
+
+def test_the_limit_on_a_plan_says_which_of_its_rows_a_cut_agenda_shows() -> None:
+    whole = recall_summary._LIMIT_PLANNING_AGENDA.replace("<names>", "Work")
+    said = recall_fit._agenda_counted(whole, {"agenda": {"raise_rule": agenda.RAISE_RULE}})
+    assert "most urgent items of Work" in said and "agreed follow-ups" not in said
+    assert "only counts for Work" in recall_fit._agenda_counted(whole, {"agenda": {"counts": {}}})
 
 
 def test_a_reply_with_no_room_for_what_the_turn_reached_is_a_refusal(recall, agenda_recall) -> None:

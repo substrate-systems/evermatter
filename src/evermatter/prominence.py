@@ -365,7 +365,7 @@ _PLANNING_CAPTURE = (
     "deadline = day to act by (to be booked, how early unstated: at least two weeks before the end; say so). "
     "Invent no other date or parent. Put items awaited from others in waiting. "
     "Used, done, dropped or moved: update at once; "
-    "extended: move the title's last day and the date alike."
+    "extended: new last day in title, date as long before it as the text says."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
