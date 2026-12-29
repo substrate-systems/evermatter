@@ -33,7 +33,8 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 #### Scenario: The person asks what people write online, without a link
 
 - **WHEN** a client shows an assistant only the opening instructions and the names of the tools
-- **THEN** the instructions name this tool as a place for what people say online, on the condition that it is listed
+- **THEN** the instructions name this tool for posts, on the condition that it is listed
+- **AND** memory and the search for videos stay before it
 
 ### Requirement: A reviewed file decides which reads are open
 

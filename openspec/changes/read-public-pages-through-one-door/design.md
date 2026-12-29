@@ -39,14 +39,14 @@ Words are matched against name, summary and description, and rare words count mo
 
 **Knowing that the tool is there.** Many clients show an assistant only the names of tools, and load a description when it asks for one. So an assistant that is asked what people write online, without a link, has to learn of the tool before it chooses. At first the opening instructions stayed as they were and named only the search for videos. An assistant with that question then went to a web search, which the site refuses, and never looked for this tool.
 
-- The opening instructions name this tool beside the search for videos, in the same sentence and with the same condition, "if listed". So the sentence is also right on a server without the tool.
+- The opening instructions name this tool for posts, after memory and the search for videos, in the same sentence and with the same condition, "if listed". So the sentence is also right on a server without the tool. The change `research-a-question-across-videos` set that sentence ("A Question About What People Say Starts Research"): memory first, then the search for videos, which costs no read. Both stay first.
 - The media skill says when to use the tool, that finding is free, and to say how many posts or comments were read.
 - Whether a link is saved still follows the person's setting for saving. That sentence does not change.
-- The instructions keep their limit of 900 characters. The room comes from shorter words, never from a rule that is dropped: every phrase that a test or a benchmark looks for stays.
+- The instructions keep their limit of 900 characters. The room comes from shorter words, and no rule is dropped: every other phrase that a test or a benchmark looks for stays.
 
-This step changes text only. No read, limit, count or setting changes with it. Other options were a second tool per site, which D1 rejects, and a longer tool description, which such a client does not show in time.
+This step changes text only: no limit, count or setting. Its purpose is that assistants read more pages, so a person's use can rise, up to the monthly allowance. Other options were a second tool per site, which D1 rejects, and a longer tool description, which such a client does not show in time.
 
-It is proven on a released server: the question that failed, asked again of three fresh assistants, and one question about the person's own life, which must spend no read. When an assistant still does not find the tool, the next repair is the skill or the tool's name, not more text in the instructions.
+The gain is not proven yet; nothing in this step waits for it, because a wrong guess costs little: finding is free, and reads stay within the allowance. It will be checked on a released server, in Claude Code, which loads tool texts late and so shows an assistant only names and instructions. Three fresh assistants are asked the question that failed, "What do people on Reddit say helps against wrist pain from typing?", and each must use this tool. One is asked what a video maker said about a subject, and must still use the search for videos. One is asked about the person's own life, and must spend no read. When an assistant still does not find the tool, the next repair is the skill or the tool's name, not more text in the instructions.
 
 ### D4. What comes back
 
@@ -127,6 +127,6 @@ On a personal server the key switches it on. On Cloud it goes to a test cell fir
 
 - The sites' own terms bind us as the reader, and we indemnify the supplier. A site that objects is closed for good by its line in the file, with a release. Until then the existing setting for the hosts of links (`cellctl.linkAcquisitionFleetDefault`) turns that one site off for every cell, as each cell restarts. The quick stop of D8 stops all reads within minutes.
 - One key serves every Cloud user. A suspended key would stop reading for everyone. So the supplier is asked in writing before the tool goes to everyone (task 2.4).
-- The supplier receives links and search words without an account, but a link can name a person. This is settled with the supplier, or described on the privacy page as it is, before Cloud users get the tool.
+- An agreement on data processing with the supplier is still open (task 2.4). The supplier receives links and search words without an account, but a link can name a person. This is settled with the supplier, or described on the privacy page as it is, before Cloud users get the tool.
 - One supplier. Transport, ledger and limits do not know its shape. The file and its script do.
 - An agent may read more than it needs. The brake, the kept replies and the visible allowance bound this.
