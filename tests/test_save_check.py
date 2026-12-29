@@ -473,6 +473,7 @@ def test_a_switch_that_cannot_be_written_is_tried_until_it_is_off(stored, writer
     """Catches a wrong core that stays on because the config file was locked or damaged at the one moment of the check."""
     edited(stored, writer, lines=(FIRST, HEMP))
     derivation.drain(stored, writer)
+    passed(stored, writer)  # else the page waits for its scope set, and the check comes again for that
     sound = mode.config_path().read_text("utf-8")
     mode.config_path().write_text("{", "utf-8")
     assert save_check.check_now(stored, stop=threading.Event()) == save_check.RETRY_SECONDS

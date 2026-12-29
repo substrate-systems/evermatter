@@ -260,6 +260,12 @@ def test_a_deleted_page_keeps_its_earlier_name_in_the_access_rows(harbour):  # n
 # --- out of the bin -------------------------------------------------------------------------------
 
 
+def drafts(pages: dict[str, str]) -> dict[str, str]:
+    """The ``pages`` as notes that are no current ones yet. Python commits the review of a current one before it brings the note
+    back, so the core leaves such a note to Python."""
+    return {path: text.replace("status: active", "status: draft") for path, text in pages.items()}
+
+
 def binned(harbour: Harbour, path: str) -> str:  # noqa: F811
     """Delete the page at ``path``, and give its place in the bin."""
     made(harbour, DELETE, deleting(path, force_orphan=True))
@@ -271,15 +277,16 @@ def test_a_right_recovery_has_no_difference(harbour):  # noqa: F811
     two that had one path, and before it went again."""
     at = harbour.at
     rope, own, keel, pier = at("Rope"), at("Buoy A"), at("Keel"), at("Pier")
-    harbour.write({**buoy(harbour, "A", 100), rope: note("Rope", "It is forty metres long.", 1), keel: note("Keel", "It is long.", 2),
-                   pier: note("Pier", "It is the first one.", 3)})
+    harbour.write(drafts({
+        **buoy(harbour, "A", 100), rope: note("Rope", "It is forty metres long.", 1), keel: note("Keel", "It is long.", 2),
+        pier: note("Pier", "It is the first one.", 3)}))
     made(harbour, RECOVER, {"trash_path": binned(harbour, rope)})
     time.sleep(1)  # else the next deletion can take the place in the bin that this page left
     binned(harbour, rope)
     made(harbour, RECOVER, {"path": (entry := binned(harbour, own))}, asked={"path": kbdir.managed_relative(entry)})
     made(harbour, RECOVER, {"trash_path": binned(harbour, keel), "path": at("Rope"), "restore_path": at("Harbour/Keelson")})
     first = binned(harbour, pier)
-    harbour.write({pier: note("Pier", "It is the second one.", 4)})
+    harbour.write(drafts({pier: note("Pier", "It is the second one.", 4)}))
     second = binned(harbour, pier)
     made(harbour, RECOVER, {"trash_path": first})
     made(harbour, RECOVER, {"trash_path": second, "restore_path": at("Quay/Second pier")})
@@ -302,7 +309,8 @@ RECOVER_LIES: list[tuple[dict[str, Any], dict[str, Any], str]] = [
 def test_a_recovery_that_does_not_fit_its_request_is_found(harbour):  # noqa: F811
     """Catches a rule that does not read an argument which `JUDGED` says that it judges."""
     assert {name for _given, asked, _found in RECOVER_LIES for name in asked} == {*JUDGED[RECOVER].arguments}
-    harbour.write({path: text for number, letter in enumerate("ABCD") for path, text in buoy(harbour, letter, 100 + 10 * number).items()})
+    harbour.write(drafts({
+        path: text for number, letter in enumerate("ABCD") for path, text in buoy(harbour, letter, 100 + 10 * number).items()}))
     expected = {}
     for letter, (given, asked, found) in zip("ABCD", RECOVER_LIES, strict=True):
         entries = {"buoy": binned(harbour, harbour.at(f"Buoy {letter}")), "rope": binned(harbour, harbour.at(f"Rope {letter}"))}
@@ -329,8 +337,8 @@ def test_a_wrong_recovery_is_found(harbour, monkeypatch):  # noqa: F811
     """Catches a recovery that loses a byte, brings a second page back or leaves the record of the deletion behind."""
     monkeypatch.setattr(save_audit, "KEPT_EXAMPLES", 5 * len(RECOVER_FAULTS))
     letters = dict(zip(RECOVER_FAULTS, "ABCDEFGH", strict=False))
-    harbour.write({path: text for number, letter in enumerate(letters.values())
-                   for path, text in buoy(harbour, letter, 100 + 10 * number).items()})
+    harbour.write(drafts({path: text for number, letter in enumerate(letters.values())
+                          for path, text in buoy(harbour, letter, 100 + 10 * number).items()}))
     expected = {}
     for name, (found, alter) in RECOVER_FAULTS.items():
         letter = letters[name]
@@ -345,7 +353,7 @@ def test_a_wrong_recovery_is_found(harbour, monkeypatch):  # noqa: F811
 
 def test_a_page_that_somebody_changed_in_the_bin_is_not_proved(harbour):  # noqa: F811
     """Catches an audit that calls a recovery right although the page came back with another text than it was deleted with."""
-    harbour.write(buoy(harbour, "A", 100))
+    harbour.write(drafts(buoy(harbour, "A", 100)))
     entry = binned(harbour, harbour.at("Rope A"))
     harbour.write({entry: harbour.text(entry).replace("forty", "fifty")})
     made(harbour, RECOVER, {"trash_path": entry})
