@@ -37,7 +37,7 @@ Outside a Cloud cell, a windowed `read_media` video read SHALL return the timed 
 
 ### Requirement: Spoken Lines Name Their Limits
 
-Every windowed read outside a Cloud cell SHALL state, in one text that is the same for every reader and video, that the lines carry the transcript's own times and that no line does not mean that nobody speaks. An earlier line above 500 characters SHALL come without its text and with the page read that holds it. The read SHALL show the times that the page stores and SHALL NOT convert them.
+Outside a Cloud cell, every answer to a windowed read SHALL state, in one text that is the same for every reader and video, that the lines carry the transcript's own times and that no line does not mean that nobody speaks. An earlier line above 500 characters SHALL come without its text and with the page read that holds it. The read SHALL show the times that the page stores and SHALL NOT convert them.
 
 #### Scenario: No line is not reported as silence
 
