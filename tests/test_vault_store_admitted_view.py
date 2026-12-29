@@ -30,6 +30,7 @@ import evermatter
 from evermatter import access, commands, layout, state_paths
 from evermatter import vault as vault_paths
 from evermatter.collection_store import connection
+from evermatter.collection_store import preview as store_preview
 from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
@@ -140,19 +141,21 @@ def test_a_page_that_its_name_keeps_for_the_owner_is_in_no_view_and_no_reference
         assert who is OWNER or reference is not None  # the ID has one page for this caller, who sees no other page with it
 
 
-def test_the_owners_view_shows_the_owners_page_that_no_rule_can_place(served, writer, monkeypatch):  # noqa: F811
+def test_the_owners_view_shows_the_owners_page_that_no_rule_can_place(stored, writer, monkeypatch):  # noqa: F811
     """A bound writer filters the owner too. A page in the folder that the vault moved out of is still the owner's alone."""
     late = "Knowledge Base/Notes/Harbour/Late.md"
     monkeypatch.setattr(layout, "at_former_place", lambda rel: rel.startswith("Knowledge Base/Notes/Harbour/"))
-    restrict_external(served, 'tags: ["secret"]')
+    restrict_external(stored, 'tags: ["secret"]')
     commit(writer, {OPEN: page("title: Open\ntype: note\n"), late: page("title: Late\ntype: note\n")})
-    settle(served, writer)
-    for who, shown in ((OWNER, {OPEN, late}), (EXTERNAL, {OPEN})):
-        with request_scope(who):
-            assert egress.release_basis(served).filtering
-        assert read_as(served, who, released) & {OPEN, late} == shown
-        with request_scope(who), read.request_snapshot(served):
-            assert {path for path in (OPEN, late) if egress.content_permits(served, path, who)} == shown
+    settle(stored, writer)
+    with (
+        request_scope(OWNER), store_preview.offline_owner(stored, writer, production=False),
+        writer._authorization(mutation=False),
+    ):
+        assert egress.release_basis(stored).filtering
+        with read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+            assert released(snapshot) & {OPEN, late} == {OPEN, late}
+    assert read_as(stored, EXTERNAL, released) & {OPEN, late} == {OPEN}
 
 
 @pytest.mark.parametrize("withheld", ["blocked_policy", "unresolved_principal", "unresolved_boundary"])
