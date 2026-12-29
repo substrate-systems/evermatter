@@ -45,6 +45,7 @@ from . import (
     foreground_priority,
     held_fs,
     identity_change_log,
+    private_state,
     request_budget,
 )
 from .cli_ops import OpError
@@ -5885,8 +5886,12 @@ def _read_owner_bytes(
     *,
     limit: int,
     deadline: float | None = None,
+    owner_only: bool = False,
 ) -> bytes:
-    """Read one exact private owner file through a retained no-follow handle."""
+    """Read one exact private owner file through a retained no-follow handle.
+
+    With `owner_only`, a file that another account can use raises `private_state.NotOwnerOnly`.
+    """
 
     if not owner_authorized(descriptor_id):
         raise RuntimeError("private byte read lacks exact owner authority")
@@ -5950,6 +5955,12 @@ def _read_owner_bytes(
                         raise OSError("private byte read target is unavailable") from error
                     if size > limit:
                         raise OSError("private byte read exceeds its limit")
+                    if owner_only:
+                        try:
+                            private_state.require_owner_only(target, descriptor)
+                        except FileNotFoundError as error:
+                            # The file is open here, so it is not missing: a caller must not make a new one.
+                            raise OSError("private byte read target changed") from error
                     result = filesystem.read(file)
                     if not result.ok:
                         raise OSError("private byte read was refused")

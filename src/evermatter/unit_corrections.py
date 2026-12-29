@@ -332,12 +332,19 @@ def discover(
             conn.close()
 
 
-def replaced_units(root: Path, predecessors: Mapping[str, tuple[str, str]]) -> frozenset[str] | None:
-    """The exact replaced keys, or None when the current graph cannot prove coverage."""
+def replaced_units(
+    root: Path, predecessors: Mapping[str, tuple[str, str]], *, seconds: float | None = None,
+) -> frozenset[str] | None:
+    """The exact replaced keys, or None when the current graph cannot prove coverage in time.
+
+    `seconds` replaces `REPLACEMENT_SECONDS` for a running service. A one-shot reader that proves an inherited graph
+    first starts its lookup again with `REPLACEMENT_SECONDS`.
+    """
     if not predecessors:
         return frozenset()
-    found = discover(root, (), replacement_nodes=predecessors, deadline=time.monotonic() + REPLACEMENT_SECONDS)
+    found = discover(root, (), replacement_nodes=predecessors,
+                     deadline=time.monotonic() + (REPLACEMENT_SECONDS if seconds is None else seconds))
     if found.get("replaced") is None:
-        # The caller serves its whole block as unavailable; the status names the cause: time, graph currency or a cut lookup.
+        # The caller decides whether it serves its lines unchecked or not at all; the status names the cause: time, graph currency or a cut lookup.
         log.warning("replacement coverage unproven: %s", found["status"])
     return found.get("replaced")

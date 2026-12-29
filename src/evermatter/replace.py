@@ -64,6 +64,7 @@ from .vault import (
     PATH_GUARD_CHANGED,
     PATH_GUARD_CONTENT,
     ContentHashMismatchError,
+    FrontmatterError,
     LogWritePlan,
     PathGuard,
     PathGuardError,
@@ -431,6 +432,15 @@ def _resolve_kb_path(vault_root: Path, path: str) -> tuple[Path, str]:
 _FM_PATTERN = _VAULT_FM_PATTERN
 
 
+def _unchangeable(text: str, page: str, missing: list[str], otherwise: str) -> ReplaceError:
+    """The refusal for a page whose frontmatter cannot change: what the strict parser finds wrong, else `otherwise`."""
+    try:
+        parse_frontmatter(text, strict=True)
+    except FrontmatterError as error:  # such as a field that the page holds twice
+        otherwise = f"{error.reason}, in {page}. Correct that, then repeat the call; nothing was written"
+    return ReplaceError("INVALID_FRONTMATTER", missing, otherwise)
+
+
 def _set_line(fm_text: str, key: str, value: str, page: str) -> str:
     """Give the frontmatter field `key` the value `value`, or add it. Refuse when that would change another field of `page`."""
     changed, count = re.subn(
@@ -444,8 +454,8 @@ def _set_line(fm_text: str, key: str, value: str, page: str) -> str:
         return changed
     cleared = _FM_PATTERN.match(set_frontmatter_entries(f"---\n{fm_text}\n---\n", (key,), {}) or "")
     if cleared is None and before:
-        raise ReplaceError(
-            "INVALID_FRONTMATTER", [],
+        raise _unchangeable(
+            f"---\n{fm_text}\n---\n", page, [],
             f"the `{key}` field of {page} cannot change without another field: its frontmatter shares a value between "
             "fields (`&` and `*`) or holds all fields in one `{...}`. Give each field a line and a value of its own, "
             "then repeat the call; nothing was written",
@@ -567,9 +577,8 @@ def _marked_predecessor(root: Path, old_text: str, rel_new: str, date_iso: str) 
     """
     marked = _mark_superseded(old_text, render_wikilink_target(rel_new.removesuffix(".md"), root), date_iso)
     if marked == old_text:
-        raise ReplaceError(
-            "INVALID_FRONTMATTER",
-            ["old_path"],
+        raise _unchangeable(
+            old_text, "the older note", ["old_path"],
             "old page frontmatter could not be marked superseded safely "
             "(its superseded_by list is not extendable); nothing was written",
         )
@@ -980,8 +989,8 @@ def replace_by_existing(
     old_hash = hashlib.sha256(old_bytes).hexdigest()
     linked = _inject_supersedes(new_text, render_wikilink_target(rel_old.removesuffix(".md"), root))
     if linked == new_text and not any(_names_page(root, link, rel_old) for link in newer.supersedes):
-        raise ReplaceError(
-            "INVALID_FRONTMATTER", [],
+        raise _unchangeable(
+            new_text, rel_new, [],
             f"the `supersedes` field of {rel_new} cannot take another link. Make it a list of links with edit_note "
             "set_fields, then repeat the call; nothing was written",
         )
