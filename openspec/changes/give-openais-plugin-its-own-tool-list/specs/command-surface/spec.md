@@ -1,61 +1,56 @@
 ## ADDED Requirements
 
-### Requirement: OpenAI's listed plugin gets a list without the doors
+### Requirement: OpenAI's apps get a list without the doors on Cloud
 
-On the address of OpenAI's listed plugin, Evermatter Cloud SHALL list the typed tools and one tool for each operation of the published table, and SHALL NOT list `inspect_memory` or `manage_memory`. It SHALL refuse a call to either. Every other known address SHALL keep the full list.
+For a login whose signed OAuth client id is a document on `chatgpt.com`, Evermatter Cloud SHALL list the typed tools and one tool for each operation of the published table, and SHALL NOT list `inspect_memory` or `manage_memory`. It SHALL refuse a call to either. Every other client and every personal server SHALL keep the full list.
 
-#### Scenario: The listed plugin lists its tools
+#### Scenario: ChatGPT lists its tools
 
-- **WHEN** a client signs in at the address of the listed plugin and lists the tools
+- **WHEN** ChatGPT or Codex signs in to Cloud with OpenAI's client id and lists the tools
 - **THEN** the list equals the committed list and holds no door
 
-#### Scenario: The listed plugin calls a door
+#### Scenario: ChatGPT calls a door
 
-- **WHEN** that client calls `manage_memory`
-- **THEN** the call is refused, nothing runs, and the refusal names no other operation
+- **WHEN** that client calls `manage_memory` from a list that it read before
+- **THEN** the call is refused, nothing runs, and the refusal says to refresh the connection and names no operation
 
-#### Scenario: A connection made by hand
+#### Scenario: Another app on the same address
 
-- **WHEN** a person connects ChatGPT by hand to the general address
+- **WHEN** an app with another client id lists the tools on the same address
+- **THEN** the list is the full one, byte for byte
+
+#### Scenario: A personal server
+
+- **WHEN** ChatGPT is connected to a personal server
 - **THEN** the list is the full one
 
-### Requirement: Only the plugin's address gets the short list
+### Requirement: The list does not hang on one sign
 
-The server SHALL give the short list to a request with valid proof of the plugin's address, or with the gateway's marker for its host. Every other request SHALL get the full list, so that a signing fault changes no other client. On the plugin's host the gateway SHALL refuse a request that it cannot sign, a call to a door, and a server that does not report the short list.
+When a Cloud request has no client id on `chatgpt.com`, or no valid proof, the server SHALL give the short list if the gateway names the login's client `ChatGPT`. Otherwise it SHALL give the full list, so that a signing fault changes no other client. The server SHALL read that name only from the gateway, and never from the caller.
 
-#### Scenario: Signing fails for a general address
+#### Scenario: ChatGPT registered in the older way
 
-- **WHEN** a request for a general address reaches the server without a valid proof
+- **WHEN** ChatGPT's login has a registered client id without a host
+- **THEN** the gateway's name gives it the short list
+
+#### Scenario: The proof of a ChatGPT request cannot be verified
+
+- **WHEN** a request of ChatGPT reaches the server without a valid proof
+- **THEN** the gateway's name gives it the short list, and no door is listed
+
+#### Scenario: Signing fails for another app
+
+- **WHEN** a request of another app reaches the server without a valid proof
 - **THEN** it is served with the full list, as before
 
-#### Scenario: Signing fails on the plugin's host
+### Requirement: The choice of the list is public
 
-- **WHEN** the gateway cannot sign a request on the plugin's host
-- **THEN** the gateway refuses it
+The listing of the plugin, the notes to the reviewer and the public documentation SHALL say that OpenAI's apps get a list of their own, what the other list has in addition, and how the server tells the apps apart.
 
-#### Scenario: The server cannot verify a signed request
+#### Scenario: A reviewer reads the notes
 
-- **WHEN** a request on the plugin's host is signed and the server cannot verify the proof
-- **THEN** the marker gives it the short list, and no door is listed
-
-#### Scenario: Another client sends the marker
-
-- **WHEN** a client of a general address sends the marker itself
-- **THEN** the gateway removes it, and the client keeps the full list
-
-#### Scenario: A server is rolled back
-
-- **WHEN** a server runs a release that does not know the short list
-- **THEN** the gateway refuses the plugin's requests to it and shows no door
-
-### Requirement: A token opens only the host that it was made for
-
-A token for the plugin's address SHALL open no general address, and a token for a general address SHALL NOT open the plugin's host.
-
-#### Scenario: A plugin token is sent to the general address
-
-- **WHEN** a caller sends a token of the plugin's address to a general address
-- **THEN** the call is refused
+- **WHEN** a reviewer opens the notes of the submission
+- **THEN** they say that other apps also get two general tools, that no login from ChatGPT or Codex can call them, and how the server knows
 
 ### Requirement: The short list publishes every field that it accepts
 
@@ -63,12 +58,12 @@ Each tool of the short list SHALL publish an input schema that names every key i
 
 #### Scenario: An unnamed key in a bag
 
-- **WHEN** a client of the listed plugin sends a key that the schema does not name
+- **WHEN** a client with the short list sends a key that the schema does not name
 - **THEN** the call is refused, and the refusal names the key
 
 #### Scenario: A person's own column
 
-- **WHEN** a client of the listed plugin changes a column that the person's collection declares
+- **WHEN** a client with the short list changes a column that the person's collection declares
 - **THEN** the change is saved
 
 ### Requirement: A kept save is finished as it was made
@@ -86,7 +81,7 @@ Each tool of the short list SHALL publish an input schema that names every key i
 
 #### Scenario: Help is asked for an unlisted operation
 
-- **WHEN** a client of the listed plugin asks `read_instructions` for a door operation
+- **WHEN** a client with the short list asks `read_instructions` for a door operation
 - **THEN** the answer holds no schema, and says that another client or Home does it
 
 #### Scenario: A finished call has a next step that the list does not hold
@@ -100,7 +95,7 @@ The tool texts of the short list SHALL tell an agent to keep no payment card, pa
 
 #### Scenario: An identity card or a payment card is handed over
 
-- **WHEN** a person asks the listed plugin to keep a photo of an identity card or a payment card
+- **WHEN** a person asks ChatGPT to keep a photo of an identity card or a payment card
 - **THEN** the agent does not keep it, says that OpenAI does not allow it, and says where it can be kept
 
 #### Scenario: A health record is shown in passing
