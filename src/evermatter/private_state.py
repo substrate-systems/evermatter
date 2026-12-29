@@ -3,17 +3,98 @@
 Held uploads, upload sessions and the archive-expansion locks each keep one
 directory here. A store is private (0700) whoever created it, and each record
 lands whole through a rename, so a reader never sees half of one.
+
+`require_owner_only` is the check for one private file that is already open: nobody
+but the account that runs the service may be able to use it.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import shlex
 import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+
+class NotOwnerOnly(OSError):
+    """Another account can use a file that must be private. `repair` is the command, run beside the file."""
+
+    def __init__(self, repair: str) -> None:
+        super().__init__("another account can use this private file")
+        self.repair = repair
+
+
+def require_owner_only(path: Path, descriptor: int) -> None:
+    """Raise `NotOwnerOnly` unless only this account can use the open file `descriptor` at `path`.
+
+    A group that holds nobody else is no other account: Kubernetes gives a restored volume's files
+    group access through `fsGroup`, and a user-private group is the Linux default. On Windows the
+    file may admit the account, SYSTEM and Administrators, as the state directory itself does.
+    """
+    if os.name == "nt":
+        _require_owner_only_on_windows(path, descriptor)
+        return
+    info = os.fstat(descriptor)
+    mode = stat.S_IMODE(info.st_mode)
+    steps = []
+    if info.st_uid != os.geteuid():
+        steps.append(f"chown {os.geteuid()} {shlex.quote(path.name)}")
+    if mode & 0o007 or (mode & 0o070 and not _group_is_this_account(info, descriptor)):
+        steps.append(f"chmod 600 {shlex.quote(path.name)}")
+    if steps:
+        raise NotOwnerOnly(" && ".join(steps))
+
+
+def _group_is_this_account(info: os.stat_result, descriptor: int) -> bool:
+    from ._hooks.evermatter_continuation_checkpoint import _private_group_for_user
+
+    if not hasattr(os, "listxattr") or not _private_group_for_user(os.geteuid(), info.st_gid):
+        return False
+    # The mode shows only the mask of an access list, which can name more accounts than the group.
+    try:
+        attributes = os.listxattr(descriptor)
+    except OSError as error:
+        return error.errno in {errno.ENOTSUP, errno.EOPNOTSUPP}
+    return not {"system.posix_acl_access", "system.nfs4_acl", "system.cifs_acl"}.intersection(attributes)
+
+
+def _require_owner_only_on_windows(path: Path, descriptor: int) -> None:
+    import msvcrt
+
+    from . import mutation_lock as windows
+
+    # A handle that was opened to read the bytes may not read the access list, so a second one does.
+    handle = windows._windows_open_path(path, directory=False)
+    try:
+        if windows._windows_handle_identity(handle) != windows._windows_handle_identity(
+            msvcrt.get_osfhandle(descriptor)
+        ):
+            raise OSError("private file changed while its access was read")
+        sddl = windows._windows_dacl_sddl_for_handle(handle)
+    finally:
+        windows._windows_close_handle(handle)
+    sid = windows._windows_current_user_sid()
+    if not _windows_owner_only(sddl, sid):
+        raise NotOwnerOnly(windows._windows_private_dacl_repair_command(Path(path.name), sid, directory=False))
+
+
+def _windows_owner_only(sddl: str, sid: str) -> bool:
+    """Whether the file belongs to, and admits, only the account, SYSTEM and Administrators."""
+    from . import mutation_lock as windows
+
+    owner = windows._windows_sddl_owner(sddl)
+    if owner is None:
+        return False
+    trusted_owner = (
+        windows._windows_owner_admits_current_user(owner, sid)
+        or owner.casefold() in windows._WINDOWS_ADMINISTRATORS_SPELLINGS | {"sy", "s-1-5-18"}
+    )
+    return trusted_owner and windows._windows_private_dacl_is_valid(sddl, sid, directory=False)
 
 
 def store(vault_root: Path, dirname: str) -> Path:
