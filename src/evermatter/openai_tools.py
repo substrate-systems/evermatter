@@ -17,7 +17,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, create_model
 
-from . import memory_settings, openai_added_tools, public_tools, semantic_language_registry, structured_filters
+from . import (
+    memory_settings,
+    openai_added_tools,
+    public_tools,
+    semantic_language_registry,
+    structured_filters,
+)
 from .envelope import RANGES
 from .openai_added_tools import NEVER as _NEVER
 from .openai_added_tools import NOT_KEPT as _NOT_KEPT
@@ -546,14 +552,11 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
         "governance.grant_standing", "governance.revoke_standing",
     ),
     "UNPLACED": (
-        "uploads.status", "review.queued_write", "media.status", "imports.status", "records.import",
-        "files.list", "files.trash", "connections.inbound_links",
-        "connections.suggest_links", "review.evolution", "records.history", "plans.history", "records.inspect",
-        "plans.inspect", "governance.list", "governance.explain", "governance.simulate",
-        "plans.create", "files.move", "files.reclassify",
-        "files.classify", "records.revise", "plans.revise", "records.save_view",
-        "imports.cancel", "records.retract", "records.discard", "media.process",
-        "media.retry", "media.reprocess", "review.redeem_save",
-        "governance.propose", "governance.commit", "governance.undo", "governance.suspend", "governance.resume",
+        "records.import",
+        "plans.create",
+        "records.revise", "plans.revise", "records.save_view",
+        "imports.cancel",
+        "review.redeem_save",
+        "governance.propose",
     ),
 }

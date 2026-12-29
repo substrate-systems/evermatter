@@ -7,7 +7,8 @@ the operation's own name where the store's refusals tell a caller to pass it, so
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
@@ -149,7 +150,7 @@ class AddRecords(Wire):
 
 
 class DeletePage(Wire):
-    page: str = _text("Path or id.")
+    page: str = _text("Its path, from read_page.")
     force_orphan: bool | None = _option("The person accepts that links to the page break.")
     force_superseded: bool | None = _option("Also an old version that a newer page replaced.")
     expected_dead_inbound: list[str] | None = _option("Pages whose links may break.")
@@ -275,4 +276,334 @@ _ONE_OPERATION: tuple[WireTool, ...] = (
          FileImport, "write", "adoption_studio", ("file",), {"action": "file"}, {"continuation": "more"}),
 )
 
-TOOLS: tuple[WireTool, ...] = _ONE_OPERATION
+# --- Tools with a choice ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Way:
+    """One choice of a grouped tool: the operation behind it, and the wire fields that it takes, by leaf name."""
+
+    command: str
+    kind: tuple[str, ...]
+    constants: Mapping[str, Any]
+    fields: Mapping[str, str]
+    needs: tuple[str, ...] = ()
+    #: Shapes the leaf call when a field is not simply renamed, and spells such a call back for a reply that names it.
+    shape: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    reverse: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None = None
+
+
+def _ways_translate(field: str, ways: Mapping[str, _Way], pick: Callable[[Mapping[str, Any]], str]):
+    """The translation of a grouped tool. It refuses a field that the choice does not take, and names the ones that it needs."""
+
+    def translate(wire: dict[str, Any], ctx: Context) -> Translated:
+        choice = pick(wire)
+        way = ways[choice]
+        sent = {key: value for key, value in wire.items() if key != field}
+        subject = f"{field} {choice}" if field else choice
+        if stray := sorted(set(sent) - set(way.fields)):
+            raise Refusal("INVALID_ARGUMENT", f"{subject} takes no {', '.join(stray)}. It takes {', '.join(way.fields) or 'no other field'}.")
+        if missing := tuple(key for key in way.needs if key not in sent):
+            raise Refusal("INVALID_ARGUMENT", f"{subject} needs {' and '.join(missing)}.", missing=missing)
+        leaf = {**way.constants, **{way.fields[key]: value for key, value in sent.items()}}
+        return way.command, way.shape(leaf) if way.shape else leaf
+
+    return translate
+
+
+def _grouped(
+    name: str, title: str, description: str, model: type[Wire], effect: Literal["read", "write"], field: str,
+    ways: Mapping[str, _Way], *, pick: Callable[[Mapping[str, Any]], str] | None = None, **kw: Any,
+) -> WireTool:
+    """A tool that carries a few close operations. `field` holds the person's choice, in the words of a request.
+
+    Every choice only reads or every choice only writes, so that the marks of the tool are true for each call. A tool
+    whose other fields say which operation is meant has no choice field; `pick` then reads it from them.
+    """
+    first = next(iter(ways))
+    routes = tuple(
+        Route(way.command, when=dict(way.constants), add={field: choice} if field else {}, reverse=way.reverse,
+              inverse={leaf: wire for wire, leaf in way.fields.items() if leaf != wire})
+        for choice, way in ways.items())
+    return WireTool(
+        name, title, description, model, effect,
+        _ways_translate(field, ways, pick or (lambda wire: wire.get(field) or first)), routes,
+        idempotent=effect == "read",
+        claims=tuple((way.command, *kind.split(":")) for way in ways.values() for kind in way.kind), **kw)
+
+
+def _staged(leaf: dict[str, Any]) -> dict[str, Any]:
+    """The state of a folder import: a run by its id, or a staged folder that is being filed, by its path."""
+    from .kbdir import IMPORT_STAGE_DIRNAME
+
+    parts = PurePosixPath(leaf.get("run_id") or "").parts
+    if IMPORT_STAGE_DIRNAME not in parts:
+        return leaf
+    folder = PurePosixPath(*parts[parts.index(IMPORT_STAGE_DIRNAME):])
+    return {"action": "status", "path": str(folder), "view": "filing"}
+
+
+def _spell_folder_status(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+    if set(arguments) - {"action", "run_id", "path", "view"}:
+        return None
+    subject = arguments.get("run_id") or arguments.get("path")
+    return {"of": "folder_import", **({"id": subject} if subject else {})}
+
+
+class CheckProgress(Wire):
+    of: Literal["upload", "save", "recording", "folder_import"]
+    id: str | None = _option("The upload, save or import id that a reply gave, or the page of the recording. Left out, lists what is waiting.")
+
+
+class ListPages(Wire):
+    show: Literal["folder", "deleted"] | None = _option("folder when left out.")
+    folder: str | None = _option("The whole memory when left out.")
+    recursive: bool | None = _option("Also the folders inside.")
+    date: str | None = _option("The day of the deletion, as YYYY-MM-DD.")
+
+
+class FindLinkedPages(Wire):
+    page: str = _text("Path or id.")
+    show: Literal["linking_here", "related"] | None = _option("linking_here when left out.")
+    limit: int | None = None
+    more: str | None = _option("From the last reply.")
+
+
+class ShowHistory(Wire):
+    of: Literal["subject", "record", "plan"]
+    subject: str | None = _option("In words.")
+    page: str | None = _option("In place of subject.")
+    collection: str | None = None
+    item: str | None = _option("The id of the row in query_records; for a plan, its plan_id.")
+    limit: int | None = None
+    more: str | None = _option("From the last reply.")
+
+
+def _one_subject(leaf: dict[str, Any]) -> dict[str, Any]:
+    if ("query" in leaf) == ("path" in leaf):
+        raise Refusal("INVALID_ARGUMENT", "of subject takes subject or page, one of the two.")
+    return leaf
+
+
+class DescribeCollection(Wire):
+    kind: Literal["records", "plan"] | None = _option("records when left out.")
+    collection: str | None = _option("Lists them all when left out.")
+
+
+class ShowSharing(Wire):
+    show: Literal["rules", "one_page", "several_pages"]
+    pages: list[str] | None = None
+    app: str | None = _option("Your own when left out.")
+    purpose: str | None = None
+
+
+def _one_page(leaf: dict[str, Any]) -> dict[str, Any]:
+    if len(leaf["path"]) != 1:
+        raise Refusal("INVALID_ARGUMENT", "show one_page takes one page in pages. For more use several_pages.")
+    return {**leaf, "path": leaf["path"][0]}
+
+
+def _spell_explain(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    names = {"audience": "app", "purpose": "purpose"}
+    return {"show": "one_page", **({"pages": [arguments["path"]]} if arguments.get("path") else {}),
+            **{wire: arguments[leaf] for leaf, wire in names.items() if arguments.get(leaf)}}
+
+
+_READS: tuple[WireTool, ...] = (
+    _grouped("check_progress", "Check progress",
+             "See whether a file arrived, a save went through, a recording is transcribed or an import is done.",
+             CheckProgress, "read", "of", {
+                 "upload": _Way("transfer_artifact", ("status",), {"operation": "status"}, {"id": "status"}, ("id",)),
+                 "save": _Way("review_memory", ("queued-write",), {"mode": "queued-write"}, {"id": "ref"}),
+                 "recording": _Way("process_media", ("status",), {"operation": "status"}, {"id": "path"}),
+                 "folder_import": _Way("adoption_studio", ("status",), {"action": "status"}, {"id": "run_id"},
+                                       shape=_staged, reverse=_spell_folder_status),
+             }),
+    _grouped("list_pages", "List pages",
+             "List the pages of a folder, or the deleted pages that restore_page can bring back. To find a page by what "
+             "it says use search_memory.",
+             ListPages, "read", "show", {
+                 "folder": _Way("manage_memory_file", ("files",), {"operation": "list"},
+                                {"folder": "path", "recursive": "recursive"}),
+                 "deleted": _Way("manage_memory_file", ("trash-list",), {"operation": "trash-list"}, {"date": "date"}),
+             }),
+    _grouped("find_linked_pages", "Find linked pages",
+             "Pages that link to one page, or pages that it may belong with.",
+             FindLinkedPages, "read", "show", {
+                 "linking_here": _Way("connect_memory", ("inbound-links",), {"operation": "inbound-links"},
+                                      {"page": "path", "limit": "limit", "more": "continuation"}),
+                 "related": _Way("connect_memory", ("suggest-links",), {"operation": "suggest-links"},
+                                 {"page": "path", "limit": "limit"}),
+             }),
+    _grouped("show_history", "Show history",
+             "How a subject, a row or a plan item changed over time, with its earlier values.",
+             ShowHistory, "read", "of", {
+                 "subject": _Way("review_memory", ("evolution",), {"mode": "evolution"},
+                                 {"subject": "query", "page": "path", "limit": "limit"}, shape=_one_subject),
+                 "record": _Way("record_memory", ("history",), {"action": "history"},
+                                {"collection": "collection", "item": "item_id", "limit": "limit", "more": "continuation"},
+                                ("collection", "item")),
+                 "plan": _Way("plan_memory", ("history",), {"action": "history"},
+                              {"collection": "collection", "item": "plan_id", "limit": "limit", "more": "continuation"},
+                              ("collection", "item")),
+             }),
+    _grouped("describe_collection", "Describe a collection",
+             "How a collection of records, or a plan, is set up: its columns, allowed values, saved overviews and rows "
+             "that are held. For the rows use query_records or query_plan_items.",
+             DescribeCollection, "read", "kind", {
+                 "records": _Way("record_memory", ("inspect",), {"action": "inspect"}, {"collection": "collection"}),
+                 "plan": _Way("plan_memory", ("inspect",), {"action": "inspect"}, {"collection": "collection"}),
+             }),
+    _grouped("show_sharing", "Show sharing",
+             "Who may see what: the sharing rules, why an app may or may not see one page, or which of several it sees.",
+             ShowSharing, "read", "show", {
+                 "rules": _Way("govern_memory", ("list",), {"operation": "list"}, {}),
+                 "one_page": _Way("govern_memory", ("explain",), {"operation": "explain"},
+                                  {"pages": "path", "app": "audience", "purpose": "purpose"}, ("pages",), shape=_one_page,
+                                  reverse=_spell_explain),
+                 "several_pages": _Way("govern_memory", ("simulate",), {"operation": "simulate"},
+                                       {"pages": "paths", "app": "audience", "purpose": "purpose"}, ("pages",)),
+             }),
+)
+
+
+class MovePage(Wire):
+    page: str = _text("Its path, from read_page.")
+    new_path: str | None = None
+    kind: str | None = _option("What a kept source is, such as receipt.")
+    subject: str | None = _option("What it is about, such as home.")
+    reason: str | None = _option("Needed for kind or subject, and to turn a source into evidence.")
+    preview: bool | None = None
+    preview_digest: str | None = _option("From the preview.")
+    preview_run_id: str | None = _option("Reads a preview that takes long.")
+    allow_curated: bool | None = _option("Also a page of a protected folder.")
+
+
+def _pick_move(wire: Mapping[str, Any]) -> str:
+    sorts = "kind" in wire or "subject" in wire or "preview_run_id" in wire
+    if ("new_path" in wire) == sorts:
+        raise Refusal("INVALID_ARGUMENT", "Give new_path, or kind and subject of a kept source: one of the two.")
+    if not sorts:
+        return "A move"
+    return "A preview" if wire.get("preview") or "preview_run_id" in wire else "A new kind or subject"
+
+
+def _no_preview(leaf: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in leaf.items() if key != "validate_only"}
+
+
+def _spell_source_preview(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+    names = {"path": "page", "source_kind": "kind", "domain": "subject", "reason": "reason", "preview_run_id": "preview_run_id"}
+    if set(arguments) - {"operation", *names}:
+        return None
+    return {**{names[key]: value for key, value in arguments.items() if key in names}, "preview": True}
+
+
+class SetPageSensitivity(Wire):
+    page: str = _text("Its path, from read_page.")
+    sensitivity: list[str] | None = _option("Such as identity, health or financial. An empty list clears it.")
+    reason: str
+    preview: bool | None = None
+    revert_record: str | None = _option("Takes back one change, in place of sensitivity: the pointer_write of its reply.")
+    expected_hash: str | None = None
+
+
+class RemoveRecord(Wire):
+    collection: str
+    record: str | None = _option("The id of the row in query_records.")
+    held: str | None = _option("Held id from describe_collection.")
+    why: str
+
+
+def _pick_record(wire: Mapping[str, Any]) -> str:
+    if ("record" in wire) == ("held" in wire):
+        raise Refusal("INVALID_ARGUMENT", "Give record or held, one of the two.")
+    return "A row" if "record" in wire else "A held row"
+
+
+class TranscribeRecording(Wire):
+    recording: str = _text("Path of its page.")
+    run: Literal["first", "retry", "again"] | None = _option("first when left out; retry after a fault; again replaces the transcript.")
+    languages: list[str] | None = _option("Codes, such as en. Left out, it is detected.")
+    diarize: bool | None = _option("Label the speakers.")
+
+
+def _spoken(leaf: dict[str, Any]) -> dict[str, Any]:
+    """One language goes in the field for one, and several go in the field for a recording that switches."""
+    languages = leaf.pop("languages", None)
+    if not languages:
+        return leaf
+    return {**leaf, **({"language": languages[0]} if len(languages) == 1 else {"languages": languages})}
+
+
+def _spell_spoken(choice: str):
+    def reverse(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+        if set(arguments) - {"operation", "path", "language", "languages", "diarize"} or not arguments.get("path"):
+            return None
+        languages = arguments.get("languages") or (arguments.get("language") and [arguments["language"]])
+        return {"recording": arguments["path"], "run": choice, **({"languages": languages} if languages else {}),
+                **({"diarize": arguments["diarize"]} if arguments.get("diarize") is not None else {})}
+
+    return reverse
+
+
+_SPOKEN = {"recording": "path", "languages": "languages", "diarize": "diarize"}
+
+
+class ChangeSharing(Wire):
+    do: Literal["confirm", "undo", "pause", "resume"]
+    proposal_id: str | None = _option("For confirm and undo, from propose_sharing_change.")
+    rule_ids: list[str] | None = _option("For pause and resume, from show_sharing.")
+
+
+_WRITES: tuple[WireTool, ...] = (
+    _grouped("move_page", "Move page",
+             "Rename or move a page, or put a kept source under the right kind or subject. Links to it follow.",
+             MovePage, "write", "", {
+                 "A move": _Way("manage_memory_file", ("move", "validate-move"), {"operation": "move"},
+                                {"page": "old_path", "new_path": "new_path", "reason": "promotion_reason",
+                                 "preview": "validate_only", "preview_digest": "preview_digest",
+                                 "allow_curated": "allow_curated"}),
+                 "A new kind or subject": _Way("manage_memory_file", ("reclassify",), {"operation": "reclassify"},
+                                               {"page": "path", "kind": "source_kind", "subject": "domain", "reason": "reason",
+                                                "preview": "validate_only", "preview_digest": "preview_digest"},
+                                               ("reason",), shape=_no_preview),
+                 "A preview": _Way("manage_memory_file", ("propose-reclassification",),
+                                   {"operation": "propose-reclassification"},
+                                   {"page": "path", "kind": "source_kind", "subject": "domain", "reason": "reason",
+                                    "preview": "validate_only", "preview_run_id": "preview_run_id"}, shape=_no_preview,
+                                   reverse=_spell_source_preview),
+             }, pick=_pick_move, destructive=True),
+    _one("set_page_sensitivity", "Set page sensitivity",
+         "Mark how private a page is. The rules of show_sharing decide who then sees it.",
+         SetPageSensitivity, "write", "manage_memory_file", ("classify", "validate-classify"), {"operation": "classify"},
+         {"path": "page", "validate_only": "preview"}, destructive=True),
+    _grouped("remove_record", "Remove record",
+             "Take a wrong row out of its collection, or drop one that is held for an answer. Its history stays.",
+             RemoveRecord, "write", "", {
+                 "A row": _Way("record_memory", ("retract",), {"action": "retract"},
+                               {"collection": "collection", "record": "item_id", "why": "why"}),
+                 "A held row": _Way("record_memory", ("discard",), {"action": "discard"},
+                                    {"collection": "collection", "held": "held", "why": "why"}),
+             }, pick=_pick_record, destructive=True),
+    _grouped("transcribe_recording", "Transcribe recording",
+             "Transcribe a kept recording, try again after a fault, or do it again, such as in another language.",
+             TranscribeRecording, "write", "run", {
+                 "first": _Way("process_media", ("process",), {"operation": "process"}, _SPOKEN, shape=_spoken,
+                               reverse=_spell_spoken("first")),
+                 "retry": _Way("process_media", ("retry",), {"operation": "retry"}, {"recording": "path"}),
+                 "again": _Way("process_media", ("reprocess",), {"operation": "reprocess"}, _SPOKEN, shape=_spoken,
+                               reverse=_spell_spoken("again")),
+             }, destructive=True),
+    _grouped("change_sharing", "Change sharing",
+             "Confirm a proposed sharing rule, undo it, or pause or resume rules. Only when the person says so.",
+             ChangeSharing, "write", "do", {
+                 "confirm": _Way("govern_memory", ("commit",), {"operation": "commit"}, {"proposal_id": "proposal_id"}, ("proposal_id",)),
+                 "undo": _Way("govern_memory", ("undo",), {"operation": "undo"}, {"proposal_id": "proposal_id"}, ("proposal_id",)),
+                 "pause": _Way("govern_memory", ("suspend",), {"operation": "suspend"}, {"rule_ids": "rule_ids"}, ("rule_ids",)),
+                 "resume": _Way("govern_memory", ("resume",), {"operation": "resume"}, {"rule_ids": "rule_ids"}, ("rule_ids",)),
+             }, destructive=True),
+)
+
+
+TOOLS: tuple[WireTool, ...] = (*_ONE_OPERATION, *_READS, *_WRITES)

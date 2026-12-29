@@ -3626,7 +3626,9 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             "unreadable_manifests": False,
             **({"legacy_trackers": legacy_truncated} if semantic_profile == "records" else {}),
         },
-        "contract_route": {"tool": describe_route["tool"], "arguments": describe_route["args"]},
+        # A list of tools that leaves the contract out has no call to name.
+        **({"contract_route": {"tool": describe_route["tool"], "arguments": describe_route["args"]}}
+           if "tool" in describe_route else {}),
     }
     unmeasured = [
         manifest.collection_id for manifest, _ in released

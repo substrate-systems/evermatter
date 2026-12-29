@@ -2872,7 +2872,7 @@
       "inputSchema": {
         "properties": {
           "page": {
-            "description": "Path or id.",
+            "description": "Its path, from read_page.",
             "type": "string"
           },
           "force_orphan": {
@@ -3035,6 +3035,431 @@
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "check_progress": {
+      "title": "Check progress",
+      "description": "See whether a file arrived, a save went through, a recording is transcribed or an import is done.",
+      "inputSchema": {
+        "properties": {
+          "of": {
+            "enum": [
+              "upload",
+              "save",
+              "recording",
+              "folder_import"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "description": "The upload, save or import id that a reply gave, or the page of the recording. Left out, lists what is waiting."
+          }
+        },
+        "required": [
+          "of"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "list_pages": {
+      "title": "List pages",
+      "description": "List the pages of a folder, or the deleted pages that restore_page can bring back. To find a page by what it says use search_memory.",
+      "inputSchema": {
+        "properties": {
+          "show": {
+            "enum": [
+              "folder",
+              "deleted"
+            ],
+            "type": "string",
+            "description": "folder when left out."
+          },
+          "folder": {
+            "type": "string",
+            "description": "The whole memory when left out."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Also the folders inside."
+          },
+          "date": {
+            "type": "string",
+            "description": "The day of the deletion, as YYYY-MM-DD."
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "find_linked_pages": {
+      "title": "Find linked pages",
+      "description": "Pages that link to one page, or pages that it may belong with.",
+      "inputSchema": {
+        "properties": {
+          "page": {
+            "description": "Path or id.",
+            "type": "string"
+          },
+          "show": {
+            "enum": [
+              "linking_here",
+              "related"
+            ],
+            "type": "string",
+            "description": "linking_here when left out."
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "more": {
+            "type": "string",
+            "description": "From the last reply."
+          }
+        },
+        "required": [
+          "page"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "show_history": {
+      "title": "Show history",
+      "description": "How a subject, a row or a plan item changed over time, with its earlier values.",
+      "inputSchema": {
+        "properties": {
+          "of": {
+            "enum": [
+              "subject",
+              "record",
+              "plan"
+            ],
+            "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "description": "In words."
+          },
+          "page": {
+            "type": "string",
+            "description": "In place of subject."
+          },
+          "collection": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string",
+            "description": "The id of the row in query_records; for a plan, its plan_id."
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "more": {
+            "type": "string",
+            "description": "From the last reply."
+          }
+        },
+        "required": [
+          "of"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "describe_collection": {
+      "title": "Describe a collection",
+      "description": "How a collection of records, or a plan, is set up: its columns, allowed values, saved overviews and rows that are held. For the rows use query_records or query_plan_items.",
+      "inputSchema": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "records",
+              "plan"
+            ],
+            "type": "string",
+            "description": "records when left out."
+          },
+          "collection": {
+            "type": "string",
+            "description": "Lists them all when left out."
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "show_sharing": {
+      "title": "Show sharing",
+      "description": "Who may see what: the sharing rules, why an app may or may not see one page, or which of several it sees.",
+      "inputSchema": {
+        "properties": {
+          "show": {
+            "enum": [
+              "rules",
+              "one_page",
+              "several_pages"
+            ],
+            "type": "string"
+          },
+          "pages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "app": {
+            "type": "string",
+            "description": "Your own when left out."
+          },
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "show"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "move_page": {
+      "title": "Move page",
+      "description": "Rename or move a page, or put a kept source under the right kind or subject. Links to it follow.",
+      "inputSchema": {
+        "properties": {
+          "page": {
+            "description": "Its path, from read_page.",
+            "type": "string"
+          },
+          "new_path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What a kept source is, such as receipt."
+          },
+          "subject": {
+            "type": "string",
+            "description": "What it is about, such as home."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Needed for kind or subject, and to turn a source into evidence."
+          },
+          "preview": {
+            "type": "boolean"
+          },
+          "preview_digest": {
+            "type": "string",
+            "description": "From the preview."
+          },
+          "preview_run_id": {
+            "type": "string",
+            "description": "Reads a preview that takes long."
+          },
+          "allow_curated": {
+            "type": "boolean",
+            "description": "Also a page of a protected folder."
+          }
+        },
+        "required": [
+          "page"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "set_page_sensitivity": {
+      "title": "Set page sensitivity",
+      "description": "Mark how private a page is. The rules of show_sharing decide who then sees it.",
+      "inputSchema": {
+        "properties": {
+          "page": {
+            "description": "Its path, from read_page.",
+            "type": "string"
+          },
+          "sensitivity": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "Such as identity, health or financial. An empty list clears it."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "preview": {
+            "type": "boolean"
+          },
+          "revert_record": {
+            "type": "string",
+            "description": "Takes back one change, in place of sensitivity: the pointer_write of its reply."
+          },
+          "expected_hash": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "page",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "remove_record": {
+      "title": "Remove record",
+      "description": "Take a wrong row out of its collection, or drop one that is held for an answer. Its history stays.",
+      "inputSchema": {
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "record": {
+            "type": "string",
+            "description": "The id of the row in query_records."
+          },
+          "held": {
+            "type": "string",
+            "description": "Held id from describe_collection."
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection",
+          "why"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "transcribe_recording": {
+      "title": "Transcribe recording",
+      "description": "Transcribe a kept recording, try again after a fault, or do it again, such as in another language.",
+      "inputSchema": {
+        "properties": {
+          "recording": {
+            "description": "Path of its page.",
+            "type": "string"
+          },
+          "run": {
+            "enum": [
+              "first",
+              "retry",
+              "again"
+            ],
+            "type": "string",
+            "description": "first when left out; retry after a fault; again replaces the transcript."
+          },
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "Codes, such as en. Left out, it is detected."
+          },
+          "diarize": {
+            "type": "boolean",
+            "description": "Label the speakers."
+          }
+        },
+        "required": [
+          "recording"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "change_sharing": {
+      "title": "Change sharing",
+      "description": "Confirm a proposed sharing rule, undo it, or pause or resume rules. Only when the person says so.",
+      "inputSchema": {
+        "properties": {
+          "do": {
+            "enum": [
+              "confirm",
+              "undo",
+              "pause",
+              "resume"
+            ],
+            "type": "string"
+          },
+          "proposal_id": {
+            "type": "string",
+            "description": "For confirm and undo, from propose_sharing_change."
+          },
+          "rule_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "For pause and resume, from show_sharing."
+          }
+        },
+        "required": [
+          "do"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false
       }
