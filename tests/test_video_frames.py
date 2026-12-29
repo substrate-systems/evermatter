@@ -21,7 +21,14 @@ import numpy as np
 import pytest
 
 from evermatter import commands as commands_module
-from evermatter import frame_decode, request_budget, video_frames
+from evermatter import (
+    frame_decode,
+    media_processing,
+    originals,
+    preserve,
+    request_budget,
+    video_frames,
+)
 from evermatter import server as server_module
 from evermatter.governance.principal import RequestPrincipal, request_scope
 
@@ -255,6 +262,49 @@ def test_a_window_with_no_frame_inside_names_the_exact_read(video_vault) -> None
     with pytest.raises(video_frames.VideoFramesError) as error:
         video_frames.get_frames(video_vault, path, max_frames=2, start_sec=26.0, end_sec=34.0)
     assert error.value.code == "NO_FRAME_IN_WINDOW" and "at_sec=26.0" in error.value.reason
+
+
+@codecs
+def test_a_slide_held_for_the_whole_window_still_gives_what_was_said_over_it(video_vault) -> None:
+    """Defect: no new picture starts in the window, so the read fails and the words are lost with it."""
+    path = _write(video_vault, clips.screen_recording("v"))
+    media_processing.reconcile_media(video_vault, video_vault / path, explicit=False)
+    page = originals.sidecar_path(video_vault / path)
+
+    def read():
+        return commands_module._video_frames_result(
+            video_vault, path, max_frames=2, start_sec=26.0, end_sec=34.0, max_side=None).structured_content
+
+    preserve.update_sidecar_extraction(video_vault, page, text="[0:20] Before.\n[0:28] Over the slide.", engine="invented")
+    held = read()
+    assert held["frames"] == [] and "at_sec=26.0" in held["outcome"]
+    # The only line can be one from long before the window, so the outcome claims no line inside it.
+    assert "around it" in held["outcome"] and "before_window" in held["about_spoken"]
+    assert [line["text"] for line in held["spoken"]] == ["Before.", "Over the slide."]
+
+    preserve.update_sidecar_extraction(video_vault, page, text="Words without a time.", engine="invented")
+    with pytest.raises(ValueError, match="NO_FRAME_IN_WINDOW"):
+        read()
+
+
+@codecs
+def test_a_window_says_what_its_words_and_their_absence_mean(video_vault) -> None:
+    """Defect: an agent took a transcript that is still pending for a moment in which nobody speaks."""
+    path = _write(video_vault, clips.constant("c", 1, 4))
+
+    def read(**window) -> dict:
+        return commands_module._video_frames_result(
+            video_vault, path, max_frames=2, max_side=None, **window).structured_content
+
+    without = read(start_sec=1.0, end_sec=3.0)
+    assert "spoken" not in without
+    media_processing.reconcile_media(video_vault, video_vault / path, explicit=False)
+    page = originals.sidecar_path(video_vault / path)
+    preserve.update_sidecar_extraction(video_vault, page, text="[0:02] Second.", engine="invented")
+    said = read(start_sec=1.0, end_sec=3.0)
+    assert said["spoken"] == [{"timestamp_sec": 2.0, "text": "Second."}]
+    assert said["about_spoken"] == without["about_spoken"] and "people may still speak" in said["about_spoken"]
+    assert "about_spoken" not in read(start_sec=None, end_sec=None)
 
 
 @codecs
