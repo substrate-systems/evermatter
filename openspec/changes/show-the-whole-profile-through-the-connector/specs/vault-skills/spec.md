@@ -30,7 +30,7 @@ Without room for the catalogue, a compact reply SHALL keep in `turn_items`, whil
 - **THEN** below the default size, and for a caller with limited access, the block holds the count and the two calls, and from the default size up the names that fit their bound, the count and the search call
 
 #### Scenario: Skills without a description
-- **WHEN** a reply of the default size to a caller with unrestricted source access has no room for the skills' lines
+- **WHEN** a reply of the default size to a caller from whom nothing can be withheld has no room for the skills' lines
 - **THEN** it names them, and one of the names opens the skill in `read_page`
 
 #### Scenario: A skill in a closed folder

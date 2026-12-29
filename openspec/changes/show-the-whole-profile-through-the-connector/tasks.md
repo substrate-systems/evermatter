@@ -19,13 +19,13 @@
 
 - [ ] 2.1 The free tests of decision 11. The ones that Python answers pass. The comparison cases for both engines are written and never ran: they wait for 1.12.
 - [ ] 2.2 The length of the block on long profiles, with the authored lines, against the shipped default and the published limits of the chat apps. One app publishes none.
-- [x] 2.3 The time of an owner's recall that Python answers, compared with the state before this change. A caller with limited access runs the code of that state, and a free test shows that no further profile page is read for it.
+- [x] 2.3 The time of an owner's recall that Python answers, compared with the state before this change. For a caller with limited access, a free test shows that no further profile page is read. Its time was not measured.
 - [x] 2.4 One user note. Tick task 6.4 of `print-the-whole-profile-at-session-start`.
 - [x] 2.5 Strict gate, public-artifact gate.
 - [ ] 2.6 Blind review with a pass for isolation, which starts at decision 7.
 - [ ] 2.7 After the release, read back one first recall through the connector, whole, in a client without hooks.
-- [ ] 2.8 Before the merge, paired chats with a real assistant at the final commit, once with this change and once without it, three draws for each case, judged blind. The cases: the goal that decides stands in the middle of the reply; a profile is cut, so that the assistant must read its page to find the goal; one ordinary recall is about another subject, whose answer must not get worse. The default ships switched on for every owner, so one draw, which can pass by chance, and a judge that knows the version are not enough.
-- [ ] 2.9 The comparison of 2.3 where the read engine answers. This change does not merge before 1.12, 2.1 and 2.9 are done, because the read engine answers the callers that it serves.
+- [ ] 2.8 Before the merge, on a copy of a real memory, paired chats with a real assistant at the final commit, once with this change and once without it, three draws for each case, judged blind. The cases: the goal that decides stands in the middle of the reply; a profile is cut, so that the assistant must read its page to find the goal; one ordinary recall is about another subject, whose answer must not get worse. The default ships switched on for every owner, so one draw, which can pass by chance, and a judge that knows the version are not enough.
+- [ ] 2.9 The comparison of 2.3 where the read engine answers, on a copy of a real memory. This change does not merge before 1.12, 2.1, 2.8 and 2.9 are done, because the read engine answers the callers that it serves.
 
 ## 3. Later work
 

@@ -29,7 +29,7 @@ On every surface, so also in REST, the CLI and the hooks:
 
 ## Not ready to merge
 
-The read engine answers every recall of a caller with unrestricted access, and those are the callers that this change serves. The engine's half of this change is written. It was never compiled, tested or timed. This change cannot merge before tasks 1.12, 2.1 and 2.9 are done.
+The read engine answers every recall of a caller with unrestricted access, and those are the callers that this change serves. The engine's half of this change is written. It was never compiled, tested or timed. This change cannot merge before tasks 1.12, 2.1, 2.8 and 2.9 are done.
 
 ## What it costs
 

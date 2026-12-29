@@ -30,7 +30,7 @@ The JSON text of a default `activate_context` reply SHALL be at most the clamped
 - **THEN** the reply holds the whole released packet
 
 #### Scenario: A whole profile beside a full reply
-- **WHEN** a default recall, by a caller with unrestricted source access, reaches a product with a long profile and the rest of the reply fills `max_chars`
+- **WHEN** a default recall, by a caller from whom nothing can be withheld, reaches a product with a long profile and the rest of the reply fills `max_chars`
 - **THEN** the text that the server sends holds the whole profile as its last field, after a save notice too, and the text without the profile and without all that the skills' names add is at most `max_chars` long
 
 ## ADDED Requirements
