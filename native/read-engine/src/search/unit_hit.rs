@@ -153,6 +153,8 @@ struct Parent {
     carried: HashSet<String>,
     ranking: Result<Option<String>, Reason>,
     status: Result<Option<String>, Reason>,
+    /// Whether the page has an id of its own that no other page holds.
+    named_once: bool,
     display: OnceCell<UnitDisplay>,
 }
 
@@ -492,6 +494,7 @@ impl<'a> Units<'a> {
                 .get("ranking_json")
                 .map_err(self.reader.fail(Reason::StoreError)),
             status,
+            named_once: row.get("named_once").map_err(self.reader.fail(Reason::StoreError))?,
             display: OnceCell::new(),
         });
         self.parents.borrow_mut().insert(path.to_owned(), Rc::clone(&parent));
@@ -511,6 +514,10 @@ impl<'a> Units<'a> {
         let page = match parent.display.get() {
             Some(page) => page,
             None => {
+                // The door cannot tell which page a unit belongs to when another page holds the same id.
+                if !parent.named_once {
+                    return Err(Reason::PageUnported);
+                }
                 let ranking = parent
                     .ranking
                     .as_ref()
@@ -600,6 +607,9 @@ fn page_sql(ordered: &str, schema: &Schema) -> String {
     format!(
         "SELECT u.unit_ref, u.parent_path, u.source_order, u.updated, u.category, u.content, u.parent_source_hash,
                 {further} AS categories, {alias} AS alias, {superseded} AS superseded,
+                EXISTS(SELECT 1 FROM identities i WHERE i.path = u.parent_path AND i.status = 'valid' AND
+                       (SELECT count(*) FROM identities o WHERE o.status = 'valid' AND o.exomem_id = i.exomem_id) = 1)
+                    AS named_once,
                 p.structure_json, p.ranking_json, s.sha256, s.revision, s.body, s.frontmatter_json,
                 CASE WHEN s.frontmatter_json IS NULL THEN '[]'
                      WHEN json_valid(s.frontmatter_json, 2) THEN
@@ -724,6 +734,7 @@ mod tests {
              CREATE TABLE semantic_units(unit_ref, parent_path, source_order, updated, category, kind, content,
                                          parent_source_hash, form, in_kb, in_vault);
              CREATE TABLE unit_categories(parent_path, occurrence_key, position, category_key);
+             CREATE TABLE identities(path TEXT PRIMARY KEY, status, exomem_id);
              CREATE TABLE store_canonicity(path TEXT PRIMARY KEY, superseded_revision);",
         ).unwrap();
         for n in 0..40 {
@@ -757,6 +768,7 @@ mod tests {
                                                     'At the quay', 'hash', 'compact', 1, 1)",
                 [&path],
             ).unwrap();
+            conn.execute("INSERT INTO identities VALUES (?, 'valid', ?)", [&path, &parent]).unwrap();
             conn.execute(
                 "INSERT INTO unit_categories VALUES (?, 'line', 1, 'tide')",
                 [&path],

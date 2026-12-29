@@ -466,6 +466,8 @@ class Compared:
     independent_release: bool = field(default=False, compare=False)
     #: The worker could judge no part of the reply, so ``settled`` makes nothing else of it.
     unjudged: bool = field(default=False, compare=False)
+    #: A reply's receipt is missing or is not its own. A change between the reads cannot explain that.
+    bad_receipt: bool = field(default=False, compare=False)
 
 
 def _unavailable(ours: Answer, refused: str | None = None) -> Compared | None:
@@ -517,6 +519,15 @@ def _one_fit(ours: Any, theirs: Any, known: list[str], kept: list[str], *, cut: 
         return False
     before, after = made if vocabulary else (mark.rpartition(":")[0] for mark in made)
     return before == after
+
+
+def _owes_receipt(reply: Any, other: Any) -> bool:
+    """Whether ``reply``, which has no receipt although ``other`` has one, lacks it for no reason that a commit gives.
+    Python records none for a recall that abstained or has no map (``served_context.finalize``), and a commit between the
+    reads can leave one reader so."""
+    if not (isinstance(reply, dict) and isinstance(other, dict)) or reply.get("abstained"):
+        return False
+    return "map" in reply or "map" not in other
 
 
 def _withheld_there(paths: Iterable[str], shown: Any, carried: Any, known: list[str], kept_back: dict[str, str]) -> bool:
@@ -700,8 +711,11 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             read_door.since_fit(ours.result, known or []), read_door.since_fit(theirs.result, engine_marks), proved_fit=True)
         excused.update(unsaid)
     found = [*_differences(mine, its, left, kept, observed=observed), *logs]
+    bad_receipt = bool(receipt_issues)
     if recall and receipts[0] != receipts[1]:
         found.append("$.reply.served_context_id:missing")
+        without, other = (theirs, ours) if receipts[0] else (ours, theirs)
+        bad_receipt = bad_receipt or _owes_receipt(without.result, other.result)
     found.extend(receipt_issues)
     if recall and read_door.mark({"kind": read_door.CUT_SEARCH}) in engine_marks:
         found.extend((reply_judge.TRUTH, "$.reply:incomplete"))
@@ -717,10 +731,11 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         found.append("$.events:order")
         beyond.extend(extra_pages)
     harmless = not alone and all(map(lets_go or (lambda _name: False), beyond))
-    if behind and recall and (found or beyond) and harmless and not receipt_issues:
+    if behind and recall and (found or beyond) and harmless and not bad_receipt:
         return Compared(WORKER_BEHIND, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
     if classes := [*([reply_judge.GOVERNANCE] if beyond or alone else ()), *found, *alone]:
-        return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *apart])), notice, let_go=bool(beyond) and harmless)
+        return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *apart])), notice, let_go=bool(beyond) and harmless,
+                        bad_receipt=bad_receipt)
     explained = [cls for classes in excused.values() for cls in classes]
     verdict = TITLES_UNKNOWN if read_door.COLD_TITLES in excused else next(iter(excused), "same")
     return Compared(verdict, tuple(dict.fromkeys([*explained, *apart])), notice)
@@ -730,7 +745,8 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     """What one read counts as: whether the store ``moved`` between the two reads, whether what both leave to record was
     compared (``marked``), and whether both processes were asked for this ``again``.
 
-    A difference that something else explains is no comparison, unless the caller may not see what the engine sent. After a
+    A difference that something else explains is no comparison, unless the caller may not see what the engine sent, or a
+    receipt is missing or wrong: a commit explains neither a lost row nor a wrong one. After a
     change of the store both read once more, also when the worker's map was an earlier one. Two notices of failed saves that
     differ are a difference once both were asked twice, whatever else explains the rest of the reply. Beside another
     difference nobody is asked again: that one counts by itself. A process that had no time to count or to name the saves is
@@ -749,14 +765,14 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     if notice == NOTICE_UNKNOWN or notice and not again:
         missing += (_NOT_COMPARED + NOTICE_KEY,)
     if reply_judge.GOVERNANCE in classes:
-        if not at_once and moved and not compared.independent_release:
+        if not at_once and moved and not (compared.independent_release or compared.bad_receipt):
             return Compared(STORE_MOVED, classes)
         return Compared(verdict, (*classes, *missing), notice, compared.let_go)
     if verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
         return compared
     # The row says that the worker's map was an earlier one, whatever else explains the difference, too.
     told = (*classes, WORKER_BEHIND) if verdict == WORKER_BEHIND else classes
-    if moved and (notice or verdict in ("differs", WORKER_BEHIND)):
+    if moved and not compared.bad_receipt and (notice or verdict in ("differs", WORKER_BEHIND)):
         return Compared(STORE_MOVED, told)
     if notice and verdict != "differs" and (notice == NOTICE_UNKNOWN or not again):
         return Compared(verdict if (verdict, notice) == (SUMMARY_UNKNOWN, NOTICE_UNKNOWN) else notice, told)

@@ -96,6 +96,7 @@ pub fn search(
     // Which page recall may show is asked anew: a receipt that silences one is no page of the store.
     let mut cards = Vec::new();
     for card in held.iter() {
+        reader.control.stop_reason().map_or(Ok(()), Err)?;
         if pages.recalled_in(&card.path, true)? {
             cards.push(card);
         }
@@ -119,6 +120,7 @@ pub fn search(
     }
     let mut ranked = Vec::new();
     for (at, best) in best {
+        reader.control.stop_reason().map_or(Ok(()), Err)?;
         ranked.push((cards[at], pages.page(&cards[at].path)?, best));
     }
     // The words come before an identifier, and of two datasets that match alike the newer one leads.
@@ -129,7 +131,7 @@ pub fn search(
             .then_with(|| beside.updated.cmp(&page.updated))
             .then_with(|| card.original.cmp(&other.original))
     });
-    ranked.truncate(config.most_hits.min(query.pool));
+    ranked.truncate(config.most_hits.min(query.value_limit));
     let needle = identifier.as_deref().unwrap_or_default();
     ranked.iter().map(|(card, _, best)| found(reader, index, &config.shape, card, best, needle)).collect()
 }
@@ -195,6 +197,7 @@ fn cards(
         let mut every = reader.conn.prepare_cached("SELECT path FROM store_pages").map_err(&fail)?;
         let mut rows = every.query([]).map_err(&fail)?;
         while let Some(row) = rows.next().map_err(&fail)? {
+            reader.control.stop_reason().map_or(Ok(()), Err)?;
             let path = row.get_ref(0).map_err(&fail)?.as_str().map_err(|_| Reason::StoreError)?;
             if pages.card(path) {
                 paths.push(path.to_owned());
