@@ -378,7 +378,8 @@ _OPENAPI_ERROR_SCHEMA = {
         },
         # What the server kept of a refused save (`cli_ops._with_kept`).
         "fate": {"type": "string"},
-        "kept": {"type": "object"},
+        # The kept input's reference, or one word when nothing was kept (`write_intake_kept.mark`).
+        "kept": {"type": ["object", "string"]},
         "kept_diagnostics": {"type": "object"},
         "kept_lead": {"type": "string"},
     },

@@ -22,7 +22,8 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-      # A new version needs a newer Rust than the engine declares, so it comes with a change of the engine.
+      # A new version needs a newer Rust than the engine declares, so it comes with a change of the engine,
+      # which also removes this entry.
       - dependency-name: "ort*"
   - package-ecosystem: gomod
     directory: /infra/cloud-export-worker
