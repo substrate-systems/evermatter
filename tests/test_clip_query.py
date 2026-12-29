@@ -195,7 +195,7 @@ def test_low_memory_skips_picture_search_and_keeps_saves_and_text_search(vault, 
 
 
 @pytest.mark.parametrize(("shared", "free_mib", "loads"), [
-    ("0", 250, False), ("0", 320, True), ("1", 100, False), ("1", 200, True),
+    ("0", 160, False), ("0", 260, True), ("1", 32, False), ("1", 100, True),
 ])
 def test_the_encoder_loads_where_its_private_memory_fits(tmp_path, monkeypatch, shared, free_mib, loads) -> None:
     """Defect: the check counted the mapped weights and the file cache as used, and refused picture search on a

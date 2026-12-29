@@ -91,11 +91,11 @@ MAX_WORDS_PER_CHUNK = 350
 # by visual content. An EMBEDDER (measurement) like bge — not a captioning VLM —
 # so it stays in-bounds for the pure-substrate server. ViT-B/32 → 512-dim.
 CLIP_MODEL_NAME = "clip-ViT-B-32"
-# The private memory that loading the query encoder and several questions at once need, with a margin. The weights are a
+# The private memory that loading the query encoder and one question need, with a margin. The weights are a
 # mapped file, which the kernel can drop, so they do not count. Without shared weights ONNX Runtime also keeps
-# its own prepacked copies. `scripts/measure-picture-search.py --stage query` measures it for one question, as `anon_mib`.
-_CLIP_QUERY_LOAD_HEADROOM = 288 * 1024**2
-_CLIP_QUERY_SHARED_LOAD_HEADROOM = 160 * 1024**2
+# its own prepacked copies. `scripts/measure-picture-search.py --stage query` measures it as `anon_mib`.
+_CLIP_QUERY_LOAD_HEADROOM = 224 * 1024**2
+_CLIP_QUERY_SHARED_LOAD_HEADROOM = 64 * 1024**2
 #: The activation index's own encoder (close-memory-loop, step 4). Unset, or naming
 #: `MODEL_NAME`, is the shared topology: activation uses the recall singleton on the
 #: process-wide model gate, exactly as before. Any other model is a second guarded
