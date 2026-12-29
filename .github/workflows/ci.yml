@@ -1205,7 +1205,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [served, histories, planned, linked, edited, rows, moves, files]
+        part: [served, written, filed, histories, planned, linked, edited, rows, door, moves, files]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
@@ -1224,14 +1224,23 @@ jobs:
           echo "EVERMATTER_READ_ENGINE_BINARY=$RUNNER_TEMP/engine/bin/evermatter-read" >> "$GITHUB_ENV"
           echo "EVERMATTER_SAVE_TEST_BINARY=$PWD/native-target/debug/evermatter-read-tests" >> "$GITHUB_ENV"
           echo "PYTHONPATH=$PWD/src:$PWD/benchmarks:$PWD/tests:$PWD/native" >> "$GITHUB_ENV"
-      # What each command stores and answers in the real service. The two longest tests stand side by side in the first
-      # file, so a worker that is done takes tests from another one.
+      # What each command stores and answers in the real service. The new notes and the edits take longest, so each of
+      # their layouts has a worker for itself. A test that no other line names runs in `served`.
       - name: Compare the saves in the service
-        if: matrix.part == 'served'
+        if: matrix.part == 'served' || matrix.part == 'written' || matrix.part == 'filed'
+        env:
+          PART: ${{ matrix.part }}
         run: |
-          .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal native/test_served_saves.py \
-              native/test_note_append.py native/test_observation_twins.py native/test_observation_save_audit.py \
-              native/test_saves_right_after.py
+          part() { .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal "$@" 2>&1; }
+          export -f part
+          sed -n "s/^$PART: //p" > "$RUNNER_TEMP/lines" <<'PARTS'
+          served: native/test_served_saves.py -k 'not create_note and not edit_note and not memory_file'
+          written: native/test_served_saves.py -k 'create_note or edit_note'
+          filed: native/test_served_saves.py -k memory_file
+          filed: native/test_note_append.py native/test_observation_twins.py native/test_observation_save_audit.py native/test_saves_right_after.py
+          PARTS
+          test -s "$RUNNER_TEMP/lines"
+          xargs -d '\n' -I {} bash -c 'part {}' < "$RUNNER_TEMP/lines"
       # Many saves in a row on one vault, and the saves of a run on a copy of a store of any size. A history cannot be
       # split, so the layouts stand side by side.
       - name: Compare long histories, and saves on a copy of a store
@@ -1287,23 +1296,36 @@ jobs:
       # store, among them another writer at each step, that a transaction meets. Then the decisions on review items: the
       # same file and reply as Python's, or a refusal.
       - name: Compare the rows and the door, and save once over crashes
-        if: matrix.part == 'rows'
+        if: matrix.part == 'rows' || matrix.part == 'door'
+        env:
+          PART: ${{ matrix.part }}
         run: |
           # The real service sends no save to the core on the SQLite of this machine.
           LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
           export LD_PRELOAD
-          .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=600 native/test_save_chain.py native/test_save_commit.py \
-              native/test_record_documents.py native/test_record_shape_history.py \
-              native/test_record_child_tables.py native/test_record_create.py native/test_record_control_rows.py native/test_record_fields.py native/test_record_links.py \
-              native/test_record_long_history.py native/test_record_overtaken.py native/test_record_drawn_saves.py \
-              native/test_record_save_calls.py native/test_record_total_calls.py native/test_record_totals.py \
-              native/test_record_saves.py native/test_record_save_history.py native/test_save_route.py native/test_save_once.py native/test_save_withdrawal.py \
-              native/test_save_targets.py native/test_save_manifest_claims.py native/test_note_save_faults.py \
-              native/test_read_after_a_save.py native/test_derive_rows.py native/test_secret_forms.py native/test_observation_save_faults.py \
-              native/test_save_commit_hostile.py native/test_schema_saves.py native/test_schema_binding.py native/test_review_state_parity.py native/test_review_state_generated.py \
-              native/test_review_state_writers.py native/test_review_state_races.py native/test_review_state_faults.py \
-              native/test_review_advisory_family.py native/test_review_due_entry.py native/test_review_lists_generated.py \
-              native/test_photo_saves.py
+          sed -n "s/^$PART: //p" > "$RUNNER_TEMP/lines" <<'PARTS'
+          rows: native/test_save_chain.py native/test_save_commit.py native/test_record_documents.py
+          rows: native/test_record_shape_history.py native/test_record_child_tables.py native/test_record_create.py
+          rows: native/test_record_control_rows.py native/test_record_fields.py native/test_record_links.py
+          rows: native/test_record_long_history.py native/test_record_overtaken.py native/test_record_drawn_saves.py
+          rows: native/test_record_save_calls.py native/test_record_total_calls.py native/test_record_totals.py
+          rows: native/test_record_saves.py native/test_record_save_history.py native/test_derive_rows.py
+          rows: native/test_save_commit_hostile.py
+          door: native/test_save_route.py native/test_save_once.py native/test_save_withdrawal.py
+          door: native/test_save_targets.py native/test_save_manifest_claims.py native/test_note_save_faults.py
+          door: native/test_read_after_a_save.py native/test_secret_forms.py native/test_observation_save_faults.py
+          door: native/test_schema_saves.py native/test_schema_binding.py native/test_review_state_parity.py
+          door: native/test_review_state_generated.py native/test_review_state_writers.py native/test_review_state_races.py
+          door: native/test_review_state_faults.py native/test_review_advisory_family.py native/test_review_due_entry.py
+          door: native/test_review_lists_generated.py native/test_photo_saves.py
+          PARTS
+          test -s "$RUNNER_TEMP/lines"
+          xargs .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=600 < "$RUNNER_TEMP/lines"
+      - name: Settle a save that a dying service left
+        if: matrix.part == 'door'
+        run: |
+          LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
+          export LD_PRELOAD
           .venv/bin/python -m pytest -q tests/test_store_save_settling.py \
             -k 'service_that_dies_serving_a_cancelled_save or retry_that_settles_a_save'
       # The files beside a media store go through the real age.
