@@ -46,6 +46,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter.collection_store import connection, runtime
+from evermatter.edit_operations import normalize_edit_surface_arguments
 from evermatter.governance import catalog_publication, policy
 from evermatter.governance import store as governance_store
 from evermatter.governance.principal import owner_principal, request_scope
@@ -311,6 +312,33 @@ def test_a_save_with_links_reaches_the_core_in_the_words_of_its_tool(tool: str, 
 
 _HASH, _PAGE_ID = "0" * 64, "b3k7q2x.7mna"
 _CREATED = {"title": "Tide log", "content": "The gauge stuck.", "note_type": "insight"}
+
+
+_SWAP = {"kind": "replace_string", "old_string": "a", "new_string": "b"}
+
+
+@pytest.mark.parametrize(("operation", "is_carried"), [
+    (_SWAP, True),
+    ({**_SWAP, "replace_all": True}, True),
+    ({"kind": "batch_replace", "edits": [{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d", "replace_all": True}]}, True),
+    ({"kind": "edit_section", "heading": "Tides", "new_string": "Low"}, True),
+    ({"kind": "edit_section", "heading": "Tides", "new_string": "Low", "section_position": "replace", "create_missing": True}, True),
+    ({"kind": "replace_tags", "tags": ["tide"]}, True),
+    ({**_SWAP, "relation_disposition": "reviewed_none", "relation_review_reason": "It stands alone"}, True),
+    ({**_SWAP, "tags": ["tide"]}, False),
+    ({**_SWAP, "expected_hash": _HASH}, False),
+    ({**_SWAP, "relation_disposition": "accepted"}, False),
+    ({**_SWAP, "relation_disposition": "reviewed_none", "relation_review_reason": "It stands alone", "relation_review_hash": _HASH}, False),
+])
+def test_an_edit_as_the_dispatcher_makes_it_has_the_words_of_its_tool(operation: dict[str, Any], is_carried: bool) -> None:
+    """Catches a default that the dispatcher wrote into an edit and that counts as said: no edit then reaches the core. And a
+    guard that counts as such a default: a stale edit is then saved over a newer page."""
+    grouped = next(entry for entry in commands.PRODUCT_COMMANDS if entry.name == "edit_memory")
+    leaf = normalize_edit_surface_arguments({"path": "Tide log", "why": "Seen again", "operation": operation})
+    assert leaf["validate_only"] is leaf["operation"]["validate_only"] is False  # no caller said it
+    tool, wire = public_surface.spelled(grouped, leaf)
+    assert (tool == "edit_note") is is_carried
+    assert not is_carried or wire["note"] == "Tide log"
 
 
 @pytest.mark.parametrize(("name", "leaf", "is_carried"), [

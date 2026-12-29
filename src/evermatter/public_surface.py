@@ -540,6 +540,9 @@ def spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dic
     A tool has no words for some values, such as the version of the page that the caller read or the draft that somebody
     reviewed. It does not carry a call that has one of these, because who follows its words would leave out what was to be
     checked. A page id in ``note`` says the version too.
+
+    The dispatcher writes the defaults of an edit into its operation, which no tool says. So both calls are compared as the
+    dispatcher makes them.
     """
     defaults = {name: field.default for name, field in inspect.signature(command.leaf).parameters.items()}
     defaults.pop(getattr(_ops_of(command.name), "selector", None), None)
@@ -551,6 +554,10 @@ def spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dic
         tool = surface.tools.get(name)
         said = surface.unspell(name, wire) if tool is None else tool.translate(dict(wire), _CONTEXT)
         back = {} if said is None else said[1]
+        if command.name == "edit_memory":
+            from .edit_operations import normalize_edit_surface_arguments
+
+            given, back = normalize_edit_surface_arguments(given), normalize_edit_surface_arguments(back)
     except Exception:  # noqa: BLE001 - words that a tool cannot read again carry no call
         return None, {}
     return (name, wire) if _comes_back(given, back) else (None, {})
