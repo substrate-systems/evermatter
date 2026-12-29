@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 
 import yaml
 
-from . import relation_endpoints
+from . import bounded_yaml, relation_endpoints
 from .kbdir import managed_root
 from .vocabulary import registry as vocabulary_registry
 
@@ -541,7 +541,7 @@ def core_registry() -> RelationRegistry:
 
 def _core_from_pack(text: str) -> RelationRegistry:
     """Build the core registry from the relations pack text; a malformed pack raises."""
-    data = yaml.safe_load(text)
+    data = bounded_yaml.safe_load(text)
     version = int(data["schema_version"])
     definitions: dict[str, RelationDefinition] = {}
     bound_fields: dict[str, str] = {}
@@ -739,7 +739,7 @@ def _parse_overlay_text(raw: str | None, digest: str) -> RelationRegistry:
     if raw is None:
         return core
     try:
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         return RelationRegistry(
             core.core_version,
@@ -1212,6 +1212,7 @@ def save_registry(
         raise ValueError("GOVERNANCE_OPERATION_UNAVAILABLE: registry is unavailable")
     registry = load_registry(vault_root, proposal=proposal)
     inspected = vocabulary_registry.load(SPEC, Path(vault_root))
+    vocabulary_registry.require_readable(Path(path).name, inspected.overlay_text)
     blocking = vocabulary_registry.new_findings(inspected.findings, registry.findings)
     blocking.extend(
         endpoint_findings(
@@ -1963,7 +1964,7 @@ class _Adapter:
         if text is None:
             return empty_proposal()
         try:
-            data = yaml.safe_load(text)
+            data = bounded_yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise vocabulary_registry.RegistryError(
                 "INVALID_REGISTRY_OVERLAY: relation-registry.yaml does not parse; fix it or "

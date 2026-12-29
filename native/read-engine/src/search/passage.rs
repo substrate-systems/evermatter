@@ -159,7 +159,10 @@ impl Passages {
         }
         let text: Vec<char> = text.chars().collect();
         let words = words(&text);
-        let anchor = |text: &[char]| excerpt::anchor(text, query).map_err(|_| Reason::PageUnported);
+        let anchor = |text: &[char]| {
+            let found = excerpt::anchor(text, query).map_err(|_| Reason::PageUnported)?;
+            Ok::<_, Reason>(found.map(|(at, _)| at))
+        };
         let located = chunk.and_then(|chunk| self.locate(&text, &words, chunk, title));
         let (first, last, mut focus) = match located {
             Some((first, last)) => (first, last, words[first].0),

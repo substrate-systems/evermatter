@@ -594,9 +594,9 @@ def test_equal_ranking_metadata_decodes_once_without_sharing_mutable_frontmatter
 
     load = vault_module.yaml_safe_load
 
-    def counted(raw):
+    def counted(raw, **options):
         decoded.append(raw)
-        return load(raw)
+        return load(raw, **options)
 
     monkeypatch.setattr(vault_module, "yaml_safe_load", counted)
     with read.request_snapshot(stored), read.snapshot(stored) as view:

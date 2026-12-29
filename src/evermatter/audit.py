@@ -141,6 +141,7 @@ import yaml
 from . import (
     access,
     audit_pages,
+    bounded_yaml,
     call_spans,
     capabilities,
     context_refs,
@@ -3074,7 +3075,7 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
             continue
         try:
             # The reader of the registries: it takes the store's bytes where the store owns the file.
-            yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
+            bounded_yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
         except FileNotFoundError:
             continue
         except (OSError, vault_module.PathGuardError, UnicodeDecodeError, yaml.YAMLError):
@@ -5131,7 +5132,7 @@ def _relevance_golden_queries(path: Path) -> set[str]:
     if not path.exists():
         return set()
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        raw = bounded_yaml.safe_load(path.read_text(encoding="utf-8")) or []
     except yaml.YAMLError:
         return set()
     return {e["query"].strip().lower() for e in raw if isinstance(e, dict) and e.get("query")}
