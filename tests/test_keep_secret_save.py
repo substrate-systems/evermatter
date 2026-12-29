@@ -16,10 +16,21 @@ from typing import Any
 import pytest
 from fastmcp import Client
 from mcp.types import Implementation
+from test_write_intake import (
+    _command,
+    _Hold,
+    _queue_listing,
+    _read_past_busy,
+    _send,
+    _wait_for_state,
+)
+from test_write_intake import drainer as drainer
+from test_write_intake import managers as managers
 
-from evermatter import commands, vault as vault_module, write_intake, writer_lease
+from evermatter import commands, write_intake, writer_lease
 from evermatter import server as server_module
-from evermatter.governance import authorization_sessions, kept_secrets, principal
+from evermatter import vault as vault_module
+from evermatter.governance import authorization_sessions, principal
 
 CARD = "4111 1111 1111 1111"
 SHORT = "tern-42"
@@ -242,5 +253,50 @@ def test_chatgpt_still_saves_an_ordinary_source(vault, mcp):
     assert shows((vault / saved).read_text(encoding="utf-8")) == [SHORT]
 
 
-def test_only_one_place_names_the_app_that_keeps_no_secret():
-    assert "OpenAI" in kept_secrets._CHATGPT_REFUSAL
+def test_the_reply_and_the_receipt_of_a_waiting_save_show_no_secret(vault, managers, drainer):
+    _writer, holder = managers
+    arguments = {"title": f"Locker {CARD}", "source_kind": "note", "content": TEXT, "keep_secret": True}
+
+    with _Hold(holder, vault):
+        queued = _send(_command("capture_source"), vault, arguments)
+        waiting = _read_past_busy(vault, queued["queued_write"]["ref"])["queued_write"]
+        listed = _queue_listing(vault)
+    landed = _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
+
+    assert waiting["state"] == "queued"
+    for reply in (queued, waiting, listed, landed):
+        assert not shows(reply)
+    assert "Finish the save by its reference" in waiting["arguments"]["content"]
+    [marked] = [path for path in sources(vault) if page(vault, path)[0].get("kept_on_request")]
+    assert TEXT.strip() in page(vault, marked)[1]
+
+
+def test_a_refused_save_shows_no_secret_and_is_finished_by_its_reference(vault, mcp):
+    # The call names no kind, so the save is refused, and its input is kept to be finished later.
+    refused = call(mcp, "save_source", {**SAVE, "title": f"Locker {CARD}", "source_kind": None})["error"]
+    ref = refused["kept"]["ref"]
+
+    receipt = call(mcp, "read_page", {"ref": ref})
+    listing = call(mcp, "manage_memory", {"operation": "review.list", "arguments": {}})
+    again = call(mcp, "manage_memory", {"operation": "review.redeem_save", "arguments": {
+        "ref": ref, "overrides": {"content": f"{TEXT}Second line."}}})
+    for reply in (refused, receipt, listing, again):
+        assert not shows(reply)
+    assert again["error"]["kept"]["ref"] == ref and "Send the overrides again" in again["error"]["kept"]["next_step"]
+
+    done = call(mcp, "manage_memory", {"operation": "review.redeem_save", "arguments": {
+        "ref": ref, "overrides": {"source_kind": "note"}}})
+
+    assert not shows(done)
+    [marked] = [path for path in sources(vault) if page(vault, path)[0].get("kept_on_request")]
+    assert TEXT.strip() in page(vault, marked)[1]
+
+
+def test_the_call_log_of_a_save_holds_no_secret(vault, mcp, tmp_path):
+    call(mcp, "save_source", SAVE)
+    assert "error" in call(mcp, "save_source", {**SAVE, "source_kind": None})
+
+    logs = [path for path in (tmp_path / "ledger").rglob("*") if path.is_file()]
+    assert logs, "the call log wrote nothing, so this test proves nothing"
+    for path in logs:
+        assert not shows(path.read_bytes().decode("utf-8", errors="replace")), path.name

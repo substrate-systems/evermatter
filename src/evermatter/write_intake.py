@@ -5660,7 +5660,9 @@ def _view(
         if full and details:
             view["outcome"] = _applied_result(row)
     if full and details and row["arguments"] is not None:
-        view["arguments"] = json.loads(row["arguments"])
+        from .governance import kept_secrets
+
+        view["arguments"] = kept_secrets.shown_arguments(json.loads(row["arguments"]))
     return view
 
 

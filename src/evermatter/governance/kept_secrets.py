@@ -29,6 +29,8 @@ WITHHELD_NOTE = (
     "only read_page does, to an app that signs in as the owner of this memory, and never in ChatGPT."
 )
 
+_TEXT_WITH_THE_SAVE = "The text is kept with this save, and no reply shows it. Finish the save by its reference."
+
 _CHATGPT_REFUSAL = (
     "OpenAI does not allow an app in ChatGPT to keep a password, a card number or another secret, so nothing "
     "was saved. Another app that is connected to this memory can keep it."
@@ -103,6 +105,20 @@ def may_keep_text(arguments: Mapping[str, Any]) -> bool:
     sent = {**(options if isinstance(options, Mapping) else {}), **arguments}
     option = sent.get("keep_secret")
     return option is True or option is None and sent.get("correction") is not None
+
+
+def shown_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The arguments that the receipt of a waiting or a failed save shows: no text that may be a kept secret."""
+    if not may_keep_text(arguments) or not isinstance(arguments.get("content"), str):
+        return dict(arguments)
+    options = arguments.get("options")
+    return {
+        **arguments,
+        "content": _TEXT_WITH_THE_SAVE,
+        **{name: capture_redaction.redact(value).text for name in ("title", "slug", "suggested_title", "why", "why_captured")
+           if isinstance(value := arguments.get(name), str)},
+        **({"options": shown_arguments(options)} if isinstance(options, Mapping) else {}),
+    }
 
 
 def receipt_title(arguments: Mapping[str, Any], title: str) -> str:
