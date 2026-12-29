@@ -606,19 +606,21 @@ The cost: until the switch is on, only a redeem or a supersede closes a Cloud ro
 
 ### 20. The page of a queued save
 
-A queued save keeps the caller's words, and a name can move to another page before the replay. Then the save is refused with its text kept. It is never written to a page that the replay chose.
+A queued save keeps the caller's words, and a name can move to another page before the replay. When no save ahead in the queue can have moved it, the save is refused with its text kept. The replay never chooses a page in place of the name.
 
-`Admission.run` starts a lookup of the memory reference of each page field before its first wait, and goes on at once. Only an acceptance takes the result, and waits at most 0.2 s for it before the insert opens; the row keeps it beside the arguments (`page_keys`). A save that does not queue never waits: it abandons its lookup, which stops at its next checkpoint. A save that gave up and is sent again names its page anew. In store mode the title comes from the resident corpus, which every commit advances.
+`Admission.run` starts a lookup of the memory reference of each page field before its first wait, and goes on at once. Only an acceptance takes the result, and waits at most 0.2 s for it before the insert opens; the row keeps it beside the arguments (`page_keys`). A save that never reaches an acceptance never waits: it abandons its lookup, which stops at its next checkpoint. A save that gave up and is sent again names its page anew. In store mode the title comes from the resident corpus, which every commit advances.
 
 The replay reads the name again just before the operation runs. It refuses only when the name leads to one page with another reference than the row keeps. The refusal names the reference that the save meant, which its caller could read when it was sent. It says nothing of the page that has the name now, except that it is another one. The failed row takes no target key, because the key would be that other page.
 
 In every other case the operation runs by name, as without a binding:
 
 - **The name leads to no page, or to several.** The operation gives its own refusal, so a caller learns nothing of a page that it may not see.
-- **A save queued ahead ended after this one was sent.** Its caller can mean the page as that save leaves it, such as an edit behind a queued rename or replace. The replay cannot tell such a move from one that came from outside the queue.
+- **A save queued ahead ended after this one was sent, and can have written.** Its caller can mean the page as that save leaves it, such as an edit behind a queued rename or replace. The replay cannot tell such a move from one that came from outside the queue. A save ahead that failed without a write does not count.
 - **No reference was read:** the page has none, the lookup ran out of time, or the name led to a page that the field does not take. An edit by the title of a Source is such a case: it means the note that gets this title.
 
-So the binding can only turn a write into a refusal. Three gaps stay. A lookup that starts late reads a name that moved after the call started. A save behind another save is not protected. A page that a direct save replaced under the same name refuses an edit that would have gone to its successor.
+When the queue cannot be read to tell whether a save ahead ended, the save stays queued and is tried again.
+
+So the binding can only delay a write or turn it into a refusal. Four gaps stay. A lookup that starts late reads a name that moved after the call started. A save behind another save that can have written is not protected, whatever page that one names. The check runs before the writer guard, so a direct save that moves the name between the check and the operation's own reading is not seen. A page that a direct save replaced under the same name refuses an edit that would have gone to its successor.
 
 A lookup has 2 s of its own, longer than any acceptance waits for it. Four workers read, and a save that finds 32 lookups open starts none. A lookup waits for what others hold: the short locks, the single coordinator slot, and the first private-path check after a start. A lookup that gives up there reads its page as withheld.
 

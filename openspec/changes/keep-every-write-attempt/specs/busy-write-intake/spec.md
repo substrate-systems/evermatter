@@ -59,14 +59,15 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 - **THEN** the reply names the held candidate and its resume
 - **AND** the intake holds no row for the call
 
-### Requirement: A queued save never lands on a page that took its name
+### Requirement: A queued save is refused when its name moved and no save ahead can have moved it
 
-At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that does not queue. When the name leads to another page at the replay, the save SHALL be refused with its input kept and SHALL write nothing. The replay SHALL NOT choose a page in place of the name. The operation SHALL run by name when a save ahead ended meanwhile, when the name leads to no page or to several, or when no page was read.
+At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that never reaches an acceptance. When the name leads to another page as the replay starts its operation, the save SHALL be refused with its input kept and SHALL write nothing. The replay SHALL NOT choose a page in place of the name. The operation SHALL run by name when a save ahead that can have written ended meanwhile, when the name leads to no page or to several, or when no page was read. When the queue cannot tell whether such a save ended, the save SHALL stay queued.
 
 #### Scenario: Another page takes the name of the intended page
 
 - **WHEN** a queued save names a page by title or path
 - **AND** that page moves and another page takes its name before the replay
+- **AND** no save ahead that can have written ended meanwhile
 - **THEN** the save is refused, both pages are unchanged, and the refusal names the reference of the intended page
 
 #### Scenario: The refused save is sent again with that reference
@@ -79,6 +80,16 @@ At the start of a call the intake SHALL begin a bounded reading, without a vault
 - **WHEN** a create or a rename that gives another page the name is queued, and then a save that names its page by it
 - **THEN** the later save reads the name after the earlier one has run
 - **AND** it is refused as ambiguous when two pages hold the name by then
+
+#### Scenario: A save ahead failed without a write
+
+- **WHEN** the only save ahead that ended was refused with nothing written, and another page took the name
+- **THEN** the later save is refused and both pages are unchanged
+
+#### Scenario: The queue cannot be read when the name has moved
+
+- **WHEN** the name leads to another page and the queue cannot say whether a save ahead ended
+- **THEN** the save writes nothing, stays queued and is retried until the head wait ends it
 
 #### Scenario: The page is gone at the replay
 
@@ -103,6 +114,7 @@ At the start of a call the intake SHALL begin a bounded reading, without a vault
 #### Scenario: The page is renamed while the save waits to be accepted
 
 - **WHEN** a save waits for a busy boundary and its page loses the name to another page during the wait
+- **AND** no save ahead that can have written ended meanwhile
 - **THEN** the accepted save is refused at the replay
 
 #### Scenario: The call has spent its time before the save is accepted
