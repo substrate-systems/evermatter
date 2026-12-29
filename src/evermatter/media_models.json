@@ -129,7 +129,7 @@
     },
     "faster_whisper": {
       "revision": "fw-policy-4",
-      "source": "faster-whisper 1.2.x; WhisperModel.transcribe on CPU and BatchedInferencePipeline.transcribe on CUDA; the library's default VadOptions, so language is detected on speech and a quiet opening does not decide it; options (sequential) and batched.options are tuned separately on purpose, because the two pipelines accept different options and a CUDA run that runs out of memory before its first segment falls back to options; batched.max_passes bounds the reads of one window, the first included, so noise cannot keep the engine busy; declared_set applies to a recording that declares two or more languages: its windows come from the library's VAD with max_speech_duration_s set to window_seconds, so speech splits at a pause, and are read through WhisperModel.encode and the ctranslate2 Whisper.detect_language, and decoded as clips; its values are this deployment's choice (a switch needs a lead of switch_margin over every other language of the set: a lower margin writes false lines in the other language into a one-language recording, a higher one misses real switches; max_gap_seconds keeps silence out of a clip, which is decoded with voice-activity detection off), and max_run_seconds may not exceed chunk_seconds, because the engine reads at most one window of that length per clip; detection_batch applies on CUDA and detection_batch_cpu on the CPU, which encodes one window at a time as today's CPU decode does",
+      "source": "faster-whisper 1.2.x; WhisperModel.transcribe on CPU and BatchedInferencePipeline.transcribe on CUDA; the library's default VadOptions, so language is detected on speech and a quiet opening does not decide it; options (sequential) and batched.options are tuned separately on purpose, because the two pipelines accept different options and a CUDA job that ran its media child out of memory, or whose batched tokens fail the check that reading on needs, decodes with options; batched.max_passes bounds the reads of one window, the first included, so noise cannot keep the engine busy; declared_set applies to a recording that declares two or more languages: its windows come from the library's VAD with max_speech_duration_s set to window_seconds, so speech splits at a pause, and are read through WhisperModel.encode and the ctranslate2 Whisper.detect_language, and decoded as clips; its values are this deployment's choice (a switch needs a lead of switch_margin over every other language of the set: a lower margin writes false lines in the other language into a one-language recording, a higher one misses real switches; max_gap_seconds keeps silence out of a clip, which is decoded with voice-activity detection off), and max_run_seconds may not exceed chunk_seconds, because the engine reads at most one window of that length per clip; detection_batch applies on CUDA and detection_batch_cpu on the CPU, which encodes one window at a time as today's CPU decode does",
       "options": {
         "vad_filter": true,
         "condition_on_previous_text": false,
@@ -186,6 +186,29 @@
         {"key": "bwf-time-reference", "kind": "bext_time_reference"},
         {"key": "container-timecode", "kind": "timecode_tag", "tag": "timecode"}
       ]
+    },
+    "speaker_policy": {
+      "revision": "speaker-policy-1",
+      "source": "floor, margin, confident_delta, relative_gap and merge_threshold are the speaker matcher's former code constants for ECAPA spkrec-ecapa-voxceleb cosines, carried unchanged. turn_threshold, min_turn_seconds, print_join and print_margin enter only after a calibration on the AMI Meeting Corpus (CC BY 4.0) passes on its held-out test meetings; while they are absent, per-turn matching, the centroid join and voice prints stay off.",
+      "floor": 0.40,
+      "margin": 0.05,
+      "confident_delta": 0.15,
+      "relative_gap": 0.10,
+      "merge_threshold": 0.50,
+      "min_split_seconds": 1.0,
+      "min_print_seconds": 10.0,
+      "named_share": 0.5,
+      "recurring_after": 2,
+      "single_recording_days": 90,
+      "ignored_prints_max": 10,
+      "reasons": {
+        "min_split_seconds": "A shorter overlap is usually where a line's edge and a turn's edge disagree, not a second voice; a one-second remark is the shortest interjection worth its own line.",
+        "min_print_seconds": "A print stands for a voice in every later join, and a voice-embedding vector from a few seconds of speech varies too much to stand for one.",
+        "named_share": "When at least half of a cluster's speech is named turns, the cluster is mostly a known voice, and a print of it would offer that voice as a stranger.",
+        "recurring_after": "A second recording is the first sign that a voice recurs; one recording alone never asks the owner to name anybody.",
+        "single_recording_days": "A voice heard in one recording only is deleted after this many days; ninety days cover a meeting series that recurs monthly.",
+        "ignored_prints_max": "An ignored voice keeps enough recent prints to keep recognising it, and no more of a stranger's voice than that."
+      }
     },
     "metadata_files": [
       "config.json",

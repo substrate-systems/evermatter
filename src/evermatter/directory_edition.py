@@ -371,6 +371,8 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "references/audit-checks.md": (
         (r"; `evermatter store-mode status` names them on the host\.", "."),
+        (r"point them to \"Keep a voice\": `evermatter enroll-speaker --name <name> --voice <voice id>` or the terminal Home\.",
+         "say that they do it on the machine that runs Evermatter."),
         (r"`EVERMATTER_OWNERSHIP_ROTATION_DAILY` sets it, and `0` turns it off", "a server setting"),
         (r"beyond `EVERMATTER_STALE_AGE_DAYS`, default 365\)", "beyond a server limit, 365 days by default)"),
         (r"at most `EVERMATTER_STALE_MAX_ACCESS`, default 1\)", "at most once by default)"),
@@ -398,6 +400,11 @@ _SINGLE_REWRITES = {
         (r"If `read_instructions` says this client's tool list", "If a server reply says this client's tool list"),
         (r"for proof; `upload_files` when you hold no file handle\.",
          "for proof. With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md)."),
+        (r"at a terminal \(`evermatter voice-prints on`\)\.", "on the machine that runs Evermatter."),
+        (r"Once it is on and this release stores prints \(the answer of that command says so\), a voice",
+         "Once it is on and this release stores prints, a voice"),
+        (r", with \"Keep a voice\": `evermatter enroll-speaker --name <name> --voice <voice id>` or the terminal Home, which "
+         r"renames it", " on that machine, which renames it"),
         # Evermatter Cloud lists no tool that searches videos.
         (r" Also when they ask, with no link, what a video, a channel .*? does not answer\.", ""),
         (r", or asks what public videos say about a subject\.", "."),
