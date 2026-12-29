@@ -162,13 +162,24 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] Check each save by the core soon after its commit, and withdraw its command over a difference (D12). No save command is switched on before this runs.
   - Proof: `tests/test_save_check.py`: a right save leaves the switches, a wrong one turns its command off, and a save that seemed wrong during another commit does not.
 - [ ] Hand the saves of every core command to Python while checks are behind, and let the core go on by itself.
-  - Proof: `tests/test_save_check.py`: little memory, a failed check, a dead thread and an unreadable record each lead there, and no switch moves.
+  - Proof: `tests/test_save_check.py`: little memory, a failed check, a dead thread, an unreadable record and a page without its scope set each lead there, and no switch moves.
 - [ ] Judge the scope set of a saved page in the check, and report damage from before a save without blame.
+- [ ] Let a page go by name whose scope set is not made for seven days, without a withdrawal.
+  - Proof: `tests/test_save_check.py`: a set that both programs leave `unresolved` is judged as right, and one that is never made holds the core for seven days and no longer.
+- [ ] Withdraw the command of a save whose outcome cannot be read, and judge the earlier text that a save keeps in the history.
+  - Proof: `tests/test_save_check.py`: a spoiled result withdraws the command of its journal, or all that are on without one, and a history entry with another text is a difference.
+- [ ] Look for unchecked saves as far back as a token may be old, and keep over an upgrade what waits and what nobody judged.
+  - Proof: `tests/test_save_check.py`: a save with an old token is checked, and three pages that wait still do after the release changed.
+- [ ] Give a save up that ends every check, after at least five tries alone over at least an hour. Withdraw its command only where the check's own error ended these.
+  - Proof: `tests/test_save_check.py`: such a save is found as `check_failed`, and one whose checks run out is counted as `check_ran_out` with its switch as it was. The core goes on after both, and at the third save in a row that runs out Python saves.
+- [ ] Keep all that a damaged or older record of the checks still holds.
+  - Proof: `tests/test_save_check.py`: a damaged entry is left out and counted, and a record without a later field keeps its finding and its owed withdrawal.
 - [ ] Tell the person of a wrong save in the next reply, with what was asked and how to put it right.
-  - Proof: `tests/test_save_findings.py`: the notice for an edited page, a new page and a row, and a finding that ends after the repair.
+  - Proof: `tests/test_save_findings.py`: the notice for an edited page, a new page and a row, three tellings of one finding, a name that reads like an order, a finding that only its owner closes, and one that comes after that. `tests/test_write_intake_notice.py`: the same through the notice of a signed login, also when its last check takes the names out.
 - [ ] Let the real engine save each kind on a live store, and judge it before its derived rows are made.
   - Proof: `native/test_saves_right_after.py`: no difference for a right save of each kind, and one for the same save with one other value in its request.
 - [ ] Run drawn, invented saves through both programs on a copy of a large vault, once for each command, with a bounded time. Explain every difference before the command is switched on.
+- [ ] In the same run, time one check of a save on that copy and read the memory of its process, before the first command is switched on. Until then the 60 seconds and the 1 GiB of a check are provisional.
 - [ ] Change the shared config file under one lock, and read the switch back.
 - [ ] Show the switches, the saves of each program, the reasons, the added time and what a rebuild left out in the plain `evermatter status`.
 - [ ] Say in `docs/release.md` what to do before a release without save rebuild is installed.

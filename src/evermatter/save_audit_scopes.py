@@ -107,13 +107,16 @@ class Scopes:
         stored = self._conn.execute(
             "SELECT p.epoch, p.state, p.sha256, p.inherit_path, p.inherit_sha256, s.scope_ids "
             "FROM page_scope_set AS p LEFT JOIN scope_set AS s USING (scope_set_id) WHERE p.path = ?", (path,)).fetchone()
-        # No reader takes a row of another policy or an unresolved one, and the scope pass makes both anew.
-        if self._is_owed(path) or (stored is not None and stored[:2] != (self._basis.epoch, scope_sets.RESOLVED)):
-            return [], WAITS
-        page = scope_sets.parsed_page(self._vault, path, body)
-        made = scope_sets._derive(self._conn, self._vault, path, body, page, self._basis)
-        if made is not None and made.scope_ids is None:
-            return [], WAITS
+        if self._is_owed(path) or (stored is not None and stored[0] != self._basis.epoch):
+            return [], WAITS  # no reader takes a row of another policy, and the scope pass makes it anew
+        is_unresolved = stored is not None and stored[1] == scope_sets.UNRESOLVED
+        # A derivation that raises leaves such a row too.
+        derive = scope_sets._derive_safely if is_unresolved else scope_sets._derive
+        made = derive(self._conn, self._vault, path, body, scope_sets.parsed_page(self._vault, path, body), self._basis)
+        is_resolvable = made is None or made.scope_ids is not None
+        if is_unresolved or not is_resolvable:
+            # No reader takes an unresolved row. It is right where Python can make no other one, and else the pass tries it again.
+            return [], WAITS if is_resolvable or not is_unresolved else None
         if stored is None or made is None:
             return [] if stored is made else [f"page_scope_set:{'missing' if stored is None else 'extra'}"], None
         right = hashlib.sha256(body).hexdigest(), made.inherit_path, made.inherit_sha256, scope_sets._set_id(made.scope_ids)[1]

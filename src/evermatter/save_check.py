@@ -2,8 +2,9 @@
 `move-the-evermatter-core-to-rust`, D12).
 
 The daily audit (`save_audit`) finds a wrong save up to a day later, and until then the command goes on saving. So a
-thread of the service has the audit's own process judge each save within a minute, by the audit's own rules
-(`save_audit_child.check`). The caller waits for none of it: a committed save only wakes the thread (`wake`).
+thread of the service has the audit's own process judge each save by the audit's own rules (`save_audit_child.check`). That
+is about half a minute after a save of the service's own process, which wakes the thread (`wake`), and up to about five
+minutes after one of another process. The caller waits for none of it.
 
 The store itself is the list of what is to be checked. Each save leaves its token there in its own commit, and the record
 of the checks says how far they have come. So a service that ended between a commit and its check finds the save at its
@@ -11,17 +12,25 @@ next start, and `status` counts the saves that still wait.
 
 A difference turns the switch of the command off, as `evermatter save-core off` does: Python makes the next save and
 rebuilds what the core derived. The status names the save and the page, so that the owner can put the earlier text back.
-What could not be judged is counted by its reason, withdraws nothing and never reads as equal.
+What could not be judged is counted by its reason, withdraws nothing and never reads as equal. An outcome that cannot be read is
+no such case but a difference: the core writes it in the save's own commit, and one that it spoils can hide every fault.
 
 The core makes no save without a check behind it. A save whose check did not come to its end goes on waiting, whatever the
 cause: little memory, a check that fails or runs out of time, a thread that ended, a record that cannot be read. When the
 oldest one waits for more than ten minutes, or more than fifty wait, Python makes the next saves of every command
 (`holds`) until none waits. No switch is moved for that, and the core goes on by itself. `status` says the cause.
 
+One save can end every check that comes to it. It then gets a process of its own, and after at least five of these over at
+least an hour the others no longer wait for it. Where an error of the check itself ended them, it counts as a wrong save
+(`check_failed`) and its command goes back to Python. Time, memory and a kill from outside say nothing of the save: it is told
+once by name (`check_ran_out`). When that happens to three saves in a row, the check does not fit this machine, and Python
+saves until a check comes to its end.
+
 The check reads the live store in one transaction, because a copy for each save would cost the whole store each time. Of the
 rows that are derived from a page it judges only the scope set, which decides who may read the page. That one is made after
-the commit, so the page waits for it in the record, for ten minutes at most (`SCOPES_MS`). The other derived rows, the
-receipts of the store, a kept save that is spoiled later and a store that was put back stay with the daily audit.
+the commit, so the page waits for it in the record, and its save waits with it. After seven days without one the save is told
+once by name (`scope_unmade`), and nothing waits for it any longer. The other derived rows, the receipts of the
+store, a kept save that is spoiled later and a store that was put back stay with the daily audit.
 """
 
 from __future__ import annotations
@@ -32,13 +41,16 @@ import json
 import logging
 import os
 import shutil
+import sys
 import threading
 import time
 from collections import Counter
 from contextlib import closing
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
-from typing import Any
+from types import NoneType
+from typing import Any, NewType, TypedDict, get_args, get_origin, get_type_hints, is_typeddict
 
 from . import (
     __version__,
@@ -69,12 +81,19 @@ ROOM_SECONDS = 30.0
 BEHIND_MS, BEHIND_SAVES = 600_000, 50
 #: With less room than this on its disk the status names the disk.
 DISK_FLOOR_BYTES = 64 << 20
-#: How long after its save a page waits here for its scope set. After that only the daily audit judges it.
-SCOPES_MS = 600_000
-#: How far back each turn looks for a save that no check has reached. A save has its token before it commits.
-REACH_MS = 600_000
-#: How many differences the record names, and how many of them the summary shows.
-KEPT_FOUND, SHOWN_FOUND = 50, 5
+#: How far back each turn looks for a save that no check has reached. A save has its token before it commits, for as long as the
+#: core allows, and the ten minutes beside that are for a clock that was put back.
+REACH_MS = save_settle.FRESH_MS + 600_000
+#: How many wrong saves the summary shows, and how many places of damage in the store's chain the record names.
+SHOWN_FOUND, KEPT_DAMAGED = 5, 50
+#: A save at which every check ends is given up after at least this many tries of its own, the last one at least this long after
+#: the first: as a wrong one where the check's own error ended so many, and else without a verdict.
+TRIES, TRIED_MS, CHECK_FAILED, CHECK_RAN_OUT = 5, 3_600_000, "check_failed", "check_ran_out"
+#: When so many saves in a row ran out, the last one is not given up, and Python saves until a check comes to its end.
+MOST_RAN_OUT = 3
+#: A page whose scope set was not made for so long is let go. The store keeps the result of its save for a week, and without
+#: that nothing tells whether the page is still that save's.
+UNMADE_MS, SCOPE_UNMADE = 7 * 86_400_000, "scope_unmade"
 #: What the store's thread calls the snapshot that a check holds.
 HOLDER = "the check of a save"
 #: After every token that there can be.
@@ -84,16 +103,139 @@ _FOREVER_MS = 1 << 48
 # --- the record -------------------------------------------------------------------------------
 
 
+#: The name of a save (`save_audit_saves.is_token`).
+_Token = NewType("_Token", str)
+
+
+class _Tried(TypedDict):
+    times: int
+    failed: int
+    since_ms: int
+    last_ms: int
+
+
+class _Beside(TypedDict, total=False):
+    beside: list[str]
+
+
+class _Found(_Beside):
+    at: str
+    release: str
+    command: str
+    check: str | None
+    token: _Token
+    page: str | None
+    classes: list[str]
+
+
+class _Left(TypedDict):
+    saves: int
+    last: list[str]
+
+
+class _Halted(TypedDict):
+    reason: str
+    since_ms: int
+    times: int
+
+
+class _Record(TypedDict):
+    """The fields of the record, each with the kind of its items (`_fit`)."""
+
+    schema: int
+    #: The release whose checks ``commands`` counts, since when, and what each check of each command found.
+    release: str
+    since_ms: int
+    commands: dict[str, dict[str, dict[str, int]]]
+    #: Every save up to this time is accounted for, and so are the ``judged`` ones after it.
+    through_ms: int
+    judged: list[_Token]
+    #: The saves that wait, those at which a check ended with their tries, those that ran out since a check last came to its
+    #: end, and the pages whose scope set has yet to be made.
+    waiting: list[_Token]
+    stuck: dict[_Token, _Tried]
+    ran_out: list[_Token]
+    pages: list[tuple[str, _Token, str]]
+    #: What the person has to hear of and nobody has closed, the commands withdrawn for it, and those that are still to be. An
+    #: entry without a ``check`` is of a save that no check could judge, and no command is withdrawn for it.
+    found: list[_Found]
+    withdrawn: dict[str, str]
+    owed: list[str]
+    #: The saves that nothing judged, by reason, the damage that was there before a save, and how many items of this record
+    #: were damaged and left out. An upgrade keeps these counts.
+    left: dict[str, _Left]
+    unread: dict[str, int]
+    damaged_at: list[int]
+    dropped: int
+    #: Whether Python saves until no save waits, why the last check did not end, when the last turn was, and when this record
+    #: took the place of one that could not be read.
+    behind: bool
+    halted: _Halted | None
+    turn_ms: int
+    begun_again: str | None
+
+
 def _record_path(vault: Path) -> Path:
     return state_paths.vault_state_dir(vault) / save_audit.STORE_DIRNAME / f"{RECORD_STEM}.json"
 
 
+_fields = cache(get_type_hints)
+
+
+def _empty(kind: Any) -> Any:
+    if kind is _Token:
+        raise TypeError("a save has a name")
+    return None if NoneType in get_args(kind) else (get_origin(kind) or kind)()
+
+
+def _fit(value: Any, kind: Any, bad: list[Any]) -> Any:
+    """``value`` as its ``kind`` has it. Each item of another kind is left out and added to ``bad``, and a missing field that each
+    one has is empty. TypeError where the value itself is of another kind."""
+    from .save_audit_saves import is_token
+
+    def kept(each: Any, kind: Any) -> list[Any]:
+        try:
+            return [_fit(each, kind, bad)]
+        except TypeError:
+            bad.append(each)
+            return []
+
+    parts, plain = get_args(kind), get_origin(kind) or kind
+    if NoneType in parts:
+        return None if value is None else _fit(value, parts[0], bad)
+    is_fixed, is_fields = plain is tuple, is_typeddict(kind)
+    if not isinstance(value, str if kind is _Token else list if is_fixed else dict if is_fields else plain) or (
+            kind is _Token and not is_token(value)) or (is_fixed and len(value) != len(parts)):
+        raise TypeError(kind)
+    if is_fields:
+        return value | {name: _fit(value[name], each, bad) if name in value else _empty(each) for name, each in _fields(kind).items()
+                        if name in value or name in kind.__required_keys__}
+    if is_fixed:
+        return [_fit(each, part, bad) for each, part in zip(value, parts, strict=True)]
+    if plain is dict:
+        return {key: each for name, held in value.items() for key in kept(name, parts[0]) for each in kept(held, parts[1])}
+    return [each for held in value for each in kept(held, parts[0])] if plain is list else value
+
+
 def _read(vault: Path) -> dict[str, Any] | None:
+    """The record, or None where there is none that can be read. Damage inside it costs the damaged item alone, and a record of an
+    earlier release has each field that came since, but empty."""
     try:
-        record = json.loads(_record_path(vault).read_text("utf-8"))
+        kept = json.loads(_record_path(vault).read_text("utf-8"))
     except (OSError, ValueError):
         return None
-    return record if isinstance(record, dict) and record.get("schema") == SCHEMA else None
+    if not isinstance(kept, dict) or kept.get("schema") != SCHEMA:
+        return None
+    bad: list[Any] = []
+    record = {}
+    for name, kind in _fields(_Record).items():
+        try:
+            record[name] = _fit(kept[name], kind, bad) if name in kept else _empty(kind)
+        except TypeError:
+            bad.append(kept[name])
+            record[name] = _empty(kind)
+    record["dropped"] += len(bad)
+    return record
 
 
 def _write(vault: Path, record: dict[str, Any]) -> None:
@@ -105,18 +247,18 @@ def _write(vault: Path, record: dict[str, Any]) -> None:
 
 def _begun(vault: Path, now_ms: int) -> dict[str, Any]:
     """A record of a store that has none that can be read. Every save of this release that the store holds is to be checked."""
-    return {"schema": SCHEMA, "through_ms": min(now_ms, save_audit.release_ms(vault, now_ms)), "judged": [], "found": [],
-            "withdrawn": {}, "owed": [], "waiting": [], "stuck": [], "pages": [], "behind": False, "halted": None, "turn_ms": now_ms,
-            "begun_again": _now() if _record_path(vault).exists() else None}
+    return {name: _empty(kind) for name, kind in _fields(_Record).items()} | {
+        "schema": SCHEMA, "release": __version__, "since_ms": now_ms, "turn_ms": now_ms,
+        "through_ms": min(now_ms, save_audit.release_ms(vault, now_ms)), "begun_again": _now() if _record_path(vault).exists() else None}
 
 
 def _record(vault: Path, now_ms: int) -> dict[str, Any]:
-    """The record of this release. Its counts speak for one release, and what an earlier one left wrong stays named."""
+    """The record of this release. What the checks found right speaks for one release. What an earlier one left wrong, unjudged
+    or waiting stays, and the pass of this release makes the scope set of each page that waits for one."""
     kept = _read(vault)
     record = kept or _begun(vault, now_ms)
-    if record.get("release") != __version__:
-        record |= {"release": __version__, "since_ms": now_ms, "commands": {}, "unread": {}, "left": {}, "damaged_at": [],
-                   "pages": []}
+    if record["release"] != __version__:
+        record |= {"release": __version__, "since_ms": now_ms, "commands": {}}
     if kept is None:
         # No check of this release can say what the writers of an older one should have made.
         _leave(record, save_audit.ANOTHER_RELEASE, _tokens(vault, 0, min(record["through_ms"], now_ms - REACH_MS)))
@@ -130,6 +272,15 @@ def _leave(record: dict[str, Any], reason: str, tokens: list[str]) -> None:
         kept = record["left"].setdefault(reason, {"saves": 0, "last": []})
         kept["saves"] += len(tokens)
         kept["last"] = [*kept["last"], *tokens][-SHOWN_FOUND:]
+
+
+def _give_up(record: dict[str, Any], reason: str, command: str, token: str, page: str | None = None) -> None:
+    """Count a save that no check could judge, under the ``reason``, and let the person hear of it once. Nothing shows that the
+    core made it wrong, so its command stays."""
+    if not any(each["token"] == token and reason in each["classes"] for each in record["found"]):
+        _leave(record, reason, [token])
+    record["found"].append({"at": _now(), "release": __version__, "command": command, "check": None, "token": token, "page": page,
+                            "classes": [reason]})
 
 
 def _tokens(vault: Path, since_ms: int, until_ms: int) -> list[str]:
@@ -154,6 +305,12 @@ def _unchecked(vault: Path, record: dict[str, Any], now_ms: int) -> list[str]:
     return [token for token in _tokens(vault, min(record["through_ms"], now_ms - REACH_MS), _FOREVER_MS) if token not in judged]
 
 
+def _unproven(record: dict[str, Any], waiting: list[str]) -> list[str]:
+    """The saves that no check has come to the end of, oldest first: those ``waiting`` for one, and those of which a page waits
+    for its scope set."""
+    return sorted({*waiting, *(token for _command, token, _page in record["pages"])})
+
+
 # --- the core and its checks ------------------------------------------------------------------
 
 
@@ -165,7 +322,7 @@ def holds(vault: Path) -> bool:
     now_ms = _now_ms()
     try:
         record = _read(vault) or _begun(vault, now_ms)
-        waiting = _unchecked(vault, record, now_ms)
+        waiting = _unproven(record, _unchecked(vault, record, now_ms))
     except Exception:  # noqa: BLE001 - what cannot be asked cannot say that a check stands behind the next save
         log.warning("whether the checks of the saves are behind could not be read, so Python saves", exc_info=True)
         return True
@@ -184,51 +341,72 @@ def _is_behind(waiting: list[str], now_ms: int) -> bool:
 def check_now(vault: Path, *, stop: threading.Event) -> float | None:
     """Check the saves that no check has reached, and withdraw the commands of the wrong ones. How many seconds later to come
     again, or None when nothing is left to do."""
+    from . import save_route
     from .collection_store import connection
-    from .save_audit_saves import made_ms
+    from .save_audit_saves import command_of, made_ms
 
     now_ms = _now_ms()
     record = _record(vault, now_ms)
-    is_withdrawn = _withdraw(vault, record)
-    try:
-        save_findings.still_open(vault, record)
-    except Exception:  # noqa: BLE001 - a finding that stays named too long must not end the checks
-        log.warning("whether a wrong save was put right could not be read", exc_info=True)
+    _withdraw(vault, record)
+    # A command that its owner has turned on again is off no more. What was found wrong stays until the owner closes it.
+    record["withdrawn"] = {command: at for command, at in record["withdrawn"].items()
+                           if command in record["owed"] or not save_route.is_on(command)}
+    record["found"] = save_findings.not_seen(vault, record["found"])
     waiting = _unchecked(vault, record, now_ms)
     _leave(record, "outcome_gone", sorted({*record["waiting"]} - {*waiting}))
     _wait(record, waiting, now_ms)
     if not waiting and not record["pages"]:
         record["halted"] = None
         _write(vault, record)
-        return None if is_withdrawn else RETRY_SECONDS
+        return _pause(record, [], now_ms)
     if _is_short_of_memory():
         _halt(record, "short_of_memory", now_ms)
         _write(vault, record)
         return ROOM_SECONDS  # the store keeps these saves for the next turn
-    # A save at which a check ended waits until the others are judged, and then has a process of its own.
-    due = [token for token in waiting if token not in record["stuck"]] or record["stuck"][:1]
+    due, pages = _due(record, waiting, now_ms)
+    held = {*due, *(token for _command, token, _page in pages)}
+    if not held:
+        _write(vault, record)
+        return _pause(record, waiting, now_ms)
     order = save_audit.Order(
         vault=os.fspath(vault), store="", journals=os.fspath(save_audit.journals_of(vault)),
         # The saves since the oldest of these say what it left, when they replaced it.
-        since_ms=min(map(made_ms, [*due, *(token for _command, token, _page in record["pages"])])),
-        until_ms=_FOREVER_MS, kept_ms=_FOREVER_MS, first_saves=tuple(due), first_pages=tuple(map(tuple, record["pages"])),
+        since_ms=min(map(made_ms, held)),
+        until_ms=_FOREVER_MS, kept_ms=_FOREVER_MS, first_saves=tuple(due), first_pages=tuple(map(tuple, pages)),
         base_seq=0, base_head=None, pages=0, own_pages=0, seconds=save_audit.CHECK_SECONDS,
-        release_ms=save_audit.release_ms(vault, now_ms), is_check=True,
+        release_ms=save_audit.release_ms(vault, now_ms), is_check=True, without=tuple({*record["stuck"]} - held),
     )
-    report = save_audit.Report(order.since_ms, order.until_ms, save_audit.Past(first_pages=order.first_pages))
+    report = save_audit.Report(order.since_ms, order.until_ms, save_audit.Past(first_pages=order.first_pages),
+                               most=sys.maxsize)
     with connection.pinned_read(connection.store_path(vault), HOLDER):
         save_audit.judge(vault, report, lambda scratch: replace(order, store=os.fspath(_linked(vault, scratch))),
                          prefix=SCRATCH, stop=stop)
     if report.stopped == "service_stops":
         return None  # the next start finds these saves again
     left = due if report.saves_wait is None else [*report.saves_wait]
-    is_halted = not report.ended and len(left) == len(due)
+    alone = next(iter(held)) if len(held) == 1 else None
+    is_halted = not report.ended and (
+        alone is not None or left == due and [*report.pages_wait] == [(token, page) for _command, token, page in pages])
+    # A check that never came to a save, and one that the machine's memory ended, say nothing of any save.
+    blamed = alone or report.at or next(iter(left), None) if (
+        is_halted and report.saves_wait is not None and report.stopped != "pressure") else None
     if is_halted:
         _halt(record, str(report.stopped), now_ms)
-        if left and report.saves_wait is not None and report.stopped != "pressure":  # it began to judge, and ended at the first one
-            record["stuck"] = [*(token for token in record["stuck"] if token != left[0]), left[0]]
     else:
         record["halted"] = None
+        if report.ended and (due or alone in record["stuck"]):
+            record["ran_out"] = []
+        record["stuck"].pop(alone, None)
+    reason = blamed and _given_up(record, blamed, now_ms, is_alone=blamed == alone, is_own=report.stopped == "failed")
+    if reason:  # the others need not wait for it
+        report.pages_wait.clear()
+        left = []
+        if reason == CHECK_FAILED:  # nothing vouches for this save, so it counts as a wrong one of its command
+            _leave(record, reason, [blamed])
+            report.take({"text": command_of(order, blamed), "token": blamed, "page": None, "classes": [reason]})
+        else:
+            _give_up(record, reason, command_of(order, blamed), blamed)
+    record["pages"] = [page for page in record["pages"] if page not in pages]
     waits = sorted({*waiting} - {*due} | {*left})
     _keep(vault, record, report, waiting, waits, now_ms)
     _wait(record, waits, now_ms)
@@ -237,16 +415,71 @@ def check_now(vault: Path, *, stop: threading.Event) -> float | None:
         # The record comes first, so that a service that ends here withdraws them at its next start.
         log.warning("the check of a save found a difference: commands %s, saves %s", record["owed"],
                     sorted({each["token"] for each in report.examples if each["classes"]}))
-        is_withdrawn = _withdraw(vault, record)
-    if is_halted:
-        return min(RETRY_SECONDS * 2 ** (record["halted"]["times"] - 1), MOST_RETRY_SECONDS)
-    return 0.0 if waits else None if is_withdrawn and not record["pages"] else RETRY_SECONDS
+        _withdraw(vault, record)
+    return _pause(record, waits, now_ms) if blamed is not None or not is_halted else _later(record["halted"]["times"])
+
+
+def _due(record: dict[str, Any], waiting: list[str], now_ms: int) -> tuple[list[str], list[list[str]]]:
+    """The saves and the pages that the next process judges. A save at which one ended waits until no other save does, and then
+    has a process of its own when its time has come."""
+    stuck, pages = record["stuck"], record["pages"]
+    due = [token for token in waiting if token not in stuck]
+    alone = None if due else next((token for token, tried in stuck.items() if not _rest(tried, now_ms)), None)
+    if alone is None:
+        return due, [page for page in pages if page[1] not in stuck]
+    return [alone] if alone in waiting else [], [page for page in pages if page[1] == alone]
+
+
+def _pause(record: dict[str, Any], waiting: list[str], now_ms: int) -> float | None:
+    """How many seconds until the next turn has something to do, or None when it has nothing."""
+    from .save_audit_saves import made_ms
+
+    stuck = record["stuck"]
+    if any(token not in stuck for token in waiting):
+        return 0.0
+    pauses = [_rest(tried, now_ms) for tried in stuck.values()] + [RETRY_SECONDS] * bool(record["owed"])
+    if pages := [token for _command, token, _page in record["pages"] if token not in stuck]:
+        # The longer the pass of the scopes takes, the less often a process looks for what it made.
+        pauses.append(min(max(RETRY_SECONDS, (now_ms - made_ms(min(pages))) / 2_000), MOST_RETRY_SECONDS))
+    return min(pauses, default=None)
+
+
+def _later(times: int) -> float:
+    """How long to wait after the last of so many failures in a row."""
+    return min(RETRY_SECONDS * 2 ** min(times - 1, 9), MOST_RETRY_SECONDS)
+
+
+def _rest(tried: dict[str, int], now_ms: int) -> float:
+    """How many seconds until a save at which a check ended has its next process. A clock that was put back does not delay it."""
+    passed = (now_ms - tried["last_ms"]) / 1000
+    return _later(tried["times"]) - passed if tried["times"] and 0 <= passed < _later(tried["times"]) else 0.0
+
+
+def _given_up(record: dict[str, Any], token: str, now_ms: int, *, is_alone: bool, is_own: bool) -> str | None:
+    """Keep that a check ended at the save, and say why no other one follows, or None where one does. Only a process that judged
+    nothing else proves that this save ends it, and only an error of its own (``is_own``) is a sign that the save is wrong."""
+    tried = record["stuck"].setdefault(token, {"times": 0, "failed": 0, "since_ms": now_ms, "last_ms": now_ms})
+    if not is_alone:
+        return None
+    tried |= {"times": tried["times"] + 1, "failed": tried["failed"] + is_own, "last_ms": now_ms,
+              "since_ms": min(tried["since_ms"], now_ms) if tried["times"] else now_ms}
+    has_failed = tried["failed"] >= TRIES
+    if now_ms - tried["since_ms"] < TRIED_MS or not (has_failed or tried["times"] - tried["failed"] >= TRIES):
+        return None
+    if not has_failed:
+        record["ran_out"] = sorted({*record["ran_out"], token})
+        if len(record["ran_out"]) >= MOST_RAN_OUT:
+            return None  # it goes on waiting, and for that Python saves (`holds`)
+    del record["stuck"][token]
+    return CHECK_FAILED if has_failed else CHECK_RAN_OUT
 
 
 def _wait(record: dict[str, Any], waiting: list[str], now_ms: int) -> None:
     """Keep which saves wait now, and whether Python saves until none does."""
-    record |= {"turn_ms": now_ms, "waiting": waiting, "stuck": [token for token in record["stuck"] if token in waiting],
-               "behind": bool(waiting) and (record["behind"] or _is_behind(waiting, now_ms))}
+    unproven = _unproven(record, waiting)
+    record |= {"turn_ms": now_ms, "waiting": waiting,
+               "stuck": {token: tried for token, tried in record["stuck"].items() if token in unproven},
+               "behind": bool(unproven) and (record["behind"] or _is_behind(unproven, now_ms))}
 
 
 def _halt(record: dict[str, Any], reason: str, now_ms: int) -> None:
@@ -292,51 +525,46 @@ def _keep(
 ) -> None:
     """Add what a check found to the ``record``: its counts, its differences, how far it came and what it withdraws. The saves
     that ``waited`` before it are judged, except those that it left in ``waits``."""
-    from . import save_audit_scopes, save_route
+    from . import save_route
     from .save_audit_saves import made_ms
 
-    record["pages"] = []
     for (token, page), command in report.pages_wait.items():
-        if made_ms(token) > now_ms - SCOPES_MS:
-            record["pages"].append([command, token, page])
+        if report.ended and now_ms - made_ms(token) >= UNMADE_MS:
+            _give_up(record, SCOPE_UNMADE, command, token, page)
         else:
-            report.take({"rows": command, "token": token, "page": page, "unchecked": save_audit_scopes.WAITS, "stays": True})
+            record["pages"].append([command, token, page])
     for command, checks in report.counts.items():
         kept = record["commands"].setdefault(command, {})
-        for check, count in checks.items():
+        for check, count in checks._asdict().items():
             kept[check] = dict(Counter(kept.get(check, {})) + count)
     record["unread"] = dict(Counter(record["unread"]) + report.unread)
-    record["damaged_at"] = sorted({*record["damaged_at"], *report.damaged})[-KEPT_FOUND:]
+    record["damaged_at"] = sorted({*record["damaged_at"], *report.damaged})[-KEPT_DAMAGED:]
     at = _now()
     found = [{"at": at, "release": __version__, **each} for each in report.examples if each["classes"]]
-    if found:
-        after = save_findings.place_in_store(vault)
-        found = [{**each, **after} for each in found]
-    record["found"] = [*record["found"], *found][-KEPT_FOUND:]
+    record["found"] = [*record["found"], *found]  # every one: the owner closes them, and the withdrawal ends their number
     through = record["through_ms"] = min([now_ms - REACH_MS, *map(made_ms, waits)])
     record["judged"] = sorted(token for token in {*record["judged"], *waited} - {*waits} if made_ms(token) >= through)
-    wrong = {command for command, checks in report.counts.items() if any(count["different"] for count in checks.values())}
+    wrong = {command for command, checks in report.counts.items() if any(count["different"] for count in checks)}
     commands = {*save_route.commands()}
     if not wrong <= commands:  # a wrong save whose journal does not say its command can be of any that is on
         wrong = {command for command in commands if save_route.is_on(command)} or commands
     record["owed"] = sorted({*record["owed"], *wrong})
 
 
-def _withdraw(vault: Path, record: dict[str, Any]) -> bool:
-    """Whether every command that the ``record`` owes is withdrawn. One that is not stays in it."""
+def _withdraw(vault: Path, record: dict[str, Any]) -> None:
+    """Withdraw every command that the ``record`` owes. One that cannot be withdrawn stays in it."""
     from . import save_route
 
     if not record["owed"]:
-        return True
+        return
     try:
         save_route.switch(record["owed"], "off")
     except Exception:  # noqa: BLE001 - a locked or damaged config file must not end the checks
         log.warning("the switch of %s could not be turned off; it is tried again", record["owed"], exc_info=True)
-        return False
+        return
     record["withdrawn"] |= dict.fromkeys(record["owed"], _now())
     record["owed"] = []
     _write(vault, record)
-    return True
 
 
 def _now_ms() -> int:
@@ -353,6 +581,15 @@ def _now() -> str:
 def status(vault_root: Path | None) -> dict[str, Any]:
     """What the checks judged since this release began, each difference with its save and its page, and what still waits. It
     shows no text of a page. It is for the owner's own machine."""
+    try:
+        return _status(vault_root)
+    except Exception:  # noqa: BLE001 - a damaged record must not cost the owner the rest of the status
+        log.warning("the status of the checks could not be made", exc_info=True)
+        return {"state": save_audit.INCOMPLETE, "summary": "The record of the checks is damaged, so what they found cannot be shown. "
+                                                           "The log of the service says more."}
+
+
+def _status(vault_root: Path | None) -> dict[str, Any]:
     record = None if vault_root is None else _read(Path(vault_root))
     if record is not None:
         record["found"] = save_findings.not_seen(Path(vault_root), record["found"])
@@ -368,21 +605,28 @@ def status(vault_root: Path | None) -> dict[str, Any]:
     try:
         tokens = _unchecked(Path(vault_root), record, now_ms)
         waiting: int | None = len(tokens)
-        is_held = bool(tokens) and (record["behind"] or _is_behind(tokens, now_ms))
+        unproven = _unproven(record, tokens)
+        is_held = bool(unproven) and (record["behind"] or _is_behind(unproven, now_ms))
     except Exception:  # noqa: BLE001 - a store that cannot be read is told by the parts of the status that are about it
         waiting, is_held = None, True
-    cause = _cause(Path(vault_root), record, now_ms) if waiting else None
+    cause = _cause(Path(vault_root), record, now_ms) if waiting or record["pages"] else None
     judged = sum(share["judged"] for share in shares.values())
+    wrong = [each for each in record["found"] if each["check"]]
     return {
-        "state": (save_audit.DIFFERENT if record["found"]
-                  else save_audit.INCOMPLETE if waiting != 0 or any(record[name] for name in ("unread", "left", "damaged_at", "pages"))
+        "state": (save_audit.DIFFERENT if wrong
+                  else save_audit.INCOMPLETE if waiting != 0 or any(
+                      record[name] for name in ("unread", "left", "damaged_at", "dropped", "pages"))
                   else save_audit.EQUAL if judged else save_audit.INCOMPLETE if shares else save_audit.NO_SAVES),
         "summary": _summary(record, commands, shares, waiting, is_held, cause),
         "release": record["release"], "since": _day(record["since_ms"]), "commands": commands, "judged_by_request": shares,
         "mostly_unjudged": _mostly_unjudged(shares), "saves_unread": record["unread"], "waiting": waiting,
-        "scope_sets_waiting": len(record["pages"]), "waits_because": cause, "python_saves_until_checked": is_held, "ended_at_these_saves": record["stuck"],
-        "never_judged": record["left"], "history_damaged_at": record["damaged_at"], "record_begun_again": record["begun_again"],
-        "differences": record["found"], "withdrawn": record["withdrawn"], "not_withdrawn_yet": record["owed"],
+        "scope_sets_waiting": len(record["pages"]), "scope_sets_wait_for": record["pages"],
+        "waits_because": cause, "python_saves_until_checked": is_held,
+        "ended_at_these_saves": [*record["stuck"]], "never_judged": record["left"], "history_damaged_at": record["damaged_at"],
+        "record_begun_again": record["begun_again"], "record_items_dropped": record["dropped"],
+        "wrong_saves": len({each["token"] for each in wrong}), "differences": wrong,
+        "given_up": [each for each in record["found"] if not each["check"]],
+        "withdrawn": record["withdrawn"], "not_withdrawn_yet": record["owed"],
     }
 
 
@@ -399,7 +643,8 @@ def _cause(vault: Path, record: dict[str, Any], now_ms: int) -> str:
     if now_ms - record["turn_ms"] > BEHIND_MS + int(IDLE_SECONDS * 1000):
         return f"No check has run since {_moment(record['turn_ms'])}. The service that runs the checks does not run, or its thread ended."
     if not halted:
-        return "The next check takes them."
+        return ("The next check takes them." if record["waiting"] or not record["pages"] else
+                "Evermatter has yet to make the entry that says who may read the page, and the check compares that too.")
     said = f"since {_moment(halted['since_ms'])}, {halted['times']} times in a row"
     if reason == "short_of_memory":
         return (f"The machine has less than {save_audit.MEMORY_BYTES >> 20} MiB of free memory for a check ({said}), and none starts "
@@ -410,7 +655,23 @@ def _cause(vault: Path, record: dict[str, Any], now_ms: int) -> str:
         return f"The check did not end within its {save_audit.CHECK_SECONDS:.0f} seconds ({said})."
     if reason == "memory":
         return f"The check needed more memory than it may take ({said})."
+    if reason == "killed":
+        return f"The machine or somebody on it ended the process of the check ({said})."
     return f"The check failed ({reason}, {said}). The log of the service says more."
+
+
+def _of_save(token: str, lines: list[dict[str, Any]]) -> str:
+    """What the checks found wrong in one save, and why they gave it up, as sentences."""
+    quoted = save_findings.quoted
+    save = f"{lines[0]['at'][:10]}: the save {token} of {lines[0]['command']}"
+    what = "; ".join(f"{quoted([each['page']]) if each['page'] else 'an outcome that nobody can tell'} "
+                     f"({each['check']}: {', '.join(each['classes'])})" for each in lines if each["check"])
+    beside = sorted({page for each in lines for page in each.get("beside", ())})
+    return " ".join(filter(None, (
+        what and f"{save} left other than Python would: {what}.",
+        beside and f"The same save wrote {quoted(beside)}.",
+        *(f"{save} could not be judged ({', '.join([*each['classes'], *([quoted([each['page']])] if each['page'] else ())])}), and its "
+          "command was not turned off for that." for each in lines if not each["check"]))))
 
 
 def _moment(at_ms: int) -> str:
@@ -431,25 +692,29 @@ def _summary(
     is_held: bool, cause: str | None,
 ) -> str:
     """What the owner reads."""
+    from .save_audit_saves import EARLIER_UNKEPT
+
     saves, judged = (sum(share[name] for share in shares.values()) for name in ("saves", "judged"))
-    found, unread = record["found"], sum(record["unread"].values())
+    unread = sum(record["unread"].values())
+    found: dict[str, list[dict[str, Any]]] = {}
+    for each in record["found"]:
+        found.setdefault(each["token"], []).append(each)
     reasons = {command: counts for command, checks in commands.items()
                if (counts := (checks.get("asked") or {}).get("unchecked"))}
     return " ".join(filter(None, (
-        *(f"{each['at'][:10]}: the save {each['token']} of {each['command']} left {each['page'] or 'a page'} other than Python "
-          f"would ({each['check']}: {', '.join(each['classes'])})."
-          + (f" The same save wrote {', '.join(each['beside'])}." if each.get("beside") else "") for each in found[-SHOWN_FOUND:]),
-        len(found) > SHOWN_FOUND and f"{len(found) - SHOWN_FOUND} earlier differences stand in the status as JSON.",
-        found and "The earlier text of a page is in its history: read_page with the part history shows it, and edit_note with "
-                  "the action revert puts it back. The earlier values of a row are in the history of its collection. "
-                  "`evermatter save-core request` with the name of a save prints what was asked and the earlier text, and "
-                  "`evermatter save-core seen` closes a difference that needs nothing.",
+        *(_of_save(token, lines) for token, lines in [*found.items()][-SHOWN_FOUND:]),
+        len(found) > SHOWN_FOUND and f"{len(found) - SHOWN_FOUND} earlier such saves stand in the status as JSON.",
+        found and "Read each page or row and compare it with what was asked: `evermatter save-core request` with the name of a save "
+                  "prints that and the earlier text. Where it is right, change nothing. Only where text of the earlier version was "
+                  "lost, edit_note with the action revert puts it back from the history of the page, and where the history itself "
+                  f"is wrong ({EARLIER_UNKEPT}), that print has it. The earlier values of a row are in the history of its collection. "
+                  "`evermatter save-core seen` closes a difference once it needs nothing more.",
         record["withdrawn"] and "The service turned the save core off for " + ", ".join(
             f"{command} ({at[:10]})" for command, at in sorted(record["withdrawn"].items())) + " after such a check.",
         record["owed"] and f"The switch of {', '.join(record['owed'])} could not be turned off yet. The service tries again every minute.",
         f"Since {_day(record['since_ms'])}, {saves} saves of the save core were checked right after their commit, and {judged} of "
         "them were judged by what their requests asked for.",
-        not found and judged and "No difference was found in these.",
+        judged and not any(each["check"] for each in record["found"]) and "No difference was found in these.",
         reasons and "Not judged: " + "; ".join(
             f"{command} ({', '.join(f'{reason} {count}' for reason, count in counts.items())})" for command, counts in reasons.items()) + ".",
         (few := _mostly_unjudged(shares)) and f"Fewer than half of the saves of {', '.join(few)} could be judged, so these checks do not "
@@ -458,13 +723,23 @@ def _summary(
         record["damaged_at"] and "The history of the store was already damaged before some saves, at entry "
                                  f"{', '.join(map(str, record['damaged_at'][:SHOWN_FOUND]))} of its chain. These saves were not judged, and no "
                                  "command is blamed for it.",
-        waiting and f"{waiting} saves wait for their check. {cause}",
+        waiting and f"{waiting} saves wait for their check.",
+        record["pages"] and f"{len(_unproven(record, []))} saves wait for the second part of their check, which is about who may read "
+                            "the page: " + "; ".join(f"the save {token} of {command} with {save_findings.quoted([page])}"
+                                                     for command, token, page in record["pages"][:SHOWN_FOUND])
+                            + f". After {UNMADE_MS // 86_400_000} days none waits for such a page any more, and its save is named here.",
+        cause,
         waiting is None and "Whether a save waits for its check is not known, because the store could not be read.",
         is_held and "Until none waits, Python makes the saves of every command. No switch was changed, and the save core goes on "
                     "by itself after that.",
-        record["stuck"] and f"A check ended at the save {', '.join(record['stuck'][:SHOWN_FOUND])}. It is tried again by itself.",
+        is_held and len(record["ran_out"]) >= MOST_RAN_OUT
+        and f"The checks of {len(record['ran_out'])} saves in a row did not come to their end on this machine. No save is blamed for that.",
+        record["stuck"] and f"A check ended at the save {', '.join([*record['stuck']][:SHOWN_FOUND])}. It is tried again by itself. After "
+                           f"at least {TRIES} tries over at least {TRIED_MS // 60_000} minutes the others no longer wait for it, and where "
+                           "errors of the check itself ended these, its command is turned off.",
         *(f"{each['saves']} saves were never judged ({reason}), such as {', '.join(each['last'])}."
           for reason, each in record["left"].items()),
+        record["dropped"] and f"{record['dropped']} damaged entries of the record of the checks were left out.",
         record["begun_again"] and f"The record of the checks could not be read and began again on {record['begun_again'][:10]}. Every "
                                   "save of this release that the store holds was taken again.",
     )))

@@ -11,7 +11,8 @@ standard input and writes one JSON object per line:
 - `saves`: these saves by command. `unread_save`: one that cannot be read, or whose journal cannot, and why.
   `saves_by_python`: how many Python made after the core had been asked for them. Their pages are Python's own.
 - `chain`: whether each receipt of the records since the last audit derives from the one before it.
-- `text`: whether a page's stored bytes are the ones that its save committed.
+- `text`: whether a page's stored bytes are the ones that its save committed, and whether the history has the text that the
+  save replaced.
 - `asked`: how the text or the row that a save left differs from what its request asked for, by the rules that are exact, and
   which part of the request no rule settles (`save_audit_asked`).
 - `kept`: whether a page or a row that a save of the last week names still matches its newest history.
@@ -29,8 +30,9 @@ standard input and writes one JSON object per line:
   the store, and no command is blamed for it.
 - `stopped`: the time ran out, or the memory. `end`: the audit reached its end.
 
-A check says only `waits`, `read`, `unread_save`, `text`, `rows`, `asked`, `stopped` and `end`. Its `rows` of a page speak of the
-scope set alone, and it says nothing of a page whose scope set has yet to be made.
+A check says only `waits`, `read`, `unread_save`, `text`, `rows`, `asked`, `at`, `stopped` and `end`. Its `rows` of a page speak
+of the scope set alone, and it says nothing of a page whose scope set has yet to be made. `at` names the save of the page that
+it looks at next, so that the service knows at which one this process ended.
 
 A page that could not be judged says why, and never counts as equal. No line carries text of a page.
 """
@@ -54,8 +56,11 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    compiled_history,
+    kbdir,
     layout,
     media_brakes,
+    registry_history,
     runtime_resources,
     save_audit_asked,
     save_audit_kept,
@@ -210,6 +215,8 @@ def _text(
         if twin.named(page, rows.get(page)).get("revision") == revision:
             yield {"page": path, "classes": classes + [diff.cls for diff in stored_rows.unproved(twin, {}, claims=False)],
                    "stands": True}
+            if (changed := _unkept(conn, save, path)) is not None:
+                yield {"page": changed, "classes": [save_audit_saves.EARLIER_UNKEPT]}
         elif (later := bodies.get((path, revision))) is not None:
             # The next save of the core on this page kept the bytes that this one had written.
             yield {"page": path, "classes": classes if later == sha256 else [stored_rows.UNPROVED], "stands": False}
@@ -218,6 +225,30 @@ def _text(
         else:
             # The page is gone or shows another text, and no commit says that it did that.
             yield {"page": path, "classes": [*classes, stored_rows.UNPROVED]}
+
+
+def _unkept(conn: sqlite3.Connection, save: Save, path: str) -> str | None:
+    """The page whose earlier text is missing in the entry of the history that ``save`` made at ``path``: an entry of a page, or
+    the earlier version of a registry. None where the entry is right, or is none, or no journal says what the save replaced.
+
+    The journal names each text that the save replaced, and the trail of the store has its hash.
+    """
+    of = next((page for page in save.replaced if page.endswith(".yaml")), None)
+    is_version = of is not None and path.startswith(kbdir.managed_join("_Schema/history/"))
+    if save.command == NO_JOURNAL or not (is_version or path.startswith(f"{compiled_history.history_root()}/")):
+        return None
+    (body,) = conn.execute("SELECT CAST(body AS BLOB) FROM store_pages WHERE path = ?", (path,)).fetchone()
+    try:
+        if is_version:
+            kept = {hashlib.sha256(registry_history._split(body.decode("utf-8"))[1].encode()).hexdigest()}
+        else:
+            entry = json.loads(body)
+            of, kept = str(entry["path"]), {entry["before_hash"], hashlib.sha256(entry["prior"]["source"].encode()).hexdigest()}
+        revision, replaced = save.replaced[of]
+    except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+        return of if of in save.replaced else save.path
+    trail = conn.execute("SELECT sha256 FROM store_audit WHERE path = ? AND revision = ? ORDER BY seq DESC", (of, revision)).fetchone()
+    return None if kept == {trail[0] if trail else replaced} else of
 
 
 def _left(conn: sqlite3.Connection, save: Save, revision: int, path: str, sha256: str) -> dict[str, Any]:
@@ -578,22 +609,29 @@ def check(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
     def late() -> bool:
         return clock() >= ends
 
-    left, suspect, is_first, pages = [*order.first_saves], None, True, [*order.first_pages]
+    left, suspect, pages = [*order.first_saves], None, [*order.first_pages]
     with closing(connection.open_reader(Path(order.store), governed=False)) as conn:
         conn.execute("PRAGMA query_only=OFF")  # for the temporary tables of the rules. The store itself is open for reading only
+        yield {"waits": [*left]}  # before any save is read, so that the service knows at which one this process ended
         while True:
             conn.execute("BEGIN")
             found = save_audit_saves.read(conn, order)
-            if is_first:
-                yield {"waits": [save.token for save in found.window if save.token in left]}
-                yield from ({"unread_save": reason, "token": token} for reason, token in found.unread if token in left)
-            is_first, again = False, None
+            whole = {save.token for save in found.window}
+            for token in [token for token in left if token not in whole]:  # Python made it, or its outcome cannot be read
+                yield from _unread(found, token)
+                # A core that spoils its own outcome can spoil every save, and no rule could then judge one.
+                yield from ({"text": save_audit_saves.command_of(order, token), "token": token, "page": None, "classes": [reason]}
+                            for reason, unsettled in found.unsettled if unsettled == token)
+                yield {"read": token}
+                left.remove(token)
+            again = None
             with closing(_looked_at(conn, order, found, left, late)) as looked_at:
                 for save, lines in looked_at:
                     if save.token != suspect and any(line.get("classes") for line in lines):
                         again = save.token
                         break
                     yield from lines
+                    yield from _unread(found, save.token)
                     yield {"read": save.token}
                     left.remove(save.token)
                     pages += [(save.command, save.token, line["page"]) for line in lines if line.get("stands")]
@@ -607,6 +645,7 @@ def check(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
         for command, token, page in pages:
             if late():
                 break
+            yield {"at": token}
             line = {"rows": command, "token": token, "page": page}
             said = _guarded(line, lambda token=token, page=page: _scope_set(conn, order, saves.get(token), page))
             if said.get("classes"):
@@ -617,19 +656,27 @@ def check(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
     yield {"stopped": "time"} if late() else {"end": True}
 
 
+def _unread(found: save_audit_saves.Found, token: str) -> Iterator[dict[str, Any]]:
+    """Why the save, or its journal, could not be read. It is said once, when the check is done with the save."""
+    return ({"unread_save": reason, "token": token} for reason, unread in found.unread if unread == token)
+
+
 def _scope_set(conn: sqlite3.Connection, order: Order, save: Save | None, page: str) -> dict[str, Any]:
     """How the scope set of a page that ``save`` wrote differs, in a transaction of its own. Nothing while it has yet to be made."""
     conn.execute("BEGIN")
     try:
         stands = conn.execute("SELECT revision, body FROM store_pages WHERE path = ?", (page,)).fetchone()
-        if save is None or stands is None or stands[0] != _revision(conn, save):
+        if stands is None or save is not None and stands[0] != _revision(conn, save):
             return {"unchecked": "changed_since"}
         if derivation.pending_paths(conn, [page]):
             return {}
         scopes = save_audit_scopes.Scopes(conn, Path(order.vault), Path(order.store))
         with scopes.deriving():
             classes, reason = scopes.page(page, stands[1])
-        return {} if reason else {"classes": classes}
+        if reason:
+            return {}
+        # The store drops the result of a save after a week, and then nothing says whether the page is still that save's.
+        return {"classes": classes} if save is not None else {"unchecked": "carried_expired"}
     finally:
         conn.execute("ROLLBACK")
 
@@ -672,7 +719,7 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
         yield {**age, "lost": len(lost)}
         # The window's saves stand first in line, so that the service knows them when this process is ended.
         yield {"waits": [save.token for save in found.window]}
-        for reason, token in (*found.unread, *(("result_missing", token) for token in silent)):
+        for reason, token in (*found.unsettled, *found.unread, *(("result_missing", token) for token in silent)):
             yield {"unread_save": reason, "token": token}
         for token in lost[:LOST_NAMED]:
             yield {"lost_save": token}

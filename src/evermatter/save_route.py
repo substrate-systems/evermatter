@@ -327,7 +327,7 @@ def main(argv: list[str]) -> int:
         description="Send the saves of a command to the save core, or keep them in the service. A running service "
         "follows from its next save on, without a restart. `evermatter status` shows who made the saves, and names each save that "
         "its check found wrong: `evermatter save-core request SAVE` prints what that save was asked for and the earlier text of its "
-        "pages, and `evermatter save-core seen SAVE` closes the finding.")
+        "pages, and `evermatter save-core seen SAVE` closes what stands against it now.")
     parser.add_argument("value", choices=("on", "off"))
     parser.add_argument("command", nargs="*", help=f"{', '.join(commands())}; without one, `off` means every command")
     args = parser.parse_args(argv)
@@ -365,7 +365,7 @@ def main(argv: list[str]) -> int:
 
 
 def _finding(action: str, *tokens: str) -> int:
-    """Print the requests of the saves ``tokens``, or keep that the owner has seen what their checks found."""
+    """Print the requests of the saves ``tokens``, or keep that the owner has seen what their checks have found so far."""
     from . import save_findings, vault
     from .save_audit_saves import is_token
 
