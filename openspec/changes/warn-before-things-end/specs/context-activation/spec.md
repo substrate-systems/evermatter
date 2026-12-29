@@ -60,7 +60,7 @@ An agenda with a marked item SHALL carry one rule in `raise_rule`. It SHALL ask 
 - **THEN** the marks and the rule go with the rows, and the counts stay
 
 ### Requirement: Marked rows are cut last
-When the dated rows are cut, by their number or by room, a marked row SHALL go after every row without a mark. The marks and `raise_rule` SHALL add their own size to the agenda's room, and SHALL NOT take room from a dated row or from `agreed_undated`.
+When the dated rows are cut, by their number or by room, a marked row SHALL go after every row without a mark. The marks and `raise_rule` SHALL add their own size to the agenda's room, and SHALL NOT take room from a dated row or from `agreed_undated`, except in a hook whose ceiling is too short for all.
 
 #### Scenario: Old tasks and one voucher
 - **WHEN** twelve tasks are overdue and a voucher's day to act by is in five days
@@ -117,3 +117,47 @@ person that the item is not put off.
 #### Scenario: A write that the product refuses
 - **WHEN** the plan's manifest writes its `fields` in flow style and the write is refused
 - **THEN** the agent adds the fields that the refusal names, or tells the person that the item is not put off
+
+### Requirement: Hook sessions carry the agenda
+A client that takes recall context from its hook SHALL still receive the agenda's counts and rows, within the hook's
+ceiling. The hook SHALL order its lines as heading, marked rows, `raise_rule`, other dated rows, ended-but-open line,
+part header, `move`, row 1, `declare`, rows 2 and 3. It SHALL cut the dated lines and the part's lines apart, with the
+block's own rooms. `move` SHALL show whenever a part row shows, and not without one. Its part list SHALL name each
+part that recall names.
+
+#### Scenario: A hook session asks what is on today
+- **WHEN** a hook-driven session receives its session context
+- **THEN** the context carries the agenda's counts and rows
+
+#### Scenario: A hook session with agreed follow-ups
+- **WHEN** a hook-driven session starts and the owner has agreed follow-ups with no date
+- **THEN** the context carries the dated lines, then the header with the follow-ups' count, the `move` line and the
+  rows
+
+#### Scenario: A hook session with marked items
+- **WHEN** a hook-driven session starts, and the agenda holds a marked item in `next_days`, an unmarked one in `today`
+  and agreed follow-ups
+- **THEN** the context carries the marked item's line, the raise rule, the unmarked item's line, and then the
+  follow-ups' header, their `move` line and their rows
+
+#### Scenario: A hook session with a gap
+- **WHEN** a hook-driven session starts and a plan declares no `vault_owner` and holds an agreed, open item with no
+  date
+- **THEN** the header carries the gap counts, and the context holds no separate gap line
+- **AND** in short room the header may give the gaps as a count of items and a count of collections, with no reason
+
+#### Scenario: A hook session with a short ceiling
+- **WHEN** the hook's ceiling leaves room for fewer lines than the agenda holds
+- **THEN** the context keeps the dated lines that it keeps in a vault with no follow-ups
+- **AND** the part drops its third and second rows, then `declare`, then its first row with `move`
+- **AND** a raise rule past its own room takes the room of the follow-ups, and one that still does not fit is left out
+
+#### Scenario: A client cap cuts the session context again
+- **WHEN** the client's own cap is smaller than the rendered session context
+- **THEN** the hook trims the skills and collections list before it trims the agenda
+- **AND** the hook trims follow-ups before dated lines
+- **AND** the notice about omitted context can displace several short dated lines when the day alone would just fit
+
+#### Scenario: No room beyond the dated room
+- **WHEN** the hook has no room left beyond the dated lines' room
+- **THEN** the heading still counts the follow-ups and their gaps, and those words are all that may cost a dated line
