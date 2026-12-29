@@ -123,6 +123,8 @@ WHISPER_MODEL = os.environ.get("EVERMATTER_WHISPER_MODEL", "large-v3")
 
 #: What `## Extracted text` holds when an extraction found no text at all.
 NO_TEXT_DETECTED = "(no text detected)"
+#: What the one timed line of a recording says in which nobody speaks.
+NO_SPEECH_DETECTED = "(no speech detected)"
 
 #: What a transcript holds, at its time, for detected speech that the speech engine gave no sure text for.
 #: It is one segment like any other, so every reader of timed lines takes it.
@@ -1274,7 +1276,7 @@ def _transcribe(
     if timestamps or _semantic_segments_enabled():
         if timestamps and not seg_list:
             return ExtractResult(
-                text="[0:00] (no speech detected)",
+                text=f"[0:00] {NO_SPEECH_DETECTED}",
                 media_type=media_type,
                 engine=f"{engine}+timed",
                 speaker_verification="unavailable" if diarize else None,
@@ -1443,7 +1445,7 @@ def _transcribe_tracks(
     )
     verification = "unavailable" if unavailable else ("anonymous" if diarised else None)
     if labelled is None:
-        text = "[0:00] (no speech detected)" if timestamps else ""
+        text = f"[0:00] {NO_SPEECH_DETECTED}" if timestamps else ""
         return ExtractResult(
             text=text, media_type=media_type, engine=f"{engine_label}+timed" if timestamps else engine_label,
             speaker_verification=verification, asr=asr, no_speech=True,
