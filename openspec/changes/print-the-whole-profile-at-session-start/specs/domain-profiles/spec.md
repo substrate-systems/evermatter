@@ -17,7 +17,7 @@ The service SHALL answer `POST /api/session_profile` with only the profiles of t
 - **THEN** the reply has `state` `unavailable` and no profile
 
 #### Scenario: A session starts during a save
-- **WHEN** the pages can be read, and the service cannot prove in time whether a line on another page replaced one of their lines
+- **WHEN** the pages can be read, and the lookup for lines that another page replaced does not finish
 - **THEN** the reply has `state` `ready` and serves the lines, and its header says that this was not checked
 
 #### Scenario: Another product's page is being read

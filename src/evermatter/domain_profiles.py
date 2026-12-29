@@ -502,10 +502,7 @@ SESSION_PROFILE_MAX_CHARS = 8000
 #: a recall's own lookup (`unit_corrections.REPLACEMENT_SECONDS`).
 SESSION_REPLACEMENT_SECONDS = 1.0
 #: Added to the header when that lookup could not finish.
-SESSION_UNPROVEN = (
-    " Evermatter could not check whether a newer line on another page replaces one of these: "
-    "before you rely on a line that seems out of date, read its page."
-)
+SESSION_UNPROVEN = " Evermatter could not check whether a newer line on another page replaces one of these."
 #: The `state` values of a session profile.
 SESSION_READY, SESSION_NONE, SESSION_UNAVAILABLE, SESSION_OFF = "ready", "none", "unavailable", "off"
 ROLE_PRODUCT, ROLE_PARENT = "product", "parent"
