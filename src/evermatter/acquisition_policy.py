@@ -176,15 +176,22 @@ def host_override(host: str, setting: Setting) -> str | None:
     return setting.hosts.get(longest) if longest is not None else None
 
 
+def _override(row: link_providers.ProviderRow, host: str, setting: Setting) -> str | None:
+    return host_override(host, setting) or setting.routes.get(row.route or "")
+
+
+def turned_down(host: str, setting: Setting) -> bool:
+    """Whether an override of the owner names `host` or the way its pages are fetched. The column's own state is no override."""
+    return _override(row_for(host, "text/html"), host, setting) is not None
+
+
 def verdict(row: link_providers.ProviderRow, host: str, setting: Setting) -> Verdict:
     """The row's state in the setting's column, replaced by the most specific override that names it.
 
     The most specific host override is the longest matching suffix; an override can only turn
     a row `off` or `link-only`, so it never enables what the pack keeps closed.
     """
-    override_host = host_override(host, setting)
-    override_route = setting.routes.get(row.route or "")
-    state = override_host or override_route
+    state = _override(row, host, setting)
     if state is not None:
         return Verdict(state, "the operator of this service turned this kind of link " + ("off" if state == "off" else "to link-only"))
     state = row.state(setting.column)

@@ -23,6 +23,8 @@ from evermatter.command_surface import resolve_command
 
 #: The tools a host lists on a local server; Cloud withholds the file transfers and lists its own two.
 _LISTED = set(public_tools.TOOLS) | set(public_surface.DOORS.values()) | {"recall_context"}
+# A server without a key for the outside service does not list this one; test_public_pages.py lists it.
+_LISTED -= {"read_public_page"}
 _CLOUD_TRANSFERS = {"observe_transfer", "transfer_memory"}
 
 
@@ -33,8 +35,8 @@ def test_name_resolution_preserves_filtered_command_identity() -> None:
         assert resolve_command(command.public_name, ()) is None
         assert resolve_command(command.name, ()) is None
     # The registry includes shared dismissal, two Cloud-only commands, two owner CLI/REST commands,
-    # the REST-only agenda census, and the video search that Cloud does not list.
-    assert len(commands.PRODUCT_COMMANDS) == len(set(commands.PRODUCT_PUBLIC_NAMES)) == 55
+    # the REST-only agenda census, and the two tools for public sites that Cloud does not list.
+    assert len(commands.PRODUCT_COMMANDS) == len(set(commands.PRODUCT_PUBLIC_NAMES)) == 56
     assert len(commands.product_commands_for("mcp")) == 49
     assert any(command.name == "served_context" for command in commands.product_commands_for("rest"))
     assert all(command.name != "served_context" for command in commands.product_commands_for("mcp"))

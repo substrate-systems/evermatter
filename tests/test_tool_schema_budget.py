@@ -306,6 +306,10 @@ CLOUD_ONLY_CEILINGS: dict[str, int] = {
 }
 
 
+#: A server without a key for the outside service does not list this one, so it is in no total above.
+KEYED_CEILINGS: dict[str, int] = {"read_public_page": 1280}
+
+
 def _cloud_total_budget() -> int:
     from evermatter import commands
     from evermatter.public_surface import public_surface
@@ -371,6 +375,15 @@ def test_cloud_surface_stays_under_its_budget_and_ceilings(
     assert not unbudgeted, f"Cloud tools without a ceiling: {unbudgeted}"
     over = [f"{r['name']}: {r['total']:,} > {ceilings[r['name']]:,}" for r in rows if r["total"] > ceilings[r["name"]]]
     assert not over, "over ceiling: " + "; ".join(over)
+
+
+def test_a_key_for_public_pages_adds_one_tool_under_its_ceiling(server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = {wire["name"] for wire in _wires(server)}
+    monkeypatch.setenv("EVERMATTER_SCRAPECREATORS_API_KEY", "k-12345")
+    added = [wire for wire in _wires(_build_server(monkeypatch, tmp_path / "keyed")) if wire["name"] not in before]
+
+    assert {row["name"]: row["total"] <= KEYED_CEILINGS[row["name"]] for row in _measure_module().measure(added)} == {
+        "read_public_page": True}
 
 
 @pytest.mark.parametrize("cloud", [False, True], ids=["local", "cloud"])
