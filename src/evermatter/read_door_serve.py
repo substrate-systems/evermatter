@@ -319,16 +319,19 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 warming = isinstance(citations, dict) and citations.get("state") == "warming"
                 # A correction requires full release of each hop. A warming citation names the state of a collection
                 # whose fields the worker would consider only at full release.
-                withheld = (_withheld(attempt, root, paths, whole=records or bool(historical) or warming) if asks is None
+                in_full = asks is None and not records and (bool(historical) or warming)
+                withheld = (_withheld(attempt, root, paths, whole=records or in_full) if asks is None
                             else asks.withheld(root, answer, arguments))
+                # The worker shows a page that is released in part, so only the door would mark it as kept back.
+                refused = _withheld(attempt, root, withheld, whole=False) if in_full and withheld else withheld
                 replaced = [] if records or asks or withheld else _replaced(
                     attempt, root, answer.reply, [path for path in paths if path not in historical], held.corrections[1])
                 if withheld or replaced:
                     # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
                     # its search drops (`op_find`).
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
-                                         for path in withheld or replaced}
-                    raise Pass("withheld" if withheld else "links_to_replaced")
+                                         for path in refused or replaced}
+                    raise Pass("withheld" if refused else "released_in_part" if withheld else "links_to_replaced")
                 if asks is not None and save_rebuild.notice(root) is not None:
                     # Only Python's search and recall say that a rebuild is open. A records reply says it at its release.
                     raise Pass("saves_rebuilding")

@@ -816,6 +816,29 @@ def _shorten_unrelated_folder_for_owner(vault):
     rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 0", f"ceiling: {egress.RELEASE_FLOOR}"), encoding="utf-8")
 
 
+@pytest.mark.parametrize("why", ["warming citation", "correction hop"])
+def test_a_page_released_in_part_goes_back_without_a_mark_that_only_the_door_has(ask, vault, why):
+    """Catches a hand-back that counts as a page which only the door kept back, while the worker shows the same page."""
+    asked = PAGE if why == "warming citation" else OTHER
+
+    def read(rule):
+        def reply(command):
+            shown = command.leaf(vault, path=asked)
+            return {**shown, "cited_by": {"state": "warming"}} if asked == PAGE else shown
+
+        intents = [] if asked == PAGE else [{"kind": "correction_check", "path": PAGE}]
+        way, _, receipts = ask("read_memory", {"path": asked}, reply, [{"path": path} for path in {asked, PAGE}],
+                               meanwhile=lambda: rule(vault), intents=intents, sampled=True)
+        return way, receipts, ask.attempts[-1].kept_back
+
+    assert read(_shorten_unrelated_folder_for_owner) == ("released_in_part", [], {})
+    marks = _workers_marks(vault, PAGE)
+    assert not any(mark.startswith(f"{read_door.WITHHELD}:") for mark in marks), "the worker shows this page"
+    way, receipts, kept_back = read(_deny_unrelated_folder_to_owner)
+    assert (way, receipts, list(kept_back.values())) == ("withheld", [], ["withheld $.records[]"])
+    assert kept_back.keys() <= _workers_marks(vault, PAGE), "both keep back a page that may not leave at all"
+
+
 @pytest.mark.parametrize("stored", [False, True], ids=["files", "store"])
 @pytest.mark.parametrize(("rule", "closes"), [
     (None, False), (_exclude_unrelated_folder, True), (_deny_unrelated_folder_to_owner, True),
