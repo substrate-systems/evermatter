@@ -1037,14 +1037,15 @@ def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator
 @contextmanager
 def wire_call_with(command: Any, values: Mapping[str, Any]) -> Iterator[None]:
     """Carry new `values` of the grouped command's arguments in this request's typed call, if one spelled it."""
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
     wire = _WIRE_CALL.get()
     if not values or wire is None or wire[1] != command.name:
         yield
         return
     tool, name, arguments = wire
-    with wire_call(tool, name, {**arguments, **{TOOLS[tool].wire_field(leaf): value for leaf, value in values.items()}}):
+    typed = typed_tool(tool)
+    with wire_call(tool, name, {**arguments, **{typed.wire_field(leaf): value for leaf, value in values.items()}}):
         yield
 
 
@@ -1117,10 +1118,11 @@ def place_slots(arguments: Mapping[str, Any], tool: str | None, refused: Collect
     A later edit with a corrected place is another edit for `write_intake_carried`, so only this redeem closes the row.
     Each slot stands under the name that the stored call uses, in its `operation` where the call has one.
     """
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
     from .write_intake_carried import PLACES
 
-    routes = TOOLS[tool].routes if tool in TOOLS else ()
+    typed = typed_tool(tool)
+    routes = typed.routes if typed is not None else ()
 
     def spelled(places: Collection[str]) -> set[str]:
         return {name for leaf in places for name in (
@@ -1312,9 +1314,9 @@ def _leaf_of(
     """The grouped command's fields of a stored call; None where its route is unclear."""
     if form == "leaf":
         return dict(arguments)
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
-    surface = TOOLS.get(tool or "")
+    surface = typed_tool(tool)
     if surface is None:
         return None
     if surface.reads is not None:
@@ -1522,9 +1524,9 @@ def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: Argum
     A row's stored call spells it in the tool's own words (`WireTool` routes carry the leaf-to-wire names).
     """
     from .edit_operations import OPERATION_MODELS
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
-    wire_tool = TOOLS.get(tool or "") if form == "wire" else None
+    wire_tool = typed_tool(tool) if form == "wire" else None
     if custody.names_row_by_key_alone(leaf):
         return "item_id" if wire_tool is None else wire_tool.wire_field("item_id")
     operation = leaf.get("operation")
@@ -1883,7 +1885,7 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, le
     """
     from . import commands, write_intake_carried, write_intake_pins, write_intake_refused
     from .command_surface import resolve_command
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
     files = write_intake_pins.kept_contents(vault_root, row["file_states"])
     stored = conn.execute("SELECT arguments FROM intake WHERE id = ?", (row["id"],)).fetchone()["arguments"]
@@ -1896,11 +1898,11 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, le
     kept_custody = None if command is None or kept_leaf is None else commands.save_custody(command, kept_leaf)
     if kept_custody is None:
         return False
-    if tool in TOOLS:
+    if (typed := typed_tool(tool)) is not None:
         # The landed call holds the tool's own translation, which spells the links and the reviewed decision another way.
-        reached, translated = _translated(TOOLS[tool], arguments)
+        reached, translated = _translated(typed, arguments)
         kept_leaf = translated if translated is not None and reached == row["command"] else kept_leaf
-        beside = _left_out(TOOLS[tool], arguments, kept_leaf)
+        beside = _left_out(typed, arguments, kept_leaf)
         if beside.keys() & kept_leaf.keys():
             return False  # it gave one name two values, and no save holds both
         kept_leaf = {**kept_leaf, **beside}

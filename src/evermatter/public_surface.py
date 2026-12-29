@@ -24,7 +24,8 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
-from . import operation_entries, wire_refusal
+from . import capabilities, operation_entries, wire_refusal
+from .capabilities import FULL_LIST, OPENAI_LIST
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
 from .write_intake_settle import SETTLE_CALL, dismissal_help
@@ -143,9 +144,12 @@ def _action_name(command: str, rendering: str, kind: str) -> str:
     return named if named is not None else kind.replace("-", "_")
 
 
-def _door_ops(renderings: Iterable[tuple[str, Rendering]]) -> dict[str, dict[str, DoorOp]]:
+def _door_ops(
+    renderings: Iterable[tuple[str, Rendering]], tools: Mapping[str, WireTool],
+) -> dict[str, dict[str, DoorOp]]:
+    """Every operation that no typed tool claims, by door and name."""
     doors: dict[str, dict[str, DoorOp]] = {name: {} for name in DOORS.values()}
-    claimed = {pair for tool in TOOLS.values() for pair in tool.claims}
+    claimed = {claim[:2] for tool in tools.values() for claim in tool.claims}
     for command, rendering in renderings:
         for kind in rendering.kinds:
             if (command, kind) in claimed or (command, kind) in _DROPPED:
@@ -173,16 +177,35 @@ def _params(command: str) -> frozenset[str]:
 
 _CONTEXT = Context(_params)
 
+#: What an app that calls a tool its list does not have should do next.
+REFRESH_THE_LIST = "This app holds an old list of tools: refresh the Evermatter connection in it, or start a new chat."
+
 
 class PublicSurface:
-    """Every public tool that the converted commands and the typed table can serve."""
+    """Every public tool that the converted commands and one typed table can serve.
 
-    def __init__(self, operations: Mapping[str, operation_entries.CommandOperations]) -> None:
-        self.tools: Mapping[str, WireTool] = TOOLS
+    A table with `left_out` has no doors. It names every operation that it leaves out, under the place where a person
+    can do that operation, and the check at the start holds the two together.
+    """
+
+    def __init__(
+        self, operations: Mapping[str, operation_entries.CommandOperations], tools: Mapping[str, WireTool] = TOOLS,
+        left_out: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
+        self.tools: Mapping[str, WireTool] = tools
+        #: Operation name -> where a person can do it, for a list without doors. None for a list with doors.
+        self.left_out = None if left_out is None else {name: place for place, names in left_out.items() for name in names}
+        self._schemas: dict[str, str] = {}
         self._renderings: dict[str, tuple[Rendering, ...]] = {
             command: ops.renderings_with_entries() for command, ops in operations.items()
         }
-        self.doors = _door_ops((c, r) for c, rs in self._renderings.items() for r in rs)
+        unclaimed = _door_ops(((c, r) for c, rs in self._renderings.items() for r in rs), tools)
+        self.doors = unclaimed if left_out is None else {name: {} for name in DOORS.values()}
+        if self.left_out is not None:
+            names = {name for ops in unclaimed.values() for name in ops}
+            if names != set(self.left_out):
+                raise RuntimeError(f"operations with no home and no reason: {sorted(names - set(self.left_out))}; "
+                                   f"reasons for no operation: {sorted(set(self.left_out) - names)}")
         self._by_internal: dict[tuple[str, str, str], DoorOp] = {
             (op.command, op.rendering, op.kind): op for ops in self.doors.values() for op in ops.values()
         }
@@ -191,14 +214,27 @@ class PublicSurface:
     def _check(self) -> None:
         """Every typed claim and every drop names a real entry, and no entry has two homes."""
         known = {(c, kind) for c, rs in self._renderings.items() for r in rs for kind in r.kinds}
-        seen: dict[tuple[str, str], str] = {}
+        # A claim with a third part takes one mode of an operation, which is one variant; every mode needs its home.
+        variants: dict[tuple[str, str], dict[int, frozenset[Any]]] = {}
+        for command, renderings in self._renderings.items():
+            for variant in (variant for rendering in renderings for variant in rendering.variants):
+                variants.setdefault((command, variant.kind), {})[id(variant)] = frozenset(
+                    getattr(constraint, "value", None) for constraint in variant.constraints)
+        seen: dict[tuple[str, str], dict[int, str]] = {}
         for tool in self.tools.values():
-            for pair in tool.claims:
-                if pair not in known:
-                    raise RuntimeError(f"{tool.name} claims {pair}, which no grouped command carries")
-                if pair in seen:
-                    raise RuntimeError(f"{pair} is claimed by {seen[pair]} and {tool.name}")
-                seen[pair] = tool.name
+            for claim in tool.claims:
+                pair, mode = claim[:2], claim[2:]
+                taken = [key for key, values in variants.get(pair, {}).items() if not mode or mode[0] in values]
+                if pair not in known or not taken:
+                    raise RuntimeError(f"{tool.name} claims {claim}, which no grouped command carries")
+                homes = seen.setdefault(pair, {})
+                for key in taken:
+                    if key in homes:
+                        raise RuntimeError(f"{claim} is claimed by {homes[key]} and {tool.name}")
+                    homes[key] = tool.name
+        for pair, homes in seen.items():
+            if len(homes) != len(variants[pair]):
+                raise RuntimeError(f"{pair} has a mode that no tool claims")
         missing = sorted(_DROPPED - known)
         if missing:
             raise RuntimeError(f"dropped entries that no grouped command carries: {missing}")
@@ -218,6 +254,12 @@ class PublicSurface:
     @staticmethod
     def _served(tool: WireTool, available: set[str]) -> bool:
         return all(route.command in available for route in tool.routes)
+
+    def schema(self, name: str) -> dict[str, Any]:
+        """The published input schema of one typed tool of this list."""
+        if name not in self._schemas:
+            self._schemas[name] = json.dumps(_tool_schema(self.tools[name]))
+        return json.loads(self._schemas[name])
 
     def door_operations(self, door: str, commands: Iterable[object], *, listed: bool = False) -> tuple[DoorOp, ...]:
         """The operations a door serves for these commands; `listed` keeps the ones an agent's listing names.
@@ -286,6 +328,8 @@ class PublicSurface:
         door = next((effect for effect, label in DOORS.items() if label == name), None)
         if door is None:
             raise OpError("INVALID_OPERATION", f"{name} is not a tool of this server.")
+        if self.left_out is not None:
+            raise self.door_refusal(name, body)
         moved = body.get("operation")
         if isinstance(moved, str) and moved in _SETTINGS_MOVED:
             self._refuse_moved_settings(name, moved, body.get("arguments"), commands)
@@ -308,6 +352,33 @@ class PublicSurface:
             else:
                 error.wire_arguments = wire
             raise
+
+    def tool_for(self, operation: str, door: str | None = None) -> str | None:
+        """The typed tool of this list that carries an operation of the other list's doors, or None."""
+        if operation in _SETTINGS_MOVED:
+            return "memory_settings"
+        doors = public_surface(FULL_LIST).doors
+        wanted = {(op.command, op.kind) for label in DOORS.values() if door in (None, label)
+                  if (op := doors[label].get(operation)) is not None}
+        return next((tool.name for tool in self.tools.values()
+                     for claim in tool.claims if claim[:2] in wanted), None)
+
+    def without_a_tool(self, operation: object) -> str:
+        """Where a person can do an operation that this list leaves out, in words."""
+        place = (self.left_out or {}).get(operation) if isinstance(operation, str) else None
+        return f"This app has no tool for it. {place or 'Use the tools that this app lists.'}"
+
+    def door_refusal(self, door: str, body: Mapping[str, Any]) -> Exception:
+        """The refusal of a door call from an app whose list has no doors. The call runs nothing."""
+        from .cli_ops import OpError
+
+        operation = body.get("operation")
+        tool = self.tool_for(operation, door) or self.tool_for(operation) if isinstance(operation, str) else None
+        way = f"Use {tool} for it." if tool is not None else self.without_a_tool(operation)
+        refusal = OpError("INVALID_OPERATION", f"Nothing ran. {way} {REFRESH_THE_LIST}",
+                          details={"candidates": [tool]} if tool is not None else None)
+        refusal.writes = door == DOORS["write"]
+        return refusal
 
     def _refuse_moved_settings(
         self, door: str, operation: str, arguments: Any, commands: Sequence[Any]
@@ -454,7 +525,8 @@ class PublicSurface:
                 wire["detail"] = tool_fields["response_detail"]
             return op.door, wire
         selector = (operation_entries.OPERATIONS.get(command) or _ops_of(command))
-        raise ValueError(f"no public tool carries {command} {arguments.get(getattr(selector, 'selector', None))!r}")
+        refusal = ValueError if self.left_out is None else operation_entries.LeftOutOperation
+        raise refusal(f"no public tool carries {command} {arguments.get(getattr(selector, 'selector', None))!r}")
 
     def carries(self, command: str) -> bool:
         """Whether some public tool stands for this grouped command."""
@@ -946,19 +1018,40 @@ def _without_titles(node: Any) -> Any:
     return node
 
 
-@functools.cache
-def _tool_schema(name: str) -> str:
+def _tool_schema(tool: WireTool) -> dict[str, Any]:
     from .command_surface import compact_input_schema
     from .edit_operations import inline_schema
 
-    tool = TOOLS[name]
     schema = _without_titles(inline_schema(tool.model.model_json_schema()))
     schema.pop("additionalProperties", None)  # an unknown field is refused at the call; the schema need not say so
-    return json.dumps(compact_input_schema(schema))
+    return with_texts(compact_input_schema(schema), tool.texts)
 
 
-def tool_schema(tool: WireTool) -> dict[str, Any]:
-    return json.loads(_tool_schema(tool.name))
+def with_texts(schema: dict[str, Any], texts: Mapping[str, str | None]) -> dict[str, Any]:
+    """The schema with the description of each named field (`files[].tracks`) replaced, or taken away for None."""
+    for path, text in texts.items():
+        nodes: list[dict[str, Any]] = [schema]
+        for step in path.split("."):
+            name = step.removesuffix("[]")
+            nodes = [node["properties"][name] for node in _alternatives(nodes) if name in node.get("properties", {})]
+            if step.endswith("[]"):
+                nodes = [node["items"] for node in _alternatives(nodes) if isinstance(node.get("items"), dict)]
+        if not nodes:
+            raise RuntimeError(f"a field text names {path}, which the schema does not have")
+        for node in nodes:
+            node.pop("description", None)
+            if text is not None:
+                node["description"] = text
+    return schema
+
+
+def _alternatives(nodes: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The nodes, and the alternatives that each offers."""
+    found: list[dict[str, Any]] = []
+    for node in nodes:
+        found.append(node)
+        found.extend(_alternatives([*node.get("anyOf", ()), *node.get("oneOf", ())]))
+    return found
 
 
 def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
@@ -1004,13 +1097,13 @@ def _published_tool_type() -> type:
     return PublishedTool
 
 
-def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
-    """The FunctionTools that discovery lists for typed tools and doors."""
+def build_tools(commands: Sequence[Any], tool_list: str = FULL_LIST) -> dict[str, Any]:
+    """The FunctionTools that discovery lists for the typed tools and doors of one list."""
     from mcp.types import ToolAnnotations
 
     from .command_surface import OPEN_WORLD_OPS, PUBLIC_SITE_READS
 
-    surface = public_surface()
+    surface = public_surface(tool_list)
     listed = surface.listed_names(commands)
     tools: dict[str, Any] = {}
 
@@ -1029,7 +1122,7 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
 
     for name, wire in surface.tools.items():
         if name in listed:
-            publish(name, wire.title, wire.description, tool_schema(wire),
+            publish(name, wire.title, wire.description, surface.schema(name),
                     ToolAnnotations(readOnlyHint=wire.effect == "read",
                                     destructiveHint=wire.destructive, idempotentHint=wire.idempotent or wire.effect == "read",
                                     openWorldHint=any(route.command in OPEN_WORLD_OPS | PUBLIC_SITE_READS for route in wire.routes)), wire.meta)
@@ -1064,13 +1157,13 @@ def replace_name(handler, name: str, description: str):
 # --- Hooks ----------------------------------------------------------------------------------------
 
 
-def write_selectors() -> tuple[str, ...]:
+def write_selectors(tool_list: str = FULL_LIST) -> tuple[str, ...]:
     """Every `tool:operation` that lands a durable write, for a hook that cannot import this module.
 
     A typed write tool is stamped by its name alone; a door write by its operation. A call with
     `preview: true` lands nothing, and the hook reads that field itself.
     """
-    surface = public_surface()
+    surface = public_surface(tool_list)
     selectors = {name for name, tool in surface.tools.items() if tool.effect == "write" and tool.captures}
     for op in surface.doors[DOORS["write"]].values():
         operations = operation_entries.register_operations(op.command)
@@ -1082,8 +1175,38 @@ def write_selectors() -> tuple[str, ...]:
     return tuple(sorted(selectors))
 
 
+def public_surface(tool_list: str | None = None) -> PublicSurface:
+    """The surface of the named tool list, or of the list that the caller of this request gets."""
+    return _surface(capabilities.current_tool_list() if tool_list is None else tool_list)
+
+
 @functools.cache
-def public_surface() -> PublicSurface:
+def _surface(tool_list: str) -> PublicSurface:
     operations = {command: operation_entries.OPERATIONS.get(command) or operation_entries.register_operations(command)
                   for command in operation_entries.converted_commands()}
-    return PublicSurface({command: ops for command, ops in operations.items() if ops is not None})
+    carried = {command: ops for command, ops in operations.items() if ops is not None}
+    if tool_list == FULL_LIST:
+        return PublicSurface(carried)
+    if tool_list != OPENAI_LIST:
+        raise ValueError(f"unknown tool list: {tool_list!r}")
+    from . import openai_tools
+
+    return PublicSurface(carried, openai_tools.TOOLS, openai_tools.LEFT_OUT)
+
+
+def typed_tool(name: str | None) -> WireTool | None:
+    """The typed tool with this name: the one of the caller's list, else the one of the other list.
+
+    A save that one list kept is found and read from either, so a name that the caller's list lacks is no unknown tool.
+    """
+    if name is None:
+        return None
+    return next((tool for surface in (public_surface(), *tool_lists()) if (tool := surface.tools.get(name)) is not None),
+                None)
+
+
+def tool_lists() -> tuple[PublicSurface, ...]:
+    """The surface of every tool list that this server has: only Evermatter Cloud has the one for OpenAI's apps."""
+    from . import cloud_cell
+
+    return tuple(_surface(each) for each in ((FULL_LIST, OPENAI_LIST) if cloud_cell.cloud_mode_enabled() else (FULL_LIST,)))

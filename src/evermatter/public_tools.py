@@ -122,6 +122,8 @@ class WireTool:
     claims: tuple[tuple[str, str], ...] = ()
     #: A call of this write tool can land the durable knowledge that a capture hook looks for.
     captures: bool = False
+    #: The descriptions of this tool's fields that differ from its model's, by path (`files[].tracks`); None takes one away.
+    texts: Mapping[str, str | None] = field(default_factory=dict)
     #: Reads a call that `translate` refuses, for a tool whose routes do not say which command a call selects. It takes
     #: any value and loses none; None for a call that selects no command.
     reads: Callable[[Mapping[str, Any]], Reading | None] | None = None
@@ -149,9 +151,18 @@ class WireTool:
         the field: the server derives it, a route implies it, or the tool's `unlinked_reason` stands for it.
         """
         bag = next((route.bag for route in self.routes if route.bag), None)
+        if bag and not self._bag_takes(bag, leaf):
+            return None
         unsent = any(leaf in route.derived or leaf in route.when for route in self.routes) or (
             "unlinked_reason" in self.model.model_fields and leaf in _RELATION_DECISION)
         return f"{bag}.{leaf}" if bag and leaf.isidentifier() and not unsent else None
+
+    def _bag_takes(self, bag: str, leaf: str) -> bool:
+        """Whether the wire bag has a place for a leaf field: a bag with named keys takes those keys only."""
+        declared = self.model.model_fields[bag].annotation if bag in self.model.model_fields else None
+        named = next((kind for kind in (declared, *get_args(declared))
+                      if isinstance(kind, type) and issubclass(kind, Wire)), None)
+        return named is None or leaf in named.model_fields
 
     def leaf_spelling(self, route: Route, call: Mapping[str, Any]) -> dict[str, Any]:
         """The leaf names of a call's fields under `route`, unvalidated, for reading a refused call's custody."""
@@ -199,7 +210,7 @@ class WireTool:
                 # A leaf field that `spelled` renames under the bag shares its name with another wire field.
                 elif key in self.model.model_fields and key != route.bag and key not in route.spelled:
                     wire[key] = value
-                elif route.bag is not None:
+                elif route.bag is not None and self._bag_takes(route.bag, key):
                     bag[key] = value
                 else:
                     # A call that this tool would send without the field is another operation's call.
@@ -2040,5 +2051,6 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "Call it with nothing to show the settings and the current state; change or reset a "
           "setting only when the person asks.",
           MemorySettings, "write", _memory_settings,
-          [Route("memory_settings", inverse={"response_detail": "detail"})]),
+          [Route("memory_settings", inverse={"response_detail": "detail"})],
+          destructive=True),
 )}

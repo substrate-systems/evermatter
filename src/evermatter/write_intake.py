@@ -844,6 +844,8 @@ def surface_record() -> dict[str, Any] | None:
         "profile": descriptor.profile,
         "tier2_enabled": descriptor.tier2_enabled,
         "tool_shape": descriptor.tool_shape,
+        # Stated only where it is not the list that every client gets, so every other record reads as before.
+        **({} if descriptor.tool_list == capabilities.FULL_LIST else {"tool_list": descriptor.tool_list}),
     }
 
 
@@ -858,6 +860,7 @@ def restore_surface(record: Mapping[str, Any] | None, command_name: str) -> Any:
         tier2_enabled=bool(record["tier2_enabled"]),
         product_commands=(command_name,),
         tool_shape=record.get("tool_shape") or "grouped",
+        tool_list=record.get("tool_list") or capabilities.FULL_LIST,
     )
 
 

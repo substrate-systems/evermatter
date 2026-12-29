@@ -23,7 +23,7 @@ from pathlib import Path
 from threading import Lock, get_ident
 from typing import TYPE_CHECKING, Any
 
-from . import write_intake_pins
+from . import capabilities, write_intake_pins
 from .cli_ops import OpError
 
 if TYPE_CHECKING:
@@ -419,7 +419,10 @@ class _Taken:
         self.command = str(row["command"])
         self.form = row["argument_form"] or "leaf"
         self.arguments = json.loads(row["arguments"])
-        self.tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool")
+        surface = json.loads(row["surface"]) if row["surface"] else {}
+        self.tool = surface.get("tool")
+        #: The tool list that took the call. The redeem reads it with that list, whichever app redeems it.
+        self.tool_list = surface.get("tool_list") or capabilities.FULL_LIST
         self.attempts = int(row["attempt_count"] or 0)
         self.fill = row["redeem_fill"]
         self.title = row["title"]
@@ -672,7 +675,7 @@ def _merged_call(
         )
     if row.form == "wire" and isinstance(row.tool, str):
         # The typed tool's own wire model and translation, which name every failing field.
-        command, leaf = public_surface().resolve(
+        command, leaf = public_surface(row.tool_list).resolve(
             row.tool, merged, surface_commands, strict=True, passthrough=frozenset()
         )
     else:
@@ -720,10 +723,10 @@ def _override_fields(taken: _Taken, overrides: Mapping[str, Any]) -> tuple[list[
     """
     from . import commands
     from .command_surface import resolve_command
-    from .public_tools import TOOLS
+    from .public_surface import public_surface
 
     if taken.form == "wire":
-        tool = TOOLS.get(taken.tool or "")
+        tool = public_surface(taken.tool_list).tools.get(taken.tool or "")
         names = set(tool.model.model_fields) if tool is not None else None
     else:
         command = resolve_command(taken.command, commands.product_commands_for("mcp"))

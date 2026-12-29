@@ -1740,9 +1740,20 @@ def spell_call(
     return command, dict(arguments)
 
 
+class LeftOutOperation(ValueError):
+    """The caller's tool list leaves an operation out on purpose, so no call of that caller carries it."""
+
+
+#: What prose names in place of a call or tool that the caller's list leaves out.
+ANOTHER_APP = "a tool of another connected app"
+
+
 def call_text(command: str, arguments: Mapping[str, Any], shape: str) -> str:
     """A call in prose: the tool name and its arguments, as `tool(key='value', ...)`."""
-    return format_call(*spell_call(command, arguments, shape))
+    try:
+        return format_call(*spell_call(command, arguments, shape))
+    except LeftOutOperation:
+        return ANOTHER_APP
 
 
 def format_call(tool: str, arguments: Mapping[str, Any]) -> str:
@@ -1752,13 +1763,21 @@ def format_call(tool: str, arguments: Mapping[str, Any]) -> str:
 
 def call_route(command: str, arguments: Mapping[str, Any], shape: str) -> dict[str, Any]:
     """A call as a payload route, `{"tool": ..., "args": ...}`, spelled for this shape."""
-    tool, spelled = spell_call(command, arguments, shape)
+    try:
+        tool, spelled = spell_call(command, arguments, shape)
+    except LeftOutOperation:
+        return {"use": ANOTHER_APP}
     return {"tool": tool, "args": spelled}
 
 
 def tools_text(command: str, shape: str, effect: Effect | None = None) -> str:
     """The tool names a surface of this shape lists for a command, for one line of prose."""
-    return "/".join(listed_tools(command, shape, effect))
+    names = "/".join(listed_tools(command, shape, effect))
+    if names or shape != "public":
+        return names
+    from .public_surface import public_surface
+
+    return names if public_surface().left_out is None else ANOTHER_APP
 
 
 def route(command: str, shape: str, actions: Sequence[str]) -> dict[str, Any]:
@@ -1776,7 +1795,10 @@ def route(command: str, shape: str, actions: Sequence[str]) -> dict[str, Any]:
     selector = None if operations is None else operations.selector
     tools: dict[str, list[str]] = {}
     for action in actions:
-        tool, spelled = spell_call(command, {selector: action} if selector else {}, shape)
+        try:
+            tool, spelled = spell_call(command, {selector: action} if selector else {}, shape)
+        except LeftOutOperation:
+            continue
         operation = spelled.get("operation")
         tools.setdefault(tool, [])
         if isinstance(operation, str) and operation not in tools[tool]:

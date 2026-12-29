@@ -15,6 +15,9 @@ from . import operation_entries
 # This vendor metadata key declares fixed service protocol features on their command owner.
 SERVICE_CAPABILITIES_META_KEY = "io.exomem/service-capabilities"
 
+#: The two public tool lists: the one that every client gets, and the one for OpenAI's apps on Evermatter Cloud.
+FULL_LIST, OPENAI_LIST = "full", "openai"
+
 
 @dataclass(frozen=True, slots=True)
 class ActiveSurfaceDescriptor:
@@ -33,6 +36,10 @@ class ActiveSurfaceDescriptor:
     tool_shape: str = "grouped"
     #: The exact filtered registry used by discovery and invocation resolution.
     contributing_commands: tuple[Any, ...] = field(default=(), repr=False, compare=False, hash=False)
+    #: Which of the public tool lists this surface shows (see `public_surface.TOOL_LISTS`).
+    tool_list: str = FULL_LIST
+    #: The same surface with the list for OpenAI's apps. Only a Cloud server has one (`cloud_origin.openai_app`).
+    for_openai: ActiveSurfaceDescriptor | None = field(default=None, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         if self.tool_shape not in operation_entries.TOOL_SHAPES:
@@ -99,10 +106,11 @@ class ActiveSurfaceDescriptor:
             return {}
         from .public_surface import DOORS, public_surface
 
-        surface = public_surface()
+        surface = public_surface(self.tool_list)
         doors = {door: sorted(op.name for op in surface.door_operations(door, self.contributing_commands, listed=True))
                  for door in DOORS.values()}
         return {"tool_shape": self.tool_shape,
+                **({} if self.tool_list == FULL_LIST else {"tool_list": self.tool_list}),
                 **({"available_operations": {door: ops for door, ops in doors.items() if ops}}
                    if any(doors.values()) else {})}
 
@@ -120,13 +128,36 @@ def current_active_surface() -> ActiveSurfaceDescriptor | None:
 
 @contextmanager
 def active_surface(descriptor: ActiveSurfaceDescriptor) -> Iterator[None]:
-    """Bind one descriptor for a nested, task-local adapter invocation."""
+    """Bind one descriptor for a nested, task-local adapter invocation, with the tool list of its caller."""
 
-    token = _ACTIVE_SURFACE.set(descriptor)
+    token = _ACTIVE_SURFACE.set(for_caller(descriptor))
     try:
         yield
     finally:
         _ACTIVE_SURFACE.reset(token)
+
+
+def for_caller(descriptor: ActiveSurfaceDescriptor) -> ActiveSurfaceDescriptor:
+    """The descriptor with the tool list that the app that sent this request gets."""
+    if descriptor.for_openai is None:
+        return descriptor
+    from . import cloud_origin
+
+    return descriptor.for_openai if cloud_origin.openai_app() else descriptor
+
+
+def current_tool_list() -> str:
+    """The public tool list of this call: the bound surface's, else the one that the request's app gets."""
+    active = _ACTIVE_SURFACE.get()
+    if active is not None:
+        return active.tool_list
+    from . import cloud_cell
+
+    if not cloud_cell.cloud_mode_enabled():
+        return FULL_LIST
+    from . import cloud_origin
+
+    return OPENAI_LIST if cloud_origin.openai_app() else FULL_LIST
 
 
 def current_tool_shape() -> str:
@@ -151,7 +182,7 @@ def active_spell_call(command: str, arguments: Mapping[str, Any]) -> tuple[str, 
 
 def active_call_text(command: str, arguments: Mapping[str, Any]) -> str:
     """A grouped-command call written the way the surface serving this call spells it."""
-    return operation_entries.format_call(*active_spell_call(command, arguments))
+    return operation_entries.call_text(command, arguments, current_tool_shape())
 
 
 def active_tools(command: str, effect: operation_entries.Effect | None = None) -> tuple[str, ...]:
@@ -171,9 +202,9 @@ def active_field(leaf: str) -> str:
     field the tool lacks. Outside a typed call (CLI, REST, a door) the command's own name stands.
     """
     from .command_surface import current_rendering
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
-    tool = TOOLS.get(current_rendering() or "")
+    tool = typed_tool(current_rendering())
     return leaf if tool is None else tool.wire_field(leaf)
 
 
@@ -194,7 +225,8 @@ def active_tools_text(command: str, effect: operation_entries.Effect | None = No
     empty name reads broken, so the answer then is `NO_LISTED_TOOL`. Code that needs to know whether a
     tool is listed asks `active_tools`.
     """
-    return "/".join(active_tools(command, effect)) or NO_LISTED_TOOL
+    return "/".join(active_tools(command, effect)) or (
+        NO_LISTED_TOOL if current_tool_list() == FULL_LIST else operation_entries.ANOTHER_APP)
 
 
 def project_call_routes(value: Any, *, strict: bool = True) -> Any:
@@ -236,6 +268,10 @@ def project_call_routes(value: Any, *, strict: bool = True) -> Any:
         return result
     try:
         name, arguments = active_spell_call(tool, arguments)
+    except operation_entries.LeftOutOperation:
+        # The words around the route stay; the tool that the caller's list lacks goes.
+        return {**{key: item for key, item in result.items() if key not in ("tool", argument_key)},
+                "use": operation_entries.ANOTHER_APP}
     except ValueError:
         if strict:
             raise
