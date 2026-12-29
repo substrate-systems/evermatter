@@ -1,0 +1,7 @@
+set -u
+cd "$W" || exit 1
+if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+timeout 2400 python -m pytest -q -rfE --tb=short -n 4 --dist loadfile -o timeout=600 -p no:cacheprovider tests/test_write_intake_carried.py tests/test_write_intake_supersede.py tests/test_write_intake_one_rule.py tests/test_batch_payload_custody.py tests/test_write_intake.py tests/test_write_intake_capacity.py tests/test_write_intake_carried.py tests/test_write_intake_confirmation.py tests/test_write_intake_create_target.py tests/test_write_intake_files.py tests/test_write_intake_guards.py tests/test_write_intake_late_settle.py tests/test_write_intake_notice.py tests/test_write_intake_one_rule.py tests/test_write_intake_pins.py tests/test_write_intake_redeem.py tests/test_write_intake_relation.py tests/test_write_intake_settle.py tests/test_write_intake_source_outcome.py tests/test_write_intake_source_outcome_store.py tests/test_write_intake_supersede.py tests/test_write_intake_sweep.py tests/test_write_intake_turns.py tests/test_write_no_loss.py tests/test_write_no_loss_late.py tests/test_write_no_loss_unknown.py  > /tmp/t.txt 2>&1; b=$?
+(uvx ruff@0.14.0 check src/evermatter/write_intake_carried.py src/evermatter/write_intake_bound_target.py src/evermatter/write_intake_kept.py tests/test_write_intake_carried.py 2>&1 || true) | tail -15
+grep -E "^(FAILED|ERROR)|passed|failed" /tmp/t.txt | cut -c1-400; [ $b = 0 ] || tail -260 /tmp/t.txt | cut -c1-300
+exit $b
