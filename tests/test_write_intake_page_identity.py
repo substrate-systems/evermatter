@@ -433,6 +433,39 @@ def test_a_save_behind_another_save_reads_its_name_at_the_replay(vault, corpus_c
     assert _TAG not in (vault / _MOVED).read_text(encoding="utf-8")
 
 
+def test_a_save_ahead_that_wrote_nothing_does_not_excuse_a_moved_name(vault, corpus_cache_on, managers, paused_replay):
+    other = (vault / _PAGE).with_name("moss-care.md")
+    other.write_text(_note("Moss care", "0b6b6c3e-4a53-4f0e-9d6c-5a0f1a2b3c4d"), encoding="utf-8")
+    _initial_page(vault)
+    with _Hold(managers[1], vault):
+        ahead, queued = (_send(_command("edit_memory"), vault, call)["queued_write"]["ref"]
+                         for call in ({**_EDIT, "path": other.relative_to(vault).as_posix()}, _EDIT))
+        other.unlink()  # So the save ahead fails without a write.
+        _swap(vault)
+    paused_replay.set()
+    assert _terminal(vault, ahead)["state"] == "failed"
+    _refused_and_nothing_written(vault, _terminal(vault, queued))
+
+
+def test_a_moved_name_waits_while_the_queue_cannot_be_read(vault, corpus_cache_on, managers, paused_replay, monkeypatch):
+    query, unread = write_intake._declaration_query, []
+
+    def unreadable_once(root, seconds, sql, *args, **kwargs):
+        if "intake ahead" in sql and not unread:
+            unread.append(sql)
+            return None
+        return query(root, seconds, sql, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "_declaration_query", unreadable_once)
+    _initial_page(vault)
+    with _Hold(managers[1], vault):
+        queued = _send(_command("edit_memory"), vault, _EDIT)["queued_write"]
+        _swap(vault)
+    paused_replay.set()
+    _refused_and_nothing_written(vault, _terminal(vault, queued["ref"]))
+    assert unread
+
+
 def test_a_chain_of_queued_renames_leads_the_last_edit_to_the_page_that_took_the_name(
     vault, corpus_cache_on, managers, paused_replay,
 ):
