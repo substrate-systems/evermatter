@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::json::J;
+use crate::links::quoted;
 use crate::protocol::{Reason, Record};
 use crate::read::Reader;
 use crate::sha256;
@@ -101,19 +102,6 @@ type Alias = (String, Option<String>, String);
 
 fn moved((held, by, name): Alias, path: &str, parent: &str, anchor: &str) -> bool {
     held != path || by.is_some_and(|by| rest(&by) != rest(parent)) || name != anchor
-}
-
-/// `urllib.parse.quote` with no safe character.
-fn quoted(anchor: &str) -> String {
-    let mut out = String::new();
-    for byte in anchor.bytes() {
-        if byte.is_ascii_alphanumeric() || b"_.-~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// A reference without its scheme (`context_refs.stored`).

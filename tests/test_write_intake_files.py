@@ -49,6 +49,7 @@ from evermatter import (
     local_ingress,
     mutation_terminal,
     private_state,
+    save_route,
     source_imports,
     upload_handoff,
     write_intake,
@@ -354,6 +355,26 @@ def test_a_failed_file_save_keeps_its_held_file_for_a_redeem_from_a_later_sessio
     assert (vault / stored["stored_path"]).read_bytes() == _PHOTO
     assert _pinned_files(vault) == []
     assert _kept_row(vault, ref)["pinned_bytes"] == 0
+
+
+@pytest.mark.usefixtures("ready_intake")
+def test_a_kept_save_of_two_files_keeps_both_where_the_save_core_gets_neither(vault: Path, managers, monkeypatch) -> None:
+    """Catches uploads that go back to their holds, and so end with them, where the core is switched on. This guards what a
+    call has with the core switched off."""
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setattr(save_route, "is_on", lambda command: command == "save_evidence")
+    _writer, holder = managers
+    with _local_session("session-a"):
+        table = held_uploads.hold(vault, io.BytesIO(b"day,place\n4,pier\n"), lane="evidence", filename="days.csv",
+                                  content_type="text/csv", max_bytes=1024)["file"]
+        page = held_uploads.hold(vault, io.BytesIO(b"<p>pier</p>"), lane="evidence", filename="pier.html",
+                                 content_type="text/html", max_bytes=1024)["file"]  # a kind that the core never gets
+        sent = {"scope": "Clinic", "category": "Appointments", "files": [table, page]}
+        with _Hold(holder, vault), pytest.raises(OpError) as busy:
+            _send(_command("preserve_artifacts"), vault, sent, principal=_OWNER)
+    assert busy.value.code == "MUTATION_BUSY"
+    assert len(_pinned_files(vault)) == 2
+    assert list(held_uploads._store(vault).glob("*.claimed*")) == []  # noqa: SLF001
 
 
 @pytest.mark.usefixtures("ready_intake")

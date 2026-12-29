@@ -530,6 +530,7 @@ def warm_store_reads(vault_root: Path) -> None:
         # Two fixed vocabularies that a first find with a query and a relation filter would build.
         find_policy.prime()
         relation_registry.load_registry(root)
+        foreground_priority.yield_to_foreground()
         # The first read after this pass would otherwise pay the full collection that walks its memos.
         _settle_heap()
 

@@ -7,6 +7,7 @@ refusal reaches the caller. The operations themselves stay in their own modules.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +57,22 @@ def run(
     run after parts landed returns a result instead: the record names what landed, a rerun resumes it, and the
     mutation wrapper would otherwise report the stop as an unknown commit.
     """
-    root = Path(vault_root)
+    with _export_boundary(Path(vault_root), action):
+        return _run(Path(vault_root), action, source, resolutions, plan_id, cursor, pack, selection, accept, to)
+
+
+def _export_boundary(root: Path, action: str) -> AbstractContextManager[object]:
+    """The mutation boundary around an export, from the check of the caller to the zip's name. The dispatcher takes it for
+    every other action. Only a call through the dispatcher takes it here, as `commands._new_entity_boundary` says."""
+    if action != "export" or (request_id := writer_lease.active_mutation_request_id()) is None:
+        return nullcontext()
+    return writer_lease.active_manager().mutation_guard(root, request_id=request_id, operation=OPERATION)
+
+
+def _run(
+    root: Path, action: str, source: object, resolutions: object, plan_id: str | None, cursor: str | None,
+    pack: str | None, selection: Mapping[str, Any] | None, accept: list[str] | None, to: str | None,
+) -> dict[str, Any]:
     try:
         _require_owner(root)
         if action == "list":
@@ -114,12 +130,8 @@ def _pack_id(pack: str | None, action: str) -> str:
     return pack
 
 
-def _export(root: Path, surface: str, pack: str | None, selection: Mapping[str, Any] | None, accept: list[str] | None, to: str | None) -> dict[str, Any]:
-    from .. import cloud_cell
-
-    if cloud_cell.cloud_mode_enabled():
-        raise PackError("PACK_EXPORT_SELF_HOSTED_ONLY", "pack export is not available on a Cloud vault, so nothing was exported.",
-                        "Run pack.export on a self-hosted vault that holds the parts you want to export.")
+def require_selection(pack: object, selection: object) -> None:
+    """Refuse a call of pack.export that names no pack, or whose selection lacks a field or has one that is not known."""
     if not isinstance(pack, str) or not pack.strip() or not isinstance(selection, Mapping):
         raise PackError("PACK_EXPORT_SELECTION_INVALID", "pack.export needs pack, the id of the new pack, and selection, what to export.",
                         "Pass pack as text and selection as {version, title, description, collections, skills, vocabulary}; the last three may be left out.")
@@ -130,6 +142,15 @@ def _export(root: Path, surface: str, pack: str | None, selection: Mapping[str, 
         problem = f"selection has no {', '.join(missing)}" if missing else "selection contains an unrecognised field"
         raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{problem}, so nothing was exported.",
                         f"Pass selection with version, title and description, and any of {', '.join(_SELECTION_KEYS[3:])}.")
+
+
+def _export(root: Path, surface: str, pack: str | None, selection: Mapping[str, Any] | None, accept: list[str] | None, to: str | None) -> dict[str, Any]:
+    from .. import cloud_cell
+
+    if cloud_cell.cloud_mode_enabled():
+        raise PackError("PACK_EXPORT_SELF_HOSTED_ONLY", "pack export is not available on a Cloud vault, so nothing was exported.",
+                        "Run pack.export on a self-hosted vault that holds the parts you want to export.")
+    require_selection(pack, selection)
     result = export_mod.export(
         root, pack_id=pack, version=selection["version"], title=selection["title"], description=selection["description"],
         collections=selection.get("collections", ()), skills=selection.get("skills", ()), vocabulary=selection.get("vocabulary"),
@@ -149,10 +170,13 @@ def _refusal(error: PackError | OpError) -> OpError:
 
 def _stopped(action: str, error: PackError | OpError) -> dict[str, Any]:
     """A run that stopped after parts landed: lead with the cause and the fix, and say a rerun resumes."""
+    progress, again = error.details.pop(disable_mod.UNFINISHED, ("", ""))
     # A refusal that only the commit makes cannot be fixed by a rerun, so every stop names the way out.
     way_out = f" If it cannot be fixed, pack.disable drops the unfinished {action}." if action in ("install", "upgrade") else ""
     if isinstance(error, PackError):
         shown = error.as_dict()
-        return {"operation": OPERATION, **shown, "outcome": shown["outcome"] + ("" if way_out in shown["outcome"] else way_out), "stopped": True}
-    fix = error.remediation or f"Fix that, then run pack.{action} again with the same source."
-    return {"operation": OPERATION, "outcome": f"pack.{action} stopped: {error.message} {fix}{way_out}", "stopped": True, "diagnostics": {"code": error.code, **error.details}}
+        outcome = shown["outcome"] + ("" if way_out in shown["outcome"] else way_out)
+        return {"operation": OPERATION, **shown, "outcome": f"{progress} {outcome} {again}".strip(), "stopped": True}
+    # A switch has no source, and its own words name the call that ends it.
+    fix = error.remediation or ("Fix that." if again else f"Fix that, then run pack.{action} again with the same source.")
+    return {"operation": OPERATION, "outcome": f"{progress} pack.{action} stopped: {error.message} {fix}{way_out} {again}".strip(), "stopped": True, "diagnostics": {"code": error.code, **error.details}}

@@ -735,7 +735,7 @@ pub fn serve(
 ) -> Result<Reply, Reason> {
     let control = window.control();
     read::recall_settled(window, state, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     let conn = window.read(Path::new(STORE_FILE))?;
     let reader = Reader {
         conn,

@@ -410,6 +410,26 @@ class StoreSnapshot:
             if len(rows) < KEYS_PER_QUERY:
                 return
 
+    def folders(self, dir_rel: str) -> tuple[str, ...]:
+        """The names of the folders directly in a folder that hold a page or a binary, in name order.
+
+        The query passes the pages beside them, so a folder of many pages gives no row for each of them.
+        """
+        prefix = f"{dir_rel}/" if dir_rel else ""
+        first = "SELECT path FROM {} WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') ORDER BY path LIMIT 1"
+        pages, binaries = (first.format(table) for table in (self._trusted("store_pages"), "store_binaries"))
+        found, lower = [], prefix
+        while True:
+            request_budget.checkpoint()
+            (path,) = self.connection.execute(
+                f"SELECT min(path) FROM (SELECT * FROM ({pages}) UNION ALL SELECT * FROM ({binaries}))",
+                (lower, prefix + AFTER, len(prefix) + 1),
+            ).fetchone()
+            if path is None:
+                return tuple(found)
+            found.append(path[len(prefix):].partition("/")[0])
+            lower = f"{prefix}{found[-1]}0"  # "0" is the code point after "/", as in `children`
+
     def _keyed(self) -> bool:
         """Whether the store has the case-key table: a store that no release with it has opened has none."""
         if "path_keyed" not in self.memo:
@@ -1062,6 +1082,8 @@ class StoreReadiness:
     derived_oldest_seconds: int | str | None = None
     #: Where the pass that records the running parser stands (``ParserPass``).
     parser_pass: ParserPass | None = None
+    #: A withdrawn save command's rows are being written again (``save_rebuild``).
+    saves_rebuilding: bool = False
 
 
 #: The ``degraded`` lane name of a search answer that read the rows of a store whose parser pass is still running.
@@ -1123,6 +1145,7 @@ def _parser_pass(view: StoreSnapshot) -> ParserPass:
 
 def readiness(vault_root: Path) -> StoreReadiness:
     """The readiness of the snapshot that this request reads, worked out once per snapshot."""
+    from .. import save_rebuild
     from . import derivation, rederive
 
     root = _as_path(vault_root)
@@ -1145,6 +1168,7 @@ def readiness(vault_root: Path) -> StoreReadiness:
                 failed,
                 oldest,
                 _parser_pass(view),
+                save_rebuild.rebuilding(view.connection),
             )
         return found
 
@@ -1218,10 +1242,11 @@ def registry_notice(state: StoreReadiness, *, include_pending_pages: bool = True
     and never drops one, so only the labels of the pages after its cursor can lag, and the notice
     names them instead of refusing recall for the length of the pass.
     """
+    from .. import save_rebuild
     from . import rederive
 
     behind = include_pending_pages and (state.derived_pending or state.derived_failed)
-    if state.registry == rederive.CURRENT and not behind:
+    if state.registry == rederive.CURRENT and not behind and not state.saves_rebuilding:
         return None
     parser = parser_notice(state.parser_pass)
     if state.registry == rederive.CURRENT:
@@ -1232,6 +1257,8 @@ def registry_notice(state: StoreReadiness, *, include_pending_pages: bool = True
         sentences = [parser["notice"] if parser is not None else _UNKNOWN_NOTICE]
     if behind:
         sentences.append(_DERIVED_BEHIND_NOTICE)
+    if state.saves_rebuilding:
+        sentences.append(save_rebuild.NOTICE)
     lag = {
         "registry": state.registry,
         "revision": state.registry_revision,
@@ -1240,6 +1267,7 @@ def registry_notice(state: StoreReadiness, *, include_pending_pages: bool = True
         "derived_pending": state.derived_pending,
         "derived_failed": state.derived_failed,
         "oldest_derivation_age_seconds": state.derived_oldest_seconds,
+        **({"saves_rebuilding": True} if state.saves_rebuilding else {}),
     }
     notice = {"notice": " ".join(sentences), "lag": lag}
     if parser is not None:
@@ -1601,7 +1629,7 @@ def system_view(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
 @contextmanager
 def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> Iterator[None]:
     """Bind page and link reads to the store request's already pinned transaction."""
-    from . import derivation
+    from . import derivation, foreign_commits
 
     root = Path(vault_root)
     if not reader.in_transaction or path.resolve() != connection.store_path(root).resolve():
@@ -1609,6 +1637,7 @@ def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> It
     row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
         raise connection.RecordsSnapshotIneligible("store_mode_unreadable")
+    foreign_commits.notice(root, reader, row[1])
     view = StoreSnapshot(revision=row[1], connection=reader)
     held_back = derivation.holds_back(reader, view.revision)
     snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
@@ -1743,6 +1772,8 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
     Under a mutation guard, ``join_request=False`` reads commits made after request preflight.
     ``holder`` names a reader outside any request (a fixed label) for the WAL bound, as ``request_snapshot`` does.
     """
+    from . import foreign_commits
+
     root = Path(vault_root)
     scope = _REQUEST.get() if join_request else None
     if scope is not None and scope.thread == threading.get_ident() and scope.root == root:
@@ -1768,6 +1799,7 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
                     "VAULT_STORE_SNAPSHOT_CHANGED",
                     "the worker read a different store revision; retry the request",
                 )
+            foreign_commits.notice(root, reader, row[1])
             view = StoreSnapshot(revision=row[1], connection=reader)
             token = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
             # A worker of the request reads as the request's caller: it takes the request's admitted view for

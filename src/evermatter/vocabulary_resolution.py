@@ -7,6 +7,7 @@ the same identity record on either writer.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -31,6 +32,8 @@ from .text_scripts import comparison_words
 PUBLIC_FAMILIES = frozenset({"domain", "entity_type"})
 
 MAX_PREPARATION_CANDIDATES = 8
+# How much a folder may hold beside the folder of a domain, since each entry is a mark of the binding.
+MAX_PARENT_ENTRIES = 256
 MAX_PREPARATION_LABEL_CHARS = 256
 MAX_PREPARATION_DESCRIPTION_CHARS = 1_024
 
@@ -149,7 +152,7 @@ def resolve_notes_domain(
 
     parent = _experiments_parent(root)
     parent_guard = vault.DirectoryCensusGuard.capture(
-        root, parent.relative_to(root).as_posix(), max_entries=256
+        root, parent.relative_to(root).as_posix(), max_entries=MAX_PARENT_ENTRIES
     )
     folder = _projection_folder(root, taxonomy, canonical, parent)
     parent_guard.recheck(root)
@@ -382,7 +385,7 @@ def _resolve_bound_notes_domain(
         else:
             raise VocabularyResolutionError("STALE_VOCABULARY_BINDING", "domain decision requires fresh validation")
     parent = _experiments_parent(root)
-    parent_guard = vault.DirectoryCensusGuard.capture(root, parent.relative_to(root).as_posix(), max_entries=256)
+    parent_guard = vault.DirectoryCensusGuard.capture(root, parent.relative_to(root).as_posix(), max_entries=MAX_PARENT_ENTRIES)
     folder = _projection_folder(root, taxonomy, canonical, parent)
     parent_guard.recheck(root)
     return DomainBinding(requested, canonical, folder, match_kind, current_snapshot, registry_guard, parent_guard)
@@ -494,6 +497,7 @@ def _projection_folder(
 
 
 def _strict_taxonomy(root: Path) -> tuple[source_taxonomy.SourceTaxonomy, vault.PathGuard, str]:
+    from .vault_store import read
     from .vocabulary import instances
 
     spec = instances.select(root, source_taxonomy.KIND_SPEC)
@@ -503,11 +507,13 @@ def _strict_taxonomy(root: Path) -> tuple[source_taxonomy.SourceTaxonomy, vault.
     try:
         path.lstat()
     except FileNotFoundError:
-        return (
-            replace(source_taxonomy.core_taxonomy(), selected_spec=spec),
-            vault.PathGuard.capture(root, relative, leaf_policy="absent"),
-            _snapshot({"registry": "missing"}),
-        )
+        # The store has a page before its file is written.
+        if not read.serves(root, relative) or vault.PathGuard.capture_store(root, relative).expects_absence:
+            return (
+                replace(source_taxonomy.core_taxonomy(), selected_spec=spec),
+                vault.PathGuard.capture(root, relative, leaf_policy="absent"),
+                _snapshot({"registry": "missing"}),
+            )
     except OSError as error:
         raise VocabularyResolutionError(
             "INVALID_DOMAIN_TAXONOMY", "domain taxonomy is unreadable"
@@ -623,11 +629,19 @@ def _existing_projection_spelling(
 
 
 def _names_domain(name: str, canonical: str, path_label: str, aliases: tuple[str, ...]) -> bool:
-    try:
-        normalized = source_taxonomy.normalize(name, axis="domain path")
-    except source_taxonomy.TaxonomyError:
-        normalized = ""
-    return normalized == canonical or normalized in aliases or _fold(name) == _fold(path_label)
+    return not folder_marks(name).isdisjoint(domain_marks(canonical, path_label, aliases))
+
+
+def folder_marks(name: str) -> set[tuple[str, str]]:
+    """What a folder's name says of its domain. The folder is the one of a domain that has any of these marks."""
+    marks = {("label", _fold(name))}
+    with contextlib.suppress(source_taxonomy.TaxonomyError):
+        marks.add(("key", source_taxonomy.normalize(name, axis="domain path")))
+    return marks
+
+
+def domain_marks(canonical: str, path_label: str, aliases: tuple[str, ...]) -> set[tuple[str, str]]:
+    return {("label", _fold(path_label)), *(("key", key) for key in (canonical, *aliases))}
 
 
 def _stored_folders(root: Path, prefix: str, chosen: Callable[[Iterable[str]], list[str]]) -> dict[str, int]:

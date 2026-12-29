@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import json
 import logging
 import os
@@ -617,7 +618,8 @@ class Gate:
                        for told, why, count in (() if worker is None else worker.unasked)]
             if attempt.served or attempt.release_faults or attempt.kept_back and (let_in or attempt.release_paths):
                 compared, marks = self._compare(
-                    attempt, reply, worker, copy, took, rest=scope["path"] != "/mcp", left=left, recall=recall)
+                    attempt, reply, worker, copy, took, rest=scope["path"] != "/mcp", left=left, recall=recall,
+                    moved=moved)
                 if compared is not None:
                     behind = compared.verdict == read_door_shadow.WORKER_BEHIND
                     uneven, again = compared.notice is not None, first is not None
@@ -739,11 +741,13 @@ class Gate:
 
     @staticmethod
     def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, took: float, *,
-                 rest: bool = False, left: list[str] | None = None, recall: bool = False) -> tuple[Any, Any]:
+                 rest: bool = False, left: list[str] | None = None, recall: bool = False,
+                 moved: bool = True) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
-        was nothing to compare with. And the marks of what both reads leave to record."""
+        was nothing to compare with. And the marks of what both reads leave to record. ``moved`` says that something
+        changed between the two reads, which may yet explain a difference."""
         from . import read_door_shadow, reply_judge
-        from .read_door_shadow import Answer, Compared, compare, handed_back
+        from .read_door_shadow import Answer, Compared, compare, forbidding, handed_back
 
         if attempt.release_faults:
             return Compared(read_door_shadow.ONLY_THE_DOOR, (reply_judge.GOVERNANCE, *attempt.release_faults),
@@ -784,28 +788,33 @@ class Gate:
                 return handed_back(worker.body, left, attempt.kept_back, rest=rest,
                                    independent=read_door.command_of(attempt.command) in ("ask_memory", read_door.RECALL)), marks
             body = Gate._body(reply)
-            receipt_issues = []
-            if recall:
-                from . import served_context, vault
-
-                root = vault.resolve_vault()
-                for side, raw, expected in (("engine", body, attempt), ("worker", worker.body, None)):
-                    packet = Answer.read(raw, rest=rest).result
-                    if (isinstance(packet, dict) and "served_context_id" in packet
-                            and (expected is not None or left is not None and read_door.RECEIPT_UNWRITTEN not in left)
-                            and not served_context.comparison_receipt(
-                                root, packet["served_context_id"], left or [], attempt=expected)):
-                        receipt_issues.append(f"$.reply.served_context_id:{side}_unverified")
             # All three processes share a monotonic clock. For a held reply use its original duration.
             epoch = time.time() - time.monotonic()
             end, start = epoch + worker.ended, epoch + attempt.started
-            return compare(worker.body, body, marks, attempt.kept_back,
-                           observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
-                           recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
-                           release_paths=attempt.release_paths if read_door.command_of(attempt.command)
-                           in ("ask_memory", read_door.RECALL) else None,
-                           receipt_issues=tuple(receipt_issues),
-                           lets_go=attempt.lets_go), marks
+            judged = functools.partial(
+                compare, worker.body, body, marks, attempt.kept_back,
+                observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
+                recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
+                release_paths=attempt.release_paths if read_door.command_of(attempt.command)
+                in ("ask_memory", read_door.RECALL) else None,
+                lets_go=attempt.lets_go)
+            found = judged()
+            # The receipts come last, because the row of the engine's reply may have to be waited for. Beside a difference
+            # that forbids a switch and that no change explains, they cannot make the verdict any other.
+            if not recall or not moved and forbidding(found.verdict, found.classes):
+                return found, marks
+            from . import served_context, vault
+
+            root = vault.resolve_vault()
+            receipt_issues = []
+            for side, raw, expected in (("engine", body, attempt), ("worker", worker.body, None)):
+                packet = Answer.read(raw, rest=rest).result
+                if (isinstance(packet, dict) and "served_context_id" in packet
+                        and (expected is not None or left is not None and read_door.RECEIPT_UNWRITTEN not in left)
+                        and not served_context.comparison_receipt(
+                            root, packet["served_context_id"], left or [], attempt=expected)):
+                    receipt_issues.append(f"$.reply.served_context_id:{side}_unverified")
+            return judged(receipt_issues=tuple(receipt_issues)) if receipt_issues else found, marks
         except ValueError:
             return Compared("unreadable"), marks
 

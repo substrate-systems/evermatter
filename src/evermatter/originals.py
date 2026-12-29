@@ -160,6 +160,19 @@ def describes_original(fields: Mapping[str, object]) -> bool:
     return any(field in fields for field in _DESCRIBING_FIELDS)
 
 
+def fields_of_companions(vault: Path) -> list[str]:
+    """The fields of which a page has at least one, if its original may stand elsewhere than at its path.
+
+    None in a vault that keeps every original at its path. `bound_companion` finds an original that is away by the
+    pointers of the page beside it alone, so a page with none of these has no such original.
+    """
+    from . import original_pool
+
+    if not original_pool.enabled(vault) and binding_for(vault) is None:
+        return []
+    return sorted({*_DESCRIBING_FIELDS, *CUSTODY_FIELDS, RAW_PROTECTION})
+
+
 def note_original(fields: Mapping[str, object]) -> str | None:
     """The original that a capture note's frontmatter binds, or None.
 

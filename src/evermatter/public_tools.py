@@ -14,7 +14,7 @@ added to a leaf needs no change here.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from difflib import get_close_matches
 from typing import Annotated, Any, Literal, get_args
@@ -194,7 +194,7 @@ class WireTool:
                 if value is None or key in route.when or key in route.derived or (decides and key in _RELATION_DECISION):
                     continue
                 if key in route.inverse:
-                    wire[route.inverse[key]] = value
+                    wire[route.inverse[key]] = _spelled_links(value) if key == "relations" else value
                 # A leaf field that `spelled` renames under the bag shares its name with another wire field.
                 elif key in self.model.model_fields and key != route.bag and key not in route.spelled:
                     wire[key] = value
@@ -286,6 +286,11 @@ def _renamed(values: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, A
     """The given `values` under their leaf `names`. One that is there under its leaf name too keeps its own name."""
     values = _given(values)
     return {key if names.get(key) in values else names.get(key, key): value for key, value in values.items()}
+
+
+def _spelled_links(links: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """`_links` read back."""
+    return [{"relation": link.get("kind"), "page": link.get("target")} for link in links]
 
 
 # --- Shared field types ---------------------------------------------------------------------
@@ -706,6 +711,11 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
 _EDIT_SHARED = frozenset({"note", "why", "action", "unlinked_reason", "review", "preview", "detail"})
 
 
+def edit_arguments(actions: Iterable[str]) -> frozenset[str]:
+    """The arguments that `edit_note` takes with one of ``actions``."""
+    return _EDIT_SHARED.union(*(_EDIT_ACTION_FIELDS[action][0] for action in actions))
+
+
 class EditNote(Wire):
     note: Page = Field(description="Page title; the page id for replace_body.")
     why: str
@@ -941,7 +951,7 @@ def _spell_claim_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         if key in _CLAIM_INVERSE:
             wire[_CLAIM_INVERSE[key]] = value
         elif key == "relations":
-            wire["links"] = [{"relation": link.get("kind"), "page": link.get("target")} for link in value]
+            wire["links"] = _spelled_links(value)
         elif key == "validate_only":
             if value:
                 wire["preview"] = True

@@ -219,6 +219,14 @@ class PublicSurface:
     def _served(tool: WireTool, available: set[str]) -> bool:
         return all(route.command in available for route in tool.routes)
 
+    def operation_fields(self, operation: str) -> frozenset[str]:
+        """The names of the arguments that an operation of the write door takes, as a caller of the door spells them. The other
+        door can have a preview by the same name, which takes fewer."""
+        op = self.doors[DOORS["write"]][operation]
+        rendering = next(each for each in self._renderings[op.command] if each.name == op.rendering)
+        fields = {field for entry in rendering.variants if entry.kind == op.kind for field in entry.fields}
+        return frozenset({*rendering.wire_fields(dict.fromkeys(fields)), "detail"})
+
     def door_operations(self, door: str, commands: Iterable[object], *, listed: bool = False) -> tuple[DoorOp, ...]:
         """The operations a door serves for these commands; `listed` keeps the ones an agent's listing names.
 
@@ -521,6 +529,21 @@ class PublicSurface:
                 return None
             return op.command, {**rendering.selected_arguments(variant, fields), **tool_fields}
         return None
+
+
+def spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    """The public tool and its arguments that carry this call of the command's leaf, or None where no tool does.
+
+    An argument at the leaf's default is left out, because a caller of the tool would not have sent it. The one that
+    selects the operation stays, because the tool is found by it.
+    """
+    defaults = {name: field.default for name, field in inspect.signature(command.leaf).parameters.items()}
+    defaults.pop(getattr(_ops_of(command.name), "selector", None), None)
+    given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
+    try:
+        return public_surface().spell(command.name, given)
+    except ValueError:
+        return None, {}
 
 
 def _ops_of(command: str):

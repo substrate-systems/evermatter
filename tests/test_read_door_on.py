@@ -1438,6 +1438,27 @@ def test_a_build_between_two_answers_takes_no_recall_from_the_door(on, recalls, 
     assert DOOR.status()["withdrawn"] == {}
 
 
+@pytest.mark.parametrize("built", [False, True], ids=["nothing new", "a build since"])
+@pytest.mark.parametrize("ever", [False, True], ids=["once", "in every reply"])
+def test_an_engine_that_calls_its_rows_older_needs_a_reason(on, recalls, monkeypatch, built, ever):
+    """Catches an engine that says that it may miss recent changes when nothing changed, and one that goes on saying it.
+    One that says it before a build of the rows, and not after, was right at both times."""
+    # The rows change between the engine's first reply and the worker's first one, and then no more.
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("rows", 0, built and bool(on.in_worker)),))
+    older = mapped(MOORINGS, FOG, stale=True)
+    found = recalls(older, LATER, LATER, later=older if ever else LATER)
+    right = built and not ever
+    assert found == {"same": 0, "differs": int(not right), **({"store_moved": 1} if right else {})}
+    assert list(DOOR.status()["withdrawn"]) == (["activate_context"] if ever else [])
+
+
+def test_an_engine_that_calls_its_rows_older_shows_no_page_that_its_caller_may_not_see(on, recalls, monkeypatch):
+    """Catches a hidden page that a build of the rows excuses because the reply says that it may be behind."""
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("rows", 0, bool(on.in_worker)),))
+    now = mapped(FOG)
+    assert recalls(mapped(MOORINGS, FOG, stale=True), now, now, lets_go=(FOG,), later=now) == {"same": 0, "differs": 1}
+
+
 def test_who_only_reads_the_index_changes_nothing_between_two_recalls(vault):
     """Catches a wrong engine that a reader excuses each time: whoever opens the index leaves an empty log beside it."""
     path = working_set_index.sidecar_path(vault)

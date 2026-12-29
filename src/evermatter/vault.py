@@ -12297,14 +12297,19 @@ def _machinery_markdown(vault_root: Path) -> list[str]:
     return found
 
 
+def _machinery_on_disk(root: Path) -> Mapping[str, list[str]]:
+    """The basename index of the files below the machinery folders, listed again only after `machinery_changed`."""
+    if (on_disk := _MACHINERY_ON_DISK.get(root)) is None:
+        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    return on_disk
+
+
 def _machinery_index(vault_root: Path) -> Mapping[str, list[str]]:
     """The basename index of every Markdown file below a machinery folder: the kept listing of the disk, and in a
     store-mode vault the stored pages too, read from the store's path index each time because a store commit
     changes them with no writer hook. Obsidian lists a stored page's file as well, so the two lists are joined."""
     root = Path(vault_root)
-    on_disk = _MACHINERY_ON_DISK.get(root)
-    if on_disk is None:
-        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    on_disk = _machinery_on_disk(root)
     stored = _machinery_stored(root)
     if not stored:
         return on_disk
@@ -13996,6 +14001,9 @@ LOG_ROTATE_BYTES_DEFAULT = 128 * 1024
 # index.md's recent-activity list reads, while they fit in half the threshold.
 LOG_ROTATE_KEEP_ENTRIES = 50
 
+#: Most bytes of rotated archives that the search for the last write of one page reads, newest first.
+OPERATION_ID_ARCHIVE_BYTES = 8 * 1024 * 1024
+
 _LOG_ENTRY_START_RE = re.compile(r"^## \[", re.MULTILINE)
 
 
@@ -14215,27 +14223,32 @@ def plan_log_writes(
 
 
 def _operation_log_paths(vault_root: Path) -> list[Path]:
-    """The live log, then the rotated archives oldest first."""
+    """The live log, then archives in stable filename order. Token hashes tell no time."""
+    return [kb_root(vault_root) / "log.md", *sorted(_operation_archives(vault_root))]
+
+
+def _operation_archives(vault_root: Path) -> dict[Path, float | None]:
+    """The rotated logs. One that the store holds has the time of its write, and one that is a file has None."""
     root = kb_root(vault_root)
     from .vault_store import ownership
     from .vault_store import read as store_read
 
     # Rotation owns this fixed filename protocol; no page vocabulary is selected here.
-    archives = set((root / "_archive" / "logs").glob("log-*.md"))
+    archives: dict[Path, float | None] = dict.fromkeys((root / "_archive" / "logs").glob("log-*.md"))
     live = root / "log.md"
     if store_read.serves(vault_root, relative_posix(live, vault_root)):
         archives = {
-            path for path in archives
+            path: None for path in archives
             if ownership.classify(relative_posix(path, vault_root)) is not ownership.Ownership.PAGE
         }
         prefix = managed_join("_archive/logs/")
         with store_read.snapshot(vault_root) as view:
             archives.update(
-                vault_root / meta.path for meta in view.pages(prefix)
+                (vault_root / meta.path, meta.mtime) for meta in view.pages(prefix)
                 if "/" not in meta.path[len(prefix):]
                 and Path(meta.path).match("log-*.md")
             )
-    return [live, *sorted(archives)]
+    return archives
 
 
 def _operation_log_entries(text: str, parser: MarkdownIt) -> list[dict[str, Any]]:
@@ -14309,17 +14322,34 @@ def read_operation_log(vault_root: Path) -> dict[str, Any]:
 def latest_operation_id(vault_root: Path, path: str) -> str | None:
     """The `operation_id` of the newest logged write to `path`, or None when none carries one.
 
-    "Newest" is the largest server time among the provenance fences of the first log file
-    that holds one for `path`. Files are read newest first, the live log and then the
-    archives from the latest down, because rotation moves only the oldest entries out of the
-    live log. The scan stops at that file, so a recent write never reads the archives.
+    "Newest" is the largest server time in the first log file that names one for `path`. Files are read newest first,
+    the live log and then the archives by their time, because rotation moves only the oldest entries out of the live log.
+    The scan stops at that file, and it gives up past `OPERATION_ID_ARCHIVE_BYTES` of archives.
     """
-    paths = _operation_log_paths(vault_root)
+    live, archives = kb_root(vault_root) / "log.md", _operation_archives(vault_root)
+    times = {path: _file_time(path) if at is None else at for path, at in archives.items()}
     parser = MarkdownIt("commonmark")
-    for log_path in (paths[0], *reversed(paths[1:])):
+    named = json.dumps(path, ensure_ascii=False).replace("`", "\\u0060")  # as `prepend_log_entry` writes it
+    remaining = OPERATION_ID_ARCHIVE_BYTES
+    for log_path in (live, *sorted(times, key=times.__getitem__, reverse=True)):
         try:
-            text, _guard = read_guarded_text(vault_root, log_path)
+            if log_path == live:
+                text, _guard = read_guarded_text(vault_root, log_path)
+            elif remaining <= 0:
+                return None
+            else:
+                data, _guard = read_bounded_guarded_bytes(
+                    vault_root, relative_posix(log_path, vault_root), limit=remaining,
+                )
+                remaining -= max(len(data), LOG_ROTATE_BYTES_DEFAULT // 2)  # even a tiny segment costs a file open
+                text = data.decode("utf-8")
+        except PathGuardError as error:
+            if error.code == PATH_GUARD_UNSAFE and log_path != live:
+                return None  # an older archive could name an older write than this one
+            continue
         except (OSError, UnicodeError, ValueError):
+            continue
+        if named not in text:
             continue
         newest: tuple[str, str] | None = None
         for entry in _operation_log_entries(text, parser):
@@ -14335,6 +14365,14 @@ def latest_operation_id(vault_root: Path, path: str) -> str | None:
     return None
 
 
+def _file_time(path: Path) -> float:
+    """When the file was last written. A path without a file counts as newest."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return float("inf")
+
+
 def operation_log_lines(
     vault_root: Path, prefix: str, *, rotated_since: float | None = None, max_archive_bytes: int | None = None
 ) -> tuple[list[str], bool]:
@@ -14347,15 +14385,8 @@ def operation_log_lines(
     unread. A store-held archive has no file time and counts as newest. An absent log holds no line.
     """
     live, *archives = _operation_log_paths(vault_root)
-
-    def rotated_at(path: Path) -> float:
-        try:
-            return path.stat().st_mtime
-        except OSError:
-            return float("inf")
-
     chosen: list[Path] = []
-    for at, path in sorted(((rotated_at(path), path) for path in archives), key=lambda pair: pair[0], reverse=True):
+    for at, path in sorted(((_file_time(path), path) for path in archives), key=lambda pair: pair[0], reverse=True):
         if rotated_since is not None and at < rotated_since:
             break
         chosen.append(path)

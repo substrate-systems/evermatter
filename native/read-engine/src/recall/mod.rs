@@ -30,7 +30,7 @@ mod short_name;
 mod slice;
 mod state;
 mod text;
-mod tokens;
+pub(crate) mod tokens;
 mod trail;
 mod turn;
 mod units;
@@ -514,7 +514,7 @@ pub fn serve(
         reply,
         records,
         intents,
-        revision: window.revision,
+        revision: window.commit_seq,
         timings: Timings::default(),
     })
 }

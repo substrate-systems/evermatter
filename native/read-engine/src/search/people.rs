@@ -340,7 +340,7 @@ pub(super) fn browse(
         clip: HashMap::new(),
         expansion: graph::Expansion::default(),
     };
-    run.render(request, selected, &ranks, window.revision)
+    run.render(request, selected, &ranks, window.commit_seq)
 }
 
 /// The ordinary renderer records titles it rewrites. A person hit can also show the link as authored.

@@ -2104,6 +2104,13 @@ def _move_state_main(argv: list[str]) -> int:
     return state_move.main(argv)
 
 
+def _save_core_main(argv: list[str]) -> int:
+    """`evermatter save-core`: which commands' saves go to the save core (see `save_route`)."""
+    from . import save_route
+
+    return save_route.main(argv)
+
+
 def _dreamer_main(argv: list[str]) -> int:
     """Show or set the dreamer (background upkeep) operator setting.
 
@@ -2194,7 +2201,7 @@ def _status_main(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
     args = parser.parse_args(argv)
 
-    from . import layout_report, resource_status, state_migration
+    from . import layout_report, resource_status, save_route, state_migration
 
     vault_root = Path(args.vault).expanduser().resolve() if args.vault else None
     if vault_root is not None:
@@ -2219,6 +2226,18 @@ def _status_main(argv: list[str]) -> int:
             from . import vault_backup_cli
 
             print(f"  vault_backup: {vault_backup_cli.summary_line(status['vault_backup'])}")
+        if status["save_audit"]["state"] != "off":
+            print(f"  save_audit: {status['save_audit']['summary']}")
+        for line in save_route.lines(status["save_core"]):
+            print(f"  save_core {line}")
+        for command, rebuild in status.get("save_rebuild", {}).items():
+            if isinstance(rebuild, dict):
+                ended = rebuild["completed_at"] or rebuild["stopped"]
+                print(f"  save_rebuild {command}: {rebuild['state']}" + (f" ({ended})" if ended else ""))
+                for name, code in rebuild["skipped"].items():
+                    print(f"    left out: {name} ({code})")
+            else:
+                print(f"  save_rebuild: {rebuild}")
         print(f"  deferred_work: {status['deferred_work']}")
         print(f"  cuda: {status['cuda']}")
         if "vault_store" in status:
@@ -6680,6 +6699,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "mode": _mode_main,
     "move-state": _move_state_main,
     "dreamer": _dreamer_main,
+    "save-core": _save_core_main,
     "prominence": _prominence_main,
     "backfill-media": _backfill_media_main,
     "index": _index_main,

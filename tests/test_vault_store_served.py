@@ -2227,6 +2227,38 @@ def test_a_replaced_page_owes_its_collection_no_record(stored, monkeypatch, arm)
     assert after == {"complete": True, "unreflected": [], "pending": [page_ref(stored, new)]}
 
 
+def test_a_due_item_stands_where_its_page_stands_after_a_move_and_after_the_bin(stored, monkeypatch):
+    """Defect: a move and a recovery sent no due-state delta. The item of a moved page kept the path that the page had
+    left, and a page that came back from the bin had none, until the next rebuild."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import due_state
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+    forecast = "\n\n## Prediction\n\n- id: p1\n- check_by: 2026-08-01\n\nThe quokka population doubles.\n"
+
+    def due():
+        return set(due_state.load(stored)["categories"].get("prediction_window", {}))
+
+    with store_thread(stored):
+        # A draft waits for its author, so nothing on it is due.
+        page = call(stored, "remember", **{**QUOKKA, "status": "active", "content": QUOKKA["content"] + forecast})["path"]
+        with request_scope(owner_principal(surface="mcp")):
+            runtime._SERVERS[stored.resolve()].call(lambda: due_state.reconcile(stored))
+        _until(lambda: due_state.load(stored) is not None and due() == {page})
+        counted = due_state.emission_ledger(stored)["writes"]
+        moved = page.removesuffix(".md") + " by the water.md"
+        call(stored, "manage_memory_file", operation="move", old_path=page, new_path=moved)
+        _until(lambda: due() == {moved})
+        assert due_state.emission_ledger(stored)["writes"] == counted, "a move is no governed write"
+        binned = call(stored, "manage_memory_file", operation="delete", path=moved, confirm=True, response_detail="full")
+        _until(lambda: due() == set())
+        call(stored, "manage_memory_file", operation="recover",
+             trash_path=binned["diagnostics"]["leaf_result"]["trash_path"])
+        _until(lambda: due() == {moved})
+
+
 @pytest.mark.parametrize("arm", ["the store worker", "the leaf"])
 def test_a_retracted_record_leaves_the_due_state_with_its_own_commit(stored, monkeypatch, arm):
     """Defect: a retraction sent no due-state delta, so an item that was due only because of the retracted row stayed

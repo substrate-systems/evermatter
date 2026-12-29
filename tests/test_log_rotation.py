@@ -12,6 +12,7 @@ relocated.
 from __future__ import annotations
 
 import datetime as dt
+import os
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,23 @@ def test_noop_under_threshold(vault: Path, log_newline: str) -> None:
     log_file, original = _seed_log(vault, 10, log_newline)
     assert rotate_log_if_needed(vault) is None
     assert log_file.read_text(encoding="utf-8") == original
+
+
+def test_many_short_entries_stay_in_the_live_log(vault: Path, log_newline: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a rotation by the number of entries. The history of a page is read from the live log alone, so a page
+    changed 150 saves ago would read as one that never changed."""
+    monkeypatch.delenv("EVERMATTER_LOG_ROTATE_BYTES", raising=False)
+    log_file, _ = _seed_log(vault, 300, log_newline)
+    assert log_file.stat().st_size < vault_module.LOG_ROTATE_BYTES_DEFAULT
+    history = {n: vault_module.read_log_entries(vault, f"Knowledge Base/Notes/probe-{n:04d}.md") for n in (150, 299)}
+    assert [entry["summary"] for (entry,) in history.values()] == ["Entry body 150.", "Entry body 299."]
+
+    assert vault_module.write_log_entry(
+        vault, date_iso="2026-07-04", op="edit", rel_path_no_ext="Knowledge Base/Notes/probe-0001", body="One more.") is None
+
+    assert log_file.read_bytes().count(b"## [") == 301
+    assert not list((log_file.parent / "_archive" / "logs").glob("log-*.md"))
+    assert {n: vault_module.read_log_entries(vault, f"Knowledge Base/Notes/probe-{n:04d}.md") for n in history} == history
 
 
 def test_rotation_keeps_newest_and_archives_tail_byte_exact(
@@ -281,6 +299,45 @@ def test_log_entry_insertion_matches_the_logs_own_line_endings(log_newline: str)
     assert body.lstrip(log_newline).startswith("## [2026-08-19]"), "newest entry goes first"
     naked_lf = once.replace("\r\n", "")
     assert ("\n" in naked_lf) is (log_newline == "\n"), "no mixed line endings"
+
+
+def test_the_last_write_of_a_page_is_looked_for_in_the_newest_archives(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches an older write that is taken for the last one, and a search that reads every archive there is. The name of
+    an archive is a hash, so it does not say which one is newer."""
+    page, other = "Knowledge Base/Notes/Insights/crane.md", "Knowledge Base/Notes/Insights/quay.md"
+    archives = vault / "Knowledge Base" / "_archive" / "logs"
+    archives.mkdir(parents=True, exist_ok=True)
+    for token, day, written in (("f", "01", page), ("0", "03", page), ("9", "02", page), ("5", "04", other)):
+        date = f"2026-01-{day}"
+        text = prepend_log_entry(
+            HEADER, date_iso=date, op="note", rel_path_no_ext=written.removesuffix(".md"), body="A write.",
+            provenance={"version": 1, "path": written, "operation_id": day, "server_at": f"{date}T00:00:00+00:00"},
+        )
+        archive = archives / f"log-{token * 20}.md"
+        archive.write_text(text, encoding="utf-8")
+        rotated = dt.datetime.fromisoformat(f"{date}T00:00:00+00:00").timestamp()
+        os.utime(archive, (rotated, rotated))
+    read, bounded = [], vault_module.read_bounded_guarded_bytes
+
+    def counted(root, target, **limits):
+        if "_archive" in target:
+            read.append(Path(target).stem[-1])
+        return bounded(root, target, **limits)
+
+    monkeypatch.setattr(vault_module, "read_bounded_guarded_bytes", counted)
+
+    assert latest_operation_id(vault, page) == "03"
+    assert read == ["5", "0"], "the archive of the page's last write ends the search"
+
+    # Each archive counts as half of a full one at least. The bound ends the search before it finds the write.
+    read.clear()
+    monkeypatch.setattr(vault_module, "OPERATION_ID_ARCHIVE_BYTES", vault_module.LOG_ROTATE_BYTES_DEFAULT // 2)
+    assert latest_operation_id(vault, page) is None
+    assert read == ["5"]
+    read.clear()
+    monkeypatch.setattr(vault_module, "OPERATION_ID_ARCHIVE_BYTES", 10)
+    assert latest_operation_id(vault, page) is None
+    assert read == ["5"], "an archive past the bound is not passed over for an older one"
 
 
 def test_the_latest_operation_id_of_a_page_is_found_in_the_live_log_before_any_archive(

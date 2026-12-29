@@ -13,6 +13,24 @@ This table assigns each public command to the piece that moves it. The latency c
 | Ancillary | `maintain_memory`, `govern_memory`, `approve_procedure`, `erase_captured_source`, `manage_memory_file`, `manage_packs`, `viewer_map`, `transfer_artifact`, `observe_transfer`, `transfer_memory` |
 | Python extension | `process_media`, `read_media`, `manage_faces`, `import_memory`, `adopt_vault` |
 
+## What stays in Python or off, and until when
+
+Every save of the core is to run in Rust. A command that does not yet run there stands here, with the harm that holds it and the date on which it is done or decided again.
+
+| Command | State | Harm that holds it | Date |
+|---|---|---|---|
+| Observations, new, edited and replaced notes, recaps, new and edited rows, plan items | A switch for each, shipped `off` | A new user's store would get a writer whose faults only its own audit shows, up to a day later. The check of each save is not built yet | 8 January 2027 |
+| `capture_source`, `preserve_evidence`, `preserve_artifacts`, appending to a file | Python, port written | After a crash in the middle of a save, its file can stay without its page, or without its reading (tasks 2.12, 2.13, 2.15) | 31 December 2026 |
+| `reserve_source_capture`, `settle_source_capture`, `erase_captured_source` | Python, no port | An erasure must also reach the core's own copies of earlier text (task 2.11) | 31 January 2027 |
+| Creating or changing a collection or a plan by its manifest | Python | The way back is not rehearsed for a changed manifest. A row that starts a collection of its own goes to the core with `add_record` | 15 January 2027 |
+| `maintain_memory`, `govern_memory`, `approve_procedure`, `transfer_memory`, `transfer_artifact`, `observe_transfer`, `viewer_map` | Python, no port | They decide who may read or move notes, or run rarely, so a fault costs more than the time that a port saves | 31 January 2027, decided again |
+| The reads of the row Reads 4 | Python, no port | None is on the path of a chat's ordinary question, and each needs its own comparison | 31 January 2027 |
+| `manage_memory_file` (the bin, moves and classification) and the exports of `manage_packs` | Python, port written. This release has no switch for them, so no setting of an owner sends one to the core | A page in the bin is not yet judged right by the audit (task 2.16). The pull request that settles this gives them their switches | 5 January 2027 |
+| Rows taken back (`change_records`) | Python, port written | The daily audit has no rule for them | 15 January 2027 |
+| Installing and upgrading packs | Python | The core never replaces a file that stands, and an upgrade must replace the installed record | 15 January 2027 |
+| `create_guarded_note`, `supersede_guarded_note`, `set_guarded_note_status`, `triage_memory` | Python, no port | Nothing proves yet that the core keeps a guarded note from a reader as Python does | 15 January 2027 |
+| `memory_settings`, `configure_memory`, `connect_memory`, `schema_memory`, `dismiss_saves` | Python, no port | They change settings and vocabulary that Python still reads from files, and two writers of these files could lose a change | 31 January 2027 |
+
 Two commands need a note:
 - `search_memory` with a deep context pack is measured apart from an ordinary search.
 - `preserve_artifacts` counts its commit, not the transfer of the bytes.
