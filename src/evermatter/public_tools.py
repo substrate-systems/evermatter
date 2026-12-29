@@ -639,7 +639,7 @@ class AddObservation(Wire):
     text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
     replaces: str | None = Field(
         default=None,
-        description="The line this one corrects: its unit id, anchor or exact text. It stays readable. Omit if what the user means is not stored.",
+        description="The line this one corrects: its unit id, anchor or full text. It stays readable. Omit if what the user means is not stored.",
     )
     why: str | None = Field(default=None, description="With replaces.")
     tags: list[str] | None = None

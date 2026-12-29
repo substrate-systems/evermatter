@@ -27,7 +27,7 @@
         },
         "replaces": {
           "type": "string",
-          "description": "The line this one corrects: its unit id, anchor or exact text. It stays readable. Omit if what the user means is not stored."
+          "description": "The line this one corrects: its unit id, anchor or full text. It stays readable. Omit if what the user means is not stored."
         },
         "why": {
           "type": "string",
