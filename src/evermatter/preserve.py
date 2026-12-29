@@ -2062,8 +2062,13 @@ def preserved_notes(content: str) -> str:
 
 
 def _written_without_spaces(character: str) -> bool:
-    """Whether a text may be cut after `character` inside a run. The table holds Korean too, which has spaces."""
-    return text_scripts.is_scriptio_continua(character) and text_scripts.letter_script(character) != "Hang"
+    """Whether a text may be cut after `character` inside a run. The table holds Korean too, which has spaces, and
+    digits, where a cut would show another number."""
+    return (
+        text_scripts.is_scriptio_continua(character)
+        and text_scripts.letter_script(character) != "Hang"
+        and not character.isdigit()
+    )
 
 
 def whole_words(text: str, most: int) -> str:
