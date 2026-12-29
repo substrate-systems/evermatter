@@ -6,7 +6,6 @@ The process-level proof is `test_store_second_writer`. These tests hold the part
 from __future__ import annotations
 
 import contextvars
-import fcntl
 import json
 import os
 import shutil
@@ -163,6 +162,7 @@ def test_a_commit_of_the_core_makes_the_upkeep_of_the_store_due(followed, writer
     """Catches classes and views of a save by the core that wait for an idle store's next look, half a minute later. Until
     then a reader with limited access misses what the save changed, and the core leaves the next delete to Python."""
     root, _dropped = followed
+    monkeypatch.setitem(save_door._CORES, root.resolve(), Core())
     assert store_thread_looks(root) == []
     with another_process(monkeypatch, marked=True):
         write.commit(writer, put(PAGE.format("Tide table"), page("Tide table")))
@@ -683,6 +683,8 @@ def test_a_derivation_gives_its_turn_to_a_waiting_core_and_keeps_its_work_due(
 ):
     """The core gives up after a quarter of a second, so a derivation that finished its batch first would send
     each save to Python. One that counted the rollback as a failure would back its pages off and then hold them."""
+    import fcntl  # Windows has no such module, and the other tests here run there
+
     root = followed[0].resolve()
     commit_pending_pages(root, writer, monkeypatch, 4)
     due = "SELECT path, attempts, retry_at, failed_code FROM store_derivation_queue ORDER BY path"

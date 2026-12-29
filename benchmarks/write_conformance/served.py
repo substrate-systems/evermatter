@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import contextvars
 import dataclasses
-import fcntl
 import json
 import os
 import re
@@ -147,6 +146,8 @@ class Core:
         makes no plan never waits, and then the work is done before the save is Python's. It is left out where the engine
         only asks for places, since the save is then asked again.
         """
+        import fcntl  # Windows has no such module, and the report and the cases are read there too
+
         from evermatter import save_protocol
 
         with self._boundary.lock.open("ab") as held, ThreadPoolExecutor(1) as pool:
