@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from test_keep_secret_read import RICH, run
+from test_keep_secret_read import RICH, run, sweep
 from test_keep_secret_save import SECRETS, SHORT, shows
 from test_managed_collections_migration import coordinator_url as coordinator_url
 from test_vault_store_migration import vault as vault
@@ -56,6 +56,19 @@ def test_an_embed_and_a_link_of_a_stored_page_show_no_text(served, writer, sourc
 
     # The control is the same page without the mark, which both replies quote.
     assert shown == (set() if marked else {"embed", "links"})
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_the_commands_over_a_stored_page_show_no_text(served, writer, source_schema, marked):
+    store(writer, marked=marked)
+
+    found = sweep(served, source_schema, KEPT, NOTE)
+    shown = set(found)
+
+    # The control is the same page without the mark: the calls that show it then are the calls that the rule stops.
+    assert shown == {"read_memory"} if marked else shown >= {"fetch", "get", "graph_context", "read_memory"}, shown
+    if marked:
+        assert all(json.loads(arguments)["path"] == KEPT for arguments in found["read_memory"]), found
 
 
 def test_the_owner_reads_a_stored_page_whole(served, writer, source_schema):
