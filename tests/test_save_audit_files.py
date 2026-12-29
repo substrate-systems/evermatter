@@ -469,7 +469,7 @@ def _moved(root: Path, writer, page: str, body: bytes | None = None) -> None:
     (sha256, size), = rows(root, "SELECT sha256, size FROM store_binaries WHERE path = ?", file)
     folder, _, name = file.rpartition("/")
     write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "an invented tidying", moves=(write.PageMove(page, f"{folder}/moved/old {name}.md", body),),
+        write.Origin.GOVERNED, "an invented tidying", moves=(write.PageMove(page, f"{folder}/moved/old {name}.md", body=body),),
         binary_moves=(write.BinaryMove(file, f"{folder}/moved/old {name}", sha256, size),)))
 
 
