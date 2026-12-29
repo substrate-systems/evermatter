@@ -21,7 +21,7 @@ For a login at the current address whose signed OAuth client id is a document on
 
 #### Scenario: The older public listing
 
-- **WHEN** ChatGPT signs in at the retired address
+- **WHEN** ChatGPT signs in at the retired address and its request carries a valid proof
 - **THEN** the list is the full one, and its tools answer as before
 
 #### Scenario: A personal server
@@ -55,7 +55,7 @@ The listing of the plugin, the notes to the reviewer and the public documentatio
 #### Scenario: A reviewer reads the notes
 
 - **WHEN** a reviewer opens the notes of the submission
-- **THEN** they say that other apps also get two general tools, that no login from ChatGPT or Codex can call them, and how the server knows
+- **THEN** they say that other apps also get two general tools, that no login from ChatGPT or Codex at the address of this plugin can call them, and how the server knows. They say that the older public listing keeps both tools at its own address until it is withdrawn
 
 ### Requirement: The short list publishes every field that it accepts
 
@@ -78,7 +78,7 @@ Each tool of the short list SHALL publish an input schema that names every key i
 #### Scenario: The kept save is not on the list
 
 - **WHEN** a client with the short list sends the reference of a kept save whose operation it cannot call
-- **THEN** the save stays kept, nothing runs, and the refusal says that another app can finish it
+- **THEN** the save stays kept, nothing runs, and the refusal says that the person can make the save again from another app
 
 #### Scenario: A change is sent with the reference
 

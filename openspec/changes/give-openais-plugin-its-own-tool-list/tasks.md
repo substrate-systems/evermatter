@@ -24,4 +24,4 @@
 
 - [ ] 4.1 A reviewer login and an ordinary login from ChatGPT, and a login from Codex, get the committed list, and a door call fails for each.
 - [ ] 4.2 A real assistant with the package alone plays ten everyday requests, three times each. Each lands with a listed tool.
-- [ ] 4.3 Another app on the same address, the retired address and a personal server keep their list, byte for byte.
+- [ ] 4.3 Another app on the same address, the retired address and a personal server get the committed full list of the release, byte for byte.
