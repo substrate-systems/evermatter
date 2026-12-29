@@ -166,14 +166,27 @@ def test_a_refused_create_is_replaced_by_the_same_page_with_what_the_refusal_ask
                             note("Rug", "The fringe is loose."), note("Rug", "The fringe is loose.", **_ALONE))
 
 
+def test_a_page_refused_without_its_text_is_replaced_by_the_page_with_it(client: _Client) -> None:
+    empty = {"title": "Hinge care", "type": "insight", **_ALONE}
+    error = client._reply("create_note", empty)["error"]
+    assert _open(client.vault, error["kept"]["ref"]), error
+    client.land("create_note", {**empty, "content": "# Hinge care\n\n## Observations\n\n- [fact] Oil it.\n"})
+    assert not _open(client.vault, error["kept"]["ref"]), error
+
+
 @pytest.mark.parametrize(("more", "holds"), [
     ({"tags": ["shed"]}, True), ({"content": "The text of the page."}, False),
-], ids=["tags", "text"])
-def test_a_new_source_can_say_more_but_not_bring_a_text(more: dict, holds: bool) -> None:
+    ({"passages": [{"text": "A part of the page."}]}, False), ({"files": ["gate.pdf"]}, False),
+    ({"adoption": {"handle": "gate"}}, False),
+], ids=["tags", "text", "passages", "files", "adoption"])
+def test_a_new_source_can_say_more_but_not_bring_its_own_content(more: dict, holds: bool) -> None:
     kept = {"title": "Gate", "url": "https://example.test/gate", "source_kind": "article"}
     custody = commands.save_custody(_command("capture_source"), kept)
     assert custody is not None and custody.effect == "create"
     assert write_intake_carried.carries(custody, {**kept, **more}, kept) is holds
+    assert write_intake_carried.carries(custody, {**kept, **more}, kept, frozenset(more)) is holds
+    plain = {name: value for name, value in kept.items() if name != "url"}
+    assert write_intake_carried.carries(custody, {**plain, **more}, plain, frozenset(more))  # The refusal asked for it.
 
 
 def test_a_text_that_was_refused_is_replaced_by_its_repair_and_not_by_another_text(client: _Client) -> None:
