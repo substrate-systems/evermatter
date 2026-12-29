@@ -21,6 +21,12 @@ log = logging.getLogger(__name__)
 SIDECAR_NAME = ".served-context.sqlite"
 # Engineering bounds from the served-context-record contract, not vault vocabulary.
 INSERT_TIMEOUT_SECONDS = 0.025
+# The row of a recall that the read door served is written after its reply left: no caller waits for the write. One write
+# may make two inserts, and each waits this long at most for another writer of the file. The comparison of that reply
+# waits for the row longer than both together.
+DOOR_INSERT_TIMEOUT_SECONDS = 1.0
+DOOR_ROW_SECONDS = 3.0
+_DOOR_ROW_POLL_SECONDS = 0.02
 SERVED_CONTEXT_RETENTION_DAYS = 30
 SERVED_CONTEXT_MAX_ROWS = 100_000
 _SCHEMA = """CREATE TABLE IF NOT EXISTS served_context (
@@ -47,11 +53,11 @@ def sidecar_path(root: Path) -> Path:
     return state_paths.vault_state_dir(root) / SIDECAR_NAME
 
 
-def _connect(root: Path) -> sqlite3.Connection:
+def _connect(root: Path, timeout: float | None = None) -> sqlite3.Connection:
     path = sidecar_path(root)
     sidecar_store.ensure_sidecar_parent(path)
     new = not path.exists()
-    connection = sqlite3.connect(path, timeout=INSERT_TIMEOUT_SECONDS)
+    connection = sqlite3.connect(path, timeout=INSERT_TIMEOUT_SECONDS if timeout is None else timeout)
     try:
         if new:
             connection.execute("PRAGMA journal_mode=WAL")
@@ -272,7 +278,11 @@ _VALUE_COLUMNS = ("map_generation", "map_unchanged", "stance_state", "slice_stat
 
 def comparison_receipt(root: Path, identifier: Any, evidence: list[str], *,
                        attempt: read_door.Attempt | None = None) -> bool:
-    """Verify that this id belongs to this reply's receipt, and read the row back when it was written."""
+    """Verify that this id belongs to this reply's receipt, and read the row back when it was written.
+
+    The row of an ``attempt`` that the door served may still be on its way, so that one is waited for. A row that never
+    comes, or that says something else, verifies nothing.
+    """
     if not isinstance(identifier, str) or not identifier:
         return False
     if attempt is not None:
@@ -288,30 +298,43 @@ def comparison_receipt(root: Path, identifier: Any, evidence: list[str], *,
         witness = found[0]
     if witness.startswith(f"{read_door.CONTEXT_RECEIPT}{identifier}:0:"):
         return True
-    try:
-        with closing(sqlite3.connect(sidecar_path(root).as_uri() + "?mode=ro", uri=True,
-                                     timeout=INSERT_TIMEOUT_SECONDS)) as connection:
-            connection.row_factory = sqlite3.Row
-            row = connection.execute("SELECT * FROM served_context WHERE id = ?", (identifier,)).fetchone()
-        if row is None:
+    until = time.monotonic() + (0 if attempt is None else DOOR_ROW_SECONDS)
+    while (row := _row(root, identifier)) is None:
+        if time.monotonic() >= until:
             return False
+        time.sleep(_DOOR_ROW_POLL_SECONDS)
+    try:
         if attempt is not None and (row["principal"], row["view"]) != (expected["audience"], expected["view"]):
             return False
         values = {**{key: row[key] for key in _VALUE_COLUMNS}, **{key: json.loads(row[key]) for key in _JSON_COLUMNS}}
         values["map_unchanged"] = bool(values["map_unchanged"])
         return witness == _receipt_mark(identifier, values, persisted=True)
-    except (OSError, sqlite3.Error, ValueError):
+    except ValueError:
         return False
+
+
+def _row(root: Path, identifier: str) -> sqlite3.Row | None:
+    """The row with this id, or None while it is not there or cannot be read."""
+    try:
+        with closing(sqlite3.connect(sidecar_path(root).as_uri() + "?mode=ro", uri=True,
+                                     timeout=INSERT_TIMEOUT_SECONDS)) as connection:
+            connection.row_factory = sqlite3.Row
+            return connection.execute("SELECT * FROM served_context WHERE id = ?", (identifier,)).fetchone()
+    except (OSError, sqlite3.Error):
+        return None
 
 
 def record(
     root: Path, *, identifier: str, at: float, audience: str, view: str, session: str | None, purpose: str | None,
-    values: dict[str, Any], offered: list[str] | None,
+    values: dict[str, Any], offered: list[str] | None, timeout: float | None = None,
 ) -> str | None:
-    """Insert the row of one reply that `append` described, here or in the read door. Its identifier, or None."""
+    """Insert the row of one reply that `append` described, here or in the read door. Its identifier, or None.
+
+    `timeout` is how long another writer of the file is waited for: a caller's own time, unless it says otherwise.
+    """
     try:
         session_key = _existing_session_key(root, session)
-        with closing(_connect(root)) as connection, connection:
+        with closing(_connect(root, timeout)) as connection, connection:
             if offered is not None:
                 try:
                     # Once per generation: a repeated one costs this probe. A failed insert leaves the row, which the

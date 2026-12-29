@@ -38,6 +38,7 @@ from evermatter import (
     bootstrap_core,
     commands,
     context_views,
+    domain_profiles,
     due_state,
     epistemic_graph,
     find,
@@ -469,7 +470,8 @@ def test_no_reading_mode_tells_a_closed_folder_from_none(
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(calls, "_reset", lambda: None)  # A running service keeps what it holds between two calls.
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limit.
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limits.
+    monkeypatch.setattr(domain_profiles, "SESSION_REPLACEMENT_SECONDS", 30.0)
     vaults = _twins(tmp_path, "readonly: []\n", _shut(vault_backend), _beside())
     _with_pictures(vaults)
     # The layout of a vault stays as it is from here, so it is read once: each look at it opens the store, and a call takes many.

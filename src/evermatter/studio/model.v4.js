@@ -89,3 +89,8 @@ export function sectionState(section) {
   if (Array.isArray(records) && records.length === 0) return "empty";
   return "available";
 }
+
+/** What a version of a note says, from its extracted claims: its opening line, then its headline sections. */
+export function claimLines(claims) {
+  return [claims?.lede, ...(claims?.sections || [])].filter(Boolean);
+}

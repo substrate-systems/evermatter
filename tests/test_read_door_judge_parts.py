@@ -6,6 +6,8 @@ import asyncio
 import dataclasses
 import json
 import sqlite3
+import threading
+import time
 from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -24,6 +26,7 @@ from evermatter import (
     extraction_parts,
     page_ids,
     read_door,
+    read_door_control,
     read_door_process,
     read_door_shadow,
     read_engine_client,
@@ -714,8 +717,19 @@ def test_new_vocabulary_that_the_worker_could_not_read_leaves_the_rest_comparabl
     assert compare(plain, {**told, "limits": ["Wrong warning."]}, [unread], claims, recall=True).verdict == "differs"
 
 
-def test_a_receipt_that_the_worker_could_not_write_is_no_fault_of_the_engine(tmp_path, monkeypatch):
-    """Catches a right engine that counts as wrong, because another recall held the worker's own file for a moment."""
+@pytest.mark.parametrize("way", ["compact", "full", "over REST"])
+def test_a_receipt_that_the_worker_could_not_write_is_no_fault_of_the_engine(tmp_path, monkeypatch, way):
+    """Catches a right engine that counts as wrong, because another recall held the worker's own file for a moment. A full
+    reply tells of its budget among its diagnostics, and the hook gets the packet itself."""
+    rest = way == "over REST"
+
+    def sent(packet):
+        if rest:
+            return json.dumps({"success": True, "data": packet}).encode()
+        reply = recall_summary.project(packet, way)
+        assert ("serialized_chars" in json.dumps(reply)) is (way == "full"), "a compact reply tells no budget"
+        return body(reply)
+
     root = tmp_path / "vault"
     root.mkdir()
     monkeypatch.setattr(vault, "resolve_vault", lambda: root)
@@ -726,6 +740,7 @@ def test_a_receipt_that_the_worker_could_not_write_is_no_fault_of_the_engine(tmp
         if not cut:
             with recording() as marks, meanwhile:
                 served_context.finalize(root, packet)
+            recall_delivery._measure(packet)
             return packet, marks
         # The connector names the row at the release, and writes it once the reply is fitted to its caller's size.
         with recording() as marks, recall_delivery.held() as owed:
@@ -740,19 +755,21 @@ def test_a_receipt_that_the_worker_could_not_write_is_no_fault_of_the_engine(tmp
         attempt = read_door.Attempt(shadow=True, served=True, command=read_door.RECALL)
         attempt.context_receipt = {"identifier": "e" * 32, "values": {}}
         reply = [{"type": "http.response.start", "status": 200, "headers": []},
-                 {"type": "http.response.body", "body": body(engine)}]
-        said = read_door_shadow.WorkerReply(200, True, 10, 1.0, 1.0, [], body(worker))
-        return Gate._compare(attempt, reply, said, "copy", 1, left=left, recall=True)[0]
+                 {"type": "http.response.body", "body": sent(engine)}]
+        said = read_door_shadow.WorkerReply(200, True, 10, 1.0, 1.0, [], sent(worker))
+        return Gate._compare(attempt, reply, said, "copy", 1, left=left, recall=True, rest=rest)[0]
 
     engine = {**released(), "diagnostics": ["lane_late"], "served_context_id": "e" * 32,
               "served_context_evidence": served_context._composition_evidence()}
+    engine["budget"] = {**engine["budget"], "serialized_chars": context_views.serialized_chars(engine)}
     worker, left = recall(nullcontext())
     assert judged(worker, left, engine) == read_door_shadow.Compared("same")
     unwritten = read_door_shadow.Compared("same", ("not_compared:served_context",))
     assert judged(*recall(written_by_another(root)), engine) == unwritten
     assert judged(*recall(written_by_another(root), cut=True), engine) == unwritten
     other = {**engine, "budget": {**engine["budget"], "used_chars": engine["budget"]["used_chars"] + 1}}
-    assert judged(*recall(written_by_another(root), cut=True), other).verdict == "differs", "a receipt changes no other count"
+    if way != "compact":
+        assert judged(*recall(written_by_another(root), cut=True), other).verdict == "differs", "a receipt changes no other count"
     # The engine's own receipt keeps its proof, and so does the rest of the reply.
     worker, left = recall(written_by_another(root))
     bare = {name: value for name, value in engine.items() if name != "served_context_id"}
@@ -809,6 +826,169 @@ def test_a_valid_recall_id_is_bound_to_its_own_receipt(tmp_path):
     assert not served_context.comparison_receipt(root, "b" * 32, [], attempt=attempt)
     attempt.context_receipt = {**details, "values": served_context.metadata({"map": {"generation": "old"}})}
     assert not served_context.comparison_receipt(root, details["identifier"], [], attempt=attempt)
+
+
+UNVERIFIED = "$.reply.served_context_id:engine_unverified"
+
+
+@pytest.mark.parametrize(("written", "classes"), [
+    ("before the comparison", ()), ("while the comparison runs", ()), ("never", (UNVERIFIED,)),
+    ("with other values", (UNVERIFIED,)),
+])
+def test_the_row_of_a_served_recall_is_waited_for_and_never_taken_for_granted(tmp_path, monkeypatch, written, classes):
+    """Catches a right recall that counts as wrong because the worker writes its row after the reply left, and a receipt
+    that passes although its row never came or says something else. A wrong row is no late one: that is said at once."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    monkeypatch.setattr(vault, "resolve_vault", lambda: root)
+    monkeypatch.setattr(read_door_process.DOOR, "link", None)
+    monkeypatch.setattr(served_context, "DOOR_ROW_SECONDS", 0.2 if written == "never" else 3600, raising=False)
+    values, other = (served_context.metadata({"map": {"generation": name}}) for name in ("new", "old"))
+    row = {"identifier": "e" * 32, "at": 1, "audience": "owner", "view": "view", "session": None, "purpose": None,
+           "values": values, "offered": None}
+    late = threading.Timer(0.3, served_context.record, (root,), row)
+    if written == "while the comparison runs":
+        late.start()
+    elif written != "never":
+        served_context.record(root, **{**row, "values": values if written.startswith("before") else other})
+    engine, worker = ({**released(), "served_context_id": name * 32,
+                       "served_context_evidence": served_context._composition_evidence()} for name in "ea")
+    attempt = read_door.Attempt(sampled=True, served=True, command=read_door.RECALL, context_receipt=row)
+    reply = [{"type": "http.response.start", "status": 200, "headers": []},
+             {"type": "http.response.body", "body": body(engine)}]
+    said = read_door_shadow.WorkerReply(200, True, 10, 1.0, 1.0, [], body(worker))
+    unkept = [served_context._receipt_mark("a" * 32, values, persisted=False)]  # The worker's own read leaves no row.
+    found = Gate._compare(attempt, reply, said, "copy", 1, left=unkept, recall=True)[0]
+    if late.ident is not None:
+        late.join()
+    assert found.verdict == ("differs" if classes else "same") and set(classes) <= set(found.classes), found
+
+
+def beside_a_commit(root, engine, *, row, behind=False, at_once=True):
+    """What a served recall counts as when a commit came between its reply and the worker's. ``row`` says whether the
+    worker wrote the receipt of the engine's reply."""
+    values = served_context.metadata({"map": {"generation": "new"}})
+    receipt = {"identifier": "e" * 32, "at": 1, "audience": "owner", "view": "view", "session": None, "purpose": None,
+               "values": values, "offered": None}
+    if row:
+        served_context.record(root, **receipt)
+    worker = {**released(), "served_context_id": "a" * 32,
+              "served_context_evidence": served_context._composition_evidence()}
+    attempt = read_door.Attempt(sampled=True, served=True, command=read_door.RECALL, context_receipt=receipt)
+    reply = [{"type": "http.response.start", "status": 200, "headers": []},
+             {"type": "http.response.body", "body": body(engine)}]
+    said = read_door_shadow.WorkerReply(200, True, 10, 1.0, 1.0, [], body(worker))
+    left = [served_context._receipt_mark("a" * 32, values, persisted=False),
+            *([read_door.mark({"kind": read_door.BEHIND})] if behind else [])]
+    found = Gate._compare(attempt, reply, said, "copy", 1, left=left, recall=True)[0]
+    return read_door_shadow.settled(found, moved=True, marked=True, again=False, at_once=at_once)
+
+
+@pytest.mark.parametrize(("case", "verdict"), [
+    ("only the row is missing", "differs"),
+    ("only the content differs", "store_moved"),
+    ("the content differs and the row is missing", "differs"),
+    ("the row is missing beside an earlier map", "differs"),
+    ("the row is missing beside a page too many", "differs"),
+    ("the reply names no row", "differs"),
+    ("the reply names no row beside an earlier map", "differs"),
+    ("the engine abstained, so it names no row", "store_moved"),
+])
+def test_a_commit_explains_a_difference_but_no_bad_receipt(tmp_path, monkeypatch, case, verdict):
+    """Catches a served recall whose receipt is missing, and that counts as not compared because a commit came between the
+    two reads: it would forbid nothing."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    monkeypatch.setattr(vault, "resolve_vault", lambda: root)
+    monkeypatch.setattr(read_door_process.DOOR, "link", None)
+    monkeypatch.setattr(served_context, "DOOR_ROW_SECONDS", 0.05)
+    engine = {**released(), "served_context_id": "e" * 32,
+              "served_context_evidence": served_context._composition_evidence()}
+    if "content differs" in case:
+        engine["limits"] = ["Wrong warning."]
+    if "page too many" in case:
+        engine["positions"] = {**engine["positions"], "items": [
+            *engine["positions"]["items"], {"title": "Kiln rule", "ref": "evermatter://memory/position-9#unit"}]}
+    if "names no row" in case:
+        del engine["served_context_id"], engine["served_context_evidence"]
+    if "abstained" in case:
+        engine["abstained"] = True
+    found = beside_a_commit(root, engine, row=case.startswith("only the content"), behind="earlier map" in case,
+                            at_once="page too many" not in case)
+    assert found.verdict == verdict, found
+    assert ("page too many" in case) is (reply_judge.GOVERNANCE in found.classes), found
+
+
+@pytest.mark.parametrize(("difference", "moved", "waits"), [
+    ("in the content", False, False),
+    ("in the content", True, True),
+    ("in the last place of a score", False, True),
+])
+def test_the_row_is_waited_for_only_where_it_can_change_the_verdict(tmp_path, monkeypatch, difference, moved, waits):
+    """Catches a comparison that waits for a late row although its replies already differ, and one that does not wait
+    where the row still decides: a commit may explain the difference, or the difference forbids nothing."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    monkeypatch.setattr(vault, "resolve_vault", lambda: root)
+    monkeypatch.setattr(read_door_process.DOOR, "link", None)
+    monkeypatch.setattr(served_context, "DOOR_ROW_SECONDS", 0.05)
+    looked, row_of = [], served_context._row
+    monkeypatch.setattr(served_context, "_row", lambda *named: looked.append(named) or row_of(*named))
+    values = served_context.metadata({"map": {"generation": "new"}})
+    receipt = {"identifier": "e" * 32, "at": 1, "audience": "owner", "view": "view", "session": None, "purpose": None,
+               "values": values, "offered": None}
+    worker, engine = ({**released(), "served_context_id": name * 32,
+                       "served_context_evidence": served_context._composition_evidence()} for name in "ae")
+    if difference == "in the content":
+        engine["limits"] = ["Wrong warning."]
+    else:
+        worker["hits"], engine["hits"] = ([{"path": "a.md", "signals": {"vector_score": score}}]
+                                          for score in (0.1234, 0.1235))
+    attempt = read_door.Attempt(sampled=True, served=True, command=read_door.RECALL, context_receipt=receipt)
+    reply = [{"type": "http.response.start", "status": 200, "headers": []},
+             {"type": "http.response.body", "body": body(engine)}]
+    said = read_door_shadow.WorkerReply(200, True, 10, 1.0, 1.0, [], body(worker))
+    left = [served_context._receipt_mark("a" * 32, values, persisted=False)]
+    found = Gate._compare(attempt, reply, said, "copy", 1, left=left, recall=True, moved=moved)[0]
+    assert found.verdict == "differs" and bool(looked) is waits and (UNVERIFIED in found.classes) is waits, found
+
+
+def test_the_row_of_a_served_recall_outlasts_another_writer_of_the_file(tmp_path):
+    """Catches a served recall without a row, because another recall wrote its own at that moment. No caller waits for the
+    row of a reply that has left."""
+    # The row's writer imports the server's modules on first use. In a fresh process that outlasts the hold below, so the
+    # file would be free again before the writer ever came to it.
+    from evermatter import (  # noqa: F401
+        call_ledger,
+        command_surface,
+        latency_watch,
+        local_ingress,
+        query_log,
+        runtime_readiness,
+        server_rest,
+        working_set_heat,
+        working_set_runtime,
+    )
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    holds = threading.Event()
+
+    def other():
+        with written_by_another(root):
+            holds.set()
+            time.sleep(0.2)
+
+    writer = threading.Thread(target=other)
+    writer.start()
+    assert holds.wait(10)
+    values = served_context.metadata({"map": {"generation": "new"}})
+    read_door_control._record(root, {
+        "kind": "served_context", "identifier": "e" * 32, "at": 1, "audience": "owner", "view": "view", "session": None,
+        "purpose": None, "values": values, "offered": None})
+    writer.join()
+    kept = served_context._receipt_mark("e" * 32, values, persisted=True)
+    assert served_context.comparison_receipt(root, "e" * 32, [kept])
 
 
 def test_reordering_hits_with_a_neighbouring_score_is_still_wrong():

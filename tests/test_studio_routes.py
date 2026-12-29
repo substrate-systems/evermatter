@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from importlib.resources import files
 from pathlib import Path
 
@@ -30,16 +31,16 @@ def test_packaged_manifest_contains_every_source_controlled_asset() -> None:
     studio = files("evermatter").joinpath("studio")
     manifest = json.loads(studio.joinpath("manifest.json").read_text(encoding="utf-8"))
 
-    assert manifest["version"] == 8
+    assert manifest["version"] == 10
     assert set(manifest["assets"]) == {
         "index.html",
-        "styles.v3.css",
+        "styles.v4.css",
         "api.v1.js",
         "state.v2.js",
         "model.v1.js",
         "app.v4.js",
-        "model.v3.js",
-        "app.v8.js",
+        "model.v4.js",
+        "app.v9.js",
         "adoption.v1.js",
         "adoption-model.v1.js",
         "studio-icon.v1.svg",
@@ -55,7 +56,7 @@ def test_studio_shell_and_versioned_assets_have_cache_and_security_headers(
 
     redirect = client.get("/studio", follow_redirects=False)
     shell = client.get("/studio/")
-    script = client.get("/studio/assets/app.v8.js")
+    script = client.get("/studio/assets/app.v9.js")
 
     assert redirect.status_code == 307
     assert redirect.headers["location"] == "/studio/"
@@ -67,7 +68,7 @@ def test_studio_shell_and_versioned_assets_have_cache_and_security_headers(
     assert "frame-ancestors 'none'" in shell.headers["content-security-policy"]
     assert shell.headers["x-content-type-options"] == "nosniff"
     assert shell.headers["x-frame-options"] == "DENY"
-    assert "/studio/assets/app.v8.js" in shell.text
+    assert "/studio/assets/app.v9.js" in shell.text
     assert script.status_code == 200, script.text
     assert script.headers["content-type"].startswith("text/javascript")
     assert script.headers["cache-control"] == "public, max-age=31536000, immutable"
@@ -82,7 +83,7 @@ def test_shell_is_inert_and_client_keeps_key_session_scoped(
     all_assets = (
         shell
         + api_client
-        + client.get("/studio/assets/app.v8.js").text
+        + client.get("/studio/assets/app.v9.js").text
         + client.get("/studio/assets/adoption.v1.js").text
         + client.get("/studio/assets/adoption-model.v1.js").text
     )
@@ -94,6 +95,14 @@ def test_shell_is_inert_and_client_keeps_key_session_scoped(
     assert "Authorization" in api_client
     assert "credentials: \"same-origin\"" in api_client
     assert "https://" not in all_assets and "http://" not in all_assets
+
+
+def test_the_key_field_has_no_name_that_a_form_sent_without_the_script_would_put_in_the_address() -> None:
+    shell = files("evermatter").joinpath("studio", "index.html").read_text(encoding="utf-8")
+    fields = re.findall(r"<input[^>]*type=\"password\"[^>]*>", shell)
+
+    assert len(fields) == 1
+    assert " name=" not in fields[0]
 
 
 def test_adoption_mutations_request_full_terminal_diagnostics(

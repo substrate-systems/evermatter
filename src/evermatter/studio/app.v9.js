@@ -1,6 +1,7 @@
 import {ApiError, command, setStoredKey, storedKey} from "/studio/assets/api.v1.js";
 import {
   categoriesFor,
+  claimLines,
   heldPackDiff,
   relationQueueModel,
   relationQueueStatus,
@@ -8,7 +9,7 @@ import {
   sectionState,
   visibleItems,
   worklistFiltersVisible,
-} from "/studio/assets/model.v3.js";
+} from "/studio/assets/model.v4.js";
 import {readRoute, routePatch, writeRoute} from "/studio/assets/state.v2.js";
 import * as adoption from "/studio/assets/adoption.v1.js";
 
@@ -424,7 +425,7 @@ function renderEvolution(section = {}) {
       li.tabIndex = 0;
       li.append(element("strong", version.title || version.path));
       li.append(element("p", [version.date, version.status, version.path, version.ref].filter(Boolean).join(" · "), "fine-print"));
-      for (const claim of version.claims || []) li.append(element("p", String(claim)));
+      for (const claim of claimLines(version.claims)) li.append(element("p", claim));
       if (version.transition) {
         const {reason, date, replaced_by: newer} = version.transition;
         li.append(element("p", `Replaced by ${newer.title || newer.path}: ${reason || "No reason stored"}${date ? ` · ${date}` : ""}`, "reason"));
