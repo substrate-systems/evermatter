@@ -828,6 +828,31 @@ def test_a_valid_recall_id_is_bound_to_its_own_receipt(tmp_path):
     assert not served_context.comparison_receipt(root, details["identifier"], [], attempt=attempt)
 
 
+def test_a_receipt_that_cannot_be_read_for_a_moment_is_still_there(tmp_path):
+    """Catches a recall that counts as different, which forbids the switch, because another one was just closing the file."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    values = served_context.metadata({"map": {"generation": "new"}})
+    while served_context.record(root, identifier="a" * 32, at=1, audience="owner", view="view", session=None, purpose=None,
+                                values=values, offered=None, timeout=1.0) is None:
+        time.sleep(0.1)
+    held = threading.Event()
+
+    def alone():
+        with closing(served_context._connect(root, 1.0)) as other:
+            other.execute("PRAGMA locking_mode=EXCLUSIVE")
+            other.execute("DELETE FROM catalogue_offers")
+            held.set()
+            time.sleep(0.3)
+
+    writer = threading.Thread(target=alone)
+    writer.start()
+    assert held.wait(10) and served_context._row(root, "a" * 32) is None
+    kept = served_context._receipt_mark("a" * 32, values, persisted=True)
+    assert served_context.comparison_receipt(root, "a" * 32, [kept])
+    writer.join()
+
+
 UNVERIFIED = "$.reply.served_context_id:engine_unverified"
 
 

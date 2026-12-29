@@ -319,19 +319,30 @@ def test_the_rest_switch_serves_and_counts_only_the_hook_path(rest_service):
     assert service.through(lambda: service.post_rest("ask_memory", {"query": "veldrin"}))[1] == ""
 
 
-@pytest.mark.parametrize(("word", "link", "way"), [
-    ("Quavren", "[[Veldrin chart]]", "served"),
-    ("Corvelin", "[the harbour office](https://charts.example/corvelin)", "search_rest_links_unported"),
-], ids=["a page of the vault", "a page that no record can name"])
-def test_a_rest_search_shows_a_link_only_where_a_record_names_its_page(rest_service, word, link, way):
+@pytest.mark.parametrize(("word", "text", "shown", "way"), [
+    ("Quavren", "[[Veldrin chart]] by Quavren", "[[Knowledge Base/Notes/Insights/Veldrin chart", "served"),
+    ("Corvelin", "[quay](https://a.example) by Corvelin", "](https://a.example)", "search_rest_links_unported"),
+    ("Ravensil", "Ravensil points to [the harbour office](https://charts.example/ravensil)", None, "served"),
+], ids=["a page of the vault", "an address that no record can name", "a link that the preview leaves out"])
+def test_a_rest_search_shows_a_link_only_where_a_record_names_its_page(rest_service, word, text, shown, way):
     """Catches a link that leaves over REST although the door could not decide whether its page may be named."""
     service = rest_service
     service.running(**{REST_SETTING: "on"})
-    page = pages.created(service, f"{word} pennant", f"{word} points to {link}.")
+    page = pages.created(service, f"{word} pennant", f"{text}.")
     ask = hook(service, word.lower(), limit=1)
     service.until(lambda: page["path"] in ask().text, 120)
     reply, found = pages.in_time(service, ask)
-    assert found == way and page["path"] in reply.text
+    [hit] = reply.json()["data"]["hits"]
+    assert (found, hit["path"]) == (way, page["path"]), hit
+    links = [part for part in ("[[", "](") if part in hit["excerpt"]]
+    assert shown in hit["excerpt"] if shown else not links, hit
+    if shown and found == "served":
+        service.closed([service.page["path"]])
+        try:
+            # Only the door sees this decision, and only about the page that the link names.
+            assert pages.in_time(service, ask)[1] == "withheld"
+        finally:
+            service.closed(None)
 
 
 def test_a_withheld_or_deleted_page_cannot_leave_in_a_rest_search(rest_service):

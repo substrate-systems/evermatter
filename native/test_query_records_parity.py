@@ -771,8 +771,9 @@ def test_a_filter_or_sort_by_a_link_reads_what_a_row_shows(ask, vault_root, monk
         seen = {}
         for args in (
             # The dead link is in a field that the query never names, of a row that it does not select. Python read it
-            # to select by `home`, and its note names the equal text that a selected row shows.
-            linked(filters=[home("eq", berth)], columns=["pilot"]),
+            # to select by `home`, and its note names the equal text that a selected row shows. A save may store the page of
+            # a link as its reference.
+            linked(filters=[home("in", [berth, page])], columns=["pilot"]),
             linked(filters=[home("eq", "[[Gone berth]]")]),
             linked(options={"aggregate": "group:home"}),
             linked(options={"aggregate": "distinct:pilot"}),
