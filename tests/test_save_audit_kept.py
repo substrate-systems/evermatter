@@ -581,7 +581,7 @@ def test_a_page_in_the_bin_is_judged_on_the_days_after_its_journal_has_gone(
     moved_save(stored, writer, ALPHA, BINNED)
     if comes_back:
         moved_save(stored, writer, BINNED, ALPHA)
-    assert night(stored)["state"] == save_audit.EQUAL
+    assert night(stored)["state"] == save_audit.REQUESTS_UNJUDGED  # these journals have no request
     shutil.rmtree(journals(stored))
     clock.ahead += DAY
     later = night(stored)

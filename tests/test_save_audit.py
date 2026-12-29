@@ -301,7 +301,7 @@ def test_a_classified_page_is_judged_on_its_day_and_later_without_its_journal(st
     day = save_audit.audit_now(stored, stop=threading.Event())
     later = {"changed_since": 1}
     assert follows(day) == {"manage_memory_file": {"text": figures(3), "rows": figures(2, unchecked=later)}}, day
-    assert (day["state"], day["saves_unread"]) == (save_audit.EQUAL, {})
+    assert (day["state"], day["saves_unread"]) == (save_audit.REQUESTS_UNJUDGED, {})  # these journals have no request
     shutil.rmtree(connection.store_path(stored).with_name(save_audit.JOURNAL_DIRNAME))
     time.sleep(1.1)  # the next audit begins where this one ended
     night = save_audit.audit_now(stored, stop=threading.Event())
@@ -488,7 +488,8 @@ def test_a_right_move_is_judged_and_is_no_alarm(stored, writer, is_later):  # no
         return
     made = audited(stored)
     text = made["commands"]["manage_memory_file"]["text"]
-    assert (made["state"], text["checked"], text["classes"]) == (save_audit.EQUAL, 3, {}), made
+    # The journal has no request, so the audit judges the pages alone.
+    assert (made["state"], text["checked"], text["classes"]) == (save_audit.REQUESTS_UNJUDGED, 3, {}), made
 
 
 def test_a_move_that_wrote_a_page_which_it_does_not_name_is_found(stored, writer):  # noqa: F811
@@ -731,7 +732,7 @@ def test_a_page_that_went_to_the_bin_or_came_back_is_judged_at_both_paths(stored
         moved_save(stored, writer, BINNED, ALPHA)
     sound = audited(stored)
     print(json.dumps(sound, indent=1))
-    assert (sound["state"], sound["saves_unread"]) == (save_audit.EQUAL, {})
+    assert (sound["state"], sound["saves_unread"]) == (save_audit.REQUESTS_UNJUDGED, {})  # these journals have no request
     checks = sound["commands"]["manage_memory_file"]
     assert (checks["text"]["different"], checks["rows"]["different"]) == (0, 0)
     assert checks["text"]["checked"] >= 3 and checks["rows"]["checked"]
