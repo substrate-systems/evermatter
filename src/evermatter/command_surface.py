@@ -377,7 +377,7 @@ PRODUCT_SURFACES: tuple[str, ...] = ("primary", "advanced", "service")  # nosemg
 OPEN_WORLD_OPS: frozenset[str] = frozenset({"capture_source", "preserve_artifacts"})
 #: Reads that search a public site. They fetch no handle of the caller, so the busy rules of the set above leave them alone.
 # nosemgrep: ep-word-set -- operation names of this module's own protocol, not vocabulary.
-PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts"})
+PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts", "read_public_page"})
 
 
 def mcp_tool_annotations(
@@ -1654,6 +1654,33 @@ def mcp_session_id() -> str | None:
         return str(session_id) if session_id else None
     except (AttributeError, LookupError, RuntimeError, ValueError):
         return None
+
+
+def mcp_session_is_per_call() -> bool:
+    """Whether the active MCP call's session id stands for this one call alone.
+
+    The service runs stateless HTTP. FastMCP then makes a new id for each request that brings no session header, so
+    such an id names a request and never a conversation.
+    """
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return False
+    headers = dependencies.get_http_headers(include_all=True)
+    return _mcp_transport(headers) == "http" and not str(headers.get("mcp-session-id") or "").strip()
+
+
+#: Where ChatGPT names the conversation of a tool call: an id without a name, the same for each call of one conversation.
+_CONVERSATION_META = "openai/session"
+
+
+def mcp_conversation_id() -> str | None:
+    """The conversation that the client's app names in the `_meta` of the active MCP call, or None."""
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    request = dependencies.get_context().request_context
+    value = ((request.meta if request is not None else None) or {}).get(_CONVERSATION_META)
+    return value if isinstance(value, str) and value else None
 
 
 def mcp_retry_scope() -> str | None:

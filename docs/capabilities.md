@@ -8,8 +8,8 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 56
-- Tier 1 commands: 51
+- Product commands: 57
+- Tier 1 commands: 52
 - Tier 2 commands: 5
 - Public MCP tools: 41
 - REST commands: 52
@@ -93,6 +93,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |
 | inspect_source_url | 1 | MCP, REST, CLI | read | no | - | inspect_source_url | url*, sha256 | List the Sources you may read that hold one web address, at most five, and the largest file the service accepts. |
+| read_public_page | 1 | MCP, REST, CLI | read | no | - | read_public_page | looking_for, read, options, part, item, words | Find a read of public pages from plain words or a link, or do one named read, without saving anything. |
 | search_public_transcripts | 1 | MCP, REST, CLI | read | no | - | search_public_transcripts | topic, maker, read, link, at, platform, limit | Find public videos for a question, or read what they say about it, without saving anything. |
 | inspect_name_drift | 1 | MCP, REST, CLI | read | no | - | inspect_name_drift | cursor, limit | List pages whose file name no longer follows their title, with the name each would get today. |
 | coordination_status | 1 | MCP, REST, CLI | read | no | - | coordination_status | - | Read writer-lease health during outages. |

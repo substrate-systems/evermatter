@@ -877,8 +877,13 @@ def _beside_the_filing(what_failed: str) -> Iterator[None]:
 
 def _with_parts(vault_root: Path, canonical: str, answer: dict[str, Any]) -> dict[str, Any]:
     """Add the state of the video's captions and comments to the answer of a save that stored, or found, its Source."""
-    from . import link_comments
+    from . import link_comments, public_pages
 
+    # No text of the page is there, and none is on its way: only the link was kept, the fetch failed, or a file has no text.
+    without_text = answer["outcome"] in (SAVED_LINK_ONLY, FAILED, REFUSED, UNCLASSIFIED) or answer.get("text") == TEXT_NONE
+    if without_text and (call := public_pages.call_for(canonical)):
+        step = f"To read what the page says, call {call}. Finding is free."
+        answer = {**answer, "next_step": f"{_sentence(answer['next_step'])} {step}" if answer.get("next_step") else step}
     if answer["outcome"] not in _STATES_A_VIDEO:
         return answer
     source = answer.get("source")
@@ -1024,10 +1029,11 @@ def _sweep_records(vault_root: Path) -> None:
     for mutex in _store(vault_root).glob("*.write.lock"):
         if not _record_path(vault_root, mutex.name[: -len(".write.lock")]).exists():
             private_state.remove(mutex)
-    from . import link_comments, video_research
+    from . import link_comments, public_pages, video_research
 
     link_comments.sweep(vault_root)  # the reduced comments that no open or retained record asks for any more
     video_research.sweep(vault_root)  # the captions of a research call, at the start of the service too
+    public_pages.sweep(vault_root)  # the replies of public pages that were read
 
 
 def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:

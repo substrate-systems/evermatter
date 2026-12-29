@@ -113,6 +113,44 @@ def test_a_long_page_fits_the_preparation_limit(tmp_path: Path, source: str) -> 
     )
 
 
+@pytest.mark.parametrize(
+    ("said", "count"),
+    [
+        ("a", 5_000), ("[Ann]: we meet on Monday", 4_500), ("\N{GRINNING FACE} " + "word " * 12, 4_000),
+        ("слово " * 12, 4_000), ("word " * 200, 1_500),
+    ],
+    ids=["letters", "speakers", "emoji", "Russian", "long lines"],
+)
+def test_a_timed_transcript_is_cut_in_batches_inside_its_reservation(
+    tmp_path: Path, monkeypatch, said: str, count: int,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts, is_query=False: np.stack([
+        np.random.default_rng(len(text) + 7 * n).standard_normal(WIDTH, dtype=np.float32) for n, text in enumerate(texts)
+    ]))
+    lines = "".join(f"[{n // 3600}:{n // 60 % 60:02}:{n % 60:02}] {said} {n}\n" for n in range(0, 5 * count, 5))
+    source = HEAD.replace("type: insight", "type: insight\nmedia_type: audio") + "## Extracted text\n\n" + lines
+
+    def segments() -> tuple[list[str], int | None, int]:
+        with runtime_resources.parser_preparation(len(source.encode())) as preparation:
+            preparation.hold(source.encode(), vectors=True)
+            page = find_corpus.parse_page(tmp_path / REL, 1.0, tmp_path, content=source.encode(), resolved_relative=REL)
+            batch = preparation.reserve_topics(page, vector_dim=WIDTH)
+            return embeddings._chunks_for_page(tmp_path, page, topic_batch=batch), batch, preparation.reserved
+
+    segments()
+    gc.collect()
+    tracemalloc.start()
+    try:
+        chunks, batch, reserved = segments()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert batch is not None and sum(chunk.count("[") for chunk in chunks) >= count
+    assert peak <= reserved
+
+
 def test_a_page_that_cannot_fit_is_still_refused(tmp_path: Path) -> None:
     with pytest.raises(runtime_resources.PreparationBudgetExceeded):
         charge(tmp_path, HEAD + "- [decision] a\n" * 20_000, width=WIDTH)
@@ -303,13 +341,16 @@ def test_a_page_parked_under_the_older_bound_is_tried_again_and_a_newly_parked_o
     assert index.store_owed_paths(5) == ["old.md"]
 
 
-def test_pages_that_keep_failing_do_not_hold_up_another_page_parked_under_the_older_bound(tmp_path: Path) -> None:
+@pytest.mark.parametrize("count", range(1 << 30, embedding_index.PARKED_ATTEMPTS))
+def test_pages_that_keep_failing_do_not_hold_up_another_page_parked_under_an_older_bound(
+    tmp_path: Path, count: int,
+) -> None:
     index = embedding_index.EmbeddingIndex(tmp_path)
     failing = [f"a{n}.md" for n in range(4)]
     parked = embedding_index.StoreStamp("a" * 64, 1, owed=True, parked=True)
     index.record_store_stamps(dict.fromkeys([*failing, "z.md"], parked))
     with sqlite3.connect(index.path) as conn:
-        conn.execute("UPDATE store_page_vectors SET attempts = ?", (embedding_index.PARKED_ATTEMPTS - 1,))
+        conn.execute("UPDATE store_page_vectors SET attempts = ?", (count,))
 
     first = index.store_owed_paths(4)
     index.record_store_stamps(dict.fromkeys(first, parked._replace(parked=False)))

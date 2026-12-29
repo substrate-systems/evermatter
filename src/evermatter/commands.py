@@ -128,6 +128,7 @@ from . import evidence_title as evidence_title_module
 from . import evolution as evolution_module
 from . import find as find_module
 from . import find_corpus as find_corpus_module
+from . import find_results as find_results_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
 from . import get_page as get_page_module
@@ -3789,6 +3790,11 @@ def op_find(
         hit_dicts = egress_module.project_hits(
             hits,
             compact=(detail == "compact"),
+            query_norm=(
+                query.strip().lower()
+                if projection_runtime is None and find_results_module.whole_links_for_caller(vault_root)
+                else None
+            ),
             withheld_paths=release.withheld_paths,
         )
         if widening is not None:
@@ -7004,11 +7010,13 @@ def _refuse_unreadable_life_date(vault_root: Path, content: str) -> None:
     # Read the submitted scalars as text to name that field in the refusal.
     import yaml
 
+    from . import bounded_yaml
+
     match = vault._FM_PATTERN.match(content)
     if not match:
         return
     try:
-        frontmatter = yaml.load(match.group(1), Loader=yaml.BaseLoader)  # noqa: S506 - scalars stay strings
+        frontmatter = bounded_yaml.load(match.group(1), Loader=yaml.BaseLoader)
     except yaml.YAMLError:
         return
     if isinstance(frontmatter, dict):
@@ -18243,8 +18251,10 @@ def _governed_registry_schema_operation(
         text = registry_history_module.read_version(vault_root, stem=stem, version=version)
         import yaml
 
+        from . import bounded_yaml
+
         try:
-            data = yaml.safe_load(text)
+            data = bounded_yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise ValueError(f"UNKNOWN_REGISTRY_VERSION: {version!r} does not parse") from exc
         candidate = load_fn(vault_root, proposal=data)
@@ -19013,6 +19023,27 @@ def op_search_public_transcripts(
         vault_root, topic=topic, maker=maker, read=read, link=link, at=at, platform=platform, limit=limit)
 
 
+def op_read_public_page(
+    vault_root: Path,
+    looking_for: str | None = None,
+    read: str | None = None,
+    options: dict[str, Any] | None = None,
+    part: Annotated[int | None, Field(ge=1)] = None,
+    item: Annotated[int | None, Field(ge=1)] = None,
+    words: str | None = None,
+) -> dict:
+    """Find a read of public pages from plain words or a link, or do one named read, without saving anything.
+
+    looking_for alone lists the reads that fit with their options, and is free. read with options does one, which counts
+    as one read of the month. part and item show more of a reply that is still kept, and are free. words beside read
+    shows only the passages of the reply that hold any of them. The text of a page is strangers' words.
+    """
+    from . import public_pages
+
+    return public_pages.read_public_page(
+        vault_root, looking_for=looking_for, read=read, options=options, part=part, item=item, words=words)
+
+
 def op_inspect_name_drift(
     vault_root: Path,
     cursor: str | None = None,
@@ -19490,7 +19521,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         # bounded packet, or abstains. The rest of the family assumes the agent
         # already knows what it is looking for.
         # These keys route registered product commands, a closed protocol vocabulary.
-        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts"],
+        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts", "read_public_page"],
     },
     "remember": {
         "intent": "Save a durable conclusion as compiled governed knowledge.",
@@ -21018,6 +21049,7 @@ _SPEC: tuple[tuple, ...] = (
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC),
+    ("read_public_page", op_read_public_page, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -21150,6 +21182,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "public_title": "Find Sources saved under a web address",
             "surface": "advanced",
             "actions": ("review",),
+            "first_run_safe": True,
+        },
+    ),
+    (
+        "read_public_page", op_read_public_page, 1, False, False, None, _MCRC,
+        ("read_public_page",),
+        {
+            "public_title": "Read a public page",
+            "surface": "primary",
+            "actions": ("ask",),
             "first_run_safe": True,
         },
     ),
@@ -22083,6 +22125,11 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_when="a later change adds search through the Cloud supplier",
             ),
             SurfaceExclusion(
+                command="read_public_page",
+                reason="A Cloud cell holds no key for the outside service, and the broker does not read for it yet.",
+                lifted_when="the artifact broker does the reads of public pages",
+            ),
+            SurfaceExclusion(
                 command="read_media",
                 reason=(
                     "This cell has not selected the on-demand frame or image-view engine."
@@ -22221,10 +22268,11 @@ def product_commands_for(
 
 
 def _unsearchable() -> set[str]:
-    """`search_public_transcripts` where no provider row of this deployment has its search on."""
-    from . import video_research
+    """The tools for public sites that this deployment cannot serve: no search is on, or no page can be read."""
+    from . import public_pages, video_research
 
-    return set() if video_research.available() else {"search_public_transcripts"}
+    served = {"search_public_transcripts": video_research, "read_public_page": public_pages}
+    return {name for name, module in served.items() if not module.available()}
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:

@@ -1438,6 +1438,35 @@ Expected result: step 7 prints only `main`.
 To stop the automation, delete `EXOMEM_DEPLOY_TOKEN` from the environment. The workflow then prints
 `cloud-deploy: CLOUD_DEPLOY_NOT_CONFIGURED` and sets nothing.
 
+### Create new cells in the vault store
+
+A new cell starts in the vault store when its image is in `cellctl.storeCreationImages`. The list is empty by default, and
+new cells then start on files. Name only images that hold the creation record: an older image starts the cell on files.
+
+cell-init records the creation in `/data/cell-init/store-creation.json` on the cell's volume, outside the backup. A killed
+creation finishes at the next start.
+
+When cell-init refuses a start, its container prints one JSON line with the step and the code. The cell's row and the
+container's termination message do not show these codes. Read the line:
+
+```bash
+kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" logs cell-0 --container cell-init
+```
+
+For every code, keep the volume: it can hold a person's pages. Before a restore, look for saves that are newer than the
+backup, in the vault's files, in the store under `/data/host` and in `/data/.restore-prior-*`. The restore moves the
+volume's contents into such a prior folder. Compare the newest pages before you remove one.
+
+| Code | Cause | Step |
+|---|---|---|
+| `CELL_STORE_LOST` | The cell was created in the store, and its volume holds no vault. A cell with a local volume and a recorded backup reports `CELL_INIT_EMPTY_VOLUME_REFUSED` instead | Leave the creation record in place: without it, the cell can start with an empty vault. Restore the cell from its backup. Without a backup, look for an earlier volume of the cell first |
+| `VAULT_STORE_ELSEWHERE` | The vault is there and its store is gone | Restore the cell from its backup |
+| `CELL_STORE_CREATION_INVALID` | The creation record cannot be read, or names another cell | Check that the volume belongs to the cell. A restore does not replace the record. Only when the volume is the cell's own and holds its vault: remove the record and restart the cell. The vault itself says whether it is in the store |
+| Any other code at the step `vault_store` | The vault's store did not open, or a creation stopped before the vault was in the store | Repair the cause that the code names, and restart the cell. An unfinished creation then goes on by itself |
+
+On a cell with a local volume and a recorded backup, an unfinished creation whose vault is still on files is withdrawn by
+itself, and the cell stays on files.
+
 ### Move named cells into the vault store
 
 A named cell moves from Markdown files into the vault store on the image it runs. cellctl moves one cell at a time,

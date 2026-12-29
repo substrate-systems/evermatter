@@ -287,7 +287,7 @@
         },
         "fields": {
           "type": "object",
-          "description": "Type-specific metadata, such as severity or hypothesis."
+          "description": "Type-specific metadata, such as severity or hypothesis. A skill takes only title, content and summary (what it does, when to use it)."
         },
         "unlinked_reason": {
           "type": "string",

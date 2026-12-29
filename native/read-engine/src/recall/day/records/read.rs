@@ -12,7 +12,7 @@ use crate::links;
 use crate::operand;
 use crate::protocol::{Reason, Record};
 use crate::read::{canonical_uuid, part_id, Reader};
-use crate::rows::Stored;
+use crate::rows::{self, Stored};
 use crate::sha256;
 
 use super::super::agenda;
@@ -431,35 +431,9 @@ impl Plan {
 /// The terms of the key at `place` of an index with `keys` keys, for the newest first: the ranks of a missing and of a
 /// strange value go up in every order, and the value goes down.
 fn newest(made: &str, keys: usize, place: usize) -> Option<String> {
-    let list = made.split_once(" ON ")?.1.split_once('(')?.1.strip_suffix(')')?;
-    let mut parts = Vec::new();
-    let (mut depth, mut text, mut from) = (0, false, 0);
-    for (at, byte) in list.bytes().enumerate() {
-        match byte {
-            b'\'' => text = !text,
-            _ if text => {}
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            b',' if depth == 0 => {
-                parts.push(list[from..at].trim());
-                from = at + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(list[from..].trim());
-    // Each key has as many terms, and the row's own key ends the list.
-    let (own, terms) = parts.split_last()?;
-    let each = terms.len() / keys;
-    if *own != "item_key ASC" || each * keys != terms.len() || !(3..=4).contains(&each) {
-        return None;
-    }
-    let mut sorted = Vec::new();
-    for (at, term) in terms[place * each..][..each].iter().enumerate() {
-        let (term, _) = term.rsplit_once(' ').filter(|(_, way)| matches!(*way, "ASC" | "DESC"))?;
-        sorted.push(format!("{term} {}", if at < 2 { "ASC" } else { "DESC" }));
-    }
-    Some(sorted.join(",") + ",item_key ASC")
+    let terms = rows::index_terms(made, keys)?.swap_remove(place);
+    let sorted = terms.iter().enumerate().map(|(at, term)| format!("{term} {}", if at < 2 { "ASC" } else { "DESC" }));
+    Some(sorted.collect::<Vec<_>>().join(",") + ",item_key ASC")
 }
 
 /// The bytes of one selected value as Python's engine decodes it, at most.
