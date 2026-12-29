@@ -1080,7 +1080,7 @@ def test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine
     # the rule, but for the modules below: those find, name or parse a file and refuse nobody.
     deciders = [package / "access.py", package / "governance/membership.py", package / "governance/page_admission.py"]
     no_rule = {f"src/evermatter/{name}.py" for name in (
-        "context_refs", "extraction_parts", "find_corpus", "held_fs", "layout", "memory_refs", "note_types", "preserve",
+        "context_refs", "extraction_parts", "held_fs", "layout", "memory_refs", "note_types", "preserve",
         "scene_frames", "state_paths", "vault", "vault_store/read", "vocabulary/instances")}
     shared = set().union(*map(_imported_modules, deciders)) & set().union(
         *map(_imported_modules, (ROOT / "native").rglob("*.py")))
