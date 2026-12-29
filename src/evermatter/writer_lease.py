@@ -2115,6 +2115,18 @@ def post_leaf_refusal(error: BaseException) -> BaseException:
     )
 
 
+@contextmanager
+def _unknown_after(returned: Callable[[], bool]) -> Iterator[None]:
+    """Report a refusal of a call whose body dispatched its own save as an unknown outcome once that body returned."""
+    try:
+        yield
+    except Exception as error:
+        converted = post_leaf_refusal(error) if returned() else error
+        if converted is error:
+            raise
+        raise converted from error
+
+
 def _continues_when_resent(command: Any, kwargs: dict[str, Any]) -> bool:
     """Whether a resend of this action does its next step, so the call's own request id joins its implicit scope."""
     return command.name == "manage_packs" or curation_module.continues_when_repeated(command.name, kwargs)
@@ -13125,9 +13137,14 @@ def invoke_command(
         title_scope = query_runtime.deadline_scope(title_lookup.deadline())
         title_check = title_lookup.check_ownership
 
+    # A redeem or a source refresh is counted a read, but the save that it dispatches can create a collection.
+    dispatches_write = invocation_dispatches_write(command, kwargs)
+    body_returned = False
     # The command's store-owned pages are decided on one store request per decision shape, dropped
     # with the command; a refused request withholds them together for the rest of it.
-    with ExitStack() as snapshot_scope, title_scope, ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
+    with _unknown_after(lambda: body_returned) if dispatches_write else nullcontext(), \
+            ExitStack() as snapshot_scope, title_scope, \
+            ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from . import audit_counts, supersession_candidates
@@ -13163,7 +13180,6 @@ def invoke_command(
             row_deadline = current_deadline()
             snapshot_check = (row_deadline.release_checkpoint() if row_deadline is not None
                               else request_budget.current_checkpoint())
-        body_returned = False
         body_error = None
         record_release_check = None
         records_proof = None
@@ -13247,14 +13263,16 @@ def invoke_command(
                         snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(
                             injected[0], detached.path, detached.connection,
                         ))
-                    elif not invocation_dispatches_write(command, kwargs):
+                    elif not dispatches_write:
                         # A redeem reads as the save that it dispatches: a pinned revision refuses that save's reads
                         # on the store thread once anything commits, its own commit included. Every other write
                         # counted read-only commits nothing in its request, so it keeps the pin and its catch-up.
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.
-                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
+                # This call proves ownership after a dispatched save: a proof from before it would refuse the answer.
+                with (ownership.outside_read_scope() if dispatches_write else nullcontext(), body_meter as measured,
+                      call_spans.span("command.body", measured, uncovered=True)):
                     result = _invoke()
                 body_returned = True
                 if isinstance(result, audit_counts.BoundResult):
