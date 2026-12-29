@@ -18,7 +18,7 @@ import json
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ..cli_ops import OpError
 from . import capture_redaction
@@ -49,17 +49,20 @@ def mark_lines() -> list[str]:
     return [f"{FIELD}: true", f"{SALT_FIELD}: {secrets.token_hex(16)}"]
 
 
-def refuse_mark_in_evidence(rel_path: str, data: bytes) -> str | None:
-    """Why a file may not be stored as Evidence under this path, or None.
+def refuse_mark_in_evidence(stream: BinaryIO) -> str | None:
+    """Why a Markdown file may not be stored as Evidence, or None. It reads the front matter alone.
 
     A Markdown original is a page of its own, so a text that brings the mark along would switch the reply filter off for
     itself and leave every search. Only a `save_source` call with the option makes a marked page.
     """
-    if not rel_path.lower().endswith(".md"):
-        return None
-    from .. import vault
+    from .. import runtime_resources, vault
 
-    if not holds_mark(vault.parse_frontmatter(vault.markdown_lf(data.decode("utf-8", errors="replace")))[0]):
+    try:
+        header = vault.read_frontmatter_header(stream, runtime_resources.SEMANTIC_SOURCE_MAX_BYTES)
+        frontmatter = vault.parse_frontmatter(vault.markdown_lf(header.decode("utf-8")))[0]
+    except (vault.FrontmatterError, UnicodeDecodeError):
+        return None  # no reader takes a mark from front matter that it cannot read
+    if not holds_mark(frontmatter):
         return None
     return (f"the text starts with front matter that sets `{FIELD}`, which only save_source with options.keep_secret "
             "may set. Remove that line")

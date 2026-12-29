@@ -996,7 +996,7 @@ def preserve(
         if filename_safe.lower().endswith(".md"):
             from .governance import kept_secrets
 
-            if (marked := kept_secrets.refuse_mark_in_evidence(rel_artifact, artifact_stage.read())) is not None:
+            if (marked := kept_secrets.refuse_mark_in_evidence(artifact_stage)) is not None:
                 return _raise("INVALID_PRESERVE", ["content"], marked)
             artifact_stage.seek(0)
         staged_content: str | PreparedBinaryContent
