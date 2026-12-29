@@ -42,7 +42,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         # packet already says which blocks the budget cut. The MCP door's `say` names both (`_follow_up`).
         "task_refresh": f"Recall ran out of time before it finished its context. Call {activate} again with the same turn and `trigger` set to `task_refresh`.",
         "refresh_cut": f"Recall ran out of time again. Use {search} for what you need instead of recalling again.",
-        "unfinished": f"Recall did not finish searching and found no lead. Use {search} with the names or key words in the message as the query before you say what memory holds.",
+        "unfinished": f"Recall did not finish searching. Use {search} with the names or key words in the message as the query before you say what memory holds.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }
@@ -542,12 +542,12 @@ def search_instead() -> dict[str, Any] | None:
     }
 
 
-def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> None:
+def attach_unfinished(packet: dict[str, Any]) -> None:
     """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
 
     The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A move that
     asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
-    With ``found_rows`` recall found rows by their words, so the move does not say that it found nothing.
+    It does not say that recall found nothing: the map or a row in the same reply can hold what the message is about.
     """
     earlier = packet.get("next_action") or {}
     if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
@@ -556,8 +556,6 @@ def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> No
         action = _move_for("unfinished", packet, "")
         if action is None:
             return
-        if found_rows:
-            action["say"] = action["say"].replace(" and found no lead", "")
         budget = packet.get("budget")
         if budget is not None:
             used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))
