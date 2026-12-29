@@ -18,7 +18,7 @@ from typing import Any
 import yaml
 from yaml.resolver import BaseResolver
 
-from . import layout, note_types, source_taxonomy, vault
+from . import bounded_yaml, layout, note_types, source_taxonomy, vault
 from .kbdir import managed_root
 from .text_scripts import comparison_words
 
@@ -537,7 +537,7 @@ def registry_text_snapshot(text: str | None) -> str | None:
 
 def _strict_registry_text(raw: str) -> tuple[source_taxonomy.SourceTaxonomy, str]:
     try:
-        data = yaml.load(raw, Loader=_StrictTaxonomyLoader)
+        data = bounded_yaml.load(raw, Loader=_StrictTaxonomyLoader)
     except yaml.YAMLError as error:
         raise VocabularyResolutionError(
             "INVALID_DOMAIN_TAXONOMY", "domain taxonomy is malformed"

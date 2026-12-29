@@ -15,7 +15,7 @@ from functools import cache
 from typing import NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
-from . import source_taxonomy
+from . import bounded_yaml, source_taxonomy
 from .vocabulary import registry
 
 PACK = "link-providers.yaml"
@@ -454,9 +454,7 @@ def rows() -> tuple[ProviderRow, ...]:
 @cache
 def _pack_document() -> dict:
     """The pack's own top-level keys (`routes`, `reservations`, `columns`), read beside its entries."""
-    import yaml  # noqa: PLC0415 - a pack read, alongside the entries' own
-
-    data = yaml.safe_load(registry.pack_text(PACK))
+    data = bounded_yaml.safe_load(registry.pack_text(PACK))
     if not isinstance(data, dict):
         raise RuntimeError(f"{PACK} is malformed: it is a mapping with `entries`")
     return data

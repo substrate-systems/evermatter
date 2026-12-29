@@ -12,7 +12,8 @@ A compact page hit SHALL also carry `excerpt` when the hit has one, and SHALL ca
 when it has none. The compact excerpt SHALL be cut to at most 240 characters at a word boundary,
 followed by a trailing ellipsis marker when it was cut. It SHALL pass through the same release projection as the
 full-mode excerpt, and the cut SHALL follow every release strip, so a compact excerpt, without its marker, is a
-prefix of the whitespace-collapsed excerpt that full mode releases for the same hit.
+prefix of the whitespace-collapsed excerpt that full mode releases for the same hit, or, for the unrestricted
+owner, a link trim of that prefix.
 
 When a release strips a source from a hit, the hit SHALL carry no `excerpt`, in compact and in full mode,
 whether or not a length cut shortened the excerpt. This covers page, unit and matched-unit excerpts.

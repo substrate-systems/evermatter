@@ -18,6 +18,7 @@ import inspect
 import json
 import os
 import types
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,22 @@ def _units(root: Path) -> dict[str, Any]:
     }
 
 
+def _unit_search(root: Path) -> dict[str, Any]:
+    """The core adapter's spellings, shared by every unit search on this frame."""
+    from . import semantic_kinds, semantic_language_registry
+
+    core = semantic_language_registry.core_registry()
+    language = semantic_language_registry.load_registry(root)
+    spellings = {*core.core_kinds, *semantic_language_registry._core_heading_aliases(),  # noqa: SLF001
+                 *core._kind_labels()[1]}  # noqa: SLF001
+    return {
+        "core": language.adds_nothing,
+        "categories": {**dict.fromkeys(core.core_categories), **core.core_category_aliases},
+        "kinds": {label: core.resolve_kind(label).resolved for label in sorted(spellings)},
+        "compact": semantic_kinds.compact_kind(),
+    }
+
+
 def _vocabulary(root: Path) -> dict[str, Any]:
     from . import (
         epistemic_graph,
@@ -193,6 +210,7 @@ def _vocabulary(root: Path) -> dict[str, Any]:
             "core_prefix": relation_registry.CORE_PREFIX,
         },
         "units": _units(root),
+        "unit_search": _unit_search(root),
         "recordings": {
             "fields": list(epistemic_graph.source_fields()),
             "kinds": sorted(media_engines.SPEECH_KINDS),
@@ -637,6 +655,7 @@ def _constants() -> dict[str, Any]:
 
     return {
         "stemmer": importlib.metadata.version("snowballstemmer"),
+        "unicode": unicodedata.unidata_version,
         "default_limit": inspect.signature(commands.op_ask_memory).parameters["limit"].default,
         "derived": {
             "overlay_revision_key": rederive.OVERLAY_REVISION,
@@ -681,7 +700,7 @@ def reranks(query: str, asked: bool | None) -> bool:
     so each search that may need one counts: a long query, and any where vectors rank (``find_policy.should_rerank``)."""
     from . import find_policy
 
-    if asked is not None or not _may_rerank():
+    if asked is not None or not query.strip() or not _may_rerank():
         return bool(asked)
     return not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") or find_policy.query_word_count(query) >= 5
 

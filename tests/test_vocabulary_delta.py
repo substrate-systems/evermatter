@@ -23,6 +23,7 @@ from test_vault_store_migration import vault as store_vault  # noqa: F401
 from test_vocabulary_registries import _served
 
 from evermatter import (
+    command_surface,
     commands,
     read_door,
     read_door_shadow,
@@ -543,6 +544,47 @@ def test_a_stored_commit_to_an_overlay_moves_the_kept_owner_pass(
     loads.clear()
     activate()
     assert "relations" in loads, "a stored overlay commit must move the key"
+
+
+def test_one_caller_s_name_for_its_conversation_reaches_no_other_caller_s_record(
+    private_instances, vault, monkeypatch,  # noqa: F811
+) -> None:
+    """A caller chooses its own `session` value. The same value from a client with narrower access has its own record."""
+    from evermatter.governance.principal import request_scope
+
+    full, limited = private_instances("full"), private_instances("limited")
+    with request_scope(full):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types")
+        commands.op_schema_memory(
+            vault, "save", subject="entity-types", expected_hash=inspected["content_hash"], why="Add a synthetic type.",
+            proposal={"upsert": {"depot": {"label": "Depot", "guidance": "A synthetic place.", "parent": "concept",
+                                           "attributes": {"folder": "Depot"}}}})
+    _as(monkeypatch, "one-request")
+    monkeypatch.setattr(command_surface, "mcp_session_is_per_call", lambda: True)
+
+    def told(principal) -> list[str]:
+        packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
+        with request_scope(principal):
+            vocabulary_delta.for_packet(vault, packet, session="the same value")
+        return _keys(packet.get("vocabulary_delta"))
+
+    assert told(full) == ["depot"] and told(full) == []
+    assert told(limited) == ["depot"] and told(limited) == []
+
+
+def test_a_claim_goes_back_under_the_key_it_was_made_with(vault, monkeypatch) -> None:
+    """The door gives a claim back after the request, when the caller is no longer known and the day may be another."""
+    from evermatter import due_state, read_door, read_door_recall
+
+    who = {"conversation": "client:one@a day"}
+    monkeypatch.setattr(due_state, "conversation_session", lambda session=None, **_: who["conversation"])
+    attempt = read_door.Attempt(command="recall_context")
+    claim = {"scope": "vocabulary", "value": "told", "previous": None}
+    assert read_door_recall._won(attempt, claim, {"previous": None, "vault_root": vault, "session": None})
+    who["conversation"] = None
+    attempt.take_back()
+    who["conversation"] = "client:one@a day"
+    assert due_state.acknowledged("vocabulary", vault_root=vault) is None
 
 
 def test_a_recall_that_had_no_time_for_the_words_answers_for_them_when_the_door_asks_again(tmp_path, monkeypatch):
