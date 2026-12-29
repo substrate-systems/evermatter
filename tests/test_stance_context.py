@@ -76,6 +76,18 @@ def test_a_block_lost_to_the_clock_is_no_measure_of_the_read_engine(stance_vault
     assert marks == [read_door.mark({"kind": read_door.CUT_SEARCH})]
 
 
+def test_a_block_lost_to_a_limit_stays_a_measure_of_the_read_engine(stance_vault, monkeypatch):
+    """Catches a recall that passes the lookup's limit every time and so would never be compared at all."""
+    marks = []
+    token = read_door._LEFT.set(marks)
+    try:
+        monkeypatch.setattr(unit_corrections, "discover", lambda *_args, **_kwargs: {"status": "partial", "units": []})
+        assert unit_corrections.replaced_units(stance_vault, {"evermatter://memory/0#line": ("a", "b")}) is None
+    finally:
+        read_door._LEFT.reset(token)
+    assert not marks
+
+
 def test_stance_excludes_marked_sources_and_invalid_marks(stance_vault):
     _write(stance_vault, "Knowledge Base/Sources/raw.md", "---\ntype: source\nstance: true\n---\n- [rule] Raw text is not global. ^raw\n")
     _page(stance_vault, "invalid", 'stance: "yes"\n', body="- [rule] Invalid mark is not global. ^invalid\n")

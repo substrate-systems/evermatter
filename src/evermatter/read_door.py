@@ -415,7 +415,8 @@ COLD_TITLES = "python_cold_titles"
 #: orders and completes its leads by it, so without it they may be other ones than the engine's, or say less.
 COLD_LEADS = "python_cold_leads"
 #: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, also while it
-#: counted categories, or one of its methods failed. Its reply is then no measure of the engine's. The engine's own recall gets the same mark.
+#: counted categories, one of its methods failed, or it could not prove in time which lines were replaced and left out their
+#: block. Its reply is then no measure of the engine's. The engine's own recall gets the same mark.
 CUT_SEARCH = "python_cut_search"
 #: What a search marks when its words name somebody and it could not look up whom: the worker was still starting up, had no
 #: current list of the vault's entities, or a page changed meanwhile. It then says nothing of them.

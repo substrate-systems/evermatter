@@ -349,5 +349,7 @@ def replaced_units(
         # The caller decides whether it serves its lines unchecked or not at all; the status names the cause: time, graph currency or a cut lookup.
         log.warning("replacement coverage unproven: %s", found["status"])
         # The reply then lacks a block that another read of the same store has, so beside the read engine it is no measure.
-        read_door.left_to_record(read_door.CUT_SEARCH)
+        # A lookup past its row or source limit (`partial`) ends the same way each time, so its reply stays a measure.
+        if found["status"] != "partial":
+            read_door.left_to_record(read_door.CUT_SEARCH)
     return found.get("replaced")
