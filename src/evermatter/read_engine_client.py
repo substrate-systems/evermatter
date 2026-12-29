@@ -761,6 +761,7 @@ def read_frame_state(
 
     from . import (
         capabilities,
+        commands,
         deferred_index,
         extraction_parts,
         find_parts,
@@ -857,6 +858,11 @@ def read_frame_state(
             "passage": find_parts.MAX_PASSAGE_CHARS,
             "ends": [preserve.SIDECAR_PRESERVED_NOTES_SENTINEL, preserve.SIDECAR_ARTIFACT_SENTINEL],
             "withheld": preserve.SIDECAR_LOW_CONFIDENCE_SENTINEL,
+            "notes": {
+                "most": commands._WINDOW_NOTES_CHARS,  # noqa: SLF001
+                "cut": commands._NOTES_CUT,  # noqa: SLF001
+                "left_out": commands._NOTES_LEFT_OUT,  # noqa: SLF001
+            },
             "readings": {
                 "open": media_readings._OPEN,  # noqa: SLF001
                 "close": media_readings._CLOSE,  # noqa: SLF001

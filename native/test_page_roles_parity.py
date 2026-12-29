@@ -123,6 +123,8 @@ TEXTS = {
     "paragraphs": "The tide at the n\u00f6rth quay.\nIt turns.\n\n" * (LONG // 30),
     "lines": "\u00f6" * 100 + "\n\n" + "A line of text.\n" * (LONG // 16 + 1) + ENDED,
     "unbroken": "Early.\n\n" + "\u00f6" * LONG,
+    # Notes that are longer than the first window shows of them.
+    "noted": "A line of text.\n" * (LONG // 16 + 1) + f"{ENDED}\n" + "See https://tides.example/n\u00f6rth and\nmore. " * 300,
     "withheld": "word " * (LONG // 5) + f"more words\n{preserve.low_confidence_block('A blurred word.')}{ENDED}",
 }
 WINDOWED = {
@@ -485,6 +487,8 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 oracle, served = await both(rel)
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in windowed else (False, True)), rel
+                assert ("notes" in oracle, "notes_cut" in oracle) == {
+                    "lines": (True, False), "withheld": (True, False), "noted": (True, True)}.get(Path(rel).stem, (False, False)), rel
                 same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
             oracle, served = await both(BLANKED, options={"links": True})
             same_reply(oracle, served, "links with code in them")

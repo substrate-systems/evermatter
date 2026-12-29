@@ -10430,6 +10430,27 @@ def _without_readings(result: dict) -> dict:
     }
 
 
+#: The most characters of a page's notes that the first window of its text carries. A site's whole description fits.
+_WINDOW_NOTES_CHARS = 8_000
+_NOTES_CUT = "These notes are longer than shown. Read the page with include_raw for all of them."
+_NOTES_LEFT_OUT = "The page also has notes, such as a description. Read it without an offset to see them."
+
+
+def _notes_beside_window(served: str, offset: int) -> dict:
+    """What a window says of the notes of the page that `served` holds, such as a video's description.
+
+    No window shows them. The first one carries them, and a later one says that they are there.
+    """
+    notes = _preserve_module().preserved_notes(served)
+    if not notes:
+        return {}
+    if offset:
+        return {"notes_left_out": _NOTES_LEFT_OUT}
+    if len(notes) <= _WINDOW_NOTES_CHARS:
+        return {"notes": notes}
+    return {"notes": _preserve_module().cut_between_words(notes, _WINDOW_NOTES_CHARS), "notes_cut": _NOTES_CUT}
+
+
 def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -> dict:
     """Return one window of a long Source's extracted text instead of its whole body.
 
@@ -10437,7 +10458,8 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
     one, without its origin carriers and with its unanswered references marked where the caller
     reads it so: positions count the stored text, and a window never shows what the release
     withheld. The window is part of the page, not the
-    page, so it carries no `content_hash` and cannot guard a write of the whole body.
+    page, so it carries no `content_hash` and cannot guard a write of the whole body. The first
+    window also carries the page's `notes`, taken from the released body, and a later one names them.
     """
     from . import extraction_parts, transcript_passages
     from .vault import content_hash, markdown_lf, parse_frontmatter, read_guarded_text
@@ -10517,6 +10539,7 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
             "parts": window.parts,
             **({"incomplete": True} if window.total_chars is None else {}),
         },
+        **_notes_beside_window(served, offset or 0),
     }
 
 
