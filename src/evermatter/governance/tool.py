@@ -6403,6 +6403,29 @@ def _toggle_rules(vault_root: Path, operation: str, **kwargs: Any) -> dict[str, 
     )
 
 
+def _refuse_undo_of_another_change(asked: Any, latest: str | None) -> None:
+    """Undo takes back the latest change, so a call that names another one is refused before it writes."""
+    if asked is not None and asked != latest:
+        raise GovernanceError(
+            "UNDO_NOT_LATEST",
+            "the named change is not the latest one, and undo takes back only the latest, so nothing was changed. "
+            "To take back the latest change, send undo without proposal_id. To take back an earlier one, propose the "
+            "rules as they should be now.",
+        )
+
+
+def _v4_generation_proposal(connection: sqlite3.Connection, generation_id: str) -> str | None:
+    """The reviewed proposal whose commit made this policy generation; None for one that no proposal made."""
+    for proposal_id, text in connection.execute(
+        "SELECT proposal_id, proposal_json FROM governance_proposals WHERE status='spent'"
+    ):
+        binding = json.loads(str(text)).get("authority_binding")
+        target = binding.get("target") if isinstance(binding, dict) else None
+        if isinstance(target, dict) and target.get("generation_id") == generation_id:
+            return str(proposal_id)
+    return None
+
+
 def _v4_generation_operations(
     connection: sqlite3.Connection,
 ) -> dict[str, tuple[str, str | None]]:
@@ -6514,6 +6537,10 @@ def _undo(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
                 connection,
                 active_generation_id=active_snapshot.active.policy_generation_id,
             )
+            if kwargs.get("proposal_id") is not None:
+                _refuse_undo_of_another_change(
+                    kwargs["proposal_id"], _v4_generation_proposal(connection, source_generation_id)
+                )
         finally:
             connection.close()
         try:
@@ -6556,7 +6583,7 @@ def _undo(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     conn = store.open_connection(vault_root)
     try:
         row = conn.execute(
-            "SELECT event_id FROM governance_operation_journals j "
+            "SELECT event_id, proposal_id FROM governance_operation_journals j "
             "WHERE phase='closed' AND operation IN "
             "('commit','suspend','resume','standing_grant','standing_revoke') "
             "AND NOT EXISTS (SELECT 1 FROM governance_operation_journals u "
@@ -6566,6 +6593,7 @@ def _undo(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         if row is None:
             raise GovernanceError("NOTHING_TO_UNDO", "no archived policy change is available")
         source_event_id = str(row[0])
+        _refuse_undo_of_another_change(kwargs.get("proposal_id"), row[1])
         archive_rows = conn.execute(
             "SELECT path, prior_bytes FROM governance_policy_archives "
             "WHERE event_id=? ORDER BY path",

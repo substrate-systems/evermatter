@@ -2230,10 +2230,22 @@ def test_govern_memory_v4_undo_restores_exact_generation_without_reactivating_gr
             rule_ids=[RULE_ID],
             now=now + 1,
         )
+        with pytest.raises(GovernanceError, match="UNDO_NOT_LATEST"):
+            op_govern_memory(
+                vault, operation="undo", principal=owner_principal(), proposal_id="0" * 32, now=now + 2,
+            )
+        connection = store.open_authorization_session_connection(vault)
+        try:
+            ((suspended,),) = connection.execute(
+                "SELECT proposal_id FROM governance_proposals WHERE status='spent'"
+            ).fetchall()
+        finally:
+            connection.close()
         undone = op_govern_memory(
             vault,
             operation="undo",
             principal=owner_principal(),
+            proposal_id=suspended,
             now=now + 2,
         )
 
