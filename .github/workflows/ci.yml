@@ -1205,7 +1205,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [served, histories, planned, rows, moves, files]
+        part: [served, histories, planned, linked, edited, rows, moves, files]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
@@ -1240,9 +1240,11 @@ jobs:
           printf '%s\0' 'native/test_save_histories.py -k root' 'native/test_save_histories.py -k nested' native/test_saves_on_a_copy.py |
             xargs -0 -P 3 -I {} sh -c '.venv/bin/python -m pytest -q -p conftest {} 2>&1'
       # The notes that the engine plans, call by call. The tests of a line share the calls that they recorded, so each line
-      # is one process. The longest lines come first.
+      # is one process. The longest lines of a part come first, and the parts take about the same time.
       - name: Compare the planned notes
-        if: matrix.part == 'planned'
+        if: matrix.part == 'planned' || matrix.part == 'linked' || matrix.part == 'edited'
+        env:
+          PART: ${{ matrix.part }}
         run: |
           part() {
             said=$(.venv/bin/python -m pytest -q -p conftest --timeout=3000 "$@" 2>&1)
@@ -1251,32 +1253,34 @@ jobs:
             return "$code"
           }
           export -f part
-          xargs -d '\n' -P 4 -I {} bash -c 'part {}' <<'PARTS'
-          native/test_note_links.py native/test_note_supersede.py native/test_note_routing.py native/test_save_sensitivity.py
-          native/test_note_entity_links.py -k nested
-          native/test_note_entity_links.py -k 'not nested'
-          native/test_note_own_categories.py -k nested
-          native/test_note_own_categories.py -k 'not nested'
-          native/test_note_own_relations.py -k nested
-          native/test_note_own_relations.py -k 'not nested'
-          native/test_named_pages.py -k nested
-          native/test_named_pages.py -k 'not nested'
-          native/test_note_plans.py -k 'nested and not edit_note'
-          native/test_note_plans.py -k 'not nested and not edit_note'
-          native/test_note_revert.py
-          native/test_note_small_edits.py
-          native/test_note_chains.py
-          native/test_new_note_hunt.py
-          native/test_note_relation_hunt.py
-          native/test_note_edit_shapes.py
-          native/test_shadowed_relation.py native/test_observation_page_kinds.py
-          native/test_note_fields.py -k nested
-          native/test_note_fields.py -k 'not nested'
-          native/test_note_plans.py -k 'nested and edit_note'
-          native/test_note_plans.py -k 'not nested and edit_note'
-          native/test_note_typed.py -k nested
-          native/test_note_typed.py -k 'not nested'
+          sed -n "s/^$PART: //p" > "$RUNNER_TEMP/lines" <<'PARTS'
+          planned: native/test_note_plans.py -k 'nested and not edit_note'
+          planned: native/test_note_plans.py -k 'not nested and not edit_note'
+          planned: native/test_note_typed.py -k nested
+          planned: native/test_note_typed.py -k 'not nested'
+          planned: native/test_note_plans.py -k 'nested and edit_note'
+          planned: native/test_note_plans.py -k 'not nested and edit_note'
+          planned: native/test_note_fields.py -k nested
+          planned: native/test_note_fields.py -k 'not nested'
+          planned: native/test_shadowed_relation.py native/test_observation_page_kinds.py
+          planned: native/test_note_edit_shapes.py
+          linked: native/test_note_links.py native/test_note_supersede.py native/test_note_routing.py native/test_save_sensitivity.py
+          linked: native/test_note_own_relations.py -k nested
+          linked: native/test_note_own_relations.py -k 'not nested'
+          linked: native/test_note_entity_links.py -k nested
+          linked: native/test_note_entity_links.py -k 'not nested'
+          edited: native/test_note_small_edits.py
+          edited: native/test_named_pages.py -k nested
+          edited: native/test_named_pages.py -k 'not nested'
+          edited: native/test_note_revert.py
+          edited: native/test_note_own_categories.py -k nested
+          edited: native/test_note_own_categories.py -k 'not nested'
+          edited: native/test_note_relation_hunt.py
+          edited: native/test_new_note_hunt.py
+          edited: native/test_note_chains.py
           PARTS
+          test -s "$RUNNER_TEMP/lines"
+          xargs -d '\n' -P 4 -I {} bash -c 'part {}' < "$RUNNER_TEMP/lines"
       # The rows and plans of the engine, with Python's verifier over the histories that both wrote, the rows that it derives
       # from a vault, the credentials that it gives back, the door to it, what a search or a recall straight after a save
       # tells, one call over crashes, saved once, the transaction with a kill at each step, breaks planted in the transaction, and the states of the

@@ -968,6 +968,9 @@ def test_the_saves_of_the_engine_are_compared_wherever_the_engine_is_built() -> 
     # Each part has a step, and each file that a step names is there: a pull request without the engine runs none of them.
     steps = [(step.get("if", ""), step.get("run", "")) for step in saves["steps"]]
     assert all(any(f"'{part}'" in condition for condition, _ in steps) for part in saves["strategy"]["matrix"]["part"])
+    # A step that serves several parts names the part before each of its lines. A line under another name runs in none.
+    lines = [(condition, name) for condition, run in steps for name in re.findall(r"^(\w+): native/", run, re.MULTILINE)]
+    assert lines and [name for condition, name in lines if f"'{name}'" not in condition] == []
     files = {file for _, run in steps for file in re.findall(r"native/\w+\.py", run)}
     assert files and [file for file in sorted(files) if not (ROOT / file).is_file()] == []
 
