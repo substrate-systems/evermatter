@@ -950,14 +950,16 @@ def available_memory() -> int | None:
         return None
 
 
-def cgroup_memory_headroom() -> int | None:
+def cgroup_memory_headroom(*, cache_in_use: bool = True) -> int | None:
     """Bytes this process's cgroup may still grow before its nearest limit, or None.
 
     The limit is the smaller of `memory.high` (throttle) and `memory.max` (hard cap). Use is
     the working set: `memory.current` less `inactive_file`, the cache the kernel reclaims
-    before it throttles. None where the host has no cgroup v2 hierarchy or the cgroup sets
-    no limit.
+    before it throttles. With `cache_in_use=False` the recently read file cache is left out too:
+    the kernel also drops it before it kills a process, at the price of reading it again. None
+    where the host has no cgroup v2 hierarchy or the cgroup sets no limit.
     """
+    reclaimable = {"inactive_file"} if cache_in_use else {"inactive_file", "active_file"}
     try:
         line = next(
             entry for entry in _PROC_CGROUP.read_text(encoding="ascii").splitlines()
@@ -978,9 +980,8 @@ def cgroup_memory_headroom() -> int | None:
         try:
             for stat in (group / "memory.stat").read_text(encoding="ascii").splitlines():
                 key, _, amount = stat.partition(" ")
-                if key == "inactive_file":
+                if key in reclaimable:
                     used -= int(amount)
-                    break
         except OSError:
             pass
         return min(limits) - used
@@ -988,12 +989,14 @@ def cgroup_memory_headroom() -> int | None:
         return None
 
 
-def memory_short(floor_bytes: int) -> bool | None:
+def memory_short(floor_bytes: int, *, cache_in_use: bool = True) -> bool | None:
     """Whether the host or this process's cgroup has less than `floor_bytes` to give.
 
-    None when neither reports, so a caller chooses its own default.
+    None when neither reports, so a caller chooses its own default. `cache_in_use` is
+    `cgroup_memory_headroom`'s.
     """
-    readings = [value for value in (available_memory(), cgroup_memory_headroom()) if value is not None]
+    readings = [value for value in (available_memory(), cgroup_memory_headroom(cache_in_use=cache_in_use))
+                if value is not None]
     if not readings:
         return None
     return min(readings) < floor_bytes
