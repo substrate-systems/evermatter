@@ -20,7 +20,7 @@ The tool that replaces one claim SHALL be `add_observation`, and it SHALL carry 
 - **THEN** the call refuses, names each of them, and writes nothing
 
 ### Requirement: The exact text names any line of the note
-`replaces` SHALL find a line by its exact text, whether or not that line is itself a correction or holds a space. A line that says exactly the text SHALL come before one that holds it among other words. A text that two lines say, or that is a part of two, SHALL be refused, whether or not a later line replaced one of them. A part of a longer observation SHALL be refused. A refusal SHALL write nothing, SHALL say what to send instead and SHALL name no input field that the called tool lacks.
+`replaces` SHALL find a line by its exact text, whether or not that line is itself a correction or holds a space. A line that says exactly the text SHALL come before one that holds it among other words. A text that fits two lines SHALL be refused, whether or not a later line replaced one of them. A refusal SHALL write nothing, SHALL say what to send instead and SHALL name no input field that the called tool lacks.
 
 #### Scenario: A line is corrected twice
 - **WHEN** a line was replaced, and the person corrects it again, and the agent sends the text of the current line
@@ -70,7 +70,7 @@ step.
 - **WHEN** a text fits a line that a later line replaced and another line that stands
 - **THEN** the operation refuses with `SUPERSEDE_TARGET_AMBIGUOUS`, and the page is unchanged
 
-#### Scenario: One sentence of a longer observation
+#### Scenario: One sentence of a rich unit
 - **WHEN** the text is one bullet or one sentence of a rich unit that says more
 - **THEN** the operation refuses with `SUPERSEDE_TARGET_NOT_A_CLAIM`, says how to replace the whole and how to change the
   part, and the page is unchanged
