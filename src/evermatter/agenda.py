@@ -18,8 +18,10 @@ Part `agreed_undated` holds the owner's agreed plan items with no date from toda
 says who the owner is and the registry says which commitment values are agreed. Recall serves three of them, drawn
 by a hash of the day, and names what it could not decide in the part's `gaps`.
 
-Recall also marks up to three dated plan rows with `raise`: the ones whose end or due day is nearest to today, past
-or in the next seven days, and not put off. `raise_rule` says what the agent does with them.
+Recall also marks up to three dated plan rows with `raise`, out of those whose end or due day is past or in the next
+seven days and that are not put off: the two nearest to today, and one drawn of the others by the hash of the day, so
+that a plan with a task on each day still brings up the rest. The draw takes a past one only when no other is left, or
+a heap of old tasks would drown a thing that is about to end. `raise_rule` says what the agent does with them.
 
 The census (`agenda_census`) reads the same parts through `read`, with part `open` for the open plan items that
 no other part holds, slice by slice up to its own cap.
@@ -66,8 +68,10 @@ ENDED = "ended_open"
 AGREED_UNDATED = "agreed_undated"
 #: The rows `agreed_undated` serves in recall, drawn in the day's hash order.
 AGREED_ROWS = 3
-#: The dated plan rows that recall marks with `raise`.
-RAISED_ROWS = 3
+#: The dated plan rows that recall marks with `raise`: so many of the nearest to today, then so many drawn of the rest.
+RAISED_NEAREST = 2
+RAISED_DRAWN = 1
+RAISED_ROWS = RAISED_NEAREST + RAISED_DRAWN
 #: Open plan items that no other part holds. Only the census read (`read`'s `census_cap`) counts them.
 OPEN = "open"
 #: What the part tells the agent to do with its rows, beside a row that shows.
@@ -268,7 +272,8 @@ _FAR = 1 << 40  # Farther than any day, for a role that gives a row no mark.
 def _near(column: str, kind: str) -> str:
     """How near a past or coming day is to today: twice the days between them, and one more for a past day.
 
-    So of two days equally near, the one ahead comes first. An instant takes its local day from `_Day.near`.
+    So of two days equally near, the one ahead comes first, and an odd number is a past day. An instant takes its local
+    day from `_Day.near`.
     """
     away = f"julianday({column})-julianday(:d0)"
     return (f"IFNULL(CASE WHEN {_before(column, kind, '8')} THEN CASE {kind} WHEN 'date' "
@@ -604,6 +609,8 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
                         follow_up.vault_owner is None and not follow_up.vault_owner_default)):
                     reading.unanswered.add(title)
     if not census:
+        conn.create_function("evermatter_agenda_draw", 2, _draw, deterministic=True)
+        drawn = {**shared, "draw_day": reading.day.today.isoformat()}
         # Recall reads its capped rows here; the census titles its slices after every count (`_walk`).
         with closing(conn.execute(
                 f"SELECT part,{_COLUMNS} FROM (SELECT {_DATED_PART} AS part,{_COLUMNS} {_PLAN_BASE}) "
@@ -612,9 +619,11 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
         # Ranked over every row, not over the ones kept above: a row near its day may stand far down its part.
         conn.create_function("evermatter_agenda_near", 1, reading.day.near, deterministic=True)
         with closing(conn.execute(
-                f"SELECT part,{_COLUMNS} FROM (SELECT {_DATED_PART} AS part,{_COLUMNS},{_NEAREST} AS near {_PLAN_BASE} "
-                f"AND NOT {_DEFERRED}) WHERE near<{_FAR} AND part BETWEEN 1 AND 4 "
-                f"ORDER BY near,row_id LIMIT {RAISED_ROWS}", shared)) as cursor:
+                f"SELECT part,{_COLUMNS} FROM (SELECT *,ROW_NUMBER() OVER (ORDER BY near,row_id)>{RAISED_NEAREST} AS rest "
+                f"FROM (SELECT {_DATED_PART} AS part,{_COLUMNS},{_NEAREST} AS near {_PLAN_BASE} AND NOT {_DEFERRED}) "
+                f"WHERE near<{_FAR} AND part BETWEEN 1 AND 4) ORDER BY rest,CASE WHEN rest THEN near%2 END,"
+                f"CASE WHEN rest THEN evermatter_agenda_draw(:draw_day,row_id) END,row_id LIMIT {RAISED_ROWS}",
+                drawn)) as cursor:
             kept = {row.row_id: row for row in reading.rows}
             for found in cursor.fetchall():
                 row = _row(found)
@@ -626,12 +635,10 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
                 f"WHERE part={_ENDED_PART} ORDER BY {_ORDER} LIMIT {ENDED_TITLES}", shared)) as cursor:
             reading.rows += [_row(found) for found in cursor.fetchall()]
         # SQLite keeps three by the day's draw, so a plan of any size hands Python three rows and no more.
-        conn.create_function("evermatter_agenda_draw", 2, _draw, deterministic=True)
         with closing(conn.execute(
                 f"SELECT part,{_COLUMNS},deferred FROM (SELECT {_PLAN_PART} AS part,{_COLUMNS},deferred "
                 f"{_PLAN_BASE}) WHERE part={_AGREED_PART} "
-                f"ORDER BY evermatter_agenda_draw(:draw_day,row_id),row_id LIMIT {AGREED_ROWS}",
-                {**shared, "draw_day": reading.day.today.isoformat()})) as cursor:
+                f"ORDER BY evermatter_agenda_draw(:draw_day,row_id),row_id LIMIT {AGREED_ROWS}", drawn)) as cursor:
             for *found, deferred in cursor.fetchall():
                 row = _row(found)
                 row.deferred = deferred

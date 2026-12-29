@@ -170,8 +170,8 @@ because an update replaces the whole text: send the old text with the new line.
 Never settle such an item from its date. When its last day has passed and the person said nothing, it keeps its status
 and stays in the agenda.
 
-**Items to raise.** The agenda marks up to three dated plan items with `raise`, the nearest days first, and its
-`raise_rule` says how to raise them. Name the marked items once in a conversation with the person, together in one
+**Items to raise.** The agenda marks up to three dated plan items with `raise`: the two whose days are nearest, and one
+that changes each day. Its `raise_rule` says how to raise them. Name the marked items once in a conversation with the person, together in one
 line, whatever the first topic is. Never do so in a crisis turn, or in an autonomous or agent-only session. When the
 agenda also lists agreed follow-ups, name three items at most, the marked ones first.
 

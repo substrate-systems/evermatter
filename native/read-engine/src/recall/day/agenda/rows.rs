@@ -189,14 +189,16 @@ pub struct Values {
     pub commitments: Vec<String>,
 }
 
-/// How many rows the agenda keeps of its live parts, of the ended ones and of the draw, and how many it marks.
+/// How many rows the agenda keeps of its live parts, of the ended ones and of the draw, and how many it marks: the
+/// nearest to today, then those that the day draws of the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Kept {
     pub rows: usize,
     pub ended: usize,
     pub agreed: usize,
-    pub raised: usize,
+    pub raised_nearest: usize,
+    pub raised_drawn: usize,
 }
 
 /// A row that the agenda may serve, with its part.
@@ -217,6 +219,26 @@ fn draw(day: &str, row: i64) -> [u8; 8] {
     Blake2b::<U8>::digest(format!("{day}:{row}")).into()
 }
 
+/// A live row of a plan that may get a mark: how near its end or due day is, and its place in the day's draw.
+#[derive(Clone, Debug, PartialEq)]
+struct Candidate {
+    near: i64,
+    draw: [u8; 8],
+    placed: Placed,
+}
+
+/// Keep the rows that get a mark: the nearest ones, then those that the day draws of the rest, a past one after every
+/// other (`near` is odd for a past day). A row that gets one out of all plans gets one out of its own plan, so this
+/// trims one plan's rows and then those of all.
+fn mark<T>(rows: &mut Vec<T>, kept: Kept, candidate: impl Fn(&T) -> &Candidate) {
+    let row = |one: &Candidate| one.placed.row.row;
+    rows.sort_unstable_by_key(|one| (candidate(one).near, row(candidate(one))));
+    let mut rest = rows.split_off(kept.raised_nearest.min(rows.len()));
+    rest.sort_unstable_by_key(|one| (candidate(one).near % 2, candidate(one).draw, row(candidate(one))));
+    rest.truncate(kept.raised_drawn);
+    rows.append(&mut rest);
+}
+
 /// What one collection's rows add to the agenda of one day. The counts are exact; the rows are those that the whole
 /// agenda could keep, because a row that is not among the first of its own collection is not among the first of all.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -232,8 +254,8 @@ pub struct Tally {
     pub live: Vec<Placed>,
     pub ended: Vec<Placed>,
     agreed: Vec<([u8; 8], Placed)>,
-    /// The live rows of a plan whose end or due day is nearest to today, with how near it is.
-    raised: Vec<(i64, Placed)>,
+    /// The live rows of a plan that a mark can go to.
+    raised: Vec<Candidate>,
 }
 
 impl Tally {
@@ -267,7 +289,8 @@ impl Tally {
                 },
             };
             if let Some(near) = row.nearest(day).filter(|_| part < ENDED) {
-                tally.raised.push((near, Placed { part, row: row.clone() }));
+                let placed = Placed { part, row: row.clone() };
+                tally.raised.push(Candidate { near, draw: draw(&day.iso, row.row), placed });
             }
             tally.keep(Placed { part, row }, day);
             tally.trim(kept, false);
@@ -320,8 +343,7 @@ impl Tally {
             self.agreed.truncate(kept.agreed);
         }
         if due(self.raised.len()) {
-            self.raised.sort_unstable_by_key(|(near, placed)| (*near, placed.row.row));
-            self.raised.truncate(kept.raised);
+            mark(&mut self.raised, kept, |one| one);
         }
     }
 }
@@ -354,17 +376,16 @@ pub fn choose<'a>(tallies: impl Iterator<Item = (&'a str, &'a Tally)> + Clone, k
         all.truncate(limit);
         all
     };
-    // Ranked over every row of every plan: a row near its day may stand far down its part.
-    let mut near: Vec<(i64, &str, &Placed)> = Vec::new();
+    // Out of every row of every plan: a row near its day may stand far down its part.
+    let mut marked: Vec<(&str, &Candidate)> = Vec::new();
     for (collection, tally) in tallies.clone() {
-        near.extend(tally.raised.iter().map(|(near, placed)| (*near, collection, placed)));
+        marked.extend(tally.raised.iter().map(|one| (collection, one)));
     }
-    near.sort_unstable_by_key(|(near, _, placed)| (*near, placed.row.row));
-    near.truncate(kept.raised);
-    let raised: BTreeSet<i64> = near.iter().map(|(.., placed)| placed.row.row).collect();
+    mark(&mut marked, kept, |one| one.1);
+    let raised: BTreeSet<i64> = marked.iter().map(|(_, one)| one.placed.row.row).collect();
     let mut live = first(|tally| &tally.live, kept.rows);
     let known: BTreeSet<i64> = live.iter().map(|(_, placed)| placed.row.row).collect();
-    live.extend(near.into_iter().map(|(_, id, placed)| (id, placed)).filter(|(_, one)| !known.contains(&one.row.row)));
+    live.extend(marked.into_iter().map(|(id, one)| (id, &one.placed)).filter(|(_, one)| !known.contains(&one.row.row)));
     live.sort_unstable_by(|left, right| left.1.order(right.1));
     keep(&mut live, kept.rows, |(_, placed)| raised.contains(&placed.row.row));
     let mut drawn: Vec<(&[u8; 8], &str, &Placed)> = Vec::new();

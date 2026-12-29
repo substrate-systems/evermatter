@@ -1,12 +1,15 @@
 """The dated plan rows that recall marks for the agent to raise unasked, and the rule that rides with them."""
 
+import datetime as dt
 import json
 
 import pytest
 from test_agenda import (  # noqa: F401 - `vault` is a fixture
     AGREED,
     CID,
+    NOW,
     dated_plan,
+    drawn,
     follow_work,
     item,
     plan,
@@ -42,14 +45,41 @@ def test_a_voucher_near_its_day_is_marked_and_kept_behind_twelve_old_tasks(vault
             len(block.get(part, ())) for part in agenda.PARTS)
 
 
-def test_the_nearest_day_wins_past_or_ahead_and_the_one_ahead_wins_a_tie(vault):  # noqa: F811
+def test_two_marks_go_to_the_nearest_days_past_or_ahead_and_the_one_ahead_wins_a_tie(vault):  # noqa: F811
     root, writer = vault
     plan(writer, 1, "Four days ago", window_end="2026-12-07")
     plan(writer, 2, "Two days ago", window_end="2026-12-09")
     plan(writer, 3, "Three days ago", deadline="2026-12-08")
-    plan(writer, 4, "In three days", deadline="2026-12-14")
-    plan(writer, 5, "In two days", window_end="2026-12-13")
-    assert sorted(raised(agenda.prepare(root, 40000))) == ["In three days", "In two days", "Two days ago"]
+    plan(writer, 4, "In two days", deadline="2026-12-13")
+    plan(writer, 5, "Tomorrow", window_end="2026-12-12")
+    marked = raised(agenda.prepare(root, 40000))
+    assert len(marked) == 3 and {"Tomorrow", "In two days"} < set(marked)
+
+
+def test_the_third_mark_is_drawn_each_day_of_the_coming_items_so_daily_and_old_tasks_do_not_silence_a_voucher(
+        vault):  # noqa: F811
+    """With every mark on the nearest days, a plan with a task on each day marked a voucher in its last days alone. A draw
+    that also takes the old tasks gives it one chance in as many as there are."""
+    from test_agenda_follow_ups import reading
+
+    root, writer = vault
+    ids = {title: item(writer, CID, number, title, window_end=day) for number, (title, day) in enumerate((
+        (VOUCHER, "2026-12-18"), *((f"Task of the {day}th", f"2026-12-{day}") for day in range(12, 18)),
+        *((f"Old task {day}", f"2026-10-{day}") for day in range(20, 24))), 1)}
+
+    drew_the_voucher = 0
+    for day in range(11, 19):
+        read = reading(root, NOW + dt.timedelta(days=day - 11))
+        assert len(read.rows) == len(ids)
+        away = {row.title: read.day.near(f"{row.ends}T00:00:00+00:00") for row in read.rows}
+        nearest = sorted(ids, key=lambda title, away=away: (away[title], ids[title]))[:agenda.RAISED_NEAREST]
+        rest = {title: row_id for title, row_id in ids.items() if title not in nearest}
+        rest = {title: row_id for title, row_id in rest.items() if away[title] % 2 == 0} or rest
+        [draw, *_] = drawn(f"2026-12-{day}", rest)
+        assert {row.title for row in read.rows if row.raised} == {*nearest, draw}, day
+        assert VOUCHER in nearest or day < 17
+        drew_the_voucher += draw == VOUCHER
+    assert drew_the_voucher
 
 
 def test_only_a_plan_row_whose_end_or_due_day_is_near_is_marked(vault):  # noqa: F811
@@ -78,19 +108,19 @@ def test_a_deferral_holds_the_mark_back_until_its_day_and_never_hides_the_row(va
     assert raised(block) == ["Return the drill"]
 
 
-def test_an_instant_counts_by_the_owners_day_and_dates_of_both_kinds_rank_together(vault):  # noqa: F811
+def test_an_instant_counts_by_the_owners_day_and_dates_of_both_kinds_rank_together(vault, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(agenda, "RAISED_ROWS", agenda.RAISED_NEAREST)  # the nearest ones alone, without the draw
     root, writer = vault
     time_zone_setting.set_zone(root, "Europe/Athens")
     text = dated_plan().replace("deadline: {type: date}", "deadline: {type: datetime}")
     writer.revise_collection(CID, manifest_text=text, why="due at a time",
                              **writer.inspect_collection(CID)["lifecycle_guards"])
-    # 23:30 UTC on the 13th is the 14th in Athens, so it is a day further than the end on the 13th.
-    plan(writer, 1, "At night", deadline="2026-12-13T23:30:00Z")
-    plan(writer, 2, "By day", window_end="2026-12-13")
+    # 23:30 UTC on the 12th is the 13th in Athens, so it is a day further than the end on the 12th.
+    plan(writer, 1, "At night", deadline="2026-12-12T23:30:00Z")
+    plan(writer, 2, "By day", window_end="2026-12-12")
     plan(writer, 3, "Yesterday", window_end="2026-12-10")
     plan(writer, 4, "Three days ago", window_end="2026-12-08")
-    plan(writer, 5, "Also two ahead", window_end="2026-12-13")
-    assert sorted(raised(agenda.prepare(root, 40000))) == ["Also two ahead", "By day", "Yesterday"]
+    assert sorted(raised(agenda.prepare(root, 40000))) == ["By day", "Yesterday"]
 
 
 def test_two_marked_items_leave_three_agreed_ones_their_room_at_the_default_size(vault):  # noqa: F811

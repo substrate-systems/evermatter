@@ -13,7 +13,7 @@ No test played the whole life of such a thing, so none of the three was seen.
 ## What Changes
 
 - An agent dates the item on **the day to act by**: the last day, or earlier when something has to be booked or asked first. The title names the thing and its true last day. When the agent chose the earlier day itself, the answer and the item say so.
-- Recall **marks up to three dated plan items** that are past, due today or due in the next seven days, and gives one rule: name them once in a conversation, also when the person asks about something else. A deferral holds a mark back, so "ask me again on Friday" is quiet until Friday.
+- Recall **marks up to three dated plan items** that are past, due today or due in the next seven days: the two nearest, and one drawn each day from the others. It gives one rule: name them once in a conversation, also when the person asks about something else. A deferral holds a mark back, so "ask me again on Friday" is quiet until Friday.
 - The shipped texts say what each answer of the person changes: used, not wanted, extension asked, extended, put off.
 - A save that fails on the way is told and sent again in the same conversation.
 - Journeys play the life of a voucher: near its end, far from its end, extended, and in an app with the connector alone.

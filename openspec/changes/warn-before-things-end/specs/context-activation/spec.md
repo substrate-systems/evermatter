@@ -1,11 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Recall marks the dated plan items to raise
-The agenda SHALL mark up to three listed plan items with `raise`. An item qualifies when its end or due day is past, today or within the next seven days, in `today`, `waiting`, `overdue` or `next_days`, and its deferral does not hold it back to a later day. The items whose day is nearest to today SHALL come first, and of two equally near the one ahead. A row of a Records collection SHALL carry no mark.
+The agenda SHALL mark up to three listed plan items with `raise`. An item qualifies when its end or due day is past, today or within the next seven days, in `today`, `waiting`, `overdue` or `next_days`, and its deferral does not hold it back to a later day. Two marks SHALL go to the items whose day is nearest to today, and of two equally near the one ahead SHALL come first. The third SHALL go to one of the others, drawn by the hash that draws the agreed items of the day. The draw SHALL take an item whose day is past only when no other is left. A row of a Records collection SHALL carry no mark.
 
 #### Scenario: A voucher in its last weeks
 - **WHEN** a voucher's day to act by is in five days and twelve tasks were due weeks ago
 - **THEN** the voucher is one of the marked items
+
+#### Scenario: A task on every day
+- **WHEN** a plan holds a task for each day, old tasks from last month, and a voucher whose day is six days away
+- **THEN** the third mark is drawn again each day, and the voucher has the same chance as each other coming item that has no mark
 
 #### Scenario: A deadline kept in the plan's own field
 - **WHEN** a plan declares a `due` field and an open item is due in three days
