@@ -763,6 +763,62 @@ def test_managed_recall_serves_stored_evidence_while_promotion_checks_file_ident
         reserved_paths.await_identity_catalogue_warm(stored, 10)
 
 
+def test_recall_does_not_wait_for_the_file_identity_check_of_a_page_it_worked_on(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """After a restart the check of private file names can take minutes. Recall serves the store meanwhile, but a
+    recently touched page that only a file answers for made it wait for that check until its deadline.
+    """
+    from evermatter import readiness, request_budget, working_set_heat
+
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    unproved = "Reference/only-a-file.md"
+    (stored / unproved).parent.mkdir(parents=True, exist_ok=True)
+    (stored / unproved).write_text("---\ntype: insight\nstatus: active\n---\n\n# Only a file\n\nUnproved words.\n")
+    assert path in task_leads(stored)  # builds the indexes that a managed service has at its start
+    contacts = working_set_heat.recent
+
+    def with_the_file(profile, **kwargs):
+        touched = contacts(profile, **kwargs)
+        return (working_set_heat.Contact(path=unproved, ts_ns=time.time_ns(), reason="edited", tier=0), *touched)
+
+    monkeypatch.setattr(working_set_heat, "recent", with_the_file)
+    started, release = threading.Event(), threading.Event()
+    real_build = reserved_paths._build_baseline_identity_catalogue
+
+    def held_build(root, **kwargs):
+        started.set()
+        assert release.wait(60)
+        return real_build(root, **kwargs)
+
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
+    waits = []
+    join = reserved_paths.await_identity_catalogue_warm
+    monkeypatch.setattr(
+        reserved_paths, "await_identity_catalogue_warm", lambda root, timeout: (waits.append(timeout), False)[1],
+    )
+    reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
+    assert started.wait(10)
+    try:
+        with request_budget.bound_to(50):
+            packet = _activate(stored, turn="the lantern at the lighthouse harbour", max_chars=8000)
+        assert waits == []
+        assert path in {lead["source_ref"] for lead in packet["task_context"]["candidates"]}
+        assert "a check that runs after each restart" in " ".join(packet["limits"]), packet["limits"]
+        assert "only-a-file" not in json.dumps(packet) and "Unproved words" not in json.dumps(packet)
+    finally:
+        release.set()
+        join(stored, 30)
+    monkeypatch.setattr(reserved_paths, "await_identity_catalogue_warm", join)
+    assert reserved_paths.identity_catalogue_ready(stored)
+    with request_budget.bound_to(50):
+        packet = _activate(stored, turn="the lantern at the lighthouse harbour", max_chars=8000)
+    assert "a check that runs after each restart" not in " ".join(packet.get("limits", ())), "the short reply was kept"
+
+
 def test_a_rule_that_names_a_unit_of_another_page_as_replaced_is_served(stored, writer, monkeypatch):  # noqa: F811
     """A store-mode service keeps its page-name resolver under the store's checkpoint. Recall asked for it under the
     file watcher's, found none, and so one such rule made every standing rule of the turn unavailable."""

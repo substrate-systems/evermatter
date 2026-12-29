@@ -9054,6 +9054,9 @@ def op_activate_context(
                         ),
                         # Recall answers a person: its lanes serve through a parser pass and say so (the registry notice).
                         store_read_module.serving_answers(),
+                        # After a restart the check of private paths can take minutes. `ensure_index` waits for it once
+                        # and briefly; a file that needs it anywhere else is left out, and the reply says so.
+                        reserved_paths_module.without_identity_catalogue_wait() as path_check,
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
@@ -9269,6 +9272,8 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
+                        if path_check.refused:
+                            packet["generation"]["path_check"] = "running"
                     # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
                     if packet.get("abstained") is False or "request_budget" in packet:
                         active_budget = request_budget_module.current()
