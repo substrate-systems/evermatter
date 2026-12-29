@@ -1,8 +1,9 @@
 //! The rows of a vector sidecar in memory, and the search over them.
 //!
-//! A row is kept at half precision, which halves what the largest table of the engine costs. The scan ranks by
+//! A chunk is kept at half precision, which halves what the largest table of the engine costs. The scan ranks by
 //! those halves and returns every row that can still be among the best; the caller scores these from the sidecar's
-//! own bytes (`exact`), so no rounded score leaves this module.
+//! own bytes (`exact`), so no rounded score leaves this module. A unit is kept whole: the places of thousands of units
+//! decide together which ones a search shows, and rounded scores would leave most of them to be read from the file.
 //!
 //! Python ranks chunks by page, and a chunk names no unit, so a row's key is its page and its chunk number.
 
@@ -40,6 +41,11 @@ pub struct Token {
 
 impl Token {
     pub fn read(conn: &Connection) -> rusqlite::Result<Token> {
+        Token::of::<Chunks>(conn)
+    }
+
+    /// The state of one table, which counts its own changes.
+    pub fn of<T: Table>(conn: &Connection) -> rusqlite::Result<Token> {
         let value = |key: &str| {
             conn.prepare_cached("SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?")?
                 .query_row([key], |row| row.get::<_, Option<i64>>(0))
@@ -49,7 +55,7 @@ impl Token {
         Ok(Token {
             schema: conn.prepare_cached("PRAGMA schema_version")?.query_row([], |row| row.get(0))?,
             epoch: value("epoch")?,
-            generation: value("generation")?,
+            generation: value(T::COUNTED[0])?,
             instance: value("instance")?,
         })
     }
@@ -73,16 +79,186 @@ impl Token {
     }
 }
 
-/// The rows of one page.
-struct Block {
-    chunks: Box<[i64]>,
-    values: Box<[u16]>,
+/// A table of the sidecar, and how the engine keeps its rows.
+pub trait Table: Send + Sync + 'static {
+    /// What a kept row holds of each number.
+    type Cell: Copy + Default + Send + Sync;
+    /// How many bytes a row takes beside its numbers, and how many its page takes.
+    const BESIDE: [usize; 2];
+    /// What counts the table's changes in `meta`, and from which change up to which one its log names the pages.
+    const COUNTED: [&'static str; 3];
+    /// The pages that changed after a state, up to a number of them.
+    const CHANGED: &'static str;
+    /// The number of rows. SQLite counts them in one step when nothing else is asked.
+    const COUNT: &'static str;
+    /// The number of pages, where each of them takes room.
+    const PAGES: &'static str;
+    /// The rows after a place in the file: the place, the page, the key, the numbers, and what `name` reads.
+    const AFTER: &'static str;
+    /// The same of one page.
+    const OF_PAGE: &'static str;
+
+    /// Write a stored row into `cells`.
+    fn keep(row: &[[u8; 4]], cells: &mut [Self::Cell]) -> Result<(), Reason>;
+
+    fn dot(row: &[Self::Cell], query: &[f32]) -> f32;
+
+    /// What tells a row from the others, after the row with the name `last`. A chunk needs no name.
+    fn name(_: &Connection, _: &rusqlite::Row, _last: Option<&Name>) -> rusqlite::Result<Option<Name>> {
+        Ok(None)
+    }
 }
 
-pub struct Matrix {
+/// The passages of the pages.
+pub struct Chunks;
+
+/// The units of the pages (`semantic_unit_vectors`). The key of a row is its place in the file.
+pub struct Units;
+
+/// What tells a unit's row from the others.
+#[derive(Clone)]
+pub struct Name {
+    pub key: Box<str>,
+    pub text: Arc<Text>,
+}
+
+/// The text that a unit was cut from, as its row states it.
+pub struct Text {
+    pub generation: Box<str>,
+    pub hash: Box<str>,
+    pub parser: i64,
+    /// Whether the record that Python admits the page by names the same text (`embedding_index.coverage_record`). A new
+    /// record is a change of the table.
+    pub proven: bool,
+}
+
+/// `embedding_index.COVERAGE_PREFIX`.
+const COVERAGE: &str = "occurrence_coverage:";
+
+impl Table for Chunks {
+    type Cell = u16;
+    const BESIDE: [usize; 2] = [8, 0];
+    const COUNTED: [&'static str; 3] = ["generation", "chunk_path_log_from", "chunk_path_log_upto"];
+    const CHANGED: &'static str = "SELECT file_path FROM chunk_path_log WHERE generation > ? LIMIT ?";
+    const COUNT: &'static str = "SELECT count(*) FROM chunks";
+    const PAGES: &'static str = "SELECT 0";
+    const AFTER: &'static str = "SELECT rowid, file_path, chunk_idx, vector FROM chunks WHERE rowid > ? ORDER BY rowid";
+    const OF_PAGE: &'static str =
+        "SELECT rowid, file_path, chunk_idx, vector FROM chunks WHERE file_path = ? ORDER BY chunk_idx";
+
+    /// A row that is no unit vector breaks the bound that the scan relies on.
+    fn keep(row: &[[u8; 4]], cells: &mut [u16]) -> Result<(), Reason> {
+        let square: f32 = row.iter().map(|value| f32::from_le_bytes(*value)).map(|value| value * value).sum();
+        if square.is_nan() || (square - 1.0).abs() > UNIT {
+            return Err(Reason::VectorLane);
+        }
+        kernel::to(row, cells);
+        Ok(())
+    }
+
+    fn dot(row: &[u16], query: &[f32]) -> f32 {
+        kernel::dot(row, query)
+    }
+}
+
+impl Table for Units {
+    type Cell = f32;
+    /// A key is 75 characters long. A page has its path and two digests of 64 characters.
+    const BESIDE: [usize; 2] = [128, 512];
+    const COUNTED: [&'static str; 3] = ["semantic_unit_generation", "unit_path_log_from", "unit_path_log_upto"];
+    const CHANGED: &'static str = "SELECT file_path FROM unit_path_log WHERE generation > ? LIMIT ?";
+    const COUNT: &'static str = "SELECT count(*) FROM semantic_unit_vectors";
+    const PAGES: &'static str = "SELECT count(DISTINCT parent_path) FROM semantic_unit_vectors";
+    const AFTER: &'static str = "SELECT rowid, parent_path, rowid, vector, unit_key, parent_generation, parent_source_hash,
+        parser_version FROM semantic_unit_vectors WHERE rowid > ? ORDER BY rowid";
+    const OF_PAGE: &'static str = "SELECT rowid, parent_path, rowid, vector, unit_key, parent_generation, parent_source_hash,
+        parser_version FROM semantic_unit_vectors WHERE parent_path = ? ORDER BY rowid";
+
+    fn keep(row: &[[u8; 4]], cells: &mut [f32]) -> Result<(), Reason> {
+        cells.iter_mut().zip(row).for_each(|(cell, value)| *cell = f32::from_le_bytes(*value));
+        Ok(())
+    }
+
+    fn dot(row: &[f32], query: &[f32]) -> f32 {
+        kernel::whole(row, query)
+    }
+
+    fn name(conn: &Connection, row: &rusqlite::Row, last: Option<&Name>) -> rusqlite::Result<Option<Name>> {
+        let text = |at: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(at)?.as_str()?) };
+        let (page, generation, hash, parser) = (text(1)?, text(5)?, text(6)?, row.get(7)?);
+        let alike = |last: &&Name| (&*last.text.generation, &*last.text.hash, last.text.parser) == (generation, hash, parser);
+        let text_of = match last.filter(alike) {
+            Some(last) => last.text.clone(),
+            None => {
+                // The record is written without spaces.
+                let marks = [("parent_generation", generation), ("parent_source_hash", hash)];
+                let [one, other] = marks.map(|(name, value)| format!("\"{name}\":\"{value}\""));
+                let proven = conn
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ? AND instr(value, ?) > 0 AND instr(value, ?) > 0)",
+                    )?
+                    .query_row([format!("{COVERAGE}{page}"), one, other], |row| row.get(0))?;
+                Arc::new(Text { generation: generation.into(), hash: hash.into(), parser, proven })
+            }
+        };
+        Ok(Some(Name { key: text(4)?.into(), text: text_of }))
+    }
+}
+
+/// The rows of one page.
+struct Block<T: Table> {
+    chunks: Box<[i64]>,
+    values: Box<[T::Cell]>,
+    /// None for chunks.
+    names: Box<[Name]>,
+}
+
+/// The rows of a page while they are read.
+struct Reading<T: Table> {
+    chunks: Vec<i64>,
+    values: Vec<T::Cell>,
+    names: Vec<Name>,
+}
+
+impl<T: Table> Reading<T> {
+    fn new() -> Reading<T> {
+        Reading { chunks: Vec::new(), values: Vec::new(), names: Vec::new() }
+    }
+
+    fn push(&mut self, conn: &Connection, row: &rusqlite::Row, width: usize, control: &Control) -> Result<(), Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        let blob = row.get_ref(3).ok().and_then(|blob| blob.as_blob().ok()).ok_or(Reason::StoreError)?;
+        let (stored, rest) = blob.as_chunks::<4>();
+        if stored.len() != width || !rest.is_empty() {
+            return Err(Reason::StoreError);
+        }
+        let at = self.values.len();
+        self.values.resize(at + width, T::Cell::default());
+        T::keep(stored, &mut self.values[at..])?;
+        self.names.extend(T::name(conn, row, self.names.last()).map_err(fail)?);
+        self.chunks.push(row.get(2).map_err(fail)?);
+        Ok(())
+    }
+
+    /// What was read, which starts anew after it.
+    fn take(&mut self) -> Block<T> {
+        let block = Block { chunks: self.chunks[..].into(), values: self.values[..].into(), names: self.names[..].into() };
+        self.chunks.clear();
+        self.values.clear();
+        self.names.clear();
+        block
+    }
+}
+
+/// How many bytes so many rows of so many pages take.
+fn size<T: Table>(width: usize, rows: usize, pages: usize) -> usize {
+    rows * (width * size_of::<T::Cell>() + T::BESIDE[0]) + pages * T::BESIDE[1]
+}
+
+pub struct Matrix<T: Table = Chunks> {
     pub token: Token,
     width: usize,
-    pages: Vec<(Arc<str>, Arc<Block>)>,
+    pages: Vec<(Arc<str>, Arc<Block<T>>)>,
     /// The number of rows before each page, and of all rows at the end.
     starts: Vec<usize>,
 }
@@ -95,14 +271,17 @@ pub struct Row {
     pub score: f32,
 }
 
-impl Matrix {
+impl<T: Table> Matrix<T> {
     /// What a load holds, with room for the rows that a commit adds meanwhile.
     pub fn size(conn: &Connection, width: usize) -> rusqlite::Result<usize> {
-        let rows: i64 = conn.query_row("SELECT count(*) FROM chunks", [], |row| row.get(0))?;
-        Ok((rows + rows / 16 + 1024) as usize * (width * 2 + 8))
+        let some = |sql| -> rusqlite::Result<usize> {
+            let count: i64 = conn.query_row(sql, [], |row| row.get(0))?;
+            Ok((count + count / 16 + 1024) as usize)
+        };
+        Ok(size::<T>(width, some(T::COUNT)?, some(T::PAGES)?))
     }
 
-    fn of(token: Token, width: usize, pages: Vec<(Arc<str>, Arc<Block>)>) -> Matrix {
+    fn of(token: Token, width: usize, pages: Vec<(Arc<str>, Arc<Block<T>>)>) -> Matrix<T> {
         let mut starts = Vec::with_capacity(pages.len() + 1);
         let mut rows = 0;
         for (_, block) in &pages {
@@ -135,17 +314,30 @@ impl Matrix {
     }
 
     pub fn bytes(&self) -> usize {
-        self.rows() * (self.width * 2 + 8)
+        size::<T>(self.width, self.rows(), self.pages.len())
+    }
+
+    /// The names of the units of a page, and the place of the first in `scores`.
+    pub fn names(&self, path: &str) -> (usize, &[Name]) {
+        let page = self.pages.binary_search_by(|(known, _)| (**known).cmp(path));
+        page.map_or((0, &[]), |page| (self.starts[page], &self.pages[page].1.names))
+    }
+
+    /// The page and the name of the unit at this place of `scores`.
+    pub fn named(&self, at: usize) -> (&str, &Name) {
+        let page = self.starts.partition_point(|start| *start <= at) - 1;
+        let (path, block) = &self.pages[page];
+        (path, &block.names[at - self.starts[page]])
     }
 
     /// The matrix at the sidecar's present state, from the pages that its log names since this one. None when the
     /// log does not say, or when it names too many.
-    pub fn follow(&self, conn: &Connection, now: Token, control: &Control) -> Result<Option<Matrix>, Reason> {
+    pub fn follow(&self, conn: &Connection, now: Token, control: &Control) -> Result<Option<Matrix<T>>, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         if !now.follows(&self.token) {
             return Ok(None);
         }
-        let Some(changed) = changed(conn, &self.token, now, FOLLOWED).map_err(fail)? else { return Ok(None) };
+        let Some(changed) = changed::<T>(conn, &self.token, now, FOLLOWED).map_err(fail)? else { return Ok(None) };
         let mut pages = self.pages.clone();
         for path in changed {
             let block = Arc::new(block(conn, &path, self.width, control)?);
@@ -234,7 +426,7 @@ impl Matrix {
                 let mut scan = move || {
                     let rows = pages.iter().flat_map(|(_, block)| block.values.chunks_exact(self.width));
                     for (score, row) in part.iter_mut().zip(rows) {
-                        *score = dot(row, query);
+                        *score = T::dot(row, query);
                     }
                 };
                 // The last share needs no thread of its own.
@@ -248,11 +440,11 @@ impl Matrix {
 
 /// The rows that a load has read so far. A load takes longer than one store window on a busy machine, so it goes on in
 /// the next window from here. The pages that the log names since then are read again; no other row has moved.
-pub struct Partial {
+pub struct Partial<T: Table = Chunks> {
     width: usize,
     /// The state of the sidecar that these rows are of; none before the first window.
     token: Option<Token>,
-    pages: HashMap<Arc<str>, Arc<Block>>,
+    pages: HashMap<Arc<str>, Arc<Block<T>>>,
     rows: usize,
     /// Every row up to this one of the file is read, but for the pages in `named`.
     upto: i64,
@@ -262,8 +454,8 @@ pub struct Partial {
     unread: BTreeSet<String>,
 }
 
-impl Partial {
-    pub fn new(width: usize) -> Partial {
+impl<T: Table> Partial<T> {
+    pub fn new(width: usize) -> Partial<T> {
         Partial {
             width,
             token: None,
@@ -276,26 +468,26 @@ impl Partial {
     }
 
     /// A load that starts from a matrix which is too far behind for a request to catch up with.
-    pub fn of(matrix: &Matrix) -> Partial {
+    pub fn of(matrix: &Matrix<T>) -> Partial<T> {
         let pages = matrix.pages.iter().cloned().collect();
         Partial { token: Some(matrix.token), pages, rows: matrix.rows(), upto: i64::MAX, ..Partial::new(matrix.width) }
     }
 
     /// Read what is missing of the state that `conn` reads. This takes seconds, so it runs on no request's thread. When
     /// the window ends first, what was read stays here.
-    pub fn read(&mut self, conn: &Connection, most: usize, control: &Control) -> Result<Matrix, Reason> {
+    pub fn read(&mut self, conn: &Connection, most: usize, control: &Control) -> Result<Matrix<T>, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         if !halves() || !self.width.is_multiple_of(LANES) {
             return Err(Reason::VectorLane);
         }
-        let now = Token::read(conn).map_err(fail)?;
+        let now = Token::of::<T>(conn).map_err(fail)?;
         // A generation of zero moves for no write, so nothing would show that these rows are old.
         if now.generation <= 0 {
             return Err(Reason::VectorLane);
         }
         if self.token != Some(now) {
             let changed = match self.token {
-                Some(held) if now.follows(&held) => changed(conn, &held, now, usize::MAX).map_err(fail)?,
+                Some(held) if now.follows(&held) => changed::<T>(conn, &held, now, usize::MAX).map_err(fail)?,
                 _ => None,
             };
             match changed {
@@ -311,7 +503,7 @@ impl Partial {
         }
         self.scan(conn, most, control)?;
         // Places in the file show what is read. A file whose rows were numbered anew would lose some here.
-        let stored: i64 = conn.query_row("SELECT count(*) FROM chunks", [], |row| row.get(0)).map_err(fail)?;
+        let stored: i64 = conn.query_row(T::COUNT, [], |row| row.get(0)).map_err(fail)?;
         if stored as usize != self.rows {
             return Err(Reason::StoreError);
         }
@@ -323,11 +515,9 @@ impl Partial {
     /// Read the rows after `upto`, in the order of the file.
     fn scan(&mut self, conn: &Connection, most: usize, control: &Control) -> Result<(), Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
-        let mut statement = conn
-            .prepare("SELECT rowid, file_path, chunk_idx, vector FROM chunks WHERE rowid > ? ORDER BY rowid")
-            .map_err(fail)?;
+        let mut statement = conn.prepare(T::AFTER).map_err(fail)?;
         let mut rows = statement.query([self.upto]).map_err(fail)?;
-        let (mut current, mut upto, mut chunks, mut values) = (String::new(), self.upto, Vec::new(), Vec::new());
+        let (mut current, mut upto, mut read) = (String::new(), self.upto, Reading::new());
         loop {
             let next = rows.next().map_err(fail);
             let row = match &next {
@@ -338,11 +528,8 @@ impl Partial {
             let path = path.transpose()?;
             if path != Some(current.as_str()) {
                 // The end of the window is one end of a page's rows: the page takes the rest of them later.
-                let read = Block { chunks: chunks.as_slice().into(), values: values.as_slice().into() };
-                self.keep(Arc::from(current.as_str()), read, most)?;
+                self.keep(Arc::from(current.as_str()), read.take(), most)?;
                 self.upto = upto;
-                chunks.clear();
-                values.clear();
             }
             let (Some(row), Some(path)) = (row, path) else { return next.map(|_| ()) };
             if path != current {
@@ -350,9 +537,7 @@ impl Partial {
             }
             upto = row.get(0).map_err(fail)?;
             if !self.named.contains(path) {
-                chunks.push(row.get(2).map_err(fail)?);
-                let blob = row.get_ref(3).ok().and_then(|blob| blob.as_blob().ok()).ok_or(Reason::StoreError)?;
-                halve(blob, self.width, &mut values)?;
+                read.push(conn, row, self.width, control)?;
             }
         }
     }
@@ -365,12 +550,12 @@ impl Partial {
     }
 
     /// Add these rows to their page, which holds rows already when the file keeps them apart.
-    fn keep(&mut self, path: Arc<str>, read: Block, most: usize) -> Result<(), Reason> {
+    fn keep(&mut self, path: Arc<str>, read: Block<T>, most: usize) -> Result<(), Reason> {
         if read.chunks.is_empty() {
             return Ok(());
         }
         self.rows += read.chunks.len();
-        if self.rows * (self.width * 2 + 8) > most {
+        if size::<T>(self.width, self.rows, self.pages.len()) > most {
             return Err(Reason::MemoryGrant);
         }
         match self.pages.entry(path) {
@@ -380,6 +565,7 @@ impl Partial {
                 *page.get_mut() = Arc::new(Block {
                     chunks: [&held.chunks[..], &read.chunks].concat().into(),
                     values: [&held.values[..], &read.values].concat().into(),
+                    names: [&held.names[..], &read.names].concat().into(),
                 });
             }
         }
@@ -389,36 +575,34 @@ impl Partial {
 
 /// The pages whose rows changed after the state `held`, at most `most` of them. None when the log does not say, or when
 /// it names more.
-fn changed(conn: &Connection, held: &Token, now: Token, most: usize) -> rusqlite::Result<Option<Vec<String>>> {
+fn changed<T: Table>(
+    conn: &Connection, held: &Token, now: Token, most: usize,
+) -> rusqlite::Result<Option<Vec<String>>> {
     let mark = |key: &str| {
         conn.query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?", [key], |row| row.get::<_, i64>(0))
     };
-    let (Ok(from), Ok(upto)) = (mark("chunk_path_log_from"), mark("chunk_path_log_upto")) else { return Ok(None) };
+    let (Ok(from), Ok(upto)) = (mark(T::COUNTED[1]), mark(T::COUNTED[2])) else { return Ok(None) };
     if from > held.generation || upto != now.generation {
         return Ok(None);
     }
     let most = i64::try_from(most).unwrap_or(i64::MAX);
     let paths: Vec<String> = conn
-        .prepare_cached("SELECT file_path FROM chunk_path_log WHERE generation > ? LIMIT ?")?
+        .prepare_cached(T::CHANGED)?
         .query_map([held.generation, most.saturating_add(1)], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok((paths.len() as i64 <= most).then_some(paths))
 }
 
 /// The rows of one page, none for a page that has none.
-fn block(conn: &Connection, path: &str, width: usize, control: &Control) -> Result<Block, Reason> {
+fn block<T: Table>(conn: &Connection, path: &str, width: usize, control: &Control) -> Result<Block<T>, Reason> {
     let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
-    let (mut chunks, mut values) = (Vec::new(), Vec::new());
-    let mut statement = conn
-        .prepare_cached("SELECT chunk_idx, vector FROM chunks WHERE file_path = ? ORDER BY chunk_idx")
-        .map_err(fail)?;
+    let mut read = Reading::new();
+    let mut statement = conn.prepare_cached(T::OF_PAGE).map_err(fail)?;
     let mut rows = statement.query([path]).map_err(fail)?;
     while let Some(row) = rows.next().map_err(fail)? {
-        chunks.push(row.get(0).map_err(fail)?);
-        let blob = row.get_ref(1).ok().and_then(|blob| blob.as_blob().ok()).ok_or(Reason::StoreError)?;
-        halve(blob, width, &mut values)?;
+        read.push(conn, row, width, control)?;
     }
-    Ok(Block { chunks: chunks.into(), values: values.into() })
+    Ok(read.take())
 }
 
 /// The rows of `nearest` that can decide the place of their page, and how many of them the lane takes: `most`, less the
@@ -469,33 +653,13 @@ pub fn product(blob: &[u8], query: &[f32]) -> Option<f32> {
 /// Values that one instruction converts.
 const LANES: usize = 8;
 
-/// Append a stored row at half precision. A row that is no unit vector breaks the bound that the scan relies on.
-fn halve(blob: &[u8], width: usize, values: &mut Vec<u16>) -> Result<(), Reason> {
-    let (row, rest) = blob.as_chunks::<4>();
-    if row.len() != width || !rest.is_empty() {
-        return Err(Reason::StoreError);
-    }
-    let square: f32 = row.iter().map(|value| f32::from_le_bytes(*value)).map(|value| value * value).sum();
-    if square.is_nan() || (square - 1.0).abs() > UNIT {
-        return Err(Reason::VectorLane);
-    }
-    let at = values.len();
-    values.resize(at + width, 0);
-    half::to(row, &mut values[at..]);
-    Ok(())
-}
-
 /// Whether this processor converts half-precision values itself. Without it Python scans.
 pub fn halves() -> bool {
-    half::supported()
-}
-
-fn dot(row: &[u16], query: &[f32]) -> f32 {
-    half::dot(row, query)
+    kernel::supported()
 }
 
 #[cfg(target_arch = "x86_64")]
-mod half {
+mod kernel {
     use std::arch::x86_64::*;
 
     use super::LANES;
@@ -514,6 +678,34 @@ mod half {
         assert!(row.len() == query.len() && row.len().is_multiple_of(LANES));
         // SAFETY: as above.
         unsafe { multiply(row, query) }
+    }
+
+    /// The score of a row that is kept whole, which differs from the one of the stored bytes (`product`) in its last
+    /// digit at most.
+    pub fn whole(row: &[f32], query: &[f32]) -> f32 {
+        assert!(row.len() == query.len() && row.len().is_multiple_of(LANES));
+        // SAFETY: as above.
+        unsafe { add(row, query) }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn add(row: &[f32], query: &[f32]) -> f32 {
+        const PAIRS: usize = LANES / 2;
+        // As in `multiply`, but at double width, as `product` adds.
+        let mut sums = [_mm256_setzero_pd(); 8];
+        for at in (0..row.len()).step_by(PAIRS) {
+            let value = _mm256_cvtps_pd(_mm_loadu_ps(row.as_ptr().add(at)));
+            let asked = _mm256_cvtps_pd(_mm_loadu_ps(query.as_ptr().add(at)));
+            let sum = &mut sums[at / PAIRS % 8];
+            *sum = _mm256_fmadd_pd(value, asked, *sum);
+        }
+        let mut whole = [0.0f64; PAIRS];
+        let mut score = 0.0;
+        for sum in sums {
+            _mm256_storeu_pd(whole.as_mut_ptr(), sum);
+            score += whole.iter().sum::<f64>();
+        }
+        score as f32
     }
 
     #[target_feature(enable = "avx,f16c")]
@@ -542,7 +734,7 @@ mod half {
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-mod half {
+mod kernel {
     pub fn supported() -> bool {
         false
     }
@@ -552,6 +744,10 @@ mod half {
     }
 
     pub fn dot(_row: &[u16], _query: &[f32]) -> f32 {
+        unreachable!("a load refuses first")
+    }
+
+    pub fn whole(_row: &[f32], _query: &[f32]) -> f32 {
         unreachable!("a load refuses first")
     }
 }
@@ -592,14 +788,31 @@ pub(super) mod tests {
             "CREATE TABLE chunks(file_path TEXT, chunk_idx INTEGER, vector BLOB, PRIMARY KEY (file_path, chunk_idx));
              CREATE TABLE meta(key TEXT PRIMARY KEY, value);
              CREATE TABLE chunk_path_log(file_path TEXT, generation INTEGER);
+             CREATE TABLE unit_path_log(file_path TEXT, generation INTEGER);
+             CREATE TABLE semantic_unit_vectors(
+                 parent_path TEXT, unit_key TEXT, parent_generation TEXT, parent_source_hash TEXT, parser_version INTEGER,
+                 vector BLOB, PRIMARY KEY (parent_path, unit_key));
              INSERT INTO meta VALUES ('generation', 7), ('instance', 3), ('chunk_path_log_from', 0),
-                 ('chunk_path_log_upto', 7);",
+                 ('chunk_path_log_upto', 7), ('semantic_unit_generation', 2), ('unit_path_log_from', 0),
+                 ('unit_path_log_upto', 2);",
         )
         .unwrap();
         for seed in 0..600 {
             put(&conn, &format!("page {}.md", seed % 90), seed as i64, seed);
         }
         conn
+    }
+
+    /// Writes the units `keys` of a page, cut from the text `hash`, and the record of the text `recorded`.
+    pub fn put_units(conn: &Connection, path: &str, keys: &[u64], hash: &str, recorded: &str) {
+        conn.execute("DELETE FROM semantic_unit_vectors WHERE parent_path = ?", [path]).unwrap();
+        for key in keys {
+            let blob: Vec<u8> = vector(*key).iter().flat_map(|value| value.to_le_bytes()).collect();
+            let row = rusqlite::params![path, format!("occurrence:{key}"), hash, blob];
+            conn.execute("INSERT INTO semantic_unit_vectors VALUES (?1, ?2, 'cut', ?3, 4, ?4)", row).unwrap();
+        }
+        let record = format!(r#"{{"occurrences":[],"parent_generation":"cut","parent_source_hash":"{recorded}"}}"#);
+        conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", [format!("{COVERAGE}{path}"), record]).unwrap();
     }
 
     /// The best rows by the stored bytes alone.
@@ -713,6 +926,69 @@ pub(super) mod tests {
         // A rebuilt sidecar counts its generations anew.
         conn.execute("UPDATE meta SET value = 4 WHERE key = 'instance'", []).unwrap();
         assert!(matrix.follow(&conn, Token::read(&conn).unwrap(), &control()).unwrap().is_none());
+    }
+
+    /// A search takes a unit's score for the one of its stored bytes, and its name for the text that the store holds now.
+    /// With a rounded score, or the name of a row from before a save, it would show units in a wrong order or old ones.
+    #[test]
+    fn a_unit_keeps_its_exact_score_and_the_text_that_it_was_cut_from() {
+        if !halves() {
+            return;
+        }
+        let conn = sidecar();
+        for page in 0..40 {
+            put_units(&conn, &format!("page {page}.md"), &[page * 3 + 2, page * 3, page * 3 + 1], "one", "one");
+        }
+        put_units(&conn, "page 7.md", &[500, 501], "one", "other");
+        // A row that names another text than the row before it.
+        conn.execute(
+            "INSERT INTO semantic_unit_vectors SELECT parent_path, 'occurrence:502', 'cut', 'other', 4, vector
+             FROM semantic_unit_vectors WHERE unit_key = 'occurrence:501'",
+            [],
+        )
+        .unwrap();
+        let units = Partial::<Units>::new(WIDTH).read(&conn, usize::MAX, &control()).unwrap();
+        assert_eq!(units.rows(), 39 * 3 + 3);
+        assert!(units.bytes() >= units.rows() * WIDTH * 4);
+        let query = vector(9000);
+        let scores = units.scores(&query);
+        for (at, score) in scores.iter().enumerate() {
+            let (path, name) = units.named(at);
+            let stored: Vec<u8> = conn
+                .query_row(
+                    "SELECT vector FROM semantic_unit_vectors WHERE parent_path = ? AND unit_key = ?",
+                    [path, &*name.key],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!((product(&stored, &query).unwrap() - score).abs() < 1.0e-7);
+        }
+        let told = |units: &Matrix<Units>, path: &str| -> Vec<(String, String, bool)> {
+            let names = units.names(path).1.iter();
+            names.map(|name| (name.key.to_string(), name.text.hash.to_string(), name.text.proven)).collect()
+        };
+        let row = |key: &str, hash: &str, proven| (format!("occurrence:{key}"), hash.to_owned(), proven);
+        assert_eq!(told(&units, "page 1.md"), [row("5", "one", true), row("3", "one", true), row("4", "one", true)]);
+        let mixed = [row("500", "one", false), row("501", "one", false), row("502", "other", true)];
+        assert_eq!(told(&units, "page 7.md"), mixed);
+        assert_eq!(units.names("no page.md").1.len(), 0);
+
+        // A save of a page, and a record alone that is written anew.
+        let chunks = Token::read(&conn).unwrap();
+        put_units(&conn, "page 1.md", &[600], "two", "two");
+        put_units(&conn, "page 7.md", &[500, 501], "one", "one");
+        conn.execute_batch(
+            "INSERT INTO unit_path_log VALUES ('page 1.md', 3), ('page 7.md', 3);
+             UPDATE meta SET value = 3 WHERE key IN ('semantic_unit_generation', 'unit_path_log_upto');",
+        )
+        .unwrap();
+        let now = Token::of::<Units>(&conn).unwrap();
+        assert_eq!(Token::read(&conn).unwrap(), chunks, "the chunks count for themselves");
+        let next = units.follow(&conn, now, &control()).unwrap().expect("the log names the changes");
+        assert_eq!(told(&next, "page 1.md"), [row("600", "two", true)]);
+        assert_eq!(told(&next, "page 7.md"), [row("500", "one", true), row("501", "one", true)]);
+        assert_eq!(told(&next, "page 8.md"), told(&units, "page 8.md"));
+        assert_eq!(next.named(next.names("page 1.md").0).1.key, next.names("page 1.md").1[0].key);
     }
 
     /// Rows that are put back from a copy count on to a number that stood for other rows. A matrix that is kept or

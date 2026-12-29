@@ -294,12 +294,13 @@ def test_metadata_on_a_compact_unit_lists_the_admitted_kinds(tmp_path: Path) -> 
 def test_dates_with_the_compact_kind_named_are_still_refused(tmp_path: Path) -> None:
     _write_page(tmp_path, source=_page_source("# Observe\n\nExisting prose.\n"))
 
-    with pytest.raises(ValueError, match="COMPACT_METADATA_REQUIRES_RICH_KIND"):
+    with pytest.raises(ValueError, match="COMPACT_METADATA_REQUIRES_RICH_KIND") as refused:
         commands.op_observe_memory(
             tmp_path, path=PAGE, operation="add", kind="observation",
             category="rule", content="A claim.", as_of="2026-07-01",
         )
 
+    assert "admitted kinds:" in str(refused.value) and "correction" in str(refused.value)
     assert "A claim." not in (tmp_path / PAGE).read_text(encoding="utf-8")
 
 

@@ -82,25 +82,12 @@ pub fn by_stem(text: &Text, query: &Query) -> Result<String, Unported> {
         return Ok(String::new());
     }
     let ascii = query.norm.is_ascii() && body.iter().all(char::is_ascii);
-    let stems = stems(query)?;
-    let span = if ascii { ascii_span(body, &stems) } else { words::first_span(body, &stems)? };
+    let stems = &query.anchor_stems;
+    let span = if ascii { ascii_span(body, stems) } else { words::first_span(body, stems)? };
     Ok(match span {
         Some((at, length)) => around(body, at, length),
         None => leading(body),
     })
-}
-
-/// `_query_stems_for_anchor`.
-fn stems(query: &Query) -> Result<HashSet<String>, Unported> {
-    let mut stems = HashSet::new();
-    for word in query.words() {
-        if word.is_ascii() {
-            stems.insert(words::stem_word(word));
-        } else {
-            stems.extend(words::units(word, true)?.into_iter().flat_map(|unit| unit.stems));
-        }
-    }
-    Ok(stems)
 }
 
 /// `anchor_in`: where the query first matches the text, by a needle or else by a stem.
@@ -109,7 +96,7 @@ pub fn anchor(text: &[char], query: &Query) -> Result<Option<usize>, Unported> {
     if let Some(at) = query.needles.iter().find_map(|needle| lowered.find(needle.as_str())) {
         return Ok(Some(lowered[..at].chars().count()));
     }
-    Ok(words::first_span(text, &stems(query)?)?.map(|(at, _)| at))
+    Ok(words::first_span(text, &query.anchor_stems)?.map(|(at, _)| at))
 }
 
 fn ascii_span(body: &[char], stems: &HashSet<String>) -> Option<(usize, usize)> {

@@ -1,23 +1,27 @@
 //! The cursor of a complete, paged list of units (`unit_listing.py`). The list orders its units by a key alone, so a
 //! page continues from the last key shown. `paging.rs` holds the spelling of the `more` value.
 //!
-//! A list is what a search without words gives for exact categories or kinds. Any other search of units refuses.
+//! A list is what a search gives for exact categories or kinds when it has no words, or when it takes them literally
+//! (`keyword`). Any other search of units refuses.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::types::Value as Sql;
 use serde::Deserialize;
 use serde_json::Value;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
 
-use super::paging::{count, request_digest, short_digest, spell, text, unspell, Refusal, DIGEST_CHARS, VERSION};
+use super::category_ties::{self, Expansion};
+use super::paging::{count, is_token as is_ranked, request_digest, short_digest, spell, text, unspell, Refusal, DIGEST_CHARS, VERSION};
+use super::refusal::Stop;
 use super::query::space;
-use super::{units, Paging};
+use super::{query, units, Filters, Paging};
 
 const PREFIX: &str = "ul1.";
 
@@ -28,6 +32,8 @@ const MOST_POSITION: i64 = 1 << 53;
 const ARGUMENTS: [&str; 6] = ["query", "limit", "detail", "filters", "more", "options"];
 /// Python refuses a null for `scope`, as the ranked arguments say.
 const OPTIONS: [&str; 3] = ["categories", "kinds", "rerank"];
+/// The levels that a request can ask for, `mixed` apart.
+const LEVELS: [&str; 4] = ["auto", "page", "unit", "passage"];
 
 /// `read_engine_search_state._listing`: how a list is cut, and what its categories and kinds mean. A label that no map
 /// names stands for itself.
@@ -36,6 +42,8 @@ const OPTIONS: [&str; 3] = ["categories", "kinds", "rerank"];
 pub(super) struct Vocabulary {
     /// `unit_listing.PAGE_CAP`.
     page_cap: i64,
+    /// The most units that a widened list which the store cannot page may propose (`unit_listing.WIDENED_WHOLE_MAX`).
+    pub widened_whole: i64,
     /// The day that a page without one sorts under (`unit_listing.UNDATED`).
     pub undated: String,
     /// Below this total Python names near categories too (`category_counts.SHORT_TOTAL`).
@@ -62,23 +70,49 @@ pub(super) struct Vocabulary {
     most_values: usize,
     /// The most code points of a category label (`semantic_units.CATEGORY_MAX_CHARS`).
     most_chars: usize,
+    pub ties: category_ties::Config,
 }
 
 /// The list that a request asks for.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Asked {
     /// The digest that its `more` values carry.
     pub request: String,
-    /// The query as the caller wrote it: nothing, or only white space.
+    /// The query as the caller wrote it.
     pub query: String,
+    /// Whether the query has words, which then stand in each unit of the list.
+    pub words: bool,
+    pub filters: Filters,
+    /// Whether the caller asked for the literal reading, which without words changes the log alone.
+    pub keyword: bool,
     pub limit: i64,
     pub never_rerank: bool,
     pub vault: bool,
     pub size: usize,
     pub cursor: Option<Cursor>,
+    /// The categories that the caller named, resolved, in the caller's order.
+    pub named: Vec<String>,
+    /// What accepted ties add to them (`widen_categories`). The list then holds both, those of the named ones first.
+    pub widening: Option<Expansion>,
+    /// What the first line says of categories that are not added.
+    pub note: Option<String>,
+    /// Every category of the list.
     pub categories: Option<BTreeSet<String>>,
     pub kinds: Option<BTreeSet<String>>,
     pub labels: Labels,
+    /// In place of `labels.others`: what holds for the matches that only the asked project keeps out, when a reply counts
+    /// them.
+    pub unfiled: Option<(String, Vec<Sql>)>,
+}
+
+fn letter(c: char) -> bool {
+    c.general_category_group() == GeneralCategoryGroup::Letter
+}
+
+/// Whether a category's name can hold this character.
+fn plain(c: char) -> bool {
+    let class = c.general_category();
+    letter(c) || matches!(c, '_' | '-') || matches!(class, GeneralCategory::DecimalNumber | GeneralCategory::SpaceSeparator)
 }
 
 /// A label as `semantic_units.canonicalize_category` takes it. The class of a rare sign can differ in the worker, so only
@@ -86,13 +120,6 @@ pub(super) struct Asked {
 /// ASCII passes: Python checks a label again after its NFKC form and case fold, which can refuse it or make it longer.
 fn label(written: &str, most_chars: usize) -> Option<String> {
     let written = written.trim_matches(space);
-    let letter = |c: char| c.general_category_group() == GeneralCategoryGroup::Letter;
-    let plain = |c: char| {
-        letter(c)
-            || c == '_'
-            || c == '-'
-            || matches!(c.general_category(), GeneralCategory::DecimalNumber | GeneralCategory::SpaceSeparator)
-    };
     let valid = written.is_ascii()
         && written.starts_with(letter)
         && written.chars().all(plain)
@@ -100,78 +127,172 @@ fn label(written: &str, most_chars: usize) -> Option<String> {
     units::label(written).ok().filter(|label| valid && !label.is_empty())
 }
 
+/// What an option says, or None when it says nothing.
+pub(super) fn option<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
+    args.get("options").and_then(|options| options.get(name)).filter(|value| !value.is_null())
+}
+
+/// What the arguments of a list say but for its categories, its kinds and its place, and the level that they ask for. The
+/// caller reads the options that name categories. Any argument that a list does not read refuses.
+pub(super) fn arguments(args: &Value, default_limit: i64) -> Result<(Asked, &str), Reason> {
+    let (mut asked, mut level) = (Asked { limit: default_limit, ..Asked::default() }, "auto");
+    for (key, value) in args.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            (key, Value::Null) if ARGUMENTS.contains(&key) => {}
+            ("query", Value::String(text)) => asked.query.clone_from(text),
+            ("limit", value) => asked.limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
+            ("detail", Value::String(detail)) if detail == "compact" => {}
+            ("filters", Value::Object(filters)) if filters.is_empty() => {}
+            ("filters", written) => asked.filters.express(written)?,
+            ("types" | "tags" | "projects" | "file_types", Value::Null) => {}
+            (name @ ("types" | "tags" | "projects"), written) => asked.filters.set(name, written)?,
+            ("more", Value::String(_)) | ("options", Value::Object(_)) => {}
+            _ => return Err(Reason::ArgsUnported),
+        }
+    }
+    for (option, value) in args.get("options").and_then(Value::as_object).into_iter().flatten() {
+        match (option.as_str(), value) {
+            (option, Value::Null) if OPTIONS.contains(&option) => {}
+            ("categories" | "kinds", Value::Array(names)) => asked.filters.beside(names.len())?,
+            ("list_categories" | "widen_categories", Value::Bool(_)) => {}
+            ("rerank", Value::Bool(false)) => asked.never_rerank = true,
+            ("scope", Value::String(scope)) if scope == "vault" => asked.vault = true,
+            ("scope", Value::String(scope)) if scope == "kb" => {}
+            ("result_level", Value::String(named)) if LEVELS.contains(&named.as_str()) => level = named,
+            ("mode", Value::String(mode)) if mode == "keyword" => asked.keyword = true,
+            ("mode", Value::String(mode)) if mode == "hybrid" => {}
+            _ => return Err(Reason::ArgsUnported),
+        }
+    }
+    asked.words = !asked.query.trim_matches(space).is_empty();
+    Ok((asked, level))
+}
+
 impl Vocabulary {
     /// The list that `args` asks for, or None when they name neither a category nor a kind. Every argument that this list
     /// does not read refuses.
-    pub fn asked(&self, args: &Value, default_limit: i64, paging: &Paging) -> Result<Option<Asked>, Reason> {
-        let options = args.get("options").and_then(Value::as_object);
-        let named = |name: &str| options.and_then(|options| options.get(name)).filter(|value| !value.is_null());
-        if named("categories").is_none() && named("kinds").is_none() {
+    pub fn asked(&self, args: &Value, default_limit: i64, paging: &Paging) -> Result<Option<Asked>, Stop> {
+        let (categories, kinds) = (option(args, "categories"), option(args, "kinds"));
+        if categories.is_none() && kinds.is_none() {
             return Ok(None);
         }
-        let (mut query, mut limit, mut never_rerank, mut vault) = ("", default_limit, false, false);
-        for (key, value) in args.as_object().into_iter().flatten() {
-            match (key.as_str(), value) {
-                (key, Value::Null) if ARGUMENTS.contains(&key) => {}
-                ("query", Value::String(text)) if text.trim_matches(space).is_empty() => query = text,
-                ("limit", value) => limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
-                ("detail", Value::String(detail)) if detail == "compact" => {}
-                ("filters", Value::Object(filters)) if filters.is_empty() => {}
-                ("more", Value::String(_)) | ("options", Value::Object(_)) => {}
-                _ => return Err(Reason::ArgsUnported),
+        let (asked, level) = arguments(args, default_limit)?;
+        if !matches!(level, "auto" | "unit") {
+            return Err(Reason::ArgsUnported.into());
+        }
+        let Asked { query, words, filters, keyword, limit, never_rerank, vault, .. } = asked;
+        // Beside words Python also counts the matches that belong to no project.
+        let probes = words && filters.of_projects();
+        let plain = query.len() <= MOST_QUERY && !query.contains('\0') && (!probes || (1..=100).contains(&limit));
+        if self.invalid || words && !(keyword && plain) {
+            return Err(Reason::ArgsUnported.into());
+        }
+        // SQLite folds the case of ASCII alone. A unit that holds the words in lower case then holds them for Python too,
+        // and Python takes no other one from the store.
+        let lower = fold::lower(&query).ok_or(Reason::ArgsUnported)?;
+        let needles = if words { query::needles(&lower) } else { Vec::new() };
+        let mut list = self.proposing(categories, kinds)?;
+        let widens = option(args, "widen_categories") == Some(&Value::Bool(true));
+        let request = digest(&paging.fields(args, limit)?);
+        let cursor = match super::more(args)? {
+            None => None,
+            // Python ranks the units for such a value and makes no list.
+            Some(more) if is_ranked(more) => {
+                paging.page(args, limit)?;
+                return Err(Reason::ArgsUnported.into());
             }
-        }
-        for (option, value) in options.into_iter().flatten() {
-            match (option.as_str(), value) {
-                (option, Value::Null) if OPTIONS.contains(&option) => {}
-                ("categories" | "kinds", _) => {}
-                ("rerank", Value::Bool(false)) => never_rerank = true,
-                ("scope", Value::String(scope)) if scope == "vault" => vault = true,
-                ("scope", Value::String(scope)) if scope == "kb" => {}
-                _ => return Err(Reason::ArgsUnported),
+            Some(more) => {
+                let cursor = if widens { decode(more, &request) } else { continued(more, &request) };
+                Some(cursor.map_err(|refusal| paging.stop(refusal, more))?)
             }
+        };
+        if cursor.as_ref().is_some_and(|cursor| cursor.position > MOST_POSITION) {
+            return Err(Reason::ArgsUnported.into());
         }
-        if self.invalid {
-            return Err(Reason::ArgsUnported);
+        // A place without a tier is in the exact list that Python gives for one that is too long to widen.
+        let exact = cursor.as_ref().is_some_and(|cursor| cursor.after.tier.is_none());
+        let widening = if widens && !exact { Some(self.ties.expansion(&list.named)?) } else { None };
+        let note = match &widening {
+            Some(widening) => widening.note(),
+            None => widens.then(|| self.ties.too_long.clone()),
+        };
+        if let Some(widening) = &widening {
+            let every = list.named.iter().chain(&widening.added).cloned().collect();
+            let kinds = list.kinds.take();
+            list = Asked { named: list.named, ..self.of(Some(every), kinds) };
         }
-        let values = |name: &str, known: &HashMap<String, String>| -> Result<Option<BTreeSet<String>>, Reason> {
-            let Some(value) = named(name) else { return Ok(None) };
+        list.labels.others = others(&needles, &filters)?;
+        // A later page says nothing of what no page of the search will show.
+        list.unfiled = (probes && cursor.is_none()).then(|| filters.unfiled()).transpose()?.map(|wanted| holding(&needles, wanted));
+        let size = usize::try_from(limit.clamp(1, self.page_cap.max(1))).map_err(|_| Reason::BadFrame)?;
+        Ok(Some(Asked { request, query, words, filters, keyword, limit, never_rerank, vault, size, cursor, widening, note, ..list }))
+    }
+
+    /// The list of every unit of these categories and kinds, each a list of names or none.
+    pub fn proposing(&self, categories: Option<&Value>, kinds: Option<&Value>) -> Result<Asked, Reason> {
+        type Values = Result<Option<Vec<String>>, Reason>;
+        let values = |value: Option<&Value>, known: &HashMap<String, String>, scoped: &HashSet<String>| -> Values {
+            let Some(value) = value else { return Ok(None) };
             let values = value.as_array().filter(|values| (1..=self.most_values).contains(&values.len()));
-            let mut found = BTreeSet::new();
+            let mut found = Vec::new();
             for value in values.ok_or(Reason::ArgsUnported)? {
-                let label = value
-                    .as_str()
-                    .and_then(|written| label(written, self.most_chars))
-                    .filter(|label| name != "categories" || !self.scoped.contains(label));
-                let label = label.ok_or(Reason::ArgsUnported)?;
-                found.insert(known.get(&label).cloned().unwrap_or(label));
+                let label = value.as_str().and_then(|written| label(written, self.most_chars));
+                let label = label.filter(|label| !scoped.contains(label)).ok_or(Reason::ArgsUnported)?;
+                let key = known.get(&label).cloned().unwrap_or(label);
+                if !found.contains(&key) {
+                    found.push(key);
+                }
             }
             Ok(Some(found))
         };
-        let (categories, kinds) = (values("categories", &self.categories)?, values("kinds", &self.kinds)?);
+        let categories = values(categories, &self.categories, &self.scoped)?;
+        let kinds = values(kinds, &self.kinds, &HashSet::new())?;
+        let named = categories.clone().unwrap_or_default();
+        let each = |names: Vec<String>| names.into_iter().collect();
+        Ok(Asked { named, ..self.of(categories.map(each), kinds.map(each)) })
+    }
+
+    /// The list of every unit of these resolved categories and kinds.
+    pub fn of(&self, categories: Option<BTreeSet<String>>, kinds: Option<BTreeSet<String>>) -> Asked {
         // `UnitQueryPlan`: a block without a category that the registry knows goes by its kind.
         let labels = Labels {
             categories: categories.as_ref().map(|asked| {
                 (spelled(asked, &self.category_labels), spelled(asked, &self.heading_labels))
             }),
             kinds: kinds.as_ref().map(|asked| spelled(asked, &self.heading_labels)),
+            ..Labels::default()
         };
-        let mut fields = paging.fields(args, limit)?;
-        fields.retain(|name, _| !RANKING.contains(&name.as_str()));
-        let request = request_digest(&fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
-        let more = args.get("more").and_then(Value::as_str);
-        let cursor = more.map(|more| continued(more, &request)).transpose().map_err(|_| Reason::ArgsUnported)?;
-        if cursor.as_ref().is_some_and(|cursor| cursor.position > MOST_POSITION) {
-            return Err(Reason::ArgsUnported);
-        }
-        let size = usize::try_from(limit.clamp(1, self.page_cap.max(1))).map_err(|_| Reason::BadFrame)?;
-        let query = query.to_owned();
-        Ok(Some(Asked { request, query, limit, never_rerank, vault, size, cursor, categories, kinds, labels }))
+        Asked { categories, kinds, labels, ..Asked::default() }
     }
 
-    /// Whether Python would say more of this list: the categories near those of a short one.
+    /// What `semantic_language_registry.resolve_category` makes of a label that no page bears: a known category, or the
+    /// label itself. Refuses one that the worker may read otherwise.
+    pub fn resolved(&self, written: &str) -> Result<String, Reason> {
+        let label = units::label(written)?;
+        Ok(self.categories.get(&label).cloned().unwrap_or(label))
+    }
+
+    /// Whether `semantic_units.canonicalize_category` gives this resolved name back, so that a search can name it.
+    pub fn nameable(&self, key: &str) -> Result<bool, Reason> {
+        if !key.starts_with(letter) || key.chars().count() > self.most_chars {
+            return Ok(false);
+        }
+        if key.chars().any(|c| c.general_category() == GeneralCategory::OtherNumber) {
+            // Python takes some of these as digits.
+            return Err(Reason::PageUnported);
+        }
+        Ok(key.chars().all(plain) && units::label(key)? == key)
+    }
+
+    /// Whether the registry has no error, so that its labels can be trusted.
+    pub fn valid(&self) -> bool {
+        !self.invalid
+    }
+
+    /// Whether Python names the categories near those of this list. One that asked for the tied categories holds them, or
+    /// says why it does not.
     pub fn short(&self, asked: &Asked, total: i64) -> bool {
-        asked.categories.is_some() && total < self.short_total
+        !asked.named.is_empty() && asked.widening.is_none() && asked.note.is_none() && total < self.short_total
     }
 
     /// Refuses while pages wait to be read again for the categories that an earlier limit left out.
@@ -184,8 +305,34 @@ impl Vocabulary {
     }
 }
 
+/// The most bytes of words that a list takes.
+const MOST_QUERY: usize = 512;
+
+/// What a unit `u` of a list must hold beside its labels, as conditions that each start with AND, and their values: every
+/// one of the `needles`, and a page that passes the filters.
+pub(super) fn others(needles: &[String], filters: &Filters) -> Result<(String, Vec<Sql>), Reason> {
+    Ok(holding(needles, filters.wanted()?))
+}
+
+/// The same with what a page must hold, given as `Filters::wanted` gives it.
+fn holding(needles: &[String], (wanted, held): (String, Vec<Sql>)) -> (String, Vec<Sql>) {
+    let mut sql = " AND instr(lower(u.content), ?) > 0".repeat(needles.len());
+    let mut values: Vec<Sql> = needles.iter().cloned().map(Sql::Text).collect();
+    if !wanted.is_empty() {
+        sql += &format!(" AND EXISTS(SELECT 1 FROM pages p WHERE p.path = u.parent_path{wanted})");
+        values.extend(held);
+    }
+    (sql, values)
+}
+
 /// The ranking switches of a request, which a complete list does not read (`listing_request` in `commands.op_find`).
 const RANKING: [&str; 4] = ["graph", "rerank", "rerank_max_candidates", "explain"];
+
+/// The digest that the values of a complete list carry, from the `fields` of a request.
+pub(super) fn digest(fields: &BTreeMap<String, J>) -> String {
+    let listed = fields.iter().filter(|(name, _)| !RANKING.contains(&name.as_str()));
+    request_digest(&listed.map(|(name, value)| (name.as_str(), value.clone())).collect::<Vec<_>>())
+}
 
 /// Each label that proposes one of `asked`. A key that has no others goes by itself.
 fn spelled(asked: &BTreeSet<String>, labels: &HashMap<String, Vec<String>>) -> Vec<String> {
@@ -224,15 +371,19 @@ pub(super) struct Key {
     pub source_order: i64,
 }
 
-/// `unit_listing.follows`: whether `key` comes after `mark` in the list's order. The tier and the demotion ascend,
-/// then the newest page comes first, then the path descends, then a page's units are in source order.
-pub(super) fn follows(key: &Key, mark: &Key) -> bool {
+/// The order of a list. The tier and the demotion ascend, then the newest page comes first, then the path descends, then
+/// a page's units are in source order (`unit_listing.ordered`).
+pub(super) fn order(key: &Key, mark: &Key) -> Ordering {
     (key.tier, key.demoted)
         .cmp(&(mark.tier, mark.demoted))
         .then_with(|| mark.updated.cmp(&key.updated))
         .then_with(|| mark.parent_path.cmp(&key.parent_path))
         .then_with(|| key.source_order.cmp(&mark.source_order))
-        == Ordering::Greater
+}
+
+/// `unit_listing.follows`: whether `key` comes after `mark` in the list's order.
+pub(super) fn follows(key: &Key, mark: &Key) -> bool {
+    order(key, mark) == Ordering::Greater
 }
 
 /// `unit_listing.revision`: a short digest of the memory's revision. The keys of an object keep their own order.
@@ -349,18 +500,24 @@ pub(super) struct Placed {
     pub offset: i64,
     pub changed: bool,
     pub next: Option<Cursor>,
+    /// How many units of a widened list carry a category that the caller named, and how many only an added one.
+    pub tiers: Option<[usize; 2]>,
 }
 
 impl Listing<'_> {
-    /// `UnitListing.place` with a count: `keys` are what the store read after the cursor, in the list's order, and
-    /// `count` the store's count of the whole list's candidates. `exhausted` says that the read reached the list's end.
-    pub fn place(&self, keys: &[Key], count: i64, exhausted: bool) -> Placed {
+    /// `UnitListing.place`. With a `count`, that of the whole list's candidates by the store, `keys` are what it read after
+    /// the cursor, in the list's order, and `exhausted` says that the read reached the list's end. Without one, `keys` are
+    /// the whole list.
+    pub fn place(&self, keys: &[Key], count: Option<i64>, exhausted: bool) -> Placed {
         let first = self.cursor.map_or(0, |cursor| keys.iter().take_while(|key| !follows(key, &cursor.after)).count());
         let following = keys.len() - first;
         let shown = following.min(self.size);
-        let offset = self.cursor.map_or(0, |cursor| cursor.position);
+        let offset = match count {
+            Some(_) => self.cursor.map_or(0, |cursor| cursor.position),
+            None => first as i64,
+        };
         let changed = self.cursor.is_some_and(|cursor| cursor.changed || cursor.revision != self.revision);
-        let exact = exhausted && !changed;
+        let exact = count.is_none() || exhausted && !changed;
         let reached = offset.saturating_add(following as i64);
         let next = (following > shown).then(|| Cursor {
             position: offset.saturating_add(shown as i64),
@@ -368,7 +525,8 @@ impl Listing<'_> {
             after: keys[first + shown - 1].clone(),
             changed,
         });
-        Placed { first, shown, total: if exact { reached } else { count.max(reached) }, exact, offset, changed, next }
+        let total = count.filter(|_| !exact).map_or(reached, |count| count.max(reached));
+        Placed { first, shown, total, exact, offset, changed, next, tiers: None }
     }
 }
 
@@ -388,6 +546,9 @@ impl Placed {
             (_, _, 0) => format!("No matches left after the first {offset}."),
             _ => format!("Showing matches {} to {} of {of}.", offset + 1, offset + shown as i64),
         };
+        if let Some([exact, related]) = self.tiers {
+            summary = format!("{}: {exact} exact, {related} related.", summary.trim_end_matches('.'));
+        }
         if changed {
             summary = format!("{summary} {changed_summary}");
         }
@@ -404,6 +565,10 @@ impl Placed {
         if self.changed {
             fields.push(("list_changed".to_owned(), J::Bool(true)));
         }
+        if let Some([exact, related]) = self.tiers {
+            let tiers = J::obj([("exact", J::Int(exact as i64)), ("related", J::Int(related as i64))]);
+            fields.push(("tiers".to_owned(), tiers));
+        }
         fields
     }
 }
@@ -411,16 +576,24 @@ impl Placed {
 /// The raw labels that propose a unit (`semantic_language_registry.UnitQueryPlan`): its own category or a further one, the
 /// heading of a unit that goes by its kind, and the heading of an asked kind. None where the search names no category or
 /// no kind.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Labels {
+    /// What a unit must hold beside its labels (`others`).
+    pub others: (String, Vec<Sql>),
     pub categories: Option<(Vec<String>, Vec<String>)>,
     pub kinds: Option<Vec<String>>,
 }
 
 impl Labels {
-    /// What the store proposes in `scope`, a column of `semantic_units` (`UnitQueryPlan.predicate`), and the values it
-    /// takes.
+    /// What the store proposes in `scope`, a column of `semantic_units`, and the values it takes.
     fn proposed(&self, scope: &str) -> (String, Vec<Sql>) {
+        let (sql, mut values) = self.labelled(scope);
+        values.extend(self.others.1.iter().cloned());
+        (sql + &self.others.0, values)
+    }
+
+    /// The units of `scope` that bear one of the labels (`UnitQueryPlan.predicate`).
+    fn labelled(&self, scope: &str) -> (String, Vec<Sql>) {
         let list = |labels: &[String]| Sql::Text(serde_json::Value::from(labels.to_vec()).to_string());
         let mut sql = format!("u.{scope} = 1");
         let mut values = Vec::new();
@@ -437,6 +610,13 @@ impl Labels {
             values.push(list(kinds));
         }
         (sql, values)
+    }
+
+    /// How many units bear one of the labels, whatever else the list asks of them, counted up to `most`.
+    pub fn bearing(&self, scope: &str, most: i64) -> (String, Vec<Sql>) {
+        let (labelled, mut values) = self.labelled(scope);
+        values.push(Sql::Integer(most));
+        (format!("SELECT COUNT(*) FROM (SELECT 1 FROM semantic_units u WHERE {labelled} LIMIT ?)"), values)
     }
 
     /// How many units each page of the whole list proposes (the `count_out` of `lexstore._semantic_unit_query`, before its
@@ -457,7 +637,7 @@ impl Labels {
             values.extend([text(updated), text(updated), text(parent_path), text(parent_path), Sql::Integer(*source_order)]);
         }
         let sql = format!(
-            "SELECT u.rowid FROM semantic_units u WHERE {proposed} \
+            "SELECT u.rowid, NULL AS score FROM semantic_units u WHERE {proposed} \
              ORDER BY u.updated DESC, u.parent_path DESC, u.source_order LIMIT -1 OFFSET 0"
         );
         (sql, values)
@@ -680,12 +860,13 @@ mod tests {
     #[test]
     fn a_page_shows_what_follows_and_counts_the_list() {
         let keys: Vec<Key> = (0..4).map(|at| key(None, 0, "2026-03-01", "a.md", at)).collect();
-        let place = |cursor: Option<&Cursor>, keys: &[Key], count: i64, exhausted: bool| {
+        let placed = |cursor: Option<&Cursor>, keys: &[Key], count: Option<i64>, exhausted: bool| {
             let listing = Listing { size: 2, cursor, revision: "now".to_owned() };
             let placed = listing.place(keys, count, exhausted);
             let summary = placed.summary("The list changed.");
             (placed, summary)
         };
+        let place = |cursor: Option<&Cursor>, keys: &[Key], count: i64, exhausted: bool| placed(cursor, keys, Some(count), exhausted);
         let after = |position: i64, revision: &str, changed: bool| cursor(position, revision, keys[0].clone(), changed);
         let said = |(placed, summary): (Placed, String)| {
             let next = placed.next.map(|next| (next.position, next.after.source_order, next.changed));
@@ -714,6 +895,11 @@ mod tests {
                 place(Some(&after(0, "then", false)), &[], 0, true),
                 ((0, 0, 0, false, 0), None, format!("Found 0 matches. {changed}")),
             ),
+            // A list that was read whole counts itself, whatever place the value names.
+            (
+                placed(Some(&after(9, "then", false)), &keys, None, true),
+                ((1, 2, 4, true, 1), Some((3, 2, true)), format!("Showing matches 2 to 3 of 4. {changed}")),
+            ),
         ] {
             assert_eq!(said(found), wanted);
         }
@@ -723,7 +909,7 @@ mod tests {
     fn a_page_says_only_the_fields_that_apply() {
         let keys: Vec<Key> = (0..3).map(|at| key(None, 0, "2026-03-01", "a.md", at)).collect();
         let names = |cursor: Option<&Cursor>, keys: &[Key]| {
-            let placed = Listing { size: 2, cursor, revision: "now".to_owned() }.place(keys, 3, true);
+            let placed = Listing { size: 2, cursor, revision: "now".to_owned() }.place(keys, Some(3), true);
             placed.fields("r").into_iter().map(|(name, _)| name).collect::<Vec<_>>()
         };
         assert_eq!(names(None, &keys[..1]), ["total", "total_exact"]);
@@ -755,15 +941,15 @@ mod tests {
             let rows = statement.query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(0)).unwrap();
             rows.collect::<Result<Vec<_>, _>>().unwrap().concat()
         };
-        let labels = Labels { categories: finding(), kinds: None };
+        let labels = Labels { categories: finding(), ..Labels::default() };
         assert_eq!(read(&labels, "in_kb", None), "cabd");
         assert_eq!(read(&labels, "in_vault", None), "ecabd");
         assert_eq!(read(&labels, "in_kb", Some(&key(None, 0, "2026-01-02", "b.md", 0))), "abd");
         assert_eq!(read(&labels, "in_kb", Some(&key(None, 0, "2026-01-02", "a.md", 0))), "bd");
         assert_eq!(read(&labels, "in_kb", Some(&key(None, 0, "2026-01-02", "a.md", 1))), "d");
         let decisions = Some(vec!["decision".to_owned()]);
-        assert_eq!(read(&Labels { categories: finding(), kinds: decisions.clone() }, "in_kb", None), "c");
-        assert_eq!(read(&Labels { categories: None, kinds: decisions }, "in_kb", None), "c");
+        assert_eq!(read(&Labels { categories: finding(), kinds: decisions.clone(), ..Labels::default() }, "in_kb", None), "c");
+        assert_eq!(read(&Labels { kinds: decisions, ..Labels::default() }, "in_kb", None), "c");
         let (sql, values) = labels.count("in_kb");
         let mut statement = conn.prepare(&sql).unwrap();
         let counts = statement.query_map(rusqlite::params_from_iter(values), |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
