@@ -33,6 +33,7 @@ from evermatter import (
     memory_refs,
     public_surface,
     read_door,
+    read_door_records,
     read_door_serve,
     read_door_state,
     read_engine_client,
@@ -119,6 +120,9 @@ def _opened(vault: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
 
 def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.EngineReply:
     """What the door gets from the engine for a call whose leaf arguments are ``leaf``, or the door's own ``Pass``."""
+    if (name := _COMMANDS[op].name) == read_door_records.COMMAND:
+        if known := read_door_records.known_refusal(read_door_serve._given(name, leaf)):  # noqa: SLF001
+            raise read_door_serve.Pass(known)
     attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS)
     with _opened(vault) as (window, lease):
         held = read_door_serve._Held(  # noqa: SLF001
@@ -245,6 +249,10 @@ class Engine:
         self._client = read_engine_client.ReadEngineClient(socket_path)
         self._client.reopen_store(GRANT_EPOCH)
         return self
+
+    def list_folders(self) -> None:
+        """Ask for a page that nobody has, so that the engine lists the vault's folders, as a door does before it serves."""
+        self._asked("read", read_door_serve._NO_PAGE)  # noqa: SLF001
 
     async def settle_recall(self, call: Callable[[], Awaitable[Any]]) -> None:
         """Ask one recall until the engine holds what every recall reads, as a door does before it serves one."""

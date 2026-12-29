@@ -9,9 +9,13 @@ from pathlib import Path
 
 import pytest
 
+from evermatter import evolution
+from evermatter import find as find_module
+
 ROOT = Path(__file__).parents[1]
-MODEL = ROOT / "src/evermatter/studio/model.v3.js"
+MODEL = ROOT / "src/evermatter/studio/model.v4.js"
 STATE = ROOT / "src/evermatter/studio/state.v2.js"
+APP = ROOT / "src/evermatter/studio/app.v9.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
 
@@ -252,3 +256,39 @@ def test_router_restores_mode_filter_panel_and_stable_review_reference() -> None
     assert result["target"].startswith("/studio/?mode=activation&state=all")
     assert "ref=exomem%3A%2F%2Freview%2Fstable" in result["target"]
     assert "view=" not in result["target"]
+
+
+def test_the_version_history_of_a_note_shows_what_each_version_says(tmp_path: Path) -> None:
+    """The view renders the timeline as the server sends it. A view that expects another shape opens no such item."""
+    (tmp_path / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    folder = tmp_path / "vault/Knowledge Base/Notes/Insights"
+    folder.mkdir(parents=True)
+    for title, link in (("Slow queue", 'status: superseded\nsuperseded_by: "[[Knowledge Base/Notes/Insights/Fast queue]]"'),
+                        ("Fast queue", 'status: active\nsupersedes: "[[Knowledge Base/Notes/Insights/Slow queue]]"')):
+        (folder / f"{title}.md").write_text(
+            f"---\ntype: insight\ntitle: {title}\nupdated: 2026-05-01\n{link}\n---\n\n# {title}\n\nThe opening of {title}.\n\n"
+            f"## Claim\n\nThe claim of {title}.\n", encoding="utf-8")
+    find_module.clear_cache()
+    sent = evolution.evolution_for_path(tmp_path / "vault", path="Knowledge Base/Notes/Insights/Fast queue.md")
+    # The browser's absolute asset paths become files, and the view's start becomes an export of the one renderer.
+    for asset in APP.parent.glob("*.js"):
+        text = asset.read_text(encoding="utf-8").replace('"/studio/assets/', '"./')
+        if asset == APP:
+            text, start = text.split("\nwireEvents();")
+            assert "authenticate" in start
+            text += "\nexport {renderEvolution};\n"
+        (tmp_path / asset.name).write_text(text, encoding="utf-8")
+
+    rows = _node(f"""
+      const node = () => ({{textContent: "", kept: [], append(...more) {{ this.kept.push(...more); }}}});
+      const target = {{...node(), replaceChildren(...rows) {{ this.kept = rows; }}}};
+      globalThis.window = {{location: {{pathname: "/studio/", search: ""}}}};
+      globalThis.document = {{createElement: node, getElementById: () => target}};
+      const {{renderEvolution}} = await import({(tmp_path / APP.name).as_uri()!r});
+      renderEvolution({json.dumps(sent)});
+      console.log(JSON.stringify(target.kept.map((row) => row.kept.map((line) => line.textContent))));
+    """)
+
+    assert [row[0] for row in rows] == ["Slow queue", "Fast queue"]
+    for row in rows:
+        assert row[2:4] == [f"The opening of {row[0]}.", f"Claim: The claim of {row[0]}."]

@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.265.0" # x-release-please-version
+version = "0.266.0" # x-release-please-version
 description = "Memory and knowledge for AI assistants, over owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -281,6 +281,8 @@ dev = [
     # The incident runner seeds a Records collection at an earlier instant under it;
     # without it the seed-clock test skips.
     "time-machine>=3.6,<4",
+    # Draws the texts of tests/test_saves_read_back.py and shrinks one that fails.
+    "hypothesis>=6.140.2,<7",
 ]
 # TUI snapshot/interaction testing. Separate group: the lean dev matrix must
 # not require the TUI stack; CI opts in explicitly alongside `--extra tui`.

@@ -92,7 +92,7 @@ def admit(
     root: Path, caller: Any, paths: Iterable[str], accepts: Callable[[Any], bool],
     units: Callable[[Any], bool] | None = None,
     *, release_groups: Mapping[str, str] | None = None, keep_unproven: bool = False, with_pairs: bool = False,
-    text_of: Callable[[semantic_units.SemanticUnit], str] | None = None,
+    text_of: Callable[[semantic_units.SemanticUnit], str] | None = None, replacement_seconds: float | None = None,
 ) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis] | Admitted:
     """The units that pass unit admission, from the pages `accepts` takes and, when given, the units `units` takes.
 
@@ -102,7 +102,8 @@ def admit(
 
     By default an unproven cross-page replacement walk raises `CurrencyUnavailable`. `keep_unproven` returns the
     units unretired instead, marked `unproven`; `with_pairs` adds the same-page pairs that `annotate` resolved.
-    Either choice returns an `Admitted`. Replacement is a fact between two units of any kind, and `units` decides
+    `replacement_seconds` gives the walk longer than a recall's own short time.
+    Either of the two choices returns an `Admitted`. Replacement is a fact between two units of any kind, and `units` decides
     only what is returned in `items`. A unit it leaves out therefore still takes part in currency when it replaced a
     unit that `units` takes and, for `with_pairs`, when such a unit replaced it; its pair then carries it.
 
@@ -211,7 +212,7 @@ def admit(
         node_keys[item.path, item.ref]: (item.path, source_hashes[item.path]) for item in current
         if (ordering := basis.ordering(item.lifecycle, path=item.path)) is not None and ordering.live
     }
-    replaced = unit_corrections.replaced_units(root, predecessors)
+    replaced = unit_corrections.replaced_units(root, predecessors, seconds=replacement_seconds)
     if replaced is None:
         if keep_unproven:
             return answer(current, REPLACEMENTS_UNPROVEN)

@@ -91,7 +91,7 @@ fn offer_trim(
         if query.needles.iter().any(|needle| !after.contains(needle.as_str()) && asked_for_in(&before, needle)) {
             return Ok(None);
         }
-        let mut wanted = stems(query)?;
+        let mut wanted = query.anchor_stems.clone();
         wanted.extend(query.stems.iter().cloned());
         let held = |text: &str| -> Result<HashSet<String>, Unported> {
             let stems = words::units(text, false)?.into_iter().flat_map(|unit| unit.stems);
@@ -248,25 +248,12 @@ pub fn by_stem(text: &Text, query: &Query) -> Result<String, Unported> {
         return Ok(String::new());
     }
     let ascii = query.norm.is_ascii() && body.iter().all(char::is_ascii);
-    let stems = stems(query)?;
-    let span = if ascii { ascii_span(body, &stems) } else { words::first_span(body, &stems)? };
+    let stems = &query.anchor_stems;
+    let span = if ascii { ascii_span(body, stems) } else { words::first_span(body, stems)? };
     match span {
         Some((at, length)) => around(body, at, length, query),
         None => leading(body, Some(query), query.whole_links),
     }
-}
-
-/// `_query_stems_for_anchor`.
-fn stems(query: &Query) -> Result<HashSet<String>, Unported> {
-    let mut stems = HashSet::new();
-    for word in query.words() {
-        if word.is_ascii() {
-            stems.insert(words::stem_word(word));
-        } else {
-            stems.extend(words::units(word, true)?.into_iter().flat_map(|unit| unit.stems));
-        }
-    }
-    Ok(stems)
 }
 
 /// `anchor_in`: where the query first matches the text and how long, by a needle or else by a stem.
@@ -276,7 +263,7 @@ pub fn anchor(text: &[char], query: &Query) -> Result<Option<(usize, usize)>, Un
     if let Some((at, length)) = query.needles.iter().find_map(held) {
         return Ok(Some((lowered[..at].chars().count(), length)));
     }
-    words::first_span(text, &stems(query)?)
+    words::first_span(text, &query.anchor_stems)
 }
 
 fn ascii_span(body: &[char], stems: &HashSet<String>) -> Option<(usize, usize)> {

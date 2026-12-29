@@ -1,5 +1,5 @@
 //! The links that the store keeps between a named unit of one page and another page (`unit_edges.page_links`), as the
-//! field that a page read shows before the frontmatter.
+//! field that a page read shows before the frontmatter. A read of one unit shows the links that start from it.
 //!
 //! The engine serves the owner alone, and only where no policy and no access rule hides a page (`read::admit_owner`). So
 //! a page that the store holds is one that the caller may see, and no total, order, notice or time here can tell of a
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use crate::calendar::{self, Day};
 use crate::fold::is_space;
 use crate::json::J;
-use crate::links::SCHEMES;
+use crate::links::{stored, SCHEMES};
 use crate::protocol::{Reason, Record};
 use crate::read::{self, corrections, Identity, Page, Reader};
 use crate::silence::{marked, Silence};
@@ -44,6 +44,16 @@ pub(crate) struct Rules {
     /// The day by which a link's end is past.
     today: String,
 }
+
+/// `commands._UNASKED_RELATIONSHIPS`: how many links a read of one unit names.
+const UNIT_LISTED: usize = 10;
+
+/// `commands.STORED_RELATIONSHIPS_UNCHECKED`: what a read of one unit says when its links could not be looked for.
+const UNIT_UNCHECKED: &str = "stored links could not be checked, so this unit may have links that are not shown";
+
+/// Whether the store keeps a unit by this name for this page (`relationships.identities_at`).
+const UNIT_ROW: &str = "SELECT EXISTS(SELECT 1 FROM store_unit_ids \
+     WHERE parent_path = ?1 AND anchor = ?2 AND COALESCE(parent_ref, '') = ?3)";
 
 /// The rows of a link, whichever end it is found by. `s` is the unit that it starts from, `t` the unit that it ends on.
 const COLUMNS: &str = "r.id, r.relation_type, s.id, s.parent_path, s.anchor, s.parent_ref, \
@@ -189,20 +199,115 @@ fn within_time(reader: &Reader, page: &Page) -> Result<Shown, Reason> {
     if !any(&outgoing) && !any(&incoming) {
         return Ok(if outgoing.is_some() && incoming.is_some() { (None, Vec::new()) } else { unchecked() });
     }
-    let mut records = Vec::new();
-    for path in lookup.named {
-        let revision = reader
-            .conn
-            .query_row("SELECT revision FROM store_pages WHERE path = ?", [&path], |row| row.get(0))
-            .map_err(reader.fail(Reason::StoreError))?;
-        records.push(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false });
-    }
+    let records = recorded(reader, lookup.named)?;
     let shown = J::obj([
         ("outcome", J::Str(outcome(&outgoing, &incoming))),
         ("outgoing", shown(outgoing)),
         ("incoming", shown(incoming)),
     ]);
     Ok((Some(("stored_links".to_owned(), shown)), records))
+}
+
+/// The other pages that a reply names, each at the revision that the reply read.
+fn recorded(reader: &Reader, paths: BTreeSet<String>) -> Result<Vec<Record>, Reason> {
+    let mut records = Vec::new();
+    for path in paths {
+        let revision = reader
+            .conn
+            .query_row("SELECT revision FROM store_pages WHERE path = ?", [&path], |row| row.get(0))
+            .map_err(reader.fail(Reason::StoreError))?;
+        records.push(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false });
+    }
+    Ok(records)
+}
+
+/// The stored links that start from the unit that `anchor` names on the page at `path`, as a read of that unit shows
+/// them (`commands._unasked_stored_relationships`, `unit_edges.relationship_page`).
+pub(crate) fn of_unit(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str) -> Result<Shown, Reason> {
+    // Python says of a store without the table that it could not look, which no store of this version lacks.
+    if !reader.has_table("store_relationships")? {
+        return Err(Reason::UnitLinks);
+    }
+    let limit = reader.state.stored_links.as_ref().map_or(Duration::MAX, |rules| Duration::from_millis(rules.limit_ms));
+    reader.control.within(limit.min(Duration::from_secs(3600)), || {
+        match unit_links(reader, path, frontmatter, anchor) {
+            Ok(shown) => Ok(shown),
+            Err(Stop::Unread) => {
+                Ok((Some(("stored_relationships_unchecked".to_owned(), J::str(UNIT_UNCHECKED))), Vec::new()))
+            }
+            Err(Stop::Refuse(reason)) => Err(reason),
+        }
+    })
+}
+
+fn unit_links(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str) -> Result<Shown, Stop> {
+    let none = || Ok((None, Vec::new()));
+    // The store keys a unit by its page's stored reference.
+    let reference = match read::identity(frontmatter, &reader.state.names.identity_keys)? {
+        Identity::Valid(id) => Some(stored(&format!("{}{id}", reader.state.names.ref_prefix))),
+        Identity::Missing => None,
+    };
+    let kept = reader
+        .conn
+        .query_row(UNIT_ROW, [path, anchor, reference.as_deref().unwrap_or("")], |row| row.get::<_, bool>(0))
+        .map_err(|_| Reason::StoreError);
+    if !timed(reader, kept)? {
+        return none();
+    }
+    let silence = timed(reader, Silence::read(reader))?;
+    if silence.covers(path) || read::skipped_path(path, reader.state) {
+        return none();
+    }
+    let rules = reader.state.stored_links.as_ref().ok_or(Reason::LinkVocabulary)?;
+    let mut lookup = Lookup::new(reader, rules, path, silence, BTreeSet::new())?;
+    let Some(from) = lookup.end(path)? else { return none() };
+    if from.reference != reference || !from.units.contains_key(anchor) {
+        return none();
+    }
+    // Python finds the unit by its address (`resolve_fragment`), which reads these two otherwise.
+    if from.shadowed.contains(anchor) || anchor.starts_with(['#', '^']) {
+        return Err(Stop::Refuse(Reason::LinkPage));
+    }
+    let sql = format!("{} ORDER BY r.relation_type, r.id", outgoing_sql());
+    let given = [listed([&anchor.to_owned()])?, path.to_owned(), reference.unwrap_or_default()];
+    let mut statement = timed(reader, reader.conn.prepare_cached(&sql).map_err(|_| Reason::StoreError))?;
+    let mut rows = timed(reader, statement.query(rusqlite::params_from_iter(given)).map_err(|_| Reason::StoreError))?;
+    let (mut total, mut items, mut last) = (0, Vec::new(), J::Null);
+    loop {
+        lookup.in_time()?;
+        let Some(row) = timed(reader, rows.next().map_err(|_| Reason::StoreError))? else { break };
+        let edge = timed(reader, Edge::of(row).map_err(|_| Reason::StoreError))?;
+        let Some((target, dates)) = lookup.standing(&edge, true)? else { continue };
+        total += 1;
+        if items.len() >= UNIT_LISTED {
+            continue;
+        }
+        last = J::Arr(vec![J::str(&edge.kind), J::str(&edge.id)]);
+        if target.path != path {
+            lookup.named.insert(target.path.clone());
+        }
+        let text = |value: Option<String>| value.map_or(J::Null, J::Str);
+        let mut fields = vec![
+            ("id".to_owned(), J::Str(edge.id)),
+            ("kind".to_owned(), J::Str(edge.kind)),
+            ("target_path".to_owned(), J::Str(target.path)),
+            ("target_anchor".to_owned(), text(target.anchor)),
+        ];
+        fields.extend(target.version.map(|version| ("linked_version".to_owned(), J::Str(version))));
+        fields.extend(dates);
+        items.push(J::Obj(fields));
+    }
+    if total == 0 {
+        return none();
+    }
+    let shown = J::obj([
+        ("status", J::str("available")),
+        ("total", J::Int(total as i64)),
+        ("next_after", if total > UNIT_LISTED { last } else { J::Null }),
+        ("items", J::Arr(items)),
+    ]);
+    let records = recorded(reader, lookup.named)?;
+    Ok((Some(("stored_relationships".to_owned(), shown)), records))
 }
 
 /// One sentence that says what the store keeps (`unit_edges.PageLinks.fields`).
@@ -357,10 +462,16 @@ impl<'a> Lookup<'a> {
             return Ok(None);
         }
         let rules = reader.state.stored_links.as_ref().ok_or(Reason::LinkVocabulary)?;
-        Ok(Some(Lookup {
+        Lookup::new(reader, rules, &page.path, silence, counted).map(Some)
+    }
+
+    fn new(
+        reader: &'a Reader<'a>, rules: &'a Rules, page: &'a str, silence: Silence, counted: BTreeSet<String>,
+    ) -> Result<Lookup<'a>, Reason> {
+        Ok(Lookup {
             reader,
             rules,
-            page: &page.path,
+            page,
             silence,
             counted,
             today: calendar::iso_date(&rules.today).ok_or(Reason::BadFrame)?,
@@ -368,7 +479,7 @@ impl<'a> Lookup<'a> {
             ends: HashMap::new(),
             current: HashMap::new(),
             named: BTreeSet::new(),
-        }))
+        })
     }
 
     /// `unit_edges._page_direction`.

@@ -860,6 +860,24 @@ def test_query_projection_accepts_every_supported_aggregate_shape(
     assert projected["aggregate"] == result.aggregate
 
 
+def test_the_latest_row_of_a_collection_with_a_date_field_is_released(tmp_path: Path) -> None:
+    """Defect: rows with a field named `date` are ordered by it, and the release step then withheld the whole answer."""
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    for path in fixture.rglob("*.md"):
+        path.write_text(path.read_text(encoding="utf-8").replace("occurred_on", "date"), encoding="utf-8")
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+
+    result = record_formats.query_collection(tmp_path, manifest, aggregate="latest:odometer")
+    projected = record_governance.project_query_result(result, manifest)
+    named = record_formats.query_collection(tmp_path, manifest, aggregate="latest:odometer", date_column="odometer")
+    forged = replace(named, aggregate={**named.aggregate, "latest_by": "date"})
+
+    assert result.aggregate["latest_by"] == "date"
+    assert projected["aggregate"] == result.aggregate
+    assert record_governance.project_query_result(named, manifest)["aggregate"]["latest_by"] == "odometer"
+    assert record_governance.project_query_result(forged, manifest)["withheld"] is True
+
+
 def test_query_projection_accepts_manifest_declared_expanded_child_fields(tmp_path: Path) -> None:
     fixture = copy_x3_fixture(tmp_path)
     manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")

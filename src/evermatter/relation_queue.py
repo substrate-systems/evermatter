@@ -1355,6 +1355,14 @@ def open_reviews(
         snapshot.close()
 
 
+#: Why a list has no answer, or only a part of one, although nothing is being rebuilt.
+_OUT_OF_TIME = "The time of this call ended before the list of relation suggestions was complete."
+_CUT_SHORT = {
+    "out_of_time": (_OUT_OF_TIME, "Ask for it again: a repeated read is usually faster."),
+    "rules_moved": ("The access rules changed while the list of relation suggestions was read.", "Ask for it again."),
+}
+
+
 def _graph_was_built(vault_root: Path) -> bool:
     """Whether a list can have shown a suggestion before: a graph that no build published gave none."""
     return epistemic_graph_module.EpistemicGraphIndex(vault_root).path.exists() or bool(
@@ -1400,9 +1408,14 @@ def build_queue(
                 status = "unavailable"
             elif status not in {"warming", "pending", "unavailable"}:
                 status = "warming"
-        if epistemic_graph_module.graph_enabled() and _graph_was_built(vault_root):
+        cut_short = batch.pop("cut_short", None)
+        why, advice = _CUT_SHORT[cut_short] if cut_short and status == "warming" else ("", "")
+        if why:
+            review_lookup.note_unread(review_lookup.Unread(why))
+        elif epistemic_graph_module.graph_enabled() and _graph_was_built(vault_root):
             review_lookup.note_unread(review_lookup.Unread("The list of relation suggestions is being rebuilt."))
         return {
+            **({"user_summary": f"{why} {advice}"} if why else {}),
             **batch,
             "status": status,
             "mode": "relation-queue",
@@ -1411,14 +1424,12 @@ def build_queue(
             "shown": 0,
             "pages_shown": 0,
             "retryable": True,
-            "retry_after": "graph-current",
+            "retry_after": "now" if why else "graph-current",
             "next_action": "retry-relation-queue",
         }
 
     if (batch.get("coverage") or {}).get("pages_not_reached"):
-        review_lookup.note_unread(review_lookup.Unread(
-            "The time of this call ended before the list of relation suggestions was complete."
-        ))
+        review_lookup.note_unread(review_lookup.Unread(_OUT_OF_TIME))
     elif batch.get("pages_truncated") or batch.get("items_truncated"):
         review_lookup.note_unread(review_lookup.Unread(
             "The list of relation suggestions is longer than one read shows, and this id is not in that part.",

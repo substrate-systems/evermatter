@@ -511,7 +511,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 await refused(rel, "args_unported", options={"offset": 10 * LONG})
             assert steps == [(LOGGED, "watch"), (LOGGED, "steps")], "a window names the steps that it shows"
             same_reply(*await both(FITTING, options={"offset": 0}), "a text that fits, from its start")
-            await refused(FITTING, "args_unported", options={"offset": 7})
+            same_reply(*await both(FITTING, options={"offset": 7}), "an offset into a text that fits")
             await refused(TIMED, "page_unported", options={"offset": 0})
             same_reply(*await both(TIMED), "a transcript")
             for rel, (_, found, cut) in photos.items():
@@ -528,7 +528,10 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 await refused(rel, "page_unported")
                 same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
             first = next(iter(WINDOWED))
-            await refused(first, "page_unported", part="units")
+            for rel in WINDOWED:
+                same_reply(*await both(rel, part="units"), f"the units of {rel}")
+            for rel in (rel for rel, (_, _, cut) in photos.items() if cut):
+                await refused(rel, "page_unported", part="units")
             # These replies take the page's name from its file, which an edit by hand changes before the store knows it.
             before = [(await both(first, **extra))[0] for extra in ({}, HEADER)]
             await asyncio.to_thread((vault_root / first).write_text, WINDOWED[first] + "By hand.\n", encoding="utf-8")

@@ -302,6 +302,7 @@ SAMPLES = {
     "read_media": {"path": "Knowledge Base/Notes/diagram.bin"},
     # Refused before a request: a test asks no public site, and the search reads no page.
     "search_public_transcripts": {"topic": "tides", "platform": "nowhere"},
+    "read_public_page": {"looking_for": "tides"},
     # A test process holds no private signing authority, so each page names its refusal in the reply.
     "transfer_artifact:download": {"operation": "download", "artifacts": ["Knowledge Base/Notes/diagram.bin"]},
     "transfer_artifact:status": {"operation": "status", "status": "upload-0000000000000000"},
@@ -360,6 +361,7 @@ OWNER_REFUSALS = {
     "get_video_frames": "NOT_A_VIDEO:",
     "read_media": "NOT_A_VIDEO:",
     "search_public_transcripts": "UNKNOWN_PLATFORM:",
+    "read_public_page": "PUBLIC_PAGES_UNAVAILABLE:",
     "adoption_studio:status": "RUN_NOT_FOUND:",
     "adoption_studio:work-item": "RUN_NOT_FOUND:",
     "maintain_memory:curation:preview": "CURATION_RUN_NOT_FOUND:",

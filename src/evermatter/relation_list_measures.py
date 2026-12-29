@@ -10,7 +10,6 @@ instance interprets is never kept, and neither is a page whose status label only
 
 from __future__ import annotations
 
-import hashlib
 import threading
 from collections.abc import Collection
 from pathlib import Path
@@ -26,8 +25,8 @@ class PageMeasure(NamedTuple):
 
 
 class Kept(NamedTuple):
-    #: The page's stored summary and type.
-    source: bytes
+    #: The page's stored summary and type (`source_key`).
+    source: tuple[str | None, int, int]
     #: None for a page that is not live, which the list leaves out.
     measure: PageMeasure | None
 
@@ -38,8 +37,13 @@ _KEPT: dict[str, tuple[tuple, dict[str, Kept]]] = {}
 _VAULTS = 4
 
 
-def source_key(metadata: str, page_type: object) -> bytes:
-    return hashlib.blake2b(f"{page_type}\0{metadata}".encode(), digest_size=16).digest()
+def source_key(metadata: str, page_type: str | None) -> tuple[str | None, int, int]:
+    """What tells one state of a page from its next, in this process alone.
+
+    Python's own string hash, because `hashlib` gives up the interpreter lock for a text of this size, and beside a
+    busy thread a list then waits for it once a page.
+    """
+    return page_type, len(metadata), hash(metadata)
 
 
 def kept(root: Path, dependency: tuple) -> dict[str, Kept]:

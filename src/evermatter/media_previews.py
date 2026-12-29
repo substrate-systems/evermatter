@@ -26,6 +26,7 @@ from . import (
     media_types,
     originals,
     private_state,
+    request_budget,
     reserved_paths,
     state_paths,
 )
@@ -302,6 +303,10 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
     # Reserve room for a worker receipt in the same record budget as image previews.
     record = _preview_record(held.relative_path, held.sha256, "0" * 32)
     inline_bytes = MAX_RECORD_BYTES - len(json.dumps(record))
+    # Closing the staged original checks the bytes and release authority again.
+    if held.deadline is not None:
+        deadline = min(deadline, held.deadline)
+    deadline -= request_budget.DELIVERY_RESERVE_SECONDS
     # One drawing at a time bounds the memory, as it does for a picture.
     if not _DECODE.acquire(timeout=max(0, deadline - time.monotonic())):
         raise artifact_recovery.RecoveryBusy
