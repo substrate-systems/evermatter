@@ -110,8 +110,8 @@ _INELIGIBLE = {
 
 _UNAVAILABLE_FIX = (
     "Check the Approvals folder in the vault and the vault's state directory. If the key file is "
-    "damaged, restore it from your backup. If another account owns it, give it to the account that runs "
-    "Evermatter. Without a backup, remove it and approve each page again."
+    "damaged, restore it from your backup. If another account owns it and you put it there yourself, "
+    "give it to the account that runs Evermatter. Without a backup, remove it and approve each page again."
 )
 
 _KEY_NOT_PRIVATE = "The approval key's file is not private to the account that runs Evermatter"
@@ -119,10 +119,10 @@ _KEY_NOT_PRIVATE = "The approval key's file is not private to the account that r
 
 def _key_repair(command: str) -> str:
     return (
-        "With administrator rights, in PowerShell on Windows, go to the vault's state directory, which "
-        f"`evermatter doctor` prints for the account that runs Evermatter, and run `{command}`. "
-        "If you do not trust everyone who uses this computer, remove the file instead and approve "
-        "each page again."
+        "If anyone else uses this computer, remove the key file from the vault's state directory and "
+        f"approve each page again. Otherwise run `{command}` in that directory, with administrator "
+        "rights and in PowerShell on Windows. `evermatter doctor` prints the directory for the "
+        "account that runs Evermatter."
     )
 
 
@@ -344,7 +344,7 @@ def _ensure_key(vault_root: Path) -> bytes:
             "key_unavailable",
             "The approval key is damaged or unreadable.",
             "Restore the key file from your backup, or give it to the account that runs Evermatter if "
-            "another account owns it. Without a backup, remove it from the vault's state directory and approve each page again; earlier entries read as foreign until then.",
+            "you put it there from another account. Without a backup, remove it from the vault's state directory and approve each page again; earlier entries read as foreign until then.",
         ) from error
     if key is not None:
         return key

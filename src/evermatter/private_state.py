@@ -43,7 +43,7 @@ def require_owner_only(path: Path, descriptor: int) -> None:
     mode = stat.S_IMODE(info.st_mode)
     steps = []
     if info.st_uid != os.geteuid():
-        steps.append(f"chown {os.geteuid()} {shlex.quote(path.name)}")
+        steps.append(f"chown -h {os.geteuid()} {shlex.quote(path.name)}")
     if mode & 0o007 or (mode & 0o070 and not _group_is_this_account(info, descriptor)):
         steps.append(f"chmod 600 {shlex.quote(path.name)}")
     if steps:

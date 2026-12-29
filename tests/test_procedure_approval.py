@@ -788,7 +788,8 @@ def test_a_key_file_that_another_account_can_use_names_its_repair_and_works_afte
     assert finding.kind == procedure_approval.UNAVAILABLE
     assert [error.code for error in refused] == ["key_not_private"] * 2
     for text in (finding.message, *(error.remediation for error in refused)):
-        assert "run `chmod 600 procedure-approval.key`." in text
+        assert "run `chmod 600 procedure-approval.key` " in text
+        assert text.index("remove the key file") < text.index("chmod"), "a key that others could change comes first"
         assert str(key_file.parent) not in text
     assert stat.S_IMODE(key_file.stat().st_mode) == mode and key_file.read_bytes() == key
 
@@ -826,7 +827,7 @@ def test_a_file_of_another_account_names_the_owner_to_set(tmp_path: Path, monkey
     monkeypatch.setattr(os, "geteuid", lambda: 4321)
     with path.open("rb") as opened, pytest.raises(private_state.NotOwnerOnly) as caught:
         private_state.require_owner_only(path, opened.fileno())
-    assert caught.value.repair == "chown 4321 private.key && chmod 600 private.key"
+    assert caught.value.repair == "chown -h 4321 private.key && chmod 600 private.key"
 
 
 _SID = "S-1-5-21-9-9-9-1001"
