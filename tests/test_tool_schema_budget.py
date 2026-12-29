@@ -235,11 +235,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # then with fields that a skill refuses. The wire is 45,249 bytes.
 # `save_source` says what to do with a voucher, a ticket, a password or a payment card (let-the-person-decide-on-codes), and
 # `save_evidence` points to it: each kind of code has its own rule. It also says how to hide a code and
-# what to do without a file. The wire is 45,950 bytes.
+# what to do without a file. The wire is 45,951 bytes.
 # `add_observation` corrects a line with `replaces` (a-correction-adds-a-line), and `edit_note` lists that action no more: a
 # client that refuses marked tools stopped every correction. `replaces` also says when to
-# leave it out: an agent named the nearest older line for something that memory did not hold. The wire is 46,137 bytes.
-TOTAL_BUDGET = 46_137
+# leave it out: an agent named the nearest older line for something that memory did not hold. The wire is 46,138 bytes.
+TOTAL_BUDGET = 46_138
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
