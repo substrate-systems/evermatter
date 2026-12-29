@@ -112,9 +112,17 @@ class _Doctored(asked.Asked):
     fault = Fault("none", "text")
     #: The moment of the commit of a save whose page a fault moves.
     at: float | None = None
+    #: The revision of the save that has the fault.
+    revision: int | None = None
 
     def _left(self, path: str | None, revision: int | None, earlier: str | None = None) -> str | None:
         return self.fault.texts[path] if path in self.fault.texts else super()._left(path, revision, earlier)
+
+    def _proves(self, text: str, path: str, revision: int) -> bool:
+        # A rule can ask for the text by the trail alone. The trail then has the hash of what the fault left, but only for this commit.
+        if revision == self.revision and path in self.fault.texts:
+            return text == self.fault.texts[path]
+        return super()._proves(text, path, revision)
 
     def _request(self, save: save_audit_saves.Save) -> Any:
         command, args, earlier = super()._request(save)
@@ -196,13 +204,14 @@ def in_the_store(conn: sqlite3.Connection, rows: save_audit_child.Rows, save: sa
 def judged(rules: Any, save: save_audit_saves.Save, revision: int | None, fault: Fault) -> str:
     """What the audit makes of ``save`` with ``fault`` in it."""
     rules.at = rules._committed(save.path, revision)
-    rules.fault = fault
+    rules.fault, rules.revision = fault, revision
     hit = save if fault.originals is None else replace(save, originals=fault.originals)
     hit = hit if fault.wrote is None else replace(hit, wrote=hit.wrote | {fault.wrote}, created=hit.created | {fault.wrote})
     trail = rules._others._trail
     if fault.path is not None:
         hit = replace(hit, path=fault.path, wrote=hit.wrote - {save.path} | {fault.path},
-                      created=hit.created - {save.path} | {fault.path})
+                      created=hit.created - {save.path} | {fault.path},
+                      moved=tuple((old, fault.path if new == save.path else new) for old, new in hit.moved))
         # The trail has the page where it stands. As a second new page there it would hide a place that no rule judges.
         rules._others._trail = {**trail, revision: {*trail.get(revision, ())} - {save.path, *save.originals}}
     said = rules.save(hit, revision)
