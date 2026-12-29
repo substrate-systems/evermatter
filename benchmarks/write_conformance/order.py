@@ -62,6 +62,8 @@ from typing import Any
 ADVICE_WAIT_SECONDS = 30.0
 #: How long the store thread waits for the reply before it looks for a request again.
 _HELD_SECONDS = 0.01
+#: How long a pass over the rows waits for more commits. Each step waits for the pass, and the commits of one step come at once.
+_JOIN_SECONDS = 0.5
 # The limits of those reads, by module: how long one may take before the save goes on without it.
 _SHORT_LIMITS = {
     "mutation_lock": ("OPTIONAL_WAIT_SECONDS",),
@@ -86,6 +88,7 @@ class Order:
         from evermatter import (
             held_fs,
             mutation_lock,
+            record_word_index,
             review_state,
             server_runtime,
             topic_carrier_considerations,
@@ -130,6 +133,10 @@ class Order:
                 os.utime(staged.descriptor, ns=(now, now))
 
             return publish(*arguments, prepare=stamp, **more)
+
+        if not hasattr(record_word_index, "JOIN_SECONDS"):
+            raise AttributeError("find how long a pass over the rows waits for more commits now")
+        record_word_index.JOIN_SECONDS = _JOIN_SECONDS
 
         for name, limits in _SHORT_LIMITS.items():
             module = importlib.import_module(f"evermatter.{name}")

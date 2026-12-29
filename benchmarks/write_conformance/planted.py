@@ -149,7 +149,7 @@ def planted(vault_root: Path, order: Order) -> tuple[dict[str, dict[str, Any]], 
         rules = _Doctored(conn, order, window, rows.manifest, save_audit_child._trail(conn, window))
         for save in window:
             revision = save_audit_child._revision(conn, save)
-            if (file := rules._files.file_of(save, revision)) is not None:
+            if (file := _with_a_page(rules, save, revision)) is not None:
                 save = replace(save, path=file.page)  # which is what the rules compare
             said = rules.save(save, revision)
             for reason in said.get("classes", [said.get("unchecked")]):
@@ -212,6 +212,11 @@ def judged(rules: Any, save: save_audit_saves.Save, revision: int | None, fault:
     return "unjudged" if {*said.get("unjudged", ())} & {*_UNJUDGED[fault.part]} else "missed"
 
 
+def _with_a_page(rules: _Doctored, save: save_audit_saves.Save, revision: int | None) -> save_audit_files.File | None:
+    """The file that ``save`` placed beside a page. A pack has none, and the rules compare the path of the pack itself."""
+    return None if rules._request(save)[0] == asked._EXPORT else rules._files.file_of(save, revision)
+
+
 def _faults(
     rules: _Doctored, save: save_audit_saves.Save, revision: int | None, args: Mapping[str, Any], earlier: Mapping[str, str],
 ) -> Iterator[Fault]:
@@ -225,7 +230,7 @@ def _faults(
         yield Fault("save of another page", "target", request={"note": other})
     if save.about is not None:
         yield Fault("recap about another page", "text", request={"about": [memory_refs.memory_ref("00000000-0000-4000-8000-000000000000")]})
-    before, file = earlier.get(save.path), rules._files.file_of(save, revision)
+    before, file = earlier.get(save.path), _with_a_page(rules, save, revision)
     if (text := rules._left(save.path, revision, before)) is not None:
         for name, part, wrong in of_a_text(text, before, _another_page(rules, save.path, revision)):
             yield Fault(name, part, {save.path: wrong})
@@ -234,6 +239,9 @@ def _faults(
                 yield Fault(name, "place", {path: text}, path=path)
     if file is not None:
         yield from _of_a_file(file, text, args)
+    if rules._request(save)[0] == asked._EXPORT:
+        for name, path in _of_a_place(save.path, ".zip"):
+            yield Fault(name.replace("page", "pack"), "place", path=path, originals={path: save.originals[save.path]})
     older = save.leaf.get("old_path")
     if older in earlier and (now := rules._left(older, revision, earlier[older])) is not None:
         yield Fault("replaced note: left as it was", "text", {older: earlier[older]})

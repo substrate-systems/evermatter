@@ -161,15 +161,26 @@ def _announce_views(store: Path, vault: Path) -> bool:
     return found
 
 
+def _row_passes(vault: Path) -> int:
+    """How many indexes over the rows, their words and their names, have a pass that a commit asked for and that has not ended.
+    A step that ends before it leaves the index behind the store in one twin alone."""
+    from evermatter import record_word_index, row_name_index
+
+    served = (index._runner.served.get(vault.resolve()) for index in (record_word_index, row_name_index))
+    return sum(passes is not None and (passes.asked is not None or passes.thread is not None) for passes in served)
+
+
 def _owed(store: Path, vault: Path, order: Order) -> dict[str, int]:
-    """What the store still has to do, with the vocabulary recovery, whose turn this harness gives, and with every view
-    that is still to be published: the store thread would publish it in a later step, and not in the same one of each twin."""
+    """What the store still has to do, with the vocabulary recovery, whose turn this harness gives, with the passes over the
+    rows, and with every view that is still to be published: the store thread would publish it in a later step, and not in the
+    same one of each twin."""
     from read_conformance import coordinator
 
     from . import pending_views
 
     recovery = {"vocabulary recovery": 1} if order.owed() else {}
-    return {**coordinator.owed(store, vault), **recovery, **pending_views.owed(store, vault)}
+    passes = {"passes over the rows": due} if (due := _row_passes(vault)) else {}
+    return {**coordinator.owed(store, vault), **recovery, **passes, **pending_views.owed(store, vault)}
 
 
 async def _quiet(camera: Any, store: Path, vault: Path, order: Order, seconds: float | None = None) -> None:

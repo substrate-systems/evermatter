@@ -44,7 +44,7 @@ _HEADING = "\n## Observations\n"
 #: How many saves of each kind a deck has. One page collects ten remarks from each deck. A command that is newly ported gets
 #: one more entry here, with the method of `_Writer` that draws the kind. Each entry changes what every seed draws.
 _DECK: dict[str, int] = {
-    "crowd": 10, "remark": 1, "linked_remark": 2, "repeat": 1,
+    "crowd": 11, "remark": 1, "linked_remark": 2, "repeat": 1,
     "recap": 2, "later_recap": 5,
     "note": 3, "linked_note": 1, "cited_note": 2, "taken_note": 1, "freed_note": 1, "replaced_page": 2,
     "replace_text": 1, "tags_or_section": 1, "claim": 1, "replaced_claim": 1, "removed_claim": 1, "revert": 1,
