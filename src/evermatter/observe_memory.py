@@ -39,6 +39,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     semantic_writes,
+    session_units,
     temporal,
     unit_edges,
     unit_references,
@@ -360,10 +361,19 @@ def observe_memory(
     current_unit = None
     if unit is not None:
         if op in {"supersede", "assess"}:
-            unit_ref, expected_fingerprint = _bind_claim_id(
-                vault_root, current.document, unit,
-                definitions_unavailable=current.definitions_unavailable,
-            )
+            try:
+                unit_ref, expected_fingerprint = _bind_claim_id(
+                    vault_root, current.document, unit,
+                    definitions_unavailable=current.definitions_unavailable,
+                )
+            except ObserveMemoryError as error:
+                # A line can be one word, or a sentence of a script that writes no spaces.
+                if error.code != "UNIT_NOT_FOUND" or not _is_a_whole_claim(
+                    vault.parse_frontmatter(editable.original_text)[1], str(unit), current.document,
+                    egress.stored_values_by_view(vault_root),
+                ):
+                    raise
+                unit, span = None, unit
         else:
             unit_ref, expected_fingerprint = _bind_unit_id(
                 vault_root, current.document, unit,
@@ -460,6 +470,7 @@ def observe_memory(
             if unit.anchor
         }
         existing_anchors.update(reserved_anchors)
+        rel_registry = _relationship_registry(current)
         resolved = (
             _span_claim_target(
                 body,
@@ -468,6 +479,9 @@ def observe_memory(
                 existing_anchors,
                 historical_names=historical_names,
                 by_view=egress.stored_values_by_view(vault_root),
+                stands=lambda found: _superseding_unit(
+                    vault_root, current.document, rel_registry, editable.rel_path, found
+                ) is None,
             )
             if span is not None
             else _resolved_claim(
@@ -476,11 +490,6 @@ def observe_memory(
         )
         if op == "supersede":
             assert content is not None
-            rel_registry = (
-                current.definitions.snapshots["relations"].typed
-                if current.definitions is not None
-                else relation_registry.core_registry()
-            )
             superseding = _superseding_unit(
                 vault_root, current.document, rel_registry, editable.rel_path, resolved.unit
             )
@@ -1031,6 +1040,11 @@ def observe_memory(
         if dated_default_kind is not None
         else None
     )
+    replaced_outcome = None
+    if op == "supersede":
+        by_view = egress.stored_values_by_view(vault_root)
+        replaced = resolved.content if by_view is None else by_view([resolved.content])[0]
+        replaced_outcome = _replaced_outcome(replaced, preview=previewing)
     relationship_plan = None
     replace_stored = proposal_mode == "update" and relations is not None
     old_unit = resolved.unit if op == "assess" else current_unit
@@ -1239,6 +1253,7 @@ def observe_memory(
                 dated_default_kind=dated_default_kind,
                 dated_default_outcome=dated_default_outcome,
                 placement_outcome=placement_outcome,
+                replaced_outcome=replaced_outcome,
                 suffix_read=suffix_read,
                 suffix_outcome=suffix_outcome,
                 warnings=link_warnings,
@@ -1379,6 +1394,7 @@ def observe_memory(
             dated_default_kind=dated_default_kind,
             dated_default_outcome=dated_default_outcome,
             placement_outcome=placement_outcome,
+            replaced_outcome=replaced_outcome,
             suffix_read=suffix_read,
             suffix_outcome=suffix_outcome,
             broken_links=broken_links,
@@ -1529,7 +1545,7 @@ def _bind_unit_id(
             "UNIT_NOT_FOUND",
             f"unit id {unit} names no unit of this note; "
             "send the `id` that read_page lists for the unit"
-            + (", its anchor, or its `unit_ref`" if by_anchor else ""),
+            + (", its anchor, or the line's exact text" if by_anchor else ""),
         )
     if len(found) > 1:
         raise ObserveMemoryError(
@@ -1666,52 +1682,95 @@ def _claim_anchor_edit(
     return _rich_id_edit(body, unit, anchor)
 
 
+@dataclass(frozen=True, slots=True)
+class _ClaimText:
+    """The text that a caller reads of one claim, and the claim: a list item, or a rich unit by its statement."""
+
+    text: str
+    target: semantic_units.ClaimTarget | None
+    unit: Any | None
+    recalled: str | None = None
+    """A rich unit's statement with the context that recall shows after it."""
+
+
+def _claim_texts(
+    body: str, document: Any, by_view: Callable[[list[Any]], list[Any]] | None,
+) -> list[_ClaimText]:
+    """Every claim of the note with its text, as `by_view` shows it to a restricted caller."""
+    found = [
+        _ClaimText(target.item.text, target, target.unit)
+        for target in semantic_units.claim_targets(body, document.units)
+        # A rich unit's list rows are its metadata, not claims: its statement names it.
+        if target.unit is None or target.unit.form != "rich"
+    ]
+    found += [
+        _ClaimText(unit.content.strip(), None, unit, session_units.authored_text(unit) if by_view is None else None)
+        for unit in document.units if unit.form == "rich" and unit.content.strip()
+    ]
+    if by_view is None:
+        return found
+    shown = by_view([claim.text for claim in found])
+    return [replace(claim, text=text) for claim, text in zip(found, shown, strict=True)]
+
+
+def _said_by(claim: _ClaimText, text: str) -> bool:
+    """Whether `text` is all that the claim says; a compact unit's label and anchor are no part of that."""
+    return text in (claim.text, claim.recalled) or (claim.unit is not None and claim.target is not None
+                                  and text in claim.text and text == claim.unit.content.strip())
+
+
+def _is_a_whole_claim(
+    body: str, text: str, document: Any, by_view: Callable[[list[Any]], list[Any]] | None,
+) -> bool:
+    return any(_said_by(claim, text.strip()) for claim in _claim_texts(body, document, by_view))
+
+
 def _span_claim_target(
     body: str, span: str, document: Any, existing_anchors: set[str | None],
     *, historical_names: unit_anchors.NameReservations | None = None,
     by_view: Callable[[list[Any]], list[Any]] | None = None,
+    stands: Callable[[Any], bool] = lambda unit: True,
 ) -> _ResolvedClaim:
     """The claim an exact span names: a unit it sits in, or the list item it converts.
 
-    `by_view` gives the items as a restricted caller reads them, so its span
-    confirms no hidden name.
+    The claim that says exactly this comes before one that holds it among other words. Of claims that say exactly the
+    same, the one that `stands` comes before one that a later line replaced. A part of a line that fits two lines is
+    refused, whichever of them stands: a guess here would replace a true line without a word. `by_view` gives the items
+    as a restricted caller reads them, so its span confirms no hidden name.
     """
-    targets = [
-        target
-        for target in semantic_units.claim_targets(body, document.units)
-        # A rich unit's list rows are its metadata, not claims: `unit` names a rich unit.
-        if target.unit is None or target.unit.form != "rich"
-    ]
-    texts = [target.item.text for target in targets]
-    readable = texts if by_view is None else by_view(texts)
-    matches = [target for target, text in zip(targets, readable, strict=True) if span in text]
+    claims = _claim_texts(body, document, by_view)
+    matches = [claim for claim in claims if _said_by(claim, span.strip())]
+    if len(matches) > 1:
+        matches = [claim for claim in matches if claim.unit is None or stands(claim.unit)] or matches
+    if not matches:
+        matches = [claim for claim in claims if span in claim.text]
     if len(matches) > 1:
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_AMBIGUOUS",
-            f"the span lies inside {len(matches)} claim list items",
-            "Quote more of the claim's exact text, or read the page's units "
-            "and pass the unit's `unit` id.",
+            f"this text lies inside {len(matches)} lines of the note",
+            "Quote more of the line's exact text, or give the id that read_page lists for it.",
         )
+    if not matches and by_view is None:
+        # A hand-written anchor can hold a space, so it arrives here as a text.
+        named = document.resolve_fragment(span.strip()).unit
+        matches = [_ClaimText(span, None, named)] if named is not None else []
     if not matches:
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_NOT_FOUND",
-            "the span lies inside no top-level claim list item of this note",
-            "Quote the exact text of one claim line, or read the page's units "
-            "and pass the unit's `unit` id.",
+            "no line of the note holds this text",
+            "Quote the exact text of one line, or give the id that read_page lists for it.",
         )
-    target = matches[0]
-    if target.unit is not None:
-        return _resolved_claim(
-            body, target.unit, existing_anchors, historical_names=historical_names
-        )
+    target, unit = matches[0].target, matches[0].unit
+    if unit is not None:
+        return _resolved_claim(body, unit, existing_anchors, historical_names=historical_names)
+    assert target is not None
     if target.refusal is not None:
         raise ObserveMemoryError("SUPERSEDE_TARGET_NOT_A_CLAIM", *_not_a_claim(target.refusal))
     if target.category is None:
         raise ObserveMemoryError(
             "INVALID_SEMANTIC_CATEGORY",
             "the claim's `##` section names no governed category",
-            "Move the claim under a section that names a category, or pass "
-            "`unit` naming the unit directly.",
+            "Move the claim under a section that names a category, then send this call again.",
         )
     anchor, conversion = claim_conversion(
         target, existing_anchors, historical_names=historical_names
@@ -1731,26 +1790,26 @@ def _span_claim_target(
 def _not_a_claim(refusal: semantic_units.ClaimRefusal) -> tuple[str, str]:
     """Why a list item cannot become a unit in place, and the next step: one per refusal."""
     edit = capabilities.active_tools_text("edit_memory")
-    other = "To correct a claim, quote that claim's own text or pass its `unit` id."
+    other = "To correct a claim, quote that claim's own text or give its unit id."
     match refusal:
         case "relation":
             return (
-                "the span lies inside a typed relation line, which is a link, not a claim",
+                "this text lies inside a typed relation line, which is a link, not a claim",
                 f"To change the relation, edit its line with {edit}. {other}",
             )
         case "links_only":
             return (
-                "the span lies inside a list item that holds only links",
+                "this text lies inside a list item that holds only links",
                 f"To change the links, edit the line with {edit}. {other}",
             )
         case "task":
             return (
-                "the span lies inside a task item (`- [ ] ...`), which stays a task, not a claim",
+                "this text lies inside a task item (`- [ ] ...`), which stays a task, not a claim",
                 f"To change the task, edit its line with {edit}. {other}",
             )
         case "inline_field":
             return (
-                "the span lies inside a Dataview inline field (`key:: value`); "
+                "this text lies inside a Dataview inline field (`key:: value`); "
                 "a converted line would change what Dataview reads",
                 f"Edit the field's value with {edit}. {other}",
             )
@@ -3040,6 +3099,17 @@ def _dated_default_outcome(fields: tuple[str, ...], *, preview: bool) -> str:
     return f"{saved} with its {dates}."
 
 
+#: The longest part of a replaced line that the reply quotes, in characters: enough to know the line by.
+_QUOTED_LINE = 120
+
+
+def _replaced_outcome(text: str, *, preview: bool) -> str:
+    """The sentence that names the line a correction replaced, so that a wrong one is seen at once."""
+    line = " ".join(text.split())
+    quoted = line if len(line) <= _QUOTED_LINE else f"{line[:_QUOTED_LINE].rstrip()}…"
+    return f"{'Committing this will replace' if preview else 'It replaces'} “{quoted}”, which stays readable."
+
+
 def _canonical_relations(values: list[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
     relations: list[tuple[str, str]] = []
     for index, value in enumerate(values):
@@ -3807,6 +3877,7 @@ def _result(
     dated_default_kind: str | None = None,
     dated_default_outcome: str | None = None,
     placement_outcome: str | None = None,
+    replaced_outcome: str | None = None,
     suffix_read: Mapping[str, Any] | None = None,
     suffix_outcome: str | None = None,
     broken_links: tuple[list[dict[str, str]], int] | None = ([], 0),
@@ -3832,6 +3903,9 @@ def _result(
     elif dated_default_kind is not None and dated_default_outcome is not None:
         value["kind_defaulted"] = dated_default_kind
         value["outcome"] = dated_default_outcome
+    if replaced_outcome is not None:
+        value["line_replaced"] = True
+        value["outcome"] = replaced_outcome
     if placement_outcome is not None:
         value["observation_at_end"] = True
         outcome = value.get("outcome")

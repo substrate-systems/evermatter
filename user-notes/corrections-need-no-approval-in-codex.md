@@ -1,4 +1,4 @@
 ---
-title: Corrections save without a prompt
+title: Corrections save without a prompt in Codex
 ---
-When you correct something that your assistant remembered, it can now save the correction without asking for approval in apps that ask before each edit. The old version stays readable.
+When you correct something that your assistant remembered, Codex no longer stops the correction to ask for approval. The old version stays readable, and the reply says which line was replaced.

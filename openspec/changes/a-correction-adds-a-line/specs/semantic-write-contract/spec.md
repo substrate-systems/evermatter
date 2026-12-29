@@ -15,6 +15,28 @@ The tool that replaces one claim SHALL be `add_observation`, and it SHALL carry 
 - **WHEN** a caller sends `why` and no `replaces`
 - **THEN** the call refuses, names `replaces`, and writes nothing
 
+#### Scenario: A field that a correction does not write
+- **WHEN** a caller sends `replaces` with `until`, `check_by`, `verdict` or `anchor`
+- **THEN** the call refuses, names each of them, and writes nothing
+
+### Requirement: The exact text names any line of the note
+`replaces` SHALL find a line by its exact text, whether or not that line is itself a correction or holds a space. A line that says exactly the text SHALL come before one that holds it among other words, and of two that say exactly the text, one that no later line replaced SHALL come first. A part of a line that fits two lines SHALL be refused, whether or not a later line replaced one of them. A refusal SHALL say what to send instead and name no field that the called tool lacks.
+
+#### Scenario: A line is corrected twice
+- **WHEN** a line was replaced, and the person corrects it again, and the agent sends the text of the current line
+- **THEN** the current line is replaced
+
+#### Scenario: A line without a space
+- **WHEN** the old line is one word, or a sentence in a script that writes no spaces
+- **THEN** its text finds it
+
+### Requirement: The reply names the replaced line
+The reply to a correction SHALL quote the line that stopped being current, shortened when it is long, and say that it stays readable.
+
+#### Scenario: The wrong line was named
+- **WHEN** an agent replaces a line that the person did not mean
+- **THEN** the reply quotes that line
+
 ### Requirement: A report on something that memory does not hold leaves older lines alone
 The texts on correcting a line SHALL say that `replaces` names only a line that says what the person is talking about. When no stored line does, the agent SHALL save the report in the person's words with no `replaces`, or ask what they mean.
 
@@ -23,6 +45,40 @@ The texts on correcting a line SHALL say that `replaces` names only a line that 
 - **THEN** the older line stands, and no line says that the person tried the older choice
 
 ## MODIFIED Requirements
+
+### Requirement: Supersede Targets Resolve Exactly
+
+A text target SHALL be all of one claim, or lie inside exactly one: a top-level list item, or the statement of a rich
+unit. A non-unit item SHALL first become a compact unit in place, with its text unchanged and the canonical category of
+its nearest `##` heading. An unresolvable target SHALL refuse without writing, with
+`SUPERSEDE_TARGET_NOT_FOUND`, `SUPERSEDE_TARGET_AMBIGUOUS` or
+`SUPERSEDE_TARGET_ALREADY_SUPERSEDED`, and the remediation SHALL name the next step.
+
+#### Scenario: A facet prose item is superseded by span
+- **WHEN** the target is a span inside a facet list item that is not a unit
+- **THEN** that item becomes a compact unit under its own heading, with its text unchanged and a new
+  anchor
+- **AND** the replacement supersedes that anchor
+- **AND** no other list item changes
+
+#### Scenario: An ambiguous span refuses
+- **WHEN** the text is a part of two claims and all of neither, or crosses two items
+- **THEN** the operation refuses with `SUPERSEDE_TARGET_AMBIGUOUS`, names the match count and asks
+  for a longer text or a unit id, and the page is unchanged
+
+#### Scenario: One of two lines that hold the text was replaced
+- **WHEN** a part of a line fits a line that a later line replaced and another line that stands
+- **THEN** the operation refuses with `SUPERSEDE_TARGET_AMBIGUOUS`, and the page is unchanged
+
+#### Scenario: A missing target refuses
+- **WHEN** the unit id or span matches nothing on the page
+- **THEN** the operation refuses with `SUPERSEDE_TARGET_NOT_FOUND`, says how to read unit ids, and
+  the page is unchanged
+
+#### Scenario: An already superseded target points to its successor
+- **WHEN** a unit on the page already supersedes the target
+- **THEN** the operation refuses with `SUPERSEDE_TARGET_ALREADY_SUPERSEDED` and names that
+  successor's id as the unit to supersede instead
 
 ### Requirement: One Claim Inside A Note Is Superseded In Place
 

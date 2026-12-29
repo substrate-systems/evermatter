@@ -3110,8 +3110,8 @@ def project_terminal(
         )
         # An update that dropped relations, a compact observation whose source link went to the page,
         # a dated observation, an entity saved without a refused edge or with an affiliation kept as
-        # text, a kind-changing move that kept fields or left links in debt, or an observation whose
-        # text ends like tags reports its effect where the person reads the reply.
+        # text, a kind-changing move that kept fields or left links in debt, a line that replaced another, or an
+        # observation whose text ends like tags reports its effect where the person reads the reply.
         if (
             isinstance(leaf, Mapping)
             and (
@@ -3122,6 +3122,7 @@ def project_terminal(
                 or leaf.get("inbound_debt")
                 or leaf.get("relations_cited")
                 or leaf.get("kind_defaulted")
+                or leaf.get("line_replaced")
                 or leaf.get("observation_at_end")
                 or leaf.get("suffix_read")
                 or leaf.get("links_broken")

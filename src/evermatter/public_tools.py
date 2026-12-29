@@ -660,13 +660,25 @@ class AddObservation(Wire):
     detail: Detail | None = _DETAIL
 
 
+#: The fields of a new line that the operation of `replaces` does not write.
+_NOT_WITH_REPLACES = ("verdict", "check_by", "until", "anchor")  # nosemgrep: ep-word-set -- this tool's own field names.
+
+
 def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
     links = wire.get("links")
     replaced = wire.get("replaces")
     if replaced is None and wire.get("why") is not None:
         raise Refusal("INVALID_ARGUMENT", "why goes with replaces; leave it out for a new line.")
     if replaced is not None:
-        # A unit id and an anchor hold no space, so a value with one is the line's own text.
+        if not replaced.strip():
+            raise Refusal("INVALID_ARGUMENT", "replaces is empty: name the old line, or leave replaces out for a new line.")
+        if beside := [name for name in _NOT_WITH_REPLACES if wire.get(name) is not None]:
+            raise Refusal(
+                "INVALID_ARGUMENT",
+                f"A line that replaces another takes no {', '.join(beside)}. Send the call again without "
+                f"{'it' if len(beside) == 1 else 'them'}.",
+            )
+        # The operation reads the one as the other where it finds no such line, so this only says what to try first.
         target = "span" if any(character.isspace() for character in replaced.strip()) else "unit"
         return "observe_memory", _given({
             "operation": "supersede", "path": wire["note"], target: replaced, "content": wire["text"],
@@ -674,8 +686,6 @@ def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
             "tags": wire.get("tags"), "context": wire.get("context"),
             "relations": _links(links) if links else None,
             "kind": wire.get("kind"), "as_of": wire.get("as_of"),
-            "verdict": wire.get("verdict"), "id": wire.get("anchor"),
-            "until": wire.get("until"), "check_by": wire.get("check_by"),
             "expected_hash": wire["note"] if _is_id(wire["note"]) else None,
             "validate_only": True if wire.get("preview") else None,
             "response_detail": wire.get("detail"), **_unlinked(wire), **_edit_review(wire),
@@ -1848,7 +1858,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
            Route("observe_memory", when={"operation": "validate"}, add={"preview": True},
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
-           Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_replacement)],
+           Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_replacement,
+                 spelled={"unit": "replaces", "span": "replaces"})],
           example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "links": [{"relation": "refines", "page": "Event schema v3"}]},
           claims=(("observe_memory", "observation"), ("observe_memory", "add"),
                   ("observe_memory", "supersede"), ("observe_memory", "validate-supersede")),

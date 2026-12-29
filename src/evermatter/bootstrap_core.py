@@ -79,9 +79,8 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
 #: `diagnostics_reading` section and in a session profile.
 LATENCY_POINTER = "breach; section=diagnostics_reading"
 
-#: Section names a released skill may still request, and the section that now serves them. A recall names the capture
-#: setting in its replies, and agents ask for it as a section: the envelope holds it.
-SECTION_ALIASES = {"entities": "vocabulary", "proactive_capture": "envelope"}
+#: Section names a released skill may still request, and the section that now serves them.
+SECTION_ALIASES = {"entities": "vocabulary"}
 
 #: Where the core points for the live vocabulary. The core lists none of it: every
 #: registry is unbounded, so the core's size must not follow them.

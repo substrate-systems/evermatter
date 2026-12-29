@@ -379,6 +379,113 @@ def test_a_new_line_replaces_an_old_one_and_leaves_its_text(tmp_path: Path, repl
     assert not public_tools.TOOLS["add_observation"].destructive
 
 
+def _corrections(tmp_path: Path, *steps: tuple[str, str]) -> list[dict]:
+    """The replies of one correction after another, each as (the old line, the new text)."""
+    with request_scope(owner_principal(surface="cli")):
+        return [
+            _call("add_observation", tmp_path, {
+                "note": ENTITY_PAGE, "category": "vendors", "text": text, "replaces": replaces, "why": "the shop changed",
+            })
+            for replaces, text in steps
+        ]
+
+
+def _targets(result: dict) -> list[str]:
+    return [r["target"] for r in result["unit"]["relations"] if r["kind"] == "supersedes"]
+
+
+def test_a_corrected_line_is_corrected_again_by_its_text(tmp_path: Path) -> None:
+    """Defect: the lookup by text skipped each line that was itself a correction, so the second correction failed."""
+    _compact_entity_page(tmp_path)
+
+    first, second, back = _corrections(
+        tmp_path,
+        ("Juniper takes preorders in November.", "Juniper takes preorders in October."),
+        ("Juniper takes preorders in October.", "Juniper takes preorders in November."),
+        # Two lines say this now: the first one, already replaced, and the one that stands.
+        ("Juniper takes preorders in November.", "Juniper takes no preorders."),
+    )
+
+    assert first["unit"]["anchor"] in _targets(second)[0]
+    assert second["unit"]["anchor"] in _targets(back)[0]
+
+
+def test_a_part_of_two_lines_replaces_neither(tmp_path: Path) -> None:
+    """Defect: once one of two lines that hold the text was replaced, the text silently replaced the other one."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(
+        page.read_text(encoding="utf-8") + "- [vendors] Juniper takes preorders by phone. ^claim-3\n", encoding="utf-8",
+    )
+    _corrections(tmp_path, ("Juniper takes preorders in November.", "Juniper stopped selling early."))
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_AMBIGUOUS"):
+        _corrections(tmp_path, ("Juniper takes preorders", "Juniper takes orders in the shop."))
+    assert page.read_bytes() == before
+
+
+def test_a_part_of_a_correction_and_of_another_line_replaces_neither(tmp_path: Path) -> None:
+    """Defect: a list item came before a correction that held the same text, so the wrong claim was replaced."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(
+        page.read_text(encoding="utf-8") + "- [vendors] The cafe next door opens at ten on Sundays. ^claim-3\n",
+        encoding="utf-8",
+    )
+    _corrections(tmp_path, ("Juniper takes preorders in November.", "The shop opens at ten on Saturdays."))
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_AMBIGUOUS"):
+        _corrections(tmp_path, ("opens at ten on", "The shop opens at nine on Saturdays."))
+    assert page.read_bytes() == before
+
+
+def test_a_correction_is_found_by_the_text_that_recall_shows(tmp_path: Path) -> None:
+    page = _compact_entity_page(tmp_path)
+    (first,) = _corrections(tmp_path, ("Juniper takes preorders in November.", "Juniper takes preorders in October."))
+    anchor = first["unit"]["anchor"]
+    body = page.read_text(encoding="utf-8")
+    assert body.count(f"- id: {anchor}\n") == 1
+    page.write_text(body.replace(f"- id: {anchor}\n", f"- id: {anchor}\n- context: said by Juniper\n"), encoding="utf-8")
+
+    (second,) = _corrections(
+        tmp_path, ("Juniper takes preorders in October. (said by Juniper)", "Juniper takes no preorders."),
+    )
+
+    assert anchor in _targets(second)[0]
+
+
+@pytest.mark.parametrize("line", ["Discontinued.", "Closed", "月曜日は休みです。"])
+def test_a_line_without_a_space_is_found_by_its_text(tmp_path: Path, line: str) -> None:
+    """Defect: a value without a space was only read as a unit id."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(page.read_text(encoding="utf-8") + f"- [vendors] {line} ^claim-3\n", encoding="utf-8")
+
+    (result,) = _corrections(tmp_path, (line, "Open again."))
+
+    assert "#claim-3" in _targets(result)[0]
+
+
+def test_the_reply_names_the_line_that_was_replaced(tmp_path: Path) -> None:
+    _compact_entity_page(tmp_path)
+    (result,) = _corrections(tmp_path, ("claim-1", "Juniper takes no preorders."))
+    assert result["outcome"] == "It replaces “Juniper takes preorders in November.”, which stays readable."
+
+
+@pytest.mark.parametrize("replaces", ["claim-9", "No such line here."])
+def test_a_refusal_names_no_field_that_the_caller_does_not_have(tmp_path: Path, replaces: str) -> None:
+    _compact_entity_page(tmp_path)
+    with pytest.raises(ValueError) as refused:
+        _corrections(tmp_path, (replaces, "Open again."))
+    said = str(refused.value)
+    assert "span" not in said and "`unit`" not in said and "text" in said
+
+
+def test_a_field_that_a_correction_cannot_write_is_named() -> None:
+    with pytest.raises(public_tools.Refusal, match="takes no until, anchor"):
+        _translate("add_observation", {"note": PAGE, "category": "vendors", "text": "Opens at ten.",
+                                       "replaces": "claim-1", "until": "2030-01-01", "anchor": "hours", "kind": "claim"})
+
+
 def test_a_reason_without_an_old_line_is_refused() -> None:
     with pytest.raises(public_tools.Refusal, match="replaces"):
         _translate("add_observation", {"note": PAGE, "category": "vendors", "text": "Opens at ten.", "why": "new sign"})
