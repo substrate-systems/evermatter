@@ -1305,7 +1305,10 @@ On Linux and macOS a new vault starts in store mode when `evermatter init` runs 
 a loopback lease coordinator that answers. Otherwise it starts in file mode. A managed upgrade moves a file-mode vault to store mode after a
 complete backup. That needs the operator credential in `operator.env` and a configured backup: without a
 configured backup, the vault stays in files. It also stays in files when another check refuses, or when you pass
-`--decline-store-migration` to `scripts/upgrade.sh`. On Windows every vault stays in file mode. An owner can
+`--decline-store-migration` to `scripts/upgrade.sh`. To keep a vault in files for good, set
+`EVERMATTER_KEEP_VAULT_IN_FILES=1` in `service.env`, and for `init` in its own environment. `init` also leaves a new
+vault in files when its lease settings already serve another vault: give each vault its own
+`EVERMATTER_WRITER_LEASE_VAULT_ID`. On Windows every vault stays in file mode. An owner can
 also move a vault with `evermatter store-mode migrate`, or return with `evermatter store-mode rollback`.
 Store mode uses SQLite as the source for vault pages and indexes. The service
 projects the stored pages back to Markdown. Migration has been tested on
