@@ -30,7 +30,7 @@ from evermatter.collection_store import (
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
-from evermatter.vault_store import availability, cli_fence, migrate, ownership, write
+from evermatter.vault_store import availability, cli_fence, migrate, mode, ownership, write
 
 AT = "2026-11-08T00:00:00Z"
 LEASE_ENV = ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_CLOUD_CELL")
@@ -553,3 +553,5 @@ def test_the_store_route_and_a_fresh_vault_still_run_beside_the_fence(
     created = tmp_path / "created"
     assert cli._dispatch_main(["init", "--vault", str(created)]) == 0
     assert (created / "Knowledge Base").is_dir()
+    # This process holds no operator credential, so it may not set the coordinator's fence: the vault stays on files.
+    assert not mode.store_mode_active(created)
