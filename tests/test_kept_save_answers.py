@@ -4,12 +4,13 @@ import asyncio
 import json
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from conftest import FIXTURE_VAULT
 from test_agenda import dated_plan
-from test_collection_store_service import RELEASE_PLAN_ID
+from test_collection_store_service import DAILY_PATH, DAILY_TEXT, RELEASE_PLAN_ID
 from test_collection_store_service import service as service
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID
@@ -22,6 +23,7 @@ from evermatter.governance.principal import local_owner_principal, request_scope
 
 pytestmark = pytest.mark.timeout(300)
 
+RECORDS = {"manifest_path": DAILY_PATH, "manifest_text": DAILY_TEXT, "why": "Keep a daily log"}
 PLAN = {
     "manifest_path": "Knowledge Base/Planning/Studio/_collection.md",
     "manifest_text": sqlite_text(dated_plan()).replace(CID, RELEASE_PLAN_ID).replace("title: Work", "title: Studio"),
@@ -45,8 +47,8 @@ def ask(service, monkeypatch, tmp_path):
     return call
 
 
-@pytest.fixture
-def kept(ask, monkeypatch):
+@pytest.fixture(params=[("plans.create", PLAN)], ids=["a plan list"])
+def kept(ask, monkeypatch, request):
     """The reference of a new list that was refused because another new list was still being set up."""
     create = admission.create_new
 
@@ -55,10 +57,17 @@ def kept(ask, monkeypatch):
                               lead="Another collection is still being set up, so nothing was saved")
 
     monkeypatch.setattr(admission, "create_new", busy)
-    refused = ask("plans.create", **PLAN)["error"]
+    operation, arguments = request.param
+    refused = ask(operation, **arguments)["error"]
     monkeypatch.setattr(admission, "create_new", create)
     assert refused["code"] == "COLLECTION_STORE_BUSY"
     return refused["kept"]["ref"]
+
+
+def lists(root, path):
+    """How many lists the store holds at `path`."""
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        return reader.execute("SELECT COUNT(*) FROM collections WHERE manifest_path = ?", (path,)).fetchone()[0]
 
 
 def state(root):
@@ -66,12 +75,15 @@ def state(root):
         return conn.execute("SELECT state, error_code FROM intake").fetchall()
 
 
-def test_a_new_list_that_lands_when_sent_again_is_answered_as_saved(service, ask, kept):
+@pytest.mark.parametrize("kept, path", [
+    (("plans.create", PLAN), PLAN["manifest_path"]), (("records.create", RECORDS), RECORDS["manifest_path"]),
+], indirect=["kept"], ids=["a plan list", "a records list"])
+def test_a_new_list_that_lands_when_sent_again_is_answered_as_saved(service, ask, kept, path):
     """The list was created, and the answer said that nothing was saved: the check of the answer took the list
     that this very call had created for a change from outside."""
     reply = ask("review.redeem_save", ref=kept)
 
-    assert (service.root / PLAN["manifest_path"]).is_file()
+    assert lists(service.root, path) == 1
     assert state(service.root) == [("applied", None)]
     assert "error" not in reply, reply["error"]
     assert reply["redeemed"] == {"ref": kept, "state": "applied"}
@@ -80,6 +92,7 @@ def test_a_new_list_that_lands_when_sent_again_is_answered_as_saved(service, ask
     # An assistant that sends it once more hears that it is there, and creates nothing.
     again = ask("review.redeem_save", ref=kept)
     assert "error" not in again and again["redeemed"]["state"] == "applied"
+    assert lists(service.root, path) == 1
 
 
 def refuse_the_answer(monkeypatch, then=lambda: None):

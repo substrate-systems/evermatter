@@ -13125,9 +13125,9 @@ def invoke_command(
         title_scope = query_runtime.deadline_scope(title_lookup.deadline())
         title_check = title_lookup.check_ownership
 
+    dispatches_write = invocation_dispatches_write(command, kwargs)
     # The command's store-owned pages are decided on one store request per decision shape, dropped
     # with the command; a refused request withholds them together for the rest of it.
-    dispatches_write = invocation_dispatches_write(command, kwargs)
     with _dispatched_answer(command, kwargs, injected[0], dispatches_write) as dispatched, \
             ExitStack() as snapshot_scope, title_scope, \
             ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
