@@ -788,7 +788,7 @@ def test_a_key_file_that_another_account_can_use_names_its_repair_and_works_afte
     assert finding.kind == procedure_approval.UNAVAILABLE
     assert [error.code for error in refused] == ["key_not_private"] * 2
     for text in (finding.message, *(error.remediation for error in refused)):
-        assert "run: chmod 600 procedure-approval.key." in text
+        assert "run `chmod 600 procedure-approval.key`." in text
         assert str(key_file.parent) not in text
     assert stat.S_IMODE(key_file.stat().st_mode) == mode and key_file.read_bytes() == key
 

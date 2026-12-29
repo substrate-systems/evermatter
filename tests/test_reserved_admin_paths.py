@@ -5079,10 +5079,17 @@ def test_a_windows_key_file_is_read_as_it_was_made_and_names_its_repair_when_oth
     assert procedure_approval._read_key(root) == key
 
     path = procedure_approval.key_path(root)
-    mutation_lock._windows_apply_dacl_sddl(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)(A;;FR;;;WD)")
-    with pytest.raises(private_state.NotOwnerOnly) as caught:
-        procedure_approval._read_key(root)
-    assert "icacls.exe 'procedure-approval.key' /reset" in caught.value.repair
 
-    subprocess.run(["powershell", "-NoProfile", "-Command", caught.value.repair], cwd=path.parent, check=True)
-    assert procedure_approval._read_key(root) == key
+    def others_read() -> None:
+        mutation_lock._windows_apply_dacl_sddl(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)(A;;FR;;;WD)")
+
+    def others_own() -> None:
+        subprocess.run(["icacls.exe", str(path), "/setowner", "*S-1-5-32-545"], check=True)
+
+    for loosen, step in ((others_read, "/reset"), (others_own, "/setowner")):
+        loosen()
+        with pytest.raises(private_state.NotOwnerOnly) as caught:
+            procedure_approval._read_key(root)
+        assert caught.value.repair.startswith(f"icacls.exe 'procedure-approval.key' {step}")
+        subprocess.run(["powershell", "-NoProfile", "-Command", caught.value.repair], cwd=path.parent, check=True)
+        assert procedure_approval._read_key(root) == key

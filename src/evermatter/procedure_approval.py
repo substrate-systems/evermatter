@@ -120,7 +120,7 @@ _KEY_NOT_PRIVATE = "The approval key's file is not private to the account that r
 def _key_repair(command: str) -> str:
     return (
         "With administrator rights, in PowerShell on Windows, go to the vault's state directory, which "
-        f"`evermatter doctor` prints for the account that runs Evermatter, and run: {command}. "
+        f"`evermatter doctor` prints for the account that runs Evermatter, and run `{command}`. "
         "If you do not trust everyone who uses this computer, remove the file instead and approve "
         "each page again."
     )

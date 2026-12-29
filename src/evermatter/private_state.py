@@ -34,8 +34,7 @@ def require_owner_only(path: Path, descriptor: int) -> None:
 
     A group that holds nobody else is no other account: Kubernetes gives a restored volume's files
     group access through `fsGroup`, and a user-private group is the Linux default. On Windows the
-    file may admit the account, SYSTEM and Administrators, as the state directory itself does. On
-    macOS the owner and the mode decide.
+    file may admit the account, SYSTEM and Administrators, as the state directory itself does.
     """
     if os.name == "nt":
         _require_owner_only_on_windows(path, descriptor)
