@@ -669,6 +669,10 @@ fn named(
     let whole = || groups.iter().filter(|group| group.form == Form::Spelled);
     // The first field that holds the name is the one that the reply gives.
     for group in whole() {
+        // One row more than the page holds is enough to leave the search to Python.
+        if hits.len() >= limit {
+            return Ok(());
+        }
         let id = &scopes[group.scope].collection.id;
         let exact = alike
             .query_map(params![group.key, id, group.field, title, limit as i64], |row| row.get::<_, i64>(0))
@@ -682,7 +686,6 @@ fn named(
         // Beside a page that the forms before this one fill, any other row says that the answer goes on.
         let each = if hits.len() + 1 == limit { 1 } else { limit as i64 };
         for group in groups.iter().filter(|group| group.form == form) {
-            // One row more than the page holds is enough to leave the search to Python.
             if hits.len() >= limit {
                 return Ok(());
             }
@@ -711,7 +714,7 @@ fn chosen(query: &Query, name: &Name) -> Result<String, Reason> {
     let (by, name) = match name {
         Name::Id(id) => ("collection_id", id),
         Name::Path(path) => ("manifest_path", path),
-        Name::Title(key) => return query.titled(key),
+        Name::Title(key) => return query.titled(key)?.ok_or(Reason::NameUnresolved),
     };
     query
         .conn
