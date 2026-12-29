@@ -849,7 +849,7 @@ print(json.dumps([path for (path,) in store.execute(
 
 def test_the_file_of_a_refused_row_leaves_the_notes_to_the_core(service: Service) -> None:
     """Catches a vault in which one refused row gives every later note to Python, and a note that the core saves though
-    Python may refuse all notes, because the file of that row has a header with two ids."""
+    Python may refuse all notes, because nobody can read the file of that row. A header with two ids can be read."""
     def moor(buoy: str, tons: object, **more: object) -> dict:
         return service.mcp("add_record", {"collection": "Invented lockers", "why": "An invented round.",
                                           "item": {"buoy": buoy, "tons": tons}, **more}, service.owner)
@@ -876,16 +876,18 @@ def test_the_file_of_a_refused_row_leaves_the_notes_to_the_core(service: Service
     (path,) = service.run(REFUSED)
     file = service.root / "vault" / path
     service.until(file.exists, 60)
-    whole = file.read_text(encoding="utf-8")
+    whole = file.read_bytes()
     ids = "".join(f"evermatter_id: 00000000-0000-4000-8000-00000000000{number}\n" for number in (1, 2))
     try:
-        file.write_text(whole.replace("---\n", f"---\n{ids}", 1), encoding="utf-8")
-        assert file.read_text(encoding="utf-8") != whole
+        file.write_bytes(whole.replace(b"---\n", f"---\n{ids}".encode(), 1))
+        assert file.read_bytes() != whole
+        assert remark() == (None, {"core": 1}), service.tail()
+        file.write_bytes(whole + b"\xff")
         code, made = remark()
         print("Python answers a note beside a torn file with", code, made)
         assert made["page_unported"] and not made["core"], (code, made)
     finally:
-        file.write_text(whole, encoding="utf-8")
+        file.write_bytes(whole)
     _on_core(service, service.pages[0])
 
 
