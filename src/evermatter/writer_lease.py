@@ -13128,7 +13128,7 @@ def invoke_command(
     dispatches_write = invocation_dispatches_write(command, kwargs)
     # The command's store-owned pages are decided on one store request per decision shape, dropped
     # with the command; a refused request withholds them together for the rest of it.
-    with _dispatched_answer(command, kwargs, injected[0], dispatches_write) as dispatched, \
+    with _dispatched_answer(command, kwargs, dispatches_write) as dispatched, \
             ExitStack() as snapshot_scope, title_scope, \
             ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
@@ -13260,11 +13260,14 @@ def invoke_command(
                 try:
                     with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                         result = _invoke()
+                except BaseException as error:
+                    dispatched.raised = error
+                    raise
                 finally:
                     if dispatches_write:
                         ownership_scope.prove_afresh()
                 body_returned = True
-                dispatched.returned = True
+                dispatched.returned, dispatched.result = True, result
                 if isinstance(result, audit_counts.BoundResult):
                     foreground_audit = result.measurement
                     retained_audit_vault = result.vault
@@ -13453,37 +13456,47 @@ def invoke_command(
             review_pass.offer_audit_counts(injected[0], foreground_audit)
         call_ledger.note_released_items(released_item_count(collector, result))
         return result
-    # Only a dispatched write that landed gets here: a check after it refused its reply.
+    # Only a redeem that a later check refused, and whose own result says what happened, gets here.
     return dispatched.reply
 
 
 @dataclass
 class _DispatchedAnswer:
+    """What the body of a call that dispatches its own write did: returned `result`, or raised `raised`."""
+
     returned: bool = False
+    result: Any = None
+    raised: BaseException | None = None
     reply: dict[str, Any] | None = None
 
 
 @contextmanager
 def _dispatched_answer(
-    command: Any, kwargs: Mapping[str, Any], vault_root: Any, dispatches_write: bool,
+    command: Any, kwargs: Mapping[str, Any], dispatches_write: bool,
 ) -> Iterator[_DispatchedAnswer]:
-    """Answer a call whose dispatched write returned before a later check refused its reply.
+    """Answer a call whose dispatched write had ended before a later check refused the reply.
 
-    The lease counts such a call as a read, but that later refusal says nothing about the write. A redeem answers
-    from the state of its kept save; any other call answers that the outcome is not known.
+    The lease counts such a call as a read, but that later refusal says nothing about the write. A redeem that
+    returned answers from its own result; every other such call answers that the outcome is not known.
     """
-    from . import write_intake_redeem
+    from . import write_intake_kept, write_intake_redeem
 
     answer = _DispatchedAnswer()
     try:
         yield answer
     except (Exception, request_budget.ReadBudgetExhausted) as error:
-        if not dispatches_write or not answer.returned:
+        if not dispatches_write:
             raise
+        if not answer.returned and (
+            answer.raised is None or error is answer.raised or write_intake_kept.commit_answer(answer.raised) is False
+        ):
+            raise  # Nothing was dispatched, the body's own error speaks, or that error proved that nothing was written.
         logger.warning("a check after a dispatched write refused its reply (%s)",
                        _content_free_cause(error, stage="dispatched_answer"))
         if command.name == "triage_memory":
-            answer.reply = write_intake_redeem.answer_from_state(vault_root, kwargs.get("ref"), error)
+            if not answer.returned:
+                raise write_intake_redeem.outcome_unknown(kwargs.get("ref"), error) from error
+            answer.reply = write_intake_redeem.answer_after_refusal(kwargs.get("ref"), answer.result, error)
             return
         if isinstance(error, request_budget.ReadBudgetExhausted):
             raise stopped_answer(error, write=True) from error

@@ -16,7 +16,8 @@ from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID
 from test_write_intake import _mcp_server
 
-from evermatter import write_intake
+from evermatter import command_surface, request_budget, write_intake, write_intake_redeem
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission, connection, ownership
 from evermatter.governance import egress
 from evermatter.governance.principal import local_owner_principal, request_scope
@@ -95,44 +96,87 @@ def test_a_new_list_that_lands_when_sent_again_is_answered_as_saved(service, ask
     assert lists(service.root, path) == 1
 
 
-def refuse_the_answer(monkeypatch, then=lambda: None):
+def refuse_the_answer(monkeypatch):
     """A check that runs after the redeem returned refuses its reply, with a refusal that names no commit."""
 
     def refuse(*args, **kwargs):
-        then()
         raise ownership.unavailable()
 
     monkeypatch.setattr(egress, "released_item_count", refuse)
 
 
-def test_a_refused_check_after_the_save_answers_from_the_state_of_the_kept_save(service, ask, kept, monkeypatch):
+def test_a_refused_check_after_the_save_still_answers_that_it_was_saved(service, ask, kept, monkeypatch):
     refuse_the_answer(monkeypatch)
 
     reply = ask("review.redeem_save", ref=kept)
 
     assert state(service.root) == [("applied", None)]
     assert "error" not in reply, reply["error"]
-    assert reply["user_summary"].startswith("Saved")
-    assert (reply["committed"], reply["redeemed"]) == (True, {"ref": kept, "state": "applied"})
+    assert reply["user_summary"].startswith("Saved.")
+    assert reply["redeemed"] == {"ref": kept, "state": "applied"}
 
 
-def test_an_answer_whose_state_cannot_be_read_says_so_and_offers_no_second_send(service, ask, kept, monkeypatch):
-    opened, unreadable = write_intake._store, []
+def test_a_correction_that_was_not_saved_is_not_answered_as_saved(service, ask, kept, monkeypatch):
+    """The kept save landed earlier, so its state says "applied" while this correction was not written."""
+    ask("review.redeem_save", ref=kept)
+    correction = {"manifest_text": PLAN["manifest_text"].replace("title: Studio", "title: Workshop")}
+    told = ask("review.redeem_save", ref=kept, overrides=correction)
+    refuse_the_answer(monkeypatch)
 
-    def store(vault_root, *, mode, **kwargs):
-        if mode == "read" and unreadable:
-            unreadable.pop()
-            raise sqlite3.OperationalError("disk I/O error")
-        return opened(vault_root, mode=mode, **kwargs)
+    reply = ask("review.redeem_save", ref=kept, overrides=correction)
 
-    monkeypatch.setattr(write_intake, "_store", store)
-    refuse_the_answer(monkeypatch, then=lambda: unreadable.append(True))
+    assert reply["user_summary"].startswith("This correction was not saved now")
+    assert {name: reply[name] for name in ("user_summary", "mutated", "next_step", "redeemed")} == {
+        name: told[name] for name in ("user_summary", "mutated", "next_step", "redeemed")}
+
+
+@pytest.mark.parametrize("result", [
+    # A correction to another target can have landed while the kept save itself stays kept.
+    {"user_summary": "Saved a private title", "mutated": True, "redeemed": {"ref": "r", "state": "kept"}},
+    {"user_summary": "Saved a part", "committed": True, "redeemed": {"ref": "r", "state": "failed"}},
+    None,
+], ids=["another target", "a part", "no result"])
+def test_an_end_that_does_not_settle_the_save_answers_that_it_is_not_known(result):
+    with pytest.raises(OpError) as refused:
+        write_intake_redeem.answer_after_refusal("r", result, ownership.unavailable())
+
+    assert refused.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    assert refused.value.details["committed"] is None and "private title" not in str(refused.value.details)
+
+
+def test_a_refused_check_keeps_the_outcome_unknown_that_the_redeem_itself_reported(service, ask, kept, monkeypatch):
+    finish = write_intake_redeem._finish
+
+    def unsettled(*args, **kwargs):
+        finish(*args, **kwargs)
+        raise write_intake_redeem._settlement_pending(None)
+
+    def refuse(self):
+        self.finished = True
+        raise ownership.unavailable()
+
+    monkeypatch.setattr(write_intake_redeem, "_finish", unsettled)
+    monkeypatch.setattr(ownership.ReadScope, "finish", refuse)
 
     error = ask("review.redeem_save", ref=kept)["error"]
 
-    assert state(service.root) == [("applied", None)] and not unreadable
+    assert lists(service.root, PLAN["manifest_path"]) == 1
     assert error["code"] == "MUTATION_OUTCOME_UNKNOWN"
     assert "Nothing was saved" not in error["message"]
     assert "Whether it was saved is not known yet." in error["message"]
-    assert "Do not send this save again yet." in error["message"] and "review.queued_write" in error["message"]
-    assert "retry" not in error
+    assert "Do not send this save again yet." in error["message"] and "retry" not in error
+
+
+@pytest.mark.parametrize("fault", [request_budget.ReadBudgetExhausted, ownership.unavailable],
+                         ids=["out of time", "refused"])
+def test_a_reply_that_the_tool_itself_cannot_finish_never_says_that_nothing_was_saved(
+        service, ask, kept, monkeypatch, fault):
+    def stop(*args, **kwargs):
+        raise fault()
+
+    monkeypatch.setattr(command_surface, "with_disk_warning", stop)
+
+    error = ask("review.redeem_save", ref=kept)["error"]
+
+    assert state(service.root) == [("applied", None)]
+    assert "Nothing was saved" not in error["message"] and "not known" in error["message"], error
