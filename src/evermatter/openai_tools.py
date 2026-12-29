@@ -272,9 +272,10 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "add_observation",
-        f"Add one line to an existing note. {_NOT_KEPT}",
+        f"Add one line to an existing note. To correct a line, name the old one in replaces: it stays readable. {_NOT_KEPT}",
         {"category": _category_help(), "text": f"One line. {_IDENTITIES}",
-         "links": "A plain line may only cite its source; other links need kind.",
+         "links": "Also from a plain line. If the memory refuses that, set kind.",
+         "replaces": "The line that this one corrects: its unit id, anchor or full text.", "why": "With replaces.",
          "kind": "Such as hypothesis, for a claim with a verdict or dates.",
          "verdict": "In words, such as refuted. Needs kind.", "anchor": "A short name for the line.",
          "as_of": "Holds from. Needs kind.", "until": "Holds until. Needs kind.",
@@ -282,12 +283,12 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "edit_note",
-        "Change a note with one action. To change a conclusion, supersede it so that the old one stays readable: "
-        "supersede_observation here, supersede_note for a whole note. Fields by action: replace_text takes old_text, "
+        "Change a note with one action. For a changed conclusion use add_observation with replaces, or supersede_note for "
+        "a whole note. Fields by action: replace_text takes old_text, "
         "new_text, replace_all or edits; replace_section heading, new_text, position, create_missing; replace_body "
         "note (the id from a fresh read_page) and body; set_tags tags; set_fields fields; fill_row row, take, "
-        "overwrite; edit_observation and remove_observation observation; supersede_observation, assess_observation "
-        "and link_observation unit or span; revert revision.",
+        "overwrite; edit_observation and remove_observation observation; assess_observation and link_observation unit or "
+        "span; revert revision.",
         {"note": "Title or id.", "position": "append when left out.", "tags": "The full list.",
          "fields": "The page's own front matter, one field per call.", "observation": "Id from read_page part units.",
          "expected_revision": "The revision that you read.", "retire_units": "Observations that the edit may remove.",
@@ -299,8 +300,8 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "supersede_note",
-        "Replace a changed conclusion and keep the old note linked and readable. For one claim inside a note use "
-        f"edit_note. {_NOT_KEPT}",
+        "Replace a changed conclusion and keep the old note linked and readable. For one line use "
+        f"add_observation. {_NOT_KEPT}",
         {"note": "The old note.", "by": "Path or reference of an existing note that replaces it.",
          "fields": "The new page's own front matter.", "unlinked_reason": None,
          "vocabulary_decision": "As in create_note.", "vocabulary_decision.canonical": None},
@@ -310,8 +311,8 @@ _TYPED: tuple[WireTool, ...] = (
         f"Keep a file, a link or original text unchanged. Never keep {_NEVER}, or a picture that shows one, also when "
         "asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record "
         "only when the person asks. Where saving without asking is on, keep every other file that the person shows you, "
-        "never a repository file you work on. A voucher, ticket or booking stays whole, code included. In the same turn "
-        "save what it is, from whom and its value, and its last day as a plan item. Never retype a file. No file to "
+        "never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its "
+        "plan item, dated the day to act by: title what it is, from whom and its last day, body its value. Never retype a file. No file to "
         "attach? Save the facts and say that the picture was not kept. For a web page, document or video send only "
         f"title and its https url. {_WHICH_MEMORY}",
         {"source_kind": "Such as contract.", "content": "The original text; not with files.", "files": _FILES,
@@ -378,8 +379,8 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "add_record",
-        "Add a row to a collection: something that happened or is tracked, such as a purchase. "
-        f"{_NOT_KEPT} Plans go to add_plan_item, several rows to add_records. With no fitting collection, "
+        "Add one row to a collection: something that happened or is tracked, such as a purchase. For several rows use "
+        f"add_records. {_NOT_KEPT} Plans go to add_plan_item. With no fitting collection, "
         "new_collection makes one. Keep what the person stated, your proposals and outside claims in separate fields, "
         "and each measured number in its own number field, as {value, unit} where the field has a unit. "
         f"{_WHICH_MEMORY}",
@@ -411,14 +412,16 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "add_plan_item",
-        "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. With no plan yet, "
-        "create_plan comes first.",
+        "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. Date a thing that ends, such as "
+        "a voucher, on the day to act by, in due or window_end alone, with the true last day in the title. With no plan "
+        "yet, create_plan comes first.",
         {"item": f"{_OWN_COLUMN}. kind is area, outcome, initiative or work-item (default). "
                  "read_instructions with topic add_plan_item lists the values."},
     ),
     _shorter(
         "edit_plan_item",
-        "Change a plan item or its status. Dates go in window_start and window_end.",
+        "Change a plan item or its status. Dates go in window_start and window_end. When a thing that ends is extended, put "
+        "the new last day in the title and the date as long before it as body says. body replaces all text.",
         {"plan_item": "Id from query_plan_items.", "changes": f"{_OWN_COLUMN}.",
          "status": "candidate, planned, active, blocked, waiting, completed or cancelled."},
     ),
@@ -565,17 +568,11 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
     ),
     "Get the original with download_files.": ("media.video", "media.image", "media.preview", "media.audio"),
     "Only a memory on the person's own computer does it.": (
-        "procedures.approve", "procedures.revoke", "procedures.quarantine", "videos.find",
-        "records.save_view",  # It takes SQL, which Cloud keeps off. change_collection keeps an overview without it.
+        "procedures.approve", "procedures.revoke", "procedures.quarantine", "videos.find", "web.read",
     ),
-    # `operation_entries` gives this operation no field for the id that the store asks for, so it refuses every caller.
-    "No app can do it yet. A sharing rule does the same: propose_sharing_change, then change_sharing.": (
-        "governance.grant_standing", "governance.revoke_standing",
-    ),
-    "UNPLACED": (
+    "It is not offered on this list. Read the file with query_data_file, then send its rows to add_records.": (
         "records.import",
-        "imports.cancel",
-        "review.redeem_save",
-        "governance.propose",
     ),
+    "It is not offered on this list. change_collection keeps an overview.": ("records.save_view",),
+    "It is not offered on this list.": ("governance.propose", "governance.grant_standing", "governance.revoke_standing"),
 }

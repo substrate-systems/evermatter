@@ -158,6 +158,13 @@ def _first_planning_collection_route() -> dict[str, Any]:
     Without it an empty inventory left the agent to guess a manifest path; real-model runs on 2026-12-15 sent
     `Planning/Tasks`, were refused as outside the vault, and saved a stated commitment as a plain note.
     """
+    if not capabilities.has_doors():
+        # The one tool that creates a plan here writes the collection itself.
+        create = capabilities.active_tool("plan_memory", {"action": "create"})
+        return {
+            "state": "no_planning_collection",
+            "say": f"No plan collection exists yet. To keep a commitment, create one with {create}, then add the item.",
+        }
     path = managed_join(f"{_FIRST_PLANNING_FOLDER}/_collection.md")
     describe = capabilities.active_call_text("record_memory", {"action": "describe"})
     create = capabilities.active_tools_text("plan_memory", "write")

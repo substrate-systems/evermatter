@@ -15,8 +15,9 @@ from typing import Any
 
 import yaml
 
-from . import automatic_collection, plan_memory, record_memory, vault
+from . import automatic_collection, collection_refs, plan_memory, record_memory, vault
 from .cli_ops import OpError
+from .collection_profiles import PROFILES
 from .structured_collections import CollectionError
 
 #: One heading, or one run of lines without a blank line between them. The Markdown grammar fixes both.
@@ -48,6 +49,9 @@ def revision(vault_root: Path, command: str, collection: str, changes: Mapping[s
 
 def _revision(vault_root: Path, command: str, collection: str, changes: Mapping[str, Any]) -> dict[str, Any]:
     module: Any = plan_memory if command == "plan_memory" else record_memory
+    # A memory that keeps its collections as files resolves a title here, as the facade of each profile does.
+    profile = next(each.name for each in PROFILES.values() if each.tool == command)
+    collection = collection_refs.resolve_collection(vault_root, collection, profile=profile) or collection
     try:
         text = module._current_manifest(vault_root, collection, "revise")[1]  # noqa: SLF001 - the reader that each profile's own writes use
         if changes.get("title"):

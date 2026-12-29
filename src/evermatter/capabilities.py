@@ -180,6 +180,25 @@ def active_spell_call(command: str, arguments: Mapping[str, Any]) -> tuple[str, 
     return operation_entries.spell_call(command, arguments, current_tool_shape())
 
 
+def has_doors() -> bool:
+    """Whether the tool list of this call's app has the two general doors, so that a text may send the agent there."""
+    return current_tool_list() == FULL_LIST
+
+
+def has_tool_for(command: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the tool list of this call's app carries this call. Only a list without the doors leaves one out."""
+    try:
+        active_spell_call(command, arguments)
+    except operation_entries.LeftOutOperation:
+        return False
+    return True
+
+
+def active_tool(command: str, arguments: Mapping[str, Any]) -> str:
+    """The name of the tool that carries this call on the list of this call's app."""
+    return active_spell_call(command, arguments)[0]
+
+
 def active_call_text(command: str, arguments: Mapping[str, Any]) -> str:
     """A grouped-command call written the way the surface serving this call spells it."""
     return operation_entries.call_text(command, arguments, current_tool_shape())

@@ -15,6 +15,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from . import collection_changes, vault
+from .governance.principal import OWNER_AUDIENCE
 from .kbdir import managed_join
 from .public_tools import Context, Filters, Refusal, Route, Translated, Wire, WireTool
 
@@ -50,7 +51,7 @@ def _one(
     translate = kw.pop("translate", None) or _call(command, constants, inverse)
     reverse = kw.pop("reverse", None)
     when = {key: value for key, value in constants.items() if key in ("operation", "action", "scope")}
-    route = Route(command, when=when, inverse=inverse, reverse=reverse)
+    route = Route(command, when=when, inverse=inverse, reverse=reverse, derived=frozenset(constants.keys() - when.keys()))
     return WireTool(
         name, title, description, model, effect, translate, (route,), idempotent=effect == "read",
         claims=tuple((command, kind) for kind in kinds), **kw)
@@ -229,6 +230,14 @@ class FileImport(Wire):
     more: str | None = _option("From the last reply.")
 
 
+class CancelImport(Wire):
+    id: str
+
+
+class FinishKeptSave(Wire):
+    save_id: str = _text("From the reply that kept it.")
+
+
 _ONE_OPERATION: tuple[WireTool, ...] = (
     _one("find_entity", "Find a person, place or thing",
          "Find the page of a person, organization, place or thing by name. Use it before create_entity. For a search by "
@@ -251,8 +260,8 @@ _ONE_OPERATION: tuple[WireTool, ...] = (
          translate=_create_entity, reverse=_spell_entity, captures=True,
          example={"name": "Dr. Lee", "kind": "person", "summary": "The family's dentist.", "relationship": "dentist"}),
     _one("add_records", "Add records",
-         f"Add or update up to 50 rows of one collection. {NOT_KEPT} Keep what the rows come from with save_source first. For "
-         "one row use add_record, for a file import_table.",
+         f"Add or update several rows of one collection in one call, up to 50. {NOT_KEPT} Keep what the rows come from with "
+         "save_source first, also the person's own words. For one row use add_record.",
          AddRecords, "write", "record_memory", ("bulk_upsert",), {"action": "bulk_upsert"},
          destructive=True, captures=True),
     _one("delete_page", "Delete page",
@@ -276,6 +285,13 @@ _ONE_OPERATION: tuple[WireTool, ...] = (
     _one("file_import", "File an import",
          "Save the files that an import brought in, when check_progress says that it is ready.",
          FileImport, "write", "adoption_studio", ("file",), {"action": "file"}, {"continuation": "more"}),
+    _one("cancel_import", "Cancel an import",
+         "Stop a running import of a folder. What is already in stays.",
+         CancelImport, "write", "adoption_studio", ("cancel",), {"action": "cancel"}, {"run_id": "id"}, destructive=True),
+    _one("finish_kept_save", "Finish a kept save",
+         "Finish a save that was kept while memory was busy, as it was made. To change it, make the save again.",
+         FinishKeptSave, "write", "triage_memory", ("redeem-save",), {"action": "redeem-save"}, {"ref": "save_id"},
+         destructive=True),
 )
 
 # --- Tools with a choice ---------------------------------------------------------------------
@@ -293,8 +309,6 @@ class _Way:
     #: Shapes the leaf call when a field is not simply renamed, and spells such a call back for a reply that names it.
     shape: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     reverse: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None = None
-    #: What a refusal calls this choice, where the choice field does not name it.
-    called: str = ""
     #: Leaf fields that the server writes itself, for a tool with a `complete` step.
     derived: frozenset[str] = frozenset()
 
@@ -400,7 +414,6 @@ class DescribeCollection(Wire):
 class ShowSharing(Wire):
     show: Literal["rules", "one_page", "several_pages"]
     pages: list[str] | None = None
-    app: str | None = _option("Your own when left out.")
     purpose: str | None = None
 
 
@@ -410,10 +423,11 @@ def _one_page(leaf: dict[str, Any]) -> dict[str, Any]:
     return {**leaf, "path": leaf["path"][0]}
 
 
-def _spell_explain(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    names = {"audience": "app", "purpose": "purpose"}
+def _spell_explain(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+    if arguments.get("audience") not in (None, OWNER_AUDIENCE):
+        return None
     return {"show": "one_page", **({"pages": [arguments["path"]]} if arguments.get("path") else {}),
-            **{wire: arguments[leaf] for leaf, wire in names.items() if arguments.get(leaf)}}
+            **({"purpose": arguments["purpose"]} if arguments.get("purpose") else {})}
 
 
 _READS: tuple[WireTool, ...] = (
@@ -462,14 +476,15 @@ _READS: tuple[WireTool, ...] = (
                  "plan": _Way("plan_memory", ("inspect",), {"action": "inspect"}, {"collection": "collection"}),
              }),
     _grouped("show_sharing", "Show sharing",
-             "Who may see what: the sharing rules, why an app may or may not see one page, or which of several it sees.",
+             "The ids of the sharing rules, why the connected apps may or may not see one page, or how many of several they see.",
              ShowSharing, "read", "show", {
                  "rules": _Way("govern_memory", ("list",), {"operation": "list"}, {}),
-                 "one_page": _Way("govern_memory", ("explain",), {"operation": "explain"},
-                                  {"pages": "path", "app": "audience", "purpose": "purpose"}, ("pages",), shape=_one_page,
+                 # The operation needs an audience, and this list asks about the person's own.
+                 "one_page": _Way("govern_memory", ("explain",), {"operation": "explain", "audience": OWNER_AUDIENCE},
+                                  {"pages": "path", "purpose": "purpose"}, ("pages",), shape=_one_page,
                                   reverse=_spell_explain),
-                 "several_pages": _Way("govern_memory", ("simulate",), {"operation": "simulate"},
-                                       {"pages": "paths", "app": "audience", "purpose": "purpose"}, ("pages",)),
+                 "several_pages": _Way("govern_memory", ("simulate",), {"operation": "simulate", "audience": OWNER_AUDIENCE},
+                                       {"pages": "paths", "purpose": "purpose"}, ("pages",)),
              }),
 )
 
@@ -559,8 +574,8 @@ _SPOKEN = {"recording": "path", "languages": "languages", "diarize": "diarize"}
 
 class ChangeSharing(Wire):
     do: Literal["confirm", "undo", "pause", "resume"]
-    proposal_id: str | None = _option("For confirm and undo, from propose_sharing_change.")
-    rule_ids: list[str] | None = _option("For pause and resume, from show_sharing.")
+    proposal_id: str | None = _option("For confirm. For undo, the change to take back: refused when a later one stands.")
+    rule_ids: list[str] | None = _option("For pause and resume. show_sharing one_page names the rules of a page.")
 
 
 _WRITES: tuple[WireTool, ...] = (
@@ -603,10 +618,11 @@ _WRITES: tuple[WireTool, ...] = (
                                reverse=_spell_spoken("again")),
              }, destructive=True),
     _grouped("change_sharing", "Change sharing",
-             "Confirm a proposed sharing rule, undo it, or pause or resume rules. Only when the person says so.",
+             "Confirm a proposed sharing rule, undo the latest change to the rules, or pause or resume rules. To end one certain "
+             "rule, pause it. Only when the person says so.",
              ChangeSharing, "write", "do", {
                  "confirm": _Way("govern_memory", ("commit",), {"operation": "commit"}, {"proposal_id": "proposal_id"}, ("proposal_id",)),
-                 "undo": _Way("govern_memory", ("undo",), {"operation": "undo"}, {"proposal_id": "proposal_id"}, ("proposal_id",)),
+                 "undo": _Way("govern_memory", ("undo",), {"operation": "undo"}, {"proposal_id": "proposal_id"}),
                  "pause": _Way("govern_memory", ("suspend",), {"operation": "suspend"}, {"rule_ids": "rule_ids"}, ("rule_ids",)),
                  "resume": _Way("govern_memory", ("resume",), {"operation": "resume"}, {"rule_ids": "rule_ids"}, ("rule_ids",)),
              }, destructive=True),

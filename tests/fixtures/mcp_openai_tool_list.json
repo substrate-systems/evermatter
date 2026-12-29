@@ -568,7 +568,7 @@
     },
     "add_observation": {
       "title": "Add observation",
-      "description": "Add one line to an existing note. Never a payment card, password, key, login code or government identity number.",
+      "description": "Add one line to an existing note. To correct a line, name the old one in replaces: it stays readable. Never a payment card, password, key, login code or government identity number.",
       "inputSchema": {
         "properties": {
           "note": {
@@ -592,6 +592,14 @@
           "text": {
             "type": "string",
             "description": "One line. Write each person or thing that it names as [[Name]]; for one with no page, use find_entity, then create_entity."
+          },
+          "replaces": {
+            "type": "string",
+            "description": "The line that this one corrects: its unit id, anchor or full text."
+          },
+          "why": {
+            "type": "string",
+            "description": "With replaces."
           },
           "tags": {
             "items": {
@@ -620,7 +628,7 @@
               "type": "object"
             },
             "type": "array",
-            "description": "A plain line may only cite its source; other links need kind."
+            "description": "Also from a plain line. If the memory refuses that, set kind."
           },
           "kind": {
             "type": "string",
@@ -680,7 +688,7 @@
     },
     "edit_note": {
       "title": "Edit note",
-      "description": "Change a note with one action. To change a conclusion, supersede it so that the old one stays readable: supersede_observation here, supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section heading, new_text, position, create_missing; replace_body note (the id from a fresh read_page) and body; set_tags tags; set_fields fields; fill_row row, take, overwrite; edit_observation and remove_observation observation; supersede_observation, assess_observation and link_observation unit or span; revert revision.",
+      "description": "Change a note with one action. For a changed conclusion use add_observation with replaces, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section heading, new_text, position, create_missing; replace_body note (the id from a fresh read_page) and body; set_tags tags; set_fields fields; fill_row row, take, overwrite; edit_observation and remove_observation observation; assess_observation and link_observation unit or span; revert revision.",
       "inputSchema": {
         "properties": {
           "note": {
@@ -700,7 +708,6 @@
               "fill_row",
               "edit_observation",
               "remove_observation",
-              "supersede_observation",
               "assess_observation",
               "link_observation",
               "revert"
@@ -892,7 +899,7 @@
     },
     "supersede_note": {
       "title": "Supersede note",
-      "description": "Replace a changed conclusion and keep the old note linked and readable. For one claim inside a note use edit_note. Never a payment card, password, key, login code or government identity number.",
+      "description": "Replace a changed conclusion and keep the old note linked and readable. For one line use add_observation. Never a payment card, password, key, login code or government identity number.",
       "inputSchema": {
         "properties": {
           "note": {
@@ -994,7 +1001,7 @@
     },
     "save_source": {
       "title": "Save source",
-      "description": "Keep a file, a link or original text unchanged. Never keep a payment card, password, key, login code or government identity number, or a picture that shows one, also when asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record only when the person asks. Where saving without asking is on, keep every other file that the person shows you, never a repository file you work on. A voucher, ticket or booking stays whole, code included. In the same turn save what it is, from whom and its value, and its last day as a plan item. Never retype a file. No file to attach? Save the facts and say that the picture was not kept. For a web page, document or video send only title and its https url. With two memories connected and none chosen, ask which.",
+      "description": "Keep a file, a link or original text unchanged. Never keep a payment card, password, key, login code or government identity number, or a picture that shows one, also when asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record only when the person asks. Where saving without asking is on, keep every other file that the person shows you, never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. Never retype a file. No file to attach? Save the facts and say that the picture was not kept. For a web page, document or video send only title and its https url. With two memories connected and none chosen, ask which.",
       "inputSchema": {
         "properties": {
           "title": {
@@ -1842,7 +1849,7 @@
     },
     "add_record": {
       "title": "Add record",
-      "description": "Add a row to a collection: something that happened or is tracked, such as a purchase. Never a payment card, password, key, login code or government identity number. Plans go to add_plan_item, several rows to add_records. With no fitting collection, new_collection makes one. Keep what the person stated, your proposals and outside claims in separate fields, and each measured number in its own number field, as {value, unit} where the field has a unit. With two memories connected and none chosen, ask which.",
+      "description": "Add one row to a collection: something that happened or is tracked, such as a purchase. For several rows use add_records. Never a payment card, password, key, login code or government identity number. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the person stated, your proposals and outside claims in separate fields, and each measured number in its own number field, as {value, unit} where the field has a unit. With two memories connected and none chosen, ask which.",
       "inputSchema": {
         "properties": {
           "collection": {
@@ -2183,7 +2190,7 @@
     },
     "add_plan_item": {
       "title": "Add plan item",
-      "description": "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. With no plan yet, create_plan comes first.",
+      "description": "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. Date a thing that ends, such as a voucher, on the day to act by, in due or window_end alone, with the true last day in the title. With no plan yet, create_plan comes first.",
       "inputSchema": {
         "properties": {
           "collection": {
@@ -2223,7 +2230,7 @@
     },
     "edit_plan_item": {
       "title": "Edit plan item",
-      "description": "Change a plan item or its status. Dates go in window_start and window_end.",
+      "description": "Change a plan item or its status. Dates go in window_start and window_end. When a thing that ends is extended, put the new last day in the title and the date as long before it as body says. body replaces all text.",
       "inputSchema": {
         "properties": {
           "collection": {
@@ -2769,7 +2776,7 @@
     },
     "add_records": {
       "title": "Add records",
-      "description": "Add or update up to 50 rows of one collection. Never a payment card, password, key, login code or government identity number. Keep what the rows come from with save_source first. For one row use add_record, for a file import_table.",
+      "description": "Add or update several rows of one collection in one call, up to 50. Never a payment card, password, key, login code or government identity number. Keep what the rows come from with save_source first, also the person's own words. For one row use add_record.",
       "inputSchema": {
         "properties": {
           "collection": {
@@ -3014,6 +3021,49 @@
         "openWorldHint": false
       }
     },
+    "cancel_import": {
+      "title": "Cancel an import",
+      "description": "Stop a running import of a folder. What is already in stays.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "finish_kept_save": {
+      "title": "Finish a kept save",
+      "description": "Finish a save that was kept while memory was busy, as it was made. To change it, make the save again.",
+      "inputSchema": {
+        "properties": {
+          "save_id": {
+            "description": "From the reply that kept it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "save_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
     "check_progress": {
       "title": "Check progress",
       "description": "See whether a file arrived, a save went through, a recording is transcribed or an import is done.",
@@ -3194,7 +3244,7 @@
     },
     "show_sharing": {
       "title": "Show sharing",
-      "description": "Who may see what: the sharing rules, why an app may or may not see one page, or which of several it sees.",
+      "description": "The ids of the sharing rules, why the connected apps may or may not see one page, or how many of several they see.",
       "inputSchema": {
         "properties": {
           "show": {
@@ -3210,10 +3260,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "app": {
-            "type": "string",
-            "description": "Your own when left out."
           },
           "purpose": {
             "type": "string"
@@ -3403,7 +3449,7 @@
     },
     "change_sharing": {
       "title": "Change sharing",
-      "description": "Confirm a proposed sharing rule, undo it, or pause or resume rules. Only when the person says so.",
+      "description": "Confirm a proposed sharing rule, undo the latest change to the rules, or pause or resume rules. To end one certain rule, pause it. Only when the person says so.",
       "inputSchema": {
         "properties": {
           "do": {
@@ -3417,14 +3463,14 @@
           },
           "proposal_id": {
             "type": "string",
-            "description": "For confirm and undo, from propose_sharing_change."
+            "description": "For confirm. For undo, the change to take back: refused when a later one stands."
           },
           "rule_ids": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "description": "For pause and resume, from show_sharing."
+            "description": "For pause and resume. show_sharing one_page names the rules of a page."
           }
         },
         "required": [

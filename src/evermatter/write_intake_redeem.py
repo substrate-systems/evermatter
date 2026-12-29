@@ -140,6 +140,18 @@ def idempotency_key(ref: str, overrides: Mapping[str, Any] | None, generation: i
     return f"redeem:{hashlib.sha256(redeem_key.encode('utf-8')).hexdigest()}"
 
 
+class _NotOnThisList(OpError):
+    """The caller's tool list has no tool for the kept save's operation, so the save stays kept as it was."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "INVALID_OPERATION",
+            "This app has no tool for what the kept save does. The save stays kept.",
+            "Tell the person that they can make this save again from another app that is connected to this memory.",
+            details={"committed": False},
+        )
+
+
 def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     """Run the kept save that `ref` names once, with `overrides` merged in.
 
@@ -185,6 +197,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     kept = None
     try:
         command, injected, leaf = _merged_call(vault_root, taken, overrides or {})
+        if not capabilities.has_tool_for(command.name, leaf):
+            raise _NotOnThisList
         # A page that the overrides name is named now. One that the row holds keeps the row's value.
         given = {name: leaf.get(name) for name in overrides or {}}
         leaf = {**leaf, **page_names.bind_on_arrival(vault_root, command.path_roles, given)}
@@ -220,7 +234,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             )
             held = write_intake_guard.hold(vault_root, custody, leaf, kept)
             leaf = held.leaf
-    except write_intake_guard.TargetChanged:
+    except (write_intake_guard.TargetChanged, _NotOnThisList):
         _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
@@ -669,8 +683,9 @@ def _merged_call(
         raise OpError(
             "KEPT_FILE_LINK_DROPPED",
             f"the kept save needs these files again: {', '.join(missing)}.",
-            "Send the save's whole file list in `overrides`, with a new `download_url` for each "
-            "file named; the diagnostics list the files that the save sends now.",
+            ("Send the save's whole file list in `overrides`, with a new `download_url` for each "
+             "file named; the diagnostics list the files that the save sends now.") if capabilities.has_doors()
+            else "Make the save again with its own tool and attach these files again.",
             details={"committed": False, "attach_again": missing, "files": handles},
         )
     if row.form == "wire" and isinstance(row.tool, str):
@@ -853,7 +868,9 @@ def lost_reply(*, files: bool = False) -> dict[str, Any]:
     """
     from . import write_intake
 
-    step = ("Redeem the kept save again. The redeem checks the stored files for anything missing." if files
+    step = (("Redeem the kept save again. The redeem checks the stored files for anything missing."
+             if capabilities.has_doors() else "Finish the kept save again. That checks the stored files for anything missing.")
+            if files
             else "Compare the kept input with what was saved. Send only what is missing.")
     return {"code": write_intake.INCOMPLETE_SAVE, "committed": True, "reply_recorded": False,
             "message": "the save landed and its reply was lost, so the service cannot tell whether it saved every part",
@@ -867,6 +884,9 @@ def _send_every_file(finds_copies: bool) -> str:
 
     dismissable = write_intake_kept.person_parts_on()
     holds = "The kept save still holds a file that this redeem did not store."
+    if not capabilities.has_doors():
+        closing = "dismiss the kept save" if dismissable else "leave the kept save as it is"
+        return f"{holds} Save the missing files with the save's own tool, then {closing}."
     if not finds_copies:
         closing = "dismiss the kept save" if dismissable else "leave the kept save as it is"
         return (f"{holds} Check which of its files are saved, because a redeem can store a saved one a second time. Redeem "
