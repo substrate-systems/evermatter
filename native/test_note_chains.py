@@ -508,11 +508,15 @@ needs_engine = pytest.mark.skipif(SERVES not in os.environ, reason=f"{SERVES} na
 
 
 def differences(found: Any) -> list[str]:
-    """What the oracle found, but for what is so by design. A call that Python refuses is an answer and no fault."""
+    """What the oracle found, but for what is so by design. A call that Python refuses is an answer and no fault.
+
+    An edit that the audit has no rule for is no difference either: its pages and rows are compared here with Python's."""
+    from evermatter import save_audit
+
     told = [f"{' '.join(map(str, step.at))} ({step.python_made or 'by the engine'}): {each.cls} | {each.example}"[:900]
             for step in found.steps for each in step.diffs if not any(word in f"{each.cls} {each.example}" for word in BY_DESIGN)]
     told += [line for line in found.broken if not any(word in line for word in ("python itself", "expected 'read'", "expected 'any'"))]
-    if (found.audit or {}).get("state") not in ("equal", "checked_pages_equal", "no_saves"):
+    if (found.audit or {}).get("state") not in (*save_audit.SOUND, save_audit.NO_SAVES):
         told.append(f"the audit of the saves: {json.dumps(found.audit)[:900]}")
     return told
 
