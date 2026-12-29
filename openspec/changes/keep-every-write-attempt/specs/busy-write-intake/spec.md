@@ -59,16 +59,20 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 - **THEN** the reply names the held candidate and its resume
 - **AND** the intake holds no row for the call
 
-### Requirement: A queued save lands on the page its caller named
+### Requirement: A queued save never lands on a page that took its name
 
-At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that does not queue. When the name leads elsewhere at the replay, the save SHALL land on the page read, wherever it moved, and SHALL be refused with its input kept when that page is gone or withheld. Ordinary replay by name SHALL hold when a save ahead ended meanwhile, the page was replaced, or no single page was read.
+At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that does not queue. When the name leads to another page at the replay, the save SHALL be refused with its input kept and SHALL write nothing. The replay SHALL NOT choose a page in place of the name. The operation SHALL run by name when a save ahead ended meanwhile, when the name leads to no page or to several, or when no page was read.
 
 #### Scenario: Another page takes the name of the intended page
 
 - **WHEN** a queued save names a page by title or path
 - **AND** that page moves and another page takes its name before the replay
-- **THEN** the save lands on the moved page
-- **AND** the page that took the name is unchanged
+- **THEN** the save is refused, both pages are unchanged, and the refusal names the reference of the intended page
+
+#### Scenario: The refused save is sent again with that reference
+
+- **WHEN** the caller sends the refused save again with the reference that the refusal names
+- **THEN** it lands on the intended page
 
 #### Scenario: A save ahead in the queue ended after this one was sent
 
@@ -78,29 +82,38 @@ At the start of a call the intake SHALL begin a bounded reading, without a vault
 
 #### Scenario: The page is gone at the replay
 
-- **WHEN** the page that a queued save named no longer exists, or its caller may no longer see it
-- **THEN** the refusal repeats the caller's name for the page, says what to do next, and is the same whoever holds the name now
+- **WHEN** the page that a queued save named no longer exists, and no page or only a withheld page holds the name
+- **THEN** the save gets the refusal of a name that leads nowhere, the same in both cases, with its input kept
 
 #### Scenario: A second page gets the same title
 
-- **WHEN** a queued supersede names a page by title and another save gives that title to a second page
-- **THEN** the page that held the title on arrival is superseded
-- **AND** the second page is unchanged
+- **WHEN** a queued save names a page by title and another save gives that title to a second page
+- **THEN** the save is refused as ambiguous and both pages are unchanged
 
-#### Scenario: The title names several pages on arrival
+#### Scenario: Only a Source holds the title when an edit is sent
 
-- **WHEN** a queued save names a title that several pages hold when the call starts
-- **THEN** the save reads the title at the replay, and is refused as ambiguous when several pages still hold it
+- **WHEN** an edit that queues names a title that only a Source holds
+- **THEN** no page is kept for it, and it runs on the note that has the title at the replay
+
+#### Scenario: A save that gave up is sent again
+
+- **WHEN** a queued save gave up, its name moved to another page, and the caller sends the save again
+- **THEN** the save lands on the page that has the name when it is sent again
 
 #### Scenario: The page is renamed while the save waits to be accepted
 
 - **WHEN** a save waits for a busy boundary and its page loses the name to another page during the wait
-- **THEN** the accepted save lands on the page that held the name when the call started
+- **THEN** the accepted save is refused at the replay
 
 #### Scenario: The call has spent its time before the save is accepted
 
 - **WHEN** a save queues because its call has no time left
-- **THEN** the save is still bound to the page that its call named
+- **THEN** the save still keeps the page that its call named
+
+#### Scenario: A withheld copy of the page
+
+- **WHEN** a page that the caller may not see holds the same reference as the intended page or the page that took its name
+- **THEN** the save gets the same answer as without that copy
 
 #### Scenario: A save that does not queue
 
@@ -111,19 +124,7 @@ At the start of a call the intake SHALL begin a bounded reading, without a vault
 #### Scenario: Saves queue together
 
 - **WHEN** several saves queue at one moment and their readings compete for the same resources
-- **THEN** each reading waits its turn within its bounded time and each save is bound to its page
-
-#### Scenario: A queued replace of the page runs first
-
-- **WHEN** a queued replace gives a page a successor with the same title
-- **AND** an edit queued behind it names the page by that title
-- **THEN** the edit lands on the successor
-
-#### Scenario: The intended page is gone
-
-- **WHEN** the page of a queued save is deleted or withheld before the replay
-- **THEN** the save is refused with its unchanged input and writes nothing
-- **AND** the refusal is the same whether another page, a withheld page or no page holds the name
+- **THEN** each reading waits its turn within its bounded time and each save keeps its page
 
 ### Requirement: One writer records each exit of a covered save
 

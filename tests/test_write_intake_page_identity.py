@@ -1,4 +1,4 @@
-"""A queued save keeps the page it named even when its old name is reused."""
+"""A queued save whose name moved to another page is refused, and never written to that page."""
 
 import json
 import logging
@@ -6,14 +6,16 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import wait
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 import test_write_intake as intake_tests
+from test_derived_identifier_egress import NOTES, WITHHELD_DIR, _materialize, _page, _principal
 from test_write_intake import (
     _command,
+    _failed_and_drained,
     _Hold,
     _read_past_busy,
     _send,
@@ -28,9 +30,11 @@ from evermatter import (
     memory_refs,
     operation_entries,
     reserved_paths,
+    save_answer,
     write_intake,
     write_intake_bound_target,
 )
+from evermatter.cli_ops import OpError
 from evermatter.governance.principal import local_owner_principal, request_scope
 
 _short_intake_wait = intake_tests._short_intake_wait
@@ -91,14 +95,16 @@ def _swap(vault):
     _publish_file_changes(vault)
 
 
-def _landed_on_the_moved_page(vault):
+def _refused_and_nothing_written(vault, row):
+    assert (row["state"], row["error"]["code"]) == ("failed", write_intake_bound_target.MOVED_CODE), row
+    assert row["error"]["committed"] is False
     assert (vault / _PAGE).read_text(encoding="utf-8") == _note(_TITLE, _SECOND_ID)
-    assert _TAG in (vault / _MOVED).read_text(encoding="utf-8")
+    assert (vault / _MOVED).read_text(encoding="utf-8") == _note("Fern watering", _FIRST_ID)
 
 
 @pytest.mark.parametrize("name", [_TITLE, _PAGE], ids=["title", "path"])
 @pytest.mark.parametrize("field", ["path", "old_path"])
-def test_a_queued_save_lands_on_the_page_it_named_after_another_page_takes_the_name(
+def test_a_queued_save_is_refused_after_another_page_takes_the_name(
     vault, corpus_cache_on, managers, paused_replay, field, name,
 ):
     command, call = (
@@ -117,12 +123,15 @@ def test_a_queued_save_lands_on_the_page_it_named_after_another_page_takes_the_n
 
     paused_replay.set()
     row = _terminal(vault, queued["ref"])
-    assert row["state"] == "applied", row
-    if field == "path":
-        _landed_on_the_moved_page(vault)
-    else:
-        assert (vault / _PAGE).read_text(encoding="utf-8") == _note(_TITLE, _SECOND_ID)
-        assert "status: superseded" in (vault / _MOVED).read_text(encoding="utf-8")
+    _refused_and_nothing_written(vault, row)
+    assert row["arguments"][field] == name and name in row["error"]["message"]
+    meant = memory_refs.memory_ref(_FIRST_ID)
+    assert meant in row["error"]["remediation"]
+    again = _send(_command(command), vault, {**call, field: meant})  # What the refusal says to do.
+    if "queued_write" in again:
+        assert _terminal(vault, again["queued_write"]["ref"])["state"] == "applied"
+    assert (vault / _PAGE).read_text(encoding="utf-8") == _note(_TITLE, _SECOND_ID)
+    assert (_TAG if field == "path" else "status: superseded") in (vault / _MOVED).read_text(encoding="utf-8")
 
 
 _SUPERSEDE = {  # What `supersede_note` sends for `note`, `title` and `content`.
@@ -131,7 +140,7 @@ _SUPERSEDE = {  # What `supersede_note` sends for `note`, `title` and `content`.
 }
 
 
-def test_a_queued_supersede_by_title_replaces_the_page_that_held_the_title_on_arrival(
+def test_a_queued_supersede_by_a_title_that_two_pages_hold_by_then_is_ambiguous(
     vault, corpus_cache_on, managers, paused_replay,
 ):
     _initial_page(vault)
@@ -142,8 +151,8 @@ def test_a_queued_supersede_by_title_replaces_the_page_that_held_the_title_on_ar
     _publish_file_changes(vault)
     paused_replay.set()
     row = _terminal(vault, queued["ref"])
-    assert row["state"] == "applied", row
-    assert "status: superseded" in (vault / _PAGE).read_text(encoding="utf-8")
+    assert (row["state"], row["error"]["code"]) == ("failed", "AMBIGUOUS_REFERENCE"), row
+    assert (vault / _PAGE).read_text(encoding="utf-8") == _note(_TITLE, _FIRST_ID)
     assert second.read_text(encoding="utf-8") == _note(_TITLE, _SECOND_ID)
 
 
@@ -152,8 +161,7 @@ def test_a_save_that_spent_its_call_time_is_still_bound_to_its_page(vault, corpu
     queued = _send_after_deadline(_command("edit_memory"), vault, _EDIT)["queued_write"]
     _swap(vault)
     paused_replay.set()
-    assert _terminal(vault, queued["ref"])["state"] == "applied"
-    _landed_on_the_moved_page(vault)
+    _refused_and_nothing_written(vault, _terminal(vault, queued["ref"]))
 
 
 @pytest.fixture
@@ -232,8 +240,7 @@ def test_a_slow_lookup_that_ends_before_the_acceptance_binds_the_save(
         queued = _send(_command("edit_memory"), vault, _EDIT)["queued_write"]
     _swap(vault)
     paused_replay.set()
-    assert _terminal(vault, queued["ref"])["state"] == "applied"
-    _landed_on_the_moved_page(vault)
+    _refused_and_nothing_written(vault, _terminal(vault, queued["ref"]))
 
 
 def send_together(count, send):
@@ -323,7 +330,7 @@ def test_a_save_beside_another_reader_of_the_titles_is_still_bound_to_its_page(v
     assert keys == {"path": f"evermatter://memory/{_FIRST_ID}"}
 
 
-def test_a_page_renamed_while_its_save_waits_is_still_the_page_it_named(
+def test_a_page_renamed_while_its_save_waits_to_be_accepted_refuses_the_save(
     vault, corpus_cache_on, managers, paused_replay, monkeypatch,
 ):
     _initial_page(vault)
@@ -339,8 +346,7 @@ def test_a_page_renamed_while_its_save_waits_is_still_the_page_it_named(
     with _Hold(managers[1], vault):
         queued = _send(_command("edit_memory"), vault, _EDIT)["queued_write"]
     paused_replay.set()
-    assert _terminal(vault, queued["ref"])["state"] == "applied"
-    _landed_on_the_moved_page(vault)
+    _refused_and_nothing_written(vault, _terminal(vault, queued["ref"]))
 
 
 def test_an_edit_queued_behind_a_replace_of_its_page_lands_on_the_successor(
@@ -490,7 +496,7 @@ def test_queued_edit_runs_when_its_title_still_names_the_same_page_after_a_move(
     assert not (vault / _PAGE).exists()
 
 
-def test_a_save_whose_page_is_gone_keeps_its_input_and_shows_no_other_page(vault, corpus_cache_on, managers, paused_replay):
+def test_a_save_whose_page_is_gone_keeps_its_input_and_shows_no_hidden_page(vault, corpus_cache_on, managers, paused_replay):
     private = vault / "Knowledge Base/Private/fern-care.md"
     refusals = []
     for name_holder in (None, vault / _PAGE, private):
@@ -513,12 +519,13 @@ def test_a_save_whose_page_is_gone_keeps_its_input_and_shows_no_other_page(vault
         if name_holder is not None:
             assert name_holder.read_text(encoding="utf-8") == _note(_TITLE, _SECOND_ID)
         refusals.append({key: row["error"].get(key) for key in ("code", "message", "remediation")})
-        with closing(sqlite3.connect(write_intake.store_path(vault))) as conn:
-            target, = conn.execute("SELECT target_collection FROM intake ORDER BY seq DESC LIMIT 1").fetchone()
-        assert target is None  # A later save of the page that took the name is told of no failure.
+        if name_holder == vault / _PAGE:  # A later save of the page that took the name is told of no failure.
+            with closing(sqlite3.connect(write_intake.store_path(vault))) as conn:
+                target, = conn.execute("SELECT target_collection FROM intake ORDER BY seq DESC LIMIT 1").fetchone()
+            assert target is None
 
-    assert refusals[0] == refusals[1] == refusals[2]
-    assert _TITLE in refusals[0]["message"] and refusals[0]["remediation"]
+    assert refusals[0] == refusals[2]
+    assert refusals[1]["code"] == write_intake_bound_target.MOVED_CODE != refusals[0]["code"]
     with request_scope(local_owner_principal(surface="mcp")):
         keys = write_intake_bound_target.PageLookup(
             vault, _command("edit_memory"), {**_EDIT, "path": private.relative_to(vault).as_posix()},
@@ -566,4 +573,101 @@ def test_an_additional_declared_page_field_has_its_own_binding(vault, corpus_cac
     with request_scope(local_owner_principal(surface="mcp")):
         keys = write_intake_bound_target.PageLookup(vault, command, arguments).keys()
         assert keys == {"old_path": memory_refs.memory_ref(_FIRST_ID), "by": memory_refs.memory_ref(_SECOND_ID)}
-        assert write_intake_bound_target.rebind(vault, command, arguments, keys) == keys
+        write_intake_bound_target.refuse_another_page(vault, command, arguments, keys, "none")
+        with pytest.raises(OpError, match="by \u201c") as refused:
+            write_intake_bound_target.refuse_another_page(
+                vault, command, arguments, {**keys, "by": memory_refs.memory_ref(_FIRST_ID)}, "none")
+        assert refused.value.code == write_intake_bound_target.MOVED_CODE
+
+
+@contextmanager
+def _direct_create(holder, vault, title):
+    """A direct save that creates a page with `title`: it holds the boundary and is listed in flight, as in the service."""
+    listed, done = threading.Event(), threading.Event()
+
+    def save():
+        with save_answer.listed(save_answer.InFlight(False, (), True, (title,))):
+            listed.set()
+            assert done.wait(60)
+
+    thread = threading.Thread(target=save)
+    with _Hold(holder, vault):
+        thread.start()
+        assert listed.wait(10)
+        try:
+            yield
+        finally:
+            done.set()
+            thread.join(10)
+
+
+def test_no_page_is_kept_for_an_edit_by_a_title_that_only_a_source_holds(vault, corpus_cache_on):
+    source = vault / "Knowledge Base/Sources/fern-care-capture.md"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(_note(_TITLE, _FIRST_ID).replace("type: insight", "type: source"), encoding="utf-8")
+    freshness.rebaseline(vault)
+    _warm_the_corpus(vault)
+    reserved_paths._baseline_identity_catalogue(vault)
+    with request_scope(local_owner_principal(surface="mcp")):
+        keys = write_intake_bound_target.PageLookup(vault, _command("edit_memory"), _EDIT).keys()
+        assert keys == {"path": None}  # A note that gets this title meanwhile is the page that the edit means.
+        source.unlink()
+        _initial_page(vault)
+        keys = write_intake_bound_target.PageLookup(vault, _command("edit_memory"), _EDIT).keys()
+        assert keys == {"path": memory_refs.memory_ref(_FIRST_ID)}
+
+
+def test_an_edit_behind_a_direct_create_of_the_same_title_is_ambiguous(vault, corpus_cache_on, managers, paused_replay):
+    _initial_page(vault)
+    with _direct_create(managers[1], vault, _TITLE):
+        queued = _send(_command("edit_memory"), vault, _EDIT)["queued_write"]
+        (vault / _MOVED).write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")
+        _publish_file_changes(vault)
+    paused_replay.set()
+    row = _terminal(vault, queued["ref"])
+    assert (row["state"], row["error"]["code"]) == ("failed", "AMBIGUOUS_REFERENCE"), row
+    assert _TAG not in (vault / _PAGE).read_text(encoding="utf-8") + (vault / _MOVED).read_text(encoding="utf-8")
+
+
+def test_a_resend_after_a_give_up_names_the_page_that_holds_the_title_when_it_is_sent_again(
+    vault, corpus_cache_on, managers, drainer, monkeypatch,
+):
+    monkeypatch.setenv("EVERMATTER_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    invoke, available = write_intake.invoke_in_background, threading.Event()
+
+    def busy_until_available(principal, descriptor, command, *args, **kwargs):
+        if command.name == "edit_memory" and not available.is_set():
+            raise OpError("COLLECTION_STORE_BUSY", "the dependency is busy", "Retry shortly.",
+                          details={"committed": False, "status": "retryable"})
+        return invoke(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", busy_until_available)
+    _initial_page(vault)
+    with _Hold(managers[1], vault):
+        ref = _send(_command("edit_memory"), vault, _EDIT)["queued_write"]["ref"]
+    _failed_and_drained(vault, ref)
+    _swap(vault)
+    available.set()
+    assert _send(_command("edit_memory"), vault, _EDIT)["queued_write"]["ref"] == ref
+    row = _terminal(vault, ref)
+    assert row["state"] == "applied", row
+    assert _TAG in (vault / _PAGE).read_text(encoding="utf-8")
+    assert _TAG not in (vault / _MOVED).read_text(encoding="utf-8")
+
+
+def test_a_withheld_copy_changes_nothing_in_the_refusal_of_a_restricted_caller(tmp_path):
+    refusals = []
+    for hidden_copy in (False, True):
+        moved = _page("Fern watering", "Keep ferns moist.", type="insight", exomem_id=_FIRST_ID)
+        present = _page(_TITLE, "Repot ferns in spring.", type="insight", exomem_id=_SECOND_ID)
+        files = {f"{NOTES}/fern-watering.md": moved, f"{NOTES}/fern-care.md": present}
+        if hidden_copy:
+            files |= {f"{WITHHELD_DIR}/fern-copy.md": moved, f"{WITHHELD_DIR}/care-copy.md": present}
+        vault = _materialize(tmp_path / f"vault-{hidden_copy}", files, "external")
+        with request_scope(_principal("external")), pytest.raises(OpError) as refused:
+            write_intake_bound_target.refuse_another_page(
+                vault, _command("edit_memory"), {**_EDIT, "path": f"{NOTES}/fern-care.md"},
+                {"path": memory_refs.memory_ref(_FIRST_ID)}, "none")
+        refusals.append((refused.value.code, str(refused.value)))
+    assert refusals[0] == refusals[1]
+    assert refusals[0][0] == write_intake_bound_target.MOVED_CODE

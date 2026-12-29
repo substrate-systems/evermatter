@@ -6806,17 +6806,18 @@ def queued_fern(stored, monkeypatch):
 
 @pytest.mark.parametrize("saved_since", [False, True], ids=["", "after-another-save"])
 @pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
-def test_a_queued_edit_lands_on_the_page_it_named_in_store_mode(queued_fern, by_title, saved_since):
+def test_a_queued_edit_whose_name_moved_is_refused_in_store_mode(queued_fern, by_title, saved_since):
     from test_write_intake_page_identity import (
         _EDIT,
         _FIRST_ID,
         _MOVED,
         _PAGE,
         _SECOND_ID,
-        _TAG,
         _TITLE,
         _terminal,
     )
+
+    from evermatter.write_intake_bound_target import MOVED_CODE
 
     root, draft = queued_fern.root, queued_fern.draft
     if saved_since:
@@ -6824,19 +6825,19 @@ def test_a_queued_edit_lands_on_the_page_it_named_in_store_mode(queued_fern, by_
     with queued_fern.busy():
         arguments = {**_EDIT, "path": _TITLE if by_title else _PAGE}
         queued = call(root, "edit_memory", **arguments, idempotency_key="queued-fern")["queued_write"]
-    replacement = draft(_TITLE, _SECOND_ID)
-    commit(root, puts=(write.PagePut(_PAGE, replacement), write.PagePut(_MOVED, draft("Fern watering", _FIRST_ID))))
+    replacement, moved = draft(_TITLE, _SECOND_ID), draft("Fern watering", _FIRST_ID)
+    commit(root, puts=(write.PagePut(_PAGE, replacement), write.PagePut(_MOVED, moved)))
     queued_fern.resume.set()
     row = _terminal(root, queued["ref"])
-    assert row["state"] == "applied", row
+    assert (row["state"], row["error"]["code"]) == ("failed", MOVED_CODE), row
     with read.snapshot(root) as view:
-        assert view.page(_PAGE).body == replacement
-        assert _TAG.encode() in view.page(_MOVED).body
+        assert (view.page(_PAGE).body, view.page(_MOVED).body) == (replacement, moved)
 
 
 @pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
-def test_a_queued_supersede_marks_the_older_note_that_it_named_in_store_mode(queued_fern, by_title):
+def test_a_queued_supersede_whose_name_moved_is_refused_in_store_mode(queued_fern, by_title):
     from test_write_intake_page_identity import (
+        _FIRST_ID,
         _MOVED,
         _PAGE,
         _SECOND_ID,
@@ -6845,20 +6846,19 @@ def test_a_queued_supersede_marks_the_older_note_that_it_named_in_store_mode(que
         _terminal,
     )
 
+    from evermatter.write_intake_bound_target import MOVED_CODE
+
     root, draft = queued_fern.root, queued_fern.draft
     with queued_fern.busy():
         arguments = {**_SUPERSEDE, "old_path": _TITLE if by_title else _PAGE}
         queued = call(root, "replace_memory", **arguments, idempotency_key="queued-supersede")["queued_write"]
-    with read.snapshot(root) as view:
-        older = view.page(_PAGE).body
-    other = draft(_TITLE, _SECOND_ID)
+    other, older = draft(_TITLE, _SECOND_ID), draft("Fern watering", _FIRST_ID)
     commit(root, puts=(write.PagePut(_PAGE, other), write.PagePut(_MOVED, older)))
     queued_fern.resume.set()
     row = _terminal(root, queued["ref"])
-    assert row["state"] == "applied", row
+    assert (row["state"], row["error"]["code"]) == ("failed", MOVED_CODE), row
     with read.snapshot(root) as view:
-        assert view.page(_PAGE).body == other
-        assert b"status: superseded" in view.page(_MOVED).body
+        assert (view.page(_PAGE).body, view.page(_MOVED).body) == (other, older)
 
 
 def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(queued_fern):
@@ -6878,10 +6878,10 @@ def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(
     commit(root, puts=(write.PagePut(_MOVED, second),))
     queued_fern.resume.set()
     row = _terminal(root, queued["ref"])
-    assert row["state"] == "applied", row
+    assert (row["state"], row["error"]["code"]) == ("failed", "AMBIGUOUS_REFERENCE"), row
     with read.snapshot(root) as view:
         assert view.page(_MOVED).body == second
-        assert b"status: superseded" in view.page(_PAGE).body
+        assert b"status: superseded" not in view.page(_PAGE).body
 
 
 def test_saves_that_queue_together_are_all_bound_in_store_mode(queued_fern, monkeypatch):

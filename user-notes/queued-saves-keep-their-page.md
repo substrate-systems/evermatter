@@ -1,4 +1,4 @@
 ---
-title: Waiting saves keep their page
+title: Waiting saves never land on the wrong page
 ---
-A save that waits its turn now lands on the page you named even if that page was renamed in the meantime, and if the page is gone Evermatter keeps your text and tells you.
+If another page takes the name of the page you meant while a save waits its turn, Evermatter now keeps your text and tells you, and changes neither page.
