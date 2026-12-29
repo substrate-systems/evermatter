@@ -303,7 +303,7 @@ def _keep(
             report.take({"rows": command, "token": token, "page": page, "unchecked": save_audit_scopes.WAITS, "stays": True})
     for command, checks in report.counts.items():
         kept = record["commands"].setdefault(command, {})
-        for check, count in checks.items():
+        for check, count in checks._asdict().items():
             kept[check] = dict(Counter(kept.get(check, {})) + count)
     record["unread"] = dict(Counter(record["unread"]) + report.unread)
     record["damaged_at"] = sorted({*record["damaged_at"], *report.damaged})[-KEPT_FOUND:]
@@ -315,7 +315,7 @@ def _keep(
     record["found"] = [*record["found"], *found][-KEPT_FOUND:]
     through = record["through_ms"] = min([now_ms - REACH_MS, *map(made_ms, waits)])
     record["judged"] = sorted(token for token in {*record["judged"], *waited} - {*waits} if made_ms(token) >= through)
-    wrong = {command for command, checks in report.counts.items() if any(count["different"] for count in checks.values())}
+    wrong = {command for command, checks in report.counts.items() if any(count["different"] for count in checks)}
     commands = {*save_route.commands()}
     if not wrong <= commands:  # a wrong save whose journal does not say its command can be of any that is on
         wrong = {command for command in commands if save_route.is_on(command)} or commands
