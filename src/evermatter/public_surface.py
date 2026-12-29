@@ -272,6 +272,7 @@ class PublicSurface:
                     refused = OpError(refusal.code, f"{name}: {refusal.message}",
                                       details={"candidates": list(refusal.candidates)} if refusal.candidates else None)
                     refused.missing_fields = refusal.missing
+                    refused.nothing_to_keep = refusal.nothing_to_keep
                     raise refused from None
                 command = resolve_command(command_name, commands)
                 if command is None:

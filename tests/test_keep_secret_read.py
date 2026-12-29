@@ -160,7 +160,11 @@ def test_a_mark_past_the_bound_of_the_check_is_refused(monkeypatch):
     monkeypatch.setattr("evermatter.runtime_resources.SEMANTIC_SOURCE_MAX_BYTES", 64)
     text = f"---\nnote: {'x' * 80}\nkept_on_request: true\n---\nPier.\n"
 
-    assert "does not end" in (kept_secrets.refuse_mark_in_evidence(io.BytesIO(text.encode())) or "")
+    cut = f"---\nnote: {'x' * 50}\n---more: 1\nkept_on_request: true\n---\nPier.\n"  # the bound ends after `---`
+
+    assert cut[:64].endswith("\n---")
+    for given in (text, cut):
+        assert "does not end" in (kept_secrets.refuse_mark_in_evidence(io.BytesIO(given.encode())) or "")
     assert kept_secrets.refuse_mark_in_evidence(io.BytesIO(f"---\ntitle: Pier\n---\n{'x' * 80}".encode())) is None
 
 

@@ -67,7 +67,9 @@ def refuse_mark_in_evidence(stream: BinaryIO) -> str | None:
     limit = runtime_resources.SEMANTIC_SOURCE_MAX_BYTES
     start = stream.read(limit)
     text = vault.markdown_lf(start.decode("utf-8", errors="replace"))
-    if len(start) == limit and vault.frontmatter_match(text) is None and vault.opens_frontmatter_fence(text):
+    match = vault.frontmatter_match(text)
+    # A match that takes the whole read may end at a line that the bound cut short.
+    if len(start) == limit and (match.start(2) == len(text) if match else vault.opens_frontmatter_fence(text)):
         return f"its front matter does not end within {limit // 2**20} MiB. Shorten it"
     if not holds_mark(vault.parse_frontmatter(text)[0]):
         return None

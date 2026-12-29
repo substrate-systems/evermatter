@@ -65,14 +65,19 @@ Reading = tuple[str, dict[str, Any], dict[str, Any]]
 
 
 class Refusal(Exception):
-    """A wire call that no grouped command can take, with the values that would work and the fields that it lacks."""
+    """A wire call that no grouped command can take, with the values that would work and the fields that it lacks.
 
-    def __init__(self, code: str, message: str, candidates: tuple[str, ...] = (), missing: tuple[str, ...] = ()) -> None:
+    `nothing_to_keep` leaves no copy of the call's input for a later save.
+    """
+
+    def __init__(self, code: str, message: str, candidates: tuple[str, ...] = (), missing: tuple[str, ...] = (), *,
+                 nothing_to_keep: bool = False) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
         self.candidates = candidates
         self.missing = missing
+        self.nothing_to_keep = nothing_to_keep
 
 
 class Context:
@@ -245,7 +250,7 @@ def _bag(
         from .governance import kept_secrets
 
         # The Agent Skills format's own keys mean the caller meant a skill, so the refusal names how to save one.
-        route = (kept_secrets.ROUTE if "keep_secret" in unknown
+        route = (kept_secrets.ROUTE if "keep_secret" in unknown and not kept_secrets.chatgpt_calls()
                  else vault_skills.create_route("public") if vault_skills.skill_attempt(unknown, leaf.get("note_type"))
                  else "")
         raise Refusal(
@@ -254,6 +259,8 @@ def _bag(
             tuple(dict.fromkeys(
                 match for key in unknown for match in get_close_matches(key, sorted(allowed), n=3)
             )) or tuple(sorted(allowed))[:5],
+            # The agent sends the text again to the tool that keeps it, so a copy here would only leave the secret behind.
+            nothing_to_keep="keep_secret" in unknown,
         )
     return bag
 
