@@ -319,14 +319,19 @@ def test_the_rest_switch_serves_and_counts_only_the_hook_path(rest_service):
     assert service.through(lambda: service.post_rest("ask_memory", {"query": "veldrin"}))[1] == ""
 
 
-def test_a_rest_search_refuses_a_stored_link_without_a_release_record(rest_service):
+@pytest.mark.parametrize(("word", "link", "way"), [
+    ("Quavren", "[[Veldrin chart]]", "served"),
+    ("Corvelin", "[the harbour office](https://charts.example/corvelin)", "search_rest_links_unported"),
+], ids=["a page of the vault", "a page that no record can name"])
+def test_a_rest_search_shows_a_link_only_where_a_record_names_its_page(rest_service, word, link, way):
+    """Catches a link that leaves over REST although the door could not decide whether its page may be named."""
     service = rest_service
     service.running(**{REST_SETTING: "on"})
-    page = pages.created(service, "Quavren pennant", "Quavren points to [[Veldrin chart]].")
-    ask = hook(service, "quavren", limit=1)
+    page = pages.created(service, f"{word} pennant", f"{word} points to {link}.")
+    ask = hook(service, word.lower(), limit=1)
     service.until(lambda: page["path"] in ask().text, 120)
-    reply, way = pages.in_time(service, ask)
-    assert way == "search_rest_links_unported" and page["path"] in reply.text
+    reply, found = pages.in_time(service, ask)
+    assert found == way and page["path"] in reply.text
 
 
 def test_a_withheld_or_deleted_page_cannot_leave_in_a_rest_search(rest_service):
