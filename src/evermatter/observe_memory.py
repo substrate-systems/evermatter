@@ -2923,6 +2923,30 @@ def _page_kinds_remediation(
     )
 
 
+def new_unit_kind_refusal(
+    vault_root: Path, rel_path: str, source: str, *, kind: str | None, category: str | list[str] | None,
+) -> ObserveMemoryError | None:
+    """The refusal that an add to the page `rel_path`, whose text is `source`, gets for its `kind`, or None.
+
+    It reads the page and the registry that the page selects, and judges the kind as `observe_memory` does for a new
+    unit. A page whose definitions this caller cannot read is left to the commit.
+    """
+    current = semantic_index.selected_parent_index_state(vault_root, rel_path, source=source, bind_references=False)
+    if current.definitions is None:
+        return None
+    language = _page_language(current)
+    frontmatter = vault.parse_frontmatter(source)[0]
+    projects, page_type = project_membership.page_projects(frontmatter), _page_type(frontmatter)
+    try:
+        if _omitted(category) or not _labels_the_line(
+            language, kind, category, projects=projects, page_type=page_type
+        ):
+            _select_kind(language, kind=kind, current_unit=None, projects=projects, page_type=page_type)
+    except ObserveMemoryError as refusal:
+        return refusal
+    return None
+
+
 def _core_kinds_remediation() -> str:
     """The rich-kind step without a page: the core kinds, and the vault's own by reference."""
     kinds = _admitted_kind_keys(
